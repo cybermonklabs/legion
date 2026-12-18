@@ -1755,7 +1755,7 @@ readonly other_run=lt-20261028t080000-beef
 # stays in it. Each pid is read once: gVisor's /proc can list one twice (google/gvisor#15504), and
 # a glob sorts, so a repeat is adjacent.
 session_live() {
-  local stat line state sid pid last= found=1
+  local stat line state sid pid last='' found=1
   for stat in /proc/[0-9]*/stat; do
     [ "$stat" != "$last" ] || continue
     last=$stat

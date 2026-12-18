@@ -853,7 +853,7 @@ bounds_shown() {
 # other process.
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete= last=
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete='' last=''
   # $0 is the batch's name and "$@" the patterns (-e PATTERN pairs) and the batch's entries. grep's
   # matches go out on fd 3, the walk's own output, and its complaints on stderr. Around grep the
   # batch reads the bound where each entry's environment starts (env_start, field 50 of its stat;
