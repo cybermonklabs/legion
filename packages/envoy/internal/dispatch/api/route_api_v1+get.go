@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1",
 	Auth:        authPublic,
 	Sight:       sightDeployment,
-	Description: "This index: every route with its method, auth, and purpose. Its docs member names the guide to the routes, skills/dispatch/SKILL.md.",
+	Description: "This index: every route with its method, auth, and purpose. Its docs member names the guide to the routes, " + routeIndexDocs + ".",
 	Handler:     (*server).getRouteIndex,
 	Successor:   successorIs(http.MethodGet, ""),
 	// The other reads.
