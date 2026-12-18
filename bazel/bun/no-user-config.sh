@@ -1,14 +1,15 @@
 #!/usr/bin/env -S -i /bin/bash
 # shellcheck shell=bash
-# Runs a command with no user's configuration. Every Bun command of the repository rules of
-# bazel/bun/repositories.bzl runs through it, executed directly, so its first line is the launch:
-# env -i starts bash with an empty environment. So bash reads no BASH_ENV startup file, imports no
-# exported function, and the command inherits no variable of the caller's: no NPM_CONFIG_USERCONFIG
-# or npm_config_* naming an .npmrc, no BUN_CONFIG_* or BUN_INSTALL_CACHE_DIR, none of which an
-# install should take from whoever ran Bazel. The command gets PATH=/usr/bin:/bin, HOME,
+# Runs a command with an allowlisted environment and no user's configuration. Every Bun command of
+# the repository rules of bazel/bun/repositories.bzl runs through it, executed directly, so its
+# first line is the launch: env -i starts bash with an empty environment, so bash reads no BASH_ENV
+# startup file and imports no exported function. The command gets PATH=/usr/bin:/bin; HOME,
 # XDG_CONFIG_HOME and XDG_CACHE_HOME all the directory the caller names (Bun reads a global
-# .bunfig.toml from $XDG_CONFIG_HOME before $HOME), and each NAME=value the caller lists before --.
-# no-user-config.test.sh plants each of those user settings around it and holds it to them.
+# .bunfig.toml from $XDG_CONFIG_HOME before $HOME); TMPDIR, its tmp/; and each NAME=value the
+# caller lists before --; and nothing else. So no setting of whoever ran Bazel reaches it, whatever
+# its name: not BUN_OPTIONS naming a .bunfig.toml, not NPM_CONFIG_USERCONFIG or
+# npm_config_userconfig naming an .npmrc, not BUN_INSTALL_CACHE_DIR, nor one no list here names.
+# no-user-config.test.sh plants a setting on each route it knows around it and holds it to them.
 #
 # Usage: no-user-config.sh <directory> [<NAME>=<value>...] -- <command> [<argument>...]
 set -euo pipefail
@@ -31,8 +32,8 @@ done
 [ "${1:-}" = -- ] || usage
 shift
 [ "$#" -gt 0 ] || usage
-mkdir -p "$home"
-export HOME=$home XDG_CONFIG_HOME=$home XDG_CACHE_HOME=$home
+mkdir -p "$home/tmp"
+export HOME=$home XDG_CONFIG_HOME=$home XDG_CACHE_HOME=$home TMPDIR=$home/tmp
 for assignment in ${assignments[@]+"${assignments[@]}"}; do
   export "${assignment?}"
 done
