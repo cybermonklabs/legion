@@ -280,7 +280,7 @@ func goalTopStarvedRecord() *goalRecord {
 			member := goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}}
 			group.Members = append(group.Members, member)
 			staging.Members = append(staging.Members, member)
-			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Action: goalJournalActionMerge, MainBefore: previous, IntendedAt: merged.Add(-10 * time.Second), PostedAt: &merged, ConfirmedAt: &merged,
+			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Action: goalJournalActionSuccessPosted, MainBefore: previous, IntendedAt: merged.Add(-10 * time.Second), PostedAt: &merged, ConfirmedAt: &merged,
 				Layers: []goalJournalLayer{{Number: n, Head: goalHead(n), Commit: last}}})
 			previous = last
 		}

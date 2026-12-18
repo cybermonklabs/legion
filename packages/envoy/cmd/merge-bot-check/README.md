@@ -146,11 +146,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   unit: its staging, action, `main_before`, the times of its intent, post and confirmation, its
   refusal, and its ordered layers, each the pull request, its tested head and its squash commit),
   over the same days as the groups and stagings, and recorded. A receipt is a confirmed row whose
-  action is `merge` or `found_done`: the bot's own landing of those layers, whatever `merged_by`
-  reads, since a member another token merged at the tested head onto the commit the bot read is the
-  bot's own merge. The receipts bind first: each pull request merged into `main` in the window
-  binds to the receipt layer whose commit is its squash commit, at its number and merged head, and
-  that receipt to its staging, of which it must be a member.
+  action is `success_posted` or `found_done`, the two actions the bot writes when it confirms a
+  merge (`merge` is the row before the post, never confirmed): the bot's own landing of those
+  layers, whatever `merged_by` reads, since a member another token merged at the tested head onto
+  the commit the bot read is the bot's own merge. The receipts bind first: each pull request
+  merged into `main` in the window binds to the receipt layer whose commit is its squash commit,
+  at its number and merged head, and that receipt to its staging, of which it must be a member.
   A merge that matches no receipt leaves the failed-test rule when a person merged it, the admin
   bypass: the report names it, and it counts for the floor and the waits as every merge does. One
   that App 5341240 merged, one whose identity was not read, one that two receipts hold, and one

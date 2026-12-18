@@ -381,16 +381,18 @@ type goalJournalLayer struct {
 	Commit string `json:"commit"`
 }
 
-// goalJournalActionMerge and goalJournalActionFoundDone are the actions of a receipt: a merge the
-// bot made, and one it found already done at the tested head on the commit it read.
+// goalJournalActionSuccessPosted and goalJournalActionFoundDone are the actions of a receipt, the
+// two that mergebot's ConfirmMerge writes when it confirms a row: success_posted when the bot's own
+// merge call answered merged, found_done when it found the merge already done at the tested head
+// on the commit it read. merge is the row before the post (MergeIntended), never confirmed.
 const (
-	goalJournalActionMerge     = "merge"
-	goalJournalActionFoundDone = "found_done"
+	goalJournalActionSuccessPosted = "success_posted"
+	goalJournalActionFoundDone     = "found_done"
 )
 
 // receipt reports whether the row is a confirmed merge of the bot's.
 func (row goalJournalRow) receipt() bool {
-	return row.ConfirmedAt != nil && (row.Action == goalJournalActionMerge || row.Action == goalJournalActionFoundDone)
+	return row.ConfirmedAt != nil && (row.Action == goalJournalActionSuccessPosted || row.Action == goalJournalActionFoundDone)
 }
 
 // goalJournalDay is the journal route's answer for one UTC day: every unit the bot wrote, intended,

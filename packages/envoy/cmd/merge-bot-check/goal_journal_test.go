@@ -70,11 +70,19 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			row.Staging = "019b0234-1234-7000-8000-000000000009"
 			r.Journal = append(r.Journal, row)
 		}, fixtureCase{"two receipts", 3, "#2's commit landed-2 maps to 2 receipts of the merge bot"}},
-		{"a row of another action", "week", func(t *testing.T, r *goalRecord) {
-			r.Journal[goalJournalRowOf(t, r, 2)].Action = "success_posted"
-		}, fixtureCase{"another action", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"}},
-		{"an unconfirmed row", "week", func(t *testing.T, r *goalRecord) {
-			r.Journal[goalJournalRowOf(t, r, 2)].ConfirmedAt = nil
+		// merge is the row before the post, which mergebot's ConfirmMerge never confirms: one with a
+		// confirmed_at planted is still no receipt.
+		{"a row still at intent, with a planted confirmed_at", "week", func(t *testing.T, r *goalRecord) {
+			row := &r.Journal[goalJournalRowOf(t, r, 2)]
+			confirmed := row.IntendedAt.Add(time.Second)
+			row.Action, row.ConfirmedAt = "merge", &confirmed
+		}, fixtureCase{"at intent", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"}},
+		{"an unconfirmed success_posted row", "week", func(t *testing.T, r *goalRecord) {
+			row := &r.Journal[goalJournalRowOf(t, r, 2)]
+			if row.Action != goalJournalActionSuccessPosted {
+				t.Fatalf("#2's row has action %q; want success_posted", row.Action)
+			}
+			row.ConfirmedAt = nil
 		}, fixtureCase{"unconfirmed", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"}},
 		{"a receipt of a refused call the bot found done", "week", func(t *testing.T, r *goalRecord) {
 			row := &r.Journal[goalJournalRowOf(t, r, 2)]

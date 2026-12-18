@@ -256,7 +256,7 @@
   "journal": [
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "action": "merge",
+      "action": "success_posted",
       "main_before": "main-before",
       "intended_at": "2026-12-09T06:59:50Z",
       "posted_at": "2026-12-09T06:59:50Z",
@@ -272,7 +272,7 @@
     },
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "action": "merge",
+      "action": "success_posted",
       "main_before": "landed-1",
       "intended_at": "2026-12-09T06:59:50Z",
       "posted_at": "2026-12-09T06:59:50Z",
@@ -288,7 +288,7 @@
     },
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "action": "merge",
+      "action": "success_posted",
       "main_before": "landed-2",
       "intended_at": "2026-12-09T06:59:50Z",
       "posted_at": "2026-12-09T06:59:50Z",
