@@ -60,7 +60,11 @@ const eventStoreQuietAfter = 10 * time.Second
 //     keyed on their content (type, issue and status), counts them once.
 //  3. A CI publish before the CI stream exists is refused; once the stream and its durable appear,
 //     the reader reads the CI case's messages with no restart of ClickHouse or Dispatch.
-//  4. A second boot on the same store applies nothing and changes no version row.
+//  4. A second boot on the same store applies nothing and changes no version row, and writes each
+//     project's visibility as Postgres holds it into the store (telemetry.SnapshotLine): a project
+//     whose stored event says public and that was made private with no event reaching the store
+//     is then in no public view, even once the table's rows are merged; a project the store holds
+//     no visibility of is in no public view before the snapshot and in them after it.
 //  5. A boot whose ClickHouse refuses every connection writes one ERROR line and serves.
 //  6. The reader's failed connects of its CI input while the stream was absent are counted, and
 //     none is later than eventStoreQuietAfter past the stream's appearance; ClickHouse records no
@@ -164,7 +168,33 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
 
-	// Step 4.
+	// Step 4. Two projects the second boot's snapshot of each project's visibility must set right:
+	// one whose project.created says public in the store and that is made private in Postgres
+	// alone, as a write that reached no reader leaves it, and one public project whose visibility
+	// the store does not hold, as a project made before the store or whose event the stream no
+	// longer holds: the test removes its visibility rows from the store to stand for that.
+	stale := uniqueProjectKey(t, "PV")
+	first.createProject(t, stale, "Made private with no event")
+	unstated := uniqueProjectKey(t, "NV")
+	first.createProject(t, unstated, "No visibility in the store")
+	first.createIssueIn(t, unstated, "A row of a project whose visibility the store lacks", "A row of a project whose visibility the store lacks.")
+	awaitEveryEventPublished(t, database)
+	store.Settle(t)
+	if n := publicRows(t, store, stale); n == 0 {
+		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
+	}
+	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
+		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.project_visibility DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatalf("step 4: remove %s's visibility rows from the store: %v", unstated, err)
+	}
+	unstatedRows := storeCount(t, store, "SELECT count() FROM events.dispatch_events FINAL WHERE project_key = '"+unstated+"'")
+	unstatedBefore := publicRows(t, store, unstated)
+	t.Logf("step 4: before the second boot, %s is %d rows of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d rows of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
+	if unstatedRows == 0 || unstatedBefore != 0 {
+		t.Errorf("step 4: before the snapshot %s is %d rows of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
+	}
 	recorded := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version")
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
@@ -174,6 +204,20 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
 	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
+	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
+	second.awaitLog(t, snapshotLine)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events.project_visibility FINAL"); err != nil {
+		t.Fatalf("step 4: merge events.project_visibility: %v", err)
+	}
+	t.Logf("step 4: the second boot logged %s; events.project_visibility, merged, holds (project, visibility, event id, snapshot):\n%s", second.logLines(snapshotLine)[0],
+		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot FROM events.project_visibility FINAL WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key"))
+	if n := publicRows(t, store, stale); n != 0 {
+		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", n, stale)
+	}
+	if n := publicRows(t, store, unstated); n != unstatedRows {
+		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want its %d rows: Postgres holds it public", n, unstated, unstatedRows)
+	}
+	t.Logf("step 4: after the snapshot %s is in no public view, and %s is %d rows of them", stale, unstated, publicRows(t, store, unstated))
 
 	// Step 5.
 	second.Terminate(t)
@@ -211,6 +255,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
+}
+
+// publicRows is how many rows of project legion_reader reads in the views of Dispatch's rows it
+// may read, events.dispatch_events_public and events.dispatch_records_public.
+func publicRows(t *testing.T, store *telemetrytest.Store, project string) int {
+	t.Helper()
+	return storeCountAs(t, store, telemetrytest.Reader, "SELECT (SELECT count() FROM events.dispatch_events_public WHERE project_key = '"+project+"') + (SELECT count() FROM events.dispatch_records_public WHERE project_key = '"+project+"')")
 }
 
 // sameContent is what step 2 returns to step 7: how many rows Dispatch's two in_progress events
@@ -489,10 +540,16 @@ func failedCIConnects(t *testing.T, log string, appeared time.Time) (absent int,
 // storeCount answers query, one count, as the store's administrator.
 func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 	t.Helper()
-	answer := store.Query(t, telemetrytest.Admin, query)
+	return storeCountAs(t, store, telemetrytest.Admin, query)
+}
+
+// storeCountAs answers query, one count, as login.
+func storeCountAs(t testing.TB, store *telemetrytest.Store, login telemetry.Login, query string) int {
+	t.Helper()
+	answer := store.Query(t, login, query)
 	n, err := strconv.Atoi(answer)
 	if err != nil {
-		t.Fatalf("%s answered %q, not a count", query, answer)
+		t.Fatalf("%s answered %q as %s, not a count", query, answer, login.User)
 	}
 	return n
 }
