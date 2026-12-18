@@ -151,6 +151,15 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
       AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
       WaitsFor s t u
+  /-- R24: an attester that reads an id `t`'s attestation reads has not covered it, and is itself finished, so no
+  rerun takes it (LEGION 2026-12-18, the done attester whose input went back to running): its coverage fails on an
+  input `w` of its own that has not passed its steps (`attesterCovered`'s `id != u.id && !stepsPassed input`,
+  `Attest.lean:650-661`), and `t` waits for that input. -/
+  | throughFinished {u w : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
+      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
+      attesterCovered s u = false → Finished u = true →
+      w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
+      WaitsFor s t w
 
 /-! ## M7 and M8 -/
 
@@ -495,14 +504,17 @@ def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
 theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks := by
   cases h <;> assumption
 
-/-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its four cases over a task of the state,
-the attester's read of `t` left out. A refutation shows it false of every task. -/
+/-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its cases over a task of the state, the
+attester's read of `t` left out. A refutation shows it false of every task. -/
 def WaitsForCases (s : State) (t u : Task) : Prop :=
   (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ (stepsPassed u = false ∨ u.passedHead = "") ∧
       Finished u = false) ∨
     (u.id ∈ t.needs ∧ Finished u = false) ∨
     (merges t = true ∧ t.wait = WaitAttestation ∧ u.id ≠ t.id ∧ Finished u = false) ∨
-    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧ Finished u = false)
+    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
+      Finished u = false) ∨
+    (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
+      Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
@@ -512,7 +524,9 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | input _ h1 h2 h3 => exact Or.inl ⟨h1, h2, h3⟩
   | need _ h1 h3 => exact Or.inr (Or.inl ⟨h1, h3⟩)
   | gate h1 h2 _ h4 h3 => exact Or.inr (Or.inr (Or.inl ⟨h1, h2, h4, h3⟩))
-  | attester _ h1 h2 _ _ h5 h3 => exact Or.inr (Or.inr (Or.inr ⟨h1, h2, h5, h3⟩))
+  | attester _ h1 h2 _ _ h5 h3 => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h1, h2, h5, h3⟩)))
+  | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
 waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
