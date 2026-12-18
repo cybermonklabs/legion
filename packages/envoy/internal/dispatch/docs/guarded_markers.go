@@ -91,7 +91,8 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 		from doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
-			where artifact_id = g.artifact_id and version >= g.version
+			-- PLANTED FAULT MARK: a marker names only the row at exactly its version, so a compaction that folds that row into a later one leaves the marked range uncut.
+			where artifact_id = g.artifact_id and version = g.version
 			order by version limit 1
 		) retained
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
