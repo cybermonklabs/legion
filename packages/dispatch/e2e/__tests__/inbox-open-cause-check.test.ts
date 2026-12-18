@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -868,4 +868,44 @@ test("the command exits 0 on an agreeing record, 1 with each offence on a refuse
       .filter((line) => line.startsWith("disposition: row 215:"))
   ).toHaveLength(1);
   expect(run(RECORD, [unattributed]).exitCode).toBe(2);
+});
+
+/** The candidate profile copy with parts of its first press replaced in its stored attribution. */
+function candidateProfileWith(parts: Record<string, number>): string {
+  const profile = candidateProfile();
+  const reportPath = join(profile, "report.json");
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+    attribution: Record<string, unknown>[];
+  };
+  report.attribution[0] = { ...report.attribution[0], ...parts };
+  writeFileSync(reportPath, JSON.stringify(report));
+  return profile;
+}
+
+const partSums = (profile: string) =>
+  ruleAndPlace(checkCauseRecord(RECORD, copiedRuns({}, { candidate: profile }))).filter(
+    (offence) => offence.rule === "part-sum"
+  );
+
+// In the first candidate press, before 10.8 ms and request 24.7 ms put the response's first byte
+// at 35.5 ms, where the transfer starts; the body read ends where parse 0 ms and draw 33.9 ms
+// before the press's end begin.
+
+test("a body read from the response's first byte holds its transfer, which the part sum counts once", () => {
+  // Press 269.4 ms: the 200 ms body read runs from 35.5 to 235.5 ms, the 180 ms transfer inside it.
+  expect(
+    partSums(candidateProfileWith({ bodyReadMs: 200, pressMs: 269.4, transferMs: 180 }))
+  ).toEqual([]);
+});
+
+test("a body read that starts once the transfer has ended counts beside it in full", () => {
+  // Press 319.4 ms: the 200 ms transfer runs from 35.5 to 235.5 ms, the 50 ms body read from
+  // 235.5 to 285.5 ms.
+  expect(
+    partSums(candidateProfileWith({ bodyReadMs: 50, pressMs: 319.4, transferMs: 200 }))
+  ).toEqual([]);
+  // The same press with no transfer: nothing holds 35.5 to 235.5 ms.
+  expect(partSums(candidateProfileWith({ bodyReadMs: 50, pressMs: 319.4, transferMs: 0 }))).toEqual(
+    [{ rule: "part-sum", where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1` }]
+  );
 });
