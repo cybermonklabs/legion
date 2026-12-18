@@ -593,7 +593,10 @@ class Carry {
    * never had. A replacement delivered before an update it was built on can also carry back a
    * character or inline node of the page's that, before her copy, the replacing writer deleted, or
    * another writer deleted in a way she saw or while she never had it, since that late delete
-   * removes the original, not the carried one.
+   * removes the original, not the carried one. A character or inline node of the typist that the
+   * replacing writer never had comes back where another writer deletes it while the replacement
+   * is made and that delete reaches the page after the copy, since the late delete removes the
+   * original, not the carried one.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];

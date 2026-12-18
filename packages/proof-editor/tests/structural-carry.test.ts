@@ -4325,62 +4325,27 @@ describe("a delete of the page's break or letter that reaches it in one frame wi
   const back = "a<hardbreak>b<hardbreak>x";
 
   /**
-   * In a, the seed's break and b, Bob types his break after b and x after his break, and Alice
-   * sees both. `deleter` deletes his break: Alice herself, or Carol, whose delete Alice has before
-   * she Tabs unless `unseen`. Alice then Tabs, and Bob gets the delete and the Tab in one frame or,
-   * `apart`, the delete in a frame before the Tab. Her copy's x matches his, which he wrote after
-   * his break, so the boundary of what she saw of his lies past his break. Where her copy lacks
-   * his break, her only break is the seed's, so no way of her copy into his element holds his
-   * break, and every way leaves it right after b.
+   * In a, the seed's break and b, Bob types his break after b and x after his break, which Carol
+   * and the room get, and Alice too where `aliceHas`. `deleter` deletes `token`, his break or his
+   * x, and Alice has that delete before she Tabs where `shown`. Alice then Tabs, and Bob gets the
+   * delete and the Tab in one frame, as `delivery` hands it, or, `apart`, the delete in a frame
+   * before the Tab.
    */
-  function deletedBreak(
-    deleter: "Alice" | "Carol",
-    { apart = false, unseen = false }: { readonly apart?: boolean; readonly unseen?: boolean } = {}
-  ) {
-    const list = seed("- first\n- a\\\n  b\n");
-    const unit = textblockId(list.doc, "a\nb");
-    const { page, watch } = bookedPage(list);
-    const alice = new Writer(ALICE, list);
-    const carol = new Writer(CAROL, list);
-    writeRaw(page, (doc) => {
-      const paragraph = elementById(doc, unit);
-      paragraph.insert(paragraph.length, [rawBreak(), new Y.XmlText("x")]);
-    });
-    const typed = page.flush();
-    alice.receive(typed);
-    carol.receive(typed);
-    const writer = deleter === "Alice" ? alice : carol;
-    writeRaw(writer, (doc) => {
-      const paragraph = elementById(doc, unit);
-      if (!(paragraph.get(3) instanceof Y.XmlElement)) throw new Error("Bob's break is not fourth");
-      paragraph.delete(3, 1);
-    });
-    const deleted = writer.flush();
-    if (deleter === "Carol" && !unseen) alice.receive(deleted);
-    alice.write(tab(unit));
-    const tabbed = alice.flush();
-    return {
-      deliver: () => {
-        if (apart) page.receiveMerged(deleted).receiveMerged(tabbed);
-        else page.receiveMerged([...deleted, ...tabbed]);
-      },
-      texts: () => textsOf(resultDocs(page, watch, [alice, carol]), unit),
-      watch,
-    };
-  }
-
-  /**
-   * The same item, where Alice never has Bob's break or his x: Carol gets both and deletes
-   * `token`, and Alice Tabs from the seed's view. Bob, back online, gets Carol's delete and the
-   * Tab in one frame, as a catch-up batch or as the room's SyncStep2 (`delivery`), or, `apart`,
-   * Carol's delete in a frame before the Tab. Nothing Alice wrote names Bob's client, so both his
-   * tokens lie above the boundary of what she saw of his.
-   */
-  function neverHad(
-    token: "break" | "x",
-    delivery: "one catch-up batch" | "one SyncStep2",
-    apart = false
-  ) {
+  function bobsDeletedToken({
+    aliceHas,
+    apart,
+    deleter,
+    delivery,
+    shown,
+    token,
+  }: {
+    readonly aliceHas: boolean;
+    readonly apart: boolean;
+    readonly deleter: "Alice" | "Carol";
+    readonly delivery: "one catch-up batch" | "one SyncStep2";
+    readonly shown: boolean;
+    readonly token: "break" | "x";
+  }) {
     const list = seed("- first\n- a\\\n  b\n");
     const unit = textblockId(list.doc, "a\nb");
     const { page, watch } = bookedPage(list);
@@ -4392,16 +4357,17 @@ describe("a delete of the page's break or letter that reaches it in one frame wi
       paragraph.insert(paragraph.length, [rawBreak(), new Y.XmlText("x")]);
     });
     const typed = page.flush();
-    carol.receive(typed);
-    room.receive(typed);
-    writeRaw(carol, (doc) => {
+    for (const receiver of aliceHas ? [alice, carol, room] : [carol, room]) receiver.receive(typed);
+    const writer = deleter === "Alice" ? alice : carol;
+    writeRaw(writer, (doc) => {
       const paragraph = elementById(doc, unit);
       const own = paragraph.get(token === "break" ? 3 : 4);
       if (token === "break" && own instanceof Y.XmlElement) paragraph.delete(3, 1);
       else if (token === "x" && own instanceof Y.XmlText) own.delete(0, 1);
       else throw new Error(`Bob's ${token} is not where he typed it`);
     });
-    const deleted = carol.flush();
+    const deleted = writer.flush();
+    if (shown) alice.receive(deleted);
     alice.write(tab(unit));
     const tabbed = alice.flush();
     return {
@@ -4412,6 +4378,50 @@ describe("a delete of the page's break or letter that reaches it in one frame wi
       texts: () => textsOf(resultDocs(page, watch, [alice, carol]), unit),
       watch,
     };
+  }
+
+  /**
+   * Alice sees Bob's break and x, and `deleter` deletes his break: Alice herself, or Carol, whose
+   * delete Alice has before she Tabs unless `unseen`. Bob gets the delete and the Tab in one
+   * catch-up batch, or, `apart`, the delete in a frame before the Tab. Her copy's x matches his,
+   * which he wrote after his break, so the boundary of what she saw of his lies past his break.
+   * Where her copy lacks his break, her only break is the seed's, so no way of her copy into his
+   * element holds his break, and every way leaves it right after b.
+   */
+  function deletedBreak(
+    deleter: "Alice" | "Carol",
+    { apart = false, unseen = false }: { readonly apart?: boolean; readonly unseen?: boolean } = {}
+  ) {
+    return bobsDeletedToken({
+      aliceHas: true,
+      apart,
+      deleter,
+      delivery: "one catch-up batch",
+      shown: deleter === "Carol" && !unseen,
+      token: "break",
+    });
+  }
+
+  /**
+   * Alice never has Bob's break or his x: Carol deletes `token`, and Alice Tabs from the seed's
+   * view. Bob, back online, gets Carol's delete and the Tab in one frame, as a catch-up batch or
+   * as the room's SyncStep2 (`delivery`), or, `apart`, Carol's delete in a frame before the Tab.
+   * Nothing Alice wrote names Bob's client, so both his tokens lie above the boundary of what she
+   * saw of his.
+   */
+  function neverHad(
+    token: "break" | "x",
+    delivery: "one catch-up batch" | "one SyncStep2",
+    apart = false
+  ) {
+    return bobsDeletedToken({
+      aliceHas: false,
+      apart,
+      deleter: "Carol",
+      delivery,
+      shown: false,
+      token,
+    });
   }
 
   for (const deleter of ["Alice", "Carol"] as const) {
@@ -4457,6 +4467,78 @@ describe("a delete of the page's break or letter that reaches it in one frame wi
       const control = neverHad(token, "one catch-up batch", true);
       control.deliver();
       expect(control.texts()).toEqual([left, left, left]);
+    });
+  }
+});
+
+describe("a character or inline node of the typist that the replacing writer never had comes back where another writer deletes it while the replacement is made and that delete reaches the page after the copy", () => {
+  /**
+   * On the room relay, in a, the seed's break and b, Bob types `token` after b: his break, or x.
+   * The room's first editor plays Carol, who gets it; Alice writes from outside the room, from the
+   * room as it stood before Bob typed, so she never has his token. Her Tab reaches the room, and
+   * then Carol, who has not had the Tab yet, deletes Bob's token, which reaches the room after
+   * the Tab; or, `early`, Carol's delete reaches the room, and Bob, before the Tab. Answers what
+   * Bob, Carol, the room and Alice read once every write has gone round.
+   */
+  async function lateDelete(token: "break" | "x", early = false): Promise<string[]> {
+    let reads: string[] = [];
+    await withTwoEditors(
+      "- first\n- a\\\n  b\n",
+      async (room) => {
+        const { alice: carol, aliceDoc: carolDoc, bob, bobDoc, server } = room;
+        // Each page writes its plan in a microtask, so the room has settled once a turn of them
+        // and a relay leave every document as the last turn left the room's.
+        const settle = async () => {
+          let last: Y.Snapshot | undefined;
+          for (let round = 0; round < 20; round += 1) {
+            await Promise.resolve();
+            room.sync();
+            const [now, ...pages] = [server, bobDoc, carolDoc].map((doc) => Y.snapshot(doc));
+            const same = pages.every((page) => Y.equalSnapshots(now, page));
+            if (same && last !== undefined && Y.equalSnapshots(now, last)) return;
+            last = now;
+          }
+          throw new Error("the room did not settle");
+        };
+        await settle();
+        const unit = textblockId(bob.state.doc, "a\nb");
+        const alice = new Writer(ALICE, { update: Y.encodeStateAsUpdate(server) });
+        caretAt(bob, textNode(bob, "b") + 1);
+        if (token === "break") {
+          bob.dispatch(
+            bob.state.tr.replaceSelectionWith(bob.state.schema.nodes.hardbreak.create())
+          );
+        } else typeText(bob, "x");
+        await settle();
+        const at = token === "break" ? textNode(carol, "b") + 1 : textNode(carol, "x");
+        if (early) {
+          carol.dispatch(carol.state.tr.delete(at, at + 1));
+          await settle();
+        }
+        alice.write(tab(unit));
+        for (const frame of alice.flush()) Y.applyUpdate(server, frame, ALICE);
+        if (!early) carol.dispatch(carol.state.tr.delete(at, at + 1));
+        await settle();
+        Y.applyUpdate(
+          alice.doc,
+          Y.encodeStateAsUpdate(server, Y.encodeStateVector(alice.doc)),
+          RELAY
+        );
+        reads = textsOf([bobDoc, carolDoc, server, alice.doc], unit);
+      },
+      { relay: "room" }
+    );
+    return reads;
+  }
+
+  for (const [token, named, read, back] of [
+    ["break", "break", "a, break, b, break", "a<hardbreak>b<hardbreak>"],
+    ["x", "letter x", "a, break, b, x", "a<hardbreak>bx"],
+  ] as const) {
+    test(`Carol deletes Bob's ${named}, which Alice never had, and her delete reaches the room after Alice's Tab: Bob's page carries his ${named}, Carol's late delete removes the original, not the carried one, and every page reads ${read}; with her delete reaching the room before the Tab, his ${named} stays deleted`, async () => {
+      const gone = "a<hardbreak>b";
+      expect(await lateDelete(token)).toEqual([back, back, back, back]);
+      expect(await lateDelete(token, true)).toEqual([gone, gone, gone, gone]);
     });
   }
 });
