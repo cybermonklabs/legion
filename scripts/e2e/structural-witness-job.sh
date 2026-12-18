@@ -107,7 +107,7 @@
 #   --cpu-limit <quantity>          its CPU limit (default 8).
 #   --memory <quantity>             its memory, request and limit (default 12Gi).
 #   --deadline <seconds>            activeDeadlineSeconds of each Job and of its pod template
-#                                   (default 10800, at most 43200).
+#                                   (default 10800, over 600 and at most 43200).
 #   --queue-wait <seconds>          how long a Job may wait in the queue before it starts (default
 #                                   10800, at most 43200); one that has not started by then is a Job
 #                                   that started no pod.
@@ -273,7 +273,8 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
   --cpu            the container's CPU request (default 4).
   --cpu-limit      its CPU limit (default 8).
   --memory         its memory, request and limit (default 12Gi).
-  --deadline       activeDeadlineSeconds of each Job and its pod, at most 43200 (default 10800).
+  --deadline       activeDeadlineSeconds of each Job and its pod, over 600 and at most 43200
+                   (default 10800); each step's budget ends 600 seconds before it.
   --queue-wait     how long a Job may wait to start, at most 43200 (default 10800).
   --shards-one     Jobs for each side's one-process file (default 3).
   --shards-two     Jobs for each side's two-process file (default 6).
@@ -380,6 +381,7 @@ cpu_shape='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
 [[ $memory =~ ^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || structural_witness_refuse "--memory $memory is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || structural_witness_refuse "--deadline $deadline is no whole number of seconds"
 [ "$deadline" -le 43200 ] || structural_witness_refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[ "$deadline" -gt 600 ] || structural_witness_refuse "--deadline $deadline leaves no step a budget: each step ends 600 seconds before the deadline"
 [[ $queue_wait =~ ^[1-9][0-9]*$ ]] || structural_witness_refuse "--queue-wait $queue_wait is no whole number of seconds"
 [ "$queue_wait" -le 43200 ] || structural_witness_refuse "--queue-wait $queue_wait is over 43200"
 for shards in "$shards_one" "$shards_two"; do

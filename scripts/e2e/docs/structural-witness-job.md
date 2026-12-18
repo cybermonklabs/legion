@@ -29,6 +29,7 @@
     Before its first step, it runs `dispatch_driver_isolate_work` of [`lib/dispatch-driver.sh`](lib/dispatch-driver.md), the drivers' shared isolation, which puts every home, cache and temporary file of the Job on its own volume and unsets the database URLs and process selections the image may set.
     It uploads its statuses, the log of each step, both Playwright reports and every witness record to `<prefix>/<run>/<side>-<processes>-<shard>/results.tgz` under `--results`, with its pod's own Google identity, after each step and every 300 seconds while the rows run.
     Each step runs in the background, in a process group of its own, under a time budget that ends 600 seconds before the Job's deadline, counted from the start of its script, which reads `--deadline` as `SWJ_DEADLINE`.
+    The driver refuses a `--deadline` of 600 seconds or less, which would leave no step a budget.
     At the budget's end the Job stops the step's group (TERM, then KILL 5 seconds later), records the step's status as `timeout` and ends its script, whose last checkpoint uploads that step's log.
     The margin holds the pod's scheduling and image pull, which come before the script and which it cannot see, the stop of the step and that last upload.
     A pod stopped at its deadline runs the script's TERM trap at once, since the script waits for its step in the background, so it stops the step and uploads its results the same way.
@@ -63,6 +64,7 @@
     `c-production` runs the driver through [`structural-witness-production.sh`](structural-witness-production.md), which reads the serving commit, checks the driver out at it and passes it `--commit`.
     `--dry-run` renders every manifest, validates each with a server-side dry run, creates nothing, and exits.
     A smoke run narrows the rows with `--grep` and runs one shard a file (`--shards-one 1 --shards-two 1`), so that no shard is empty.
+    Its `--grep` must keep a control row of each process count it runs: `compare-controls.ts` fails a comparison with no control in either side's records, so such a run ends in fail.
     Run it detached, as `docs/kubernetes.md`, "Running a workload in the cluster from a role", and the driver's header set out (`flock "$log" setsid -f bash …`): it runs as long as its slowest Job, and its clean-up, which deletes every Job of the run, is a trap that a tool killing a long call does not let run.
 
   Legion pod only
