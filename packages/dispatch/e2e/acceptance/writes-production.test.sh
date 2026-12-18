@@ -91,6 +91,16 @@ refused "a line without its timestamp and insertId cannot measure" "not an entry
   LOG_FILE="$scratch/text-only.txt" ROUTES="$comments" CALLER=all FROM=2026-12-12T00:00:00Z \
   TO=2026-12-13T00:00:00Z
 
+# A week of production holds tens of thousands of lines of a route: 20,000 entries, whose sorted
+# values pass a pipe's buffer, with elapsed_ms and db_calls each 1 to 20,000.
+awk -v route="${comments#POST }" 'BEGIN {
+  for (i = 1; i <= 20000; i++)
+    printf "2026-12-12T11:00:00.%09dZ\tbulk%011d\ttime=2026-12-12T11:00:00Z level=INFO msg=\"dispatch: request\" method=POST route=%s path=/api/v1/issues/INFRA-9/comments caller_kind=session caller=s host=h address=a peer=p user_agent=envoy-client/1 status=201 elapsed_ms=%d bytes=500 db_ms=0 db_calls=%d db_wait_ms=0 roster_wait_ms=0\n", i, i, route, i, i
+}' >"$scratch/bulk.txt"
+case_ "a week's count of lines" 1 \
+  "$comments caller=all $window n=20000 ok=100.0 p50=10000 p95=19000 p99=19800 db_calls_p50=10000 db_calls_p95=19000 db_share=0.00 verdict=OVER" \
+  LOG_FILE="$scratch/bulk.txt" ROUTES="$comments" CALLER=all
+
 refused "CALLER is all or user" "CALLER is everyone, not all or user" \
   LOG_FILE="$lines" ROUTES="$comments" CALLER=everyone FROM=2026-12-12T00:00:00Z TO=2026-12-13T00:00:00Z
 refused "a route is a method and a template" "ROUTES holds 'post /api/v1/issues'" \

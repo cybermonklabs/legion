@@ -196,9 +196,11 @@ route_lines() {
 # rank_of N Q: ceil(Q/100 N), the rank of the Qth percentile among N values.
 rank_of() { printf '%s' $((($2 * $1 + 99) / 100)); }
 
-# column_at COLUMN RANK: the value at RANK of $work/timings' COLUMN in ascending order.
+# column_at COLUMN RANK: the value at RANK of $work/timings' COLUMN in ascending order. The last
+# awk reads all sort writes: one that stopped at RANK would end sort on SIGPIPE once sort's output
+# passes the pipe's buffer, and pipefail would end the look with 141.
 column_at() {
-  awk -v c="$1" '{ print $c }' "$work/timings" | sort -n | awk -v r="$2" 'NR == r { print; exit }'
+  awk -v c="$1" '{ print $c }' "$work/timings" | sort -n | awk -v r="$2" 'NR == r { v = $0 } END { print v }'
 }
 
 any_over=0 any_unknown=0
