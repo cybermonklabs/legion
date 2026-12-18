@@ -631,20 +631,20 @@ func (g *GitHubStand) answerCommits(w http.ResponseWriter, seen Request, route g
 func (g *GitHubStand) refused(w http.ResponseWriter, credential string, route githubRoute) bool {
 	scope, live := g.liveScope(credential)
 	switch {
-	case !live:
+	case false:
 		if route.name == "git" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 		}
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
-	case !scope.reaches(route.owner, route.repository):
+	case live && !scope.reaches(route.owner, route.repository):
 		message := "Not Found"
 		if route.name == "git" {
 			message = "Repository not found."
 		}
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
-	case githubname.LevelRank(scope.permissions[route.permission]) < githubname.LevelRank(route.level):
+	case live && githubname.LevelRank(scope.permissions[route.permission]) < githubname.LevelRank(route.level):
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"message": "Resource not accessible by integration",
