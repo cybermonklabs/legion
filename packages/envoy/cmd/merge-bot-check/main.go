@@ -6,8 +6,8 @@
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
 // staging, required-set, writer and goal only read. github-groups and handover
 // create pull requests and check runs, and enter and remove queue entries, only in an
-// explicitly named scratch repository; handover also writes its ruleset's required
-// checks and its workflows. Both refuse cybermonklabs/legion.
+// explicitly named scratch repository; handover also merges pull requests and writes its
+// ruleset and workflows. Both refuse cybermonklabs/legion.
 package main
 
 import (
@@ -80,7 +80,7 @@ var subcommands = []subcommand{
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail, at most 5 minutes after its last entry.\nEvidence: scratch queue settings, merge-group trees, checks, timeline entry times and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
-	newSubcommand("handover", "Checks that each required check has a producer on each merge group through the cutover and its rollback, run twice: after the entries to build alone rose to 50, and after both queue sizes did.\nEvidence: the run's ruleset writes (required checks and queue sizes), bot modes, entries, removals and queue reads in order, and every check run on each merge group.\nWrites pull requests, check runs, queue entries, workflows, required checks and queue sizes to the scratch repository.",
+	newSubcommand("handover", "Checks the cutover's one ruleset write and the rollback's one write back, with other pull requests open: the queue holds no entry when the write removes the merge_queue rule and adds merge-bot from App 5341240, changing no other rule; ci-ok and pr-title stay required at each moment; the bot merges nothing and posts no merge-bot before that write; before the rollback a pending merge-async call reads merged or failed, then each standing merge-bot success fails; the rollback returns the captured rules, merge_queue with each captured parameter; a merge group after it reports ci-ok and pr-title; no workflow file changes.\nEvidence: every call of the run (a recording client), the captured ruleset and each write read back, queue reads and entries, open pull requests, main's workflows, merge-async results, and each merge group's check runs and merge_group workflow runs. An unreadable ruleset or workflow-run listing is UNKNOWN.\nWrites pull requests, check runs, queue entries, merges, workflows and the ruleset to the scratch repository: GH_TOKEN (App 5341240), GH_RULESET_TOKEN (the ruleset alone) and GH_AGENT_TOKEN (a role's token with no checks write).",
 		collectHandover, checkHandover),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
@@ -141,27 +141,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
 	case "handover":
-		setOrder := func(order string) error {
-			if o.order != "" {
-				return fmt.Errorf("--%s and --%s are separate runs", o.order, order)
-			}
-			o.order = order
-			return nil
-		}
-		for _, order := range []string{orderWrong, orderAhead, orderDrainHead} {
-			fs.BoolFunc(order, "play the control order "+order+" (c-handover's negative control)", func(value string) error {
+		for _, order := range handoverOrders {
+			fs.BoolFunc(order.name, order.help, func(value string) error {
 				if set, err := strconv.ParseBool(value); err != nil || !set {
 					return err
 				}
-				return setOrder(order)
+				if o.order != "" {
+					return fmt.Errorf("--%s and --%s are separate runs", o.order, order.name)
+				}
+				o.order = order.name
+				return nil
 			})
 		}
-		fs.Func(keepSettingsFlag, "build or merge: the rollback leaves that queue size at 50 (c-handover's negative control)", func(value string) error {
-			if value != "build" && value != "merge" {
-				return fmt.Errorf("--%s takes build or merge", keepSettingsFlag)
-			}
-			return setOrder(keepSettingsFlag + "=" + value)
-		})
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":

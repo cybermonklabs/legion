@@ -182,58 +182,97 @@ requests as evidence and does not alter a repository's rulesets.
 ## Prove the handover in a scratch repository
 
 `handover` plays the cutover and its rollback ("The handover" in the merge bot's design) in an
-explicitly named scratch repository with ruleset 12331919's queue settings, and checks that each
-required check has a producer on each merge group GitHub builds. It refuses `cybermonklabs/legion`.
-It needs two tokens: `GH_TOKEN`, the merge bot's App 5341240, for every commit, pull request,
-check run, entry and removal, and `GH_RULESET_TOKEN`, used only to read and write the scratch
-ruleset's required checks and queue sizes.
+explicitly named scratch repository with ruleset 12331919's rules, and checks verification
+`c-handover`. The cutover is one ruleset write: it removes the `merge_queue` rule and adds
+`merge-bot` from App 5341240. The rollback is one write back. It refuses `cybermonklabs/legion`,
+and runs the shared scratch guard (`scratch_repository.go`) before any write. It needs three
+tokens:
+
+- `GH_TOKEN`, the merge bot's App 5341240: commits, pull requests, check runs, queue entries and
+  merges;
+- `GH_RULESET_TOKEN`: the ruleset's reads and writes alone;
+- `GH_AGENT_TOKEN`, a role's token (`GITHUB_WRITE`) with no checks write: the entry a role makes as
+  the pause starts, and the merges another actor tries.
 
 ```sh
 go run ./cmd/merge-bot-check handover --repo owner/scratch --record handover.json
-go run ./cmd/merge-bot-check handover --repo owner/scratch --wrong-order --record wrong-order.json
-go run ./cmd/merge-bot-check handover --repo owner/scratch --keep-settings=build --record keep-build.json
+go run ./cmd/merge-bot-check handover --repo owner/scratch --keep-success --record keep-success.json
 go run ./cmd/merge-bot-check handover --from-file handover.json
 ```
 
-The run, in order:
+Setup comes before the measured run, and no rule judges it. It makes the ruleset require `ci-ok`
+and `pr-title` from App 15368, as legion's does before the cutover, and leaves the `merge_queue`
+rule as it finds it. It makes a mirror of `ci.yaml` main's only workflow, through a pull request
+the queue lands. The mirror runs `ci-ok` and `pr-title` on pull requests and on merge groups, and
+each merge-group job holds its check for two minutes.
 
-1. It requires `ci-ok` and `pr-title` from App 15368, sets the queue to 5 entries to build and 10
-   to merge, as ruleset 12331919 stands, and makes a mirror of `ci.yaml` main's only workflow
-   (removing every other workflow, which would be a second producer): `ci-ok` and `pr-title` on
-   pull requests and merge groups, each merge-group job held for two minutes so entries stay queued
-   while the run acts.
-2. Then two cycles. Each enters three pull requests as the bot, in land mode, and a fourth outside
-   the bot's journal, which the bot removes once its merge group has its checks, before the
-   ruleset changes.
-3. With the bot's entries queued, it requires `pr-title` (App 15368) and `merge-bot` (App
-   5341240), then raises the queue sizes one at a time: the first cycle `max_entries_to_build` to
-   50, the second both to 50. The cutover pull request, which removes ci.yaml's `merge_group`
-   trigger and moves the merge-group `pr-title` into a workflow of its own, enters through the bot
-   and must merge with `pr-title` and `merge-bot` passed on its merge group.
-4. Rollback: the bot removes its three entries from the tail, one per queue read, then goes to
-   stage mode on an empty queue. While a rollback is open, any entry (by any writer), any rise of a
-   queue size and a second rollback step each fail.
-5. It requires `ci-ok` and `pr-title` again with the queue back at 5 and 10. The revert is the only
-   entry: it leaves once unmerged, enters again, and must merge with `ci-ok` and `pr-title` passed
-   on its merge group.
+The measured run, in order:
 
-The record holds every ruleset write as read back (required checks and queue sizes), every mode
-change, entry, removal and queue read in order (the steps `by: bot` are the bot's journal), and
-every check run on each merge group. The check fails when a merge group lacks a check that was
-required while it was queued, and names the order that caused it; a group GitHub builds for an
-entry already queued during a rollback is a rebuild, whichever read shows it. The controls each
-exit 1 naming their failure:
+1. It reads main's workflows, and captures the ruleset with every parameter of each rule.
+2. It opens pull requests: two for the queue, two the bot lands, one for a stopped group, a GitHub
+   stack of two layers, and one for after the rollback. They stay open across the writes.
+3. The queue lands the two, each merge group with `ci-ok` and `pr-title`. A `pause` step marks the
+   roles' queue steps stopping. The run then reads the queue until it holds no entry.
+4. It reads the open pull requests, main's workflows and the queue, then makes the cutover's write.
+5. The route: for each of the two, a read of main, `merge-bot` success on its head, then
+   `PUT .../merge` with `squash` and the head pinned. Then `merge-bot` success on the stopped
+   group's head, which the bot never merges, and on each layer, and one `merge-async` call on the
+   top layer (`squash`, head pinned), which reads pending.
+6. Before the rollback, it reads the call's result until it reads `merged` or `failed`. It then
+   posts `merge-bot` failure on each head that holds its success and did not merge. `GH_AGENT_TOKEN`
+   then tries to merge the stopped group's head, and GitHub must refuse.
+7. It reads the open pull requests and main's workflows, then makes the rollback's write: the
+   captured rules.
+8. A merge group lands the last pull request.
 
-- `--wrong-order` enters the cutover pull request while `ci-ok` is required;
-- `--entry-ahead` puts an entry ahead of the revert;
-- `--drain-from-head` goes to stage mode with entries queued and removes the head;
-- `--keep-settings=build` and `--keep-settings=merge` return `ci-ok` with that size left at 50.
+A recording client is the transport of all three tokens' clients. It records every call in the
+record's steps: the token, the method, the path, GitHub's status, and the body of each write but a
+git data write. The steps also hold each ruleset write as read back, queue reads and entries, open
+pull requests, main's workflows and `merge-async` results, in order. After the run the record holds
+each merge group's check runs and the `merge_group` workflow runs GitHub lists for it. The check
+passes when the record shows each of these:
 
-A GitHub that merges a guarded entry anyway gets its own message (`GitHub merged #N though ...`).
-A record with no entry, no merge group or no queue read is UNKNOWN. On every exit the run removes
-what it left queued, from the tail. The fixtures under `testdata/handover` are the GitHub
-stand-in's recordings of each order: `HANDOVER_RECORD_FIXTURES=1 go test -run TestHandoverStandIn
-./cmd/merge-bot-check/` writes them again, and Biome formats them.
+- the queue holds no entry at the cutover's write;
+- that write removes the `merge_queue` rule, adds `merge-bot` from App 5341240 and changes no other
+  rule; the check names a changed rule;
+- `ci-ok` and `pr-title` are required before the cutover's write and after each write;
+- no merge call and no `merge-bot` post of the bot comes before the cutover's write, whatever
+  GitHub answered;
+- the bot lands a pull request after it, and leaves a stopped group;
+- a `merge-async` call that read pending reads `merged` or `failed` before the rollback's write,
+  and before any failure the bot posts;
+- at the rollback's write no head holds the bot's success unless the bot merged it, and no other
+  token merged while `merge-bot` was required;
+- the rollback's write returns the captured rules: the `merge_queue` rule with each parameter, and
+  `merge-bot` no longer required; the check names a changed parameter or rule;
+- no pull request merges after it except through a merge group; a merge group built after it
+  reports `ci-ok` and `pr-title` from the App the captured rules pin, and GitHub lists a
+  `merge_group` run of `.github/workflows/ci.yaml` at its commit;
+- main's workflows do not change between the run's start and its end;
+- another pull request is open at each write.
+
+The orders each plant one fault and exit 1 naming it. The first six are `c-handover`'s negative
+control:
+
+- `--entry-left` leaves one entry in the queue at the cutover's write. GitHub abandons it, and the
+  check names it.
+- `--early-merge` calls `PUT .../merge` as the bot before the cutover's write.
+- `--keep-success` leaves the stopped group's success standing, and `GH_AGENT_TOKEN` merges that
+  head.
+- `--no-queue-return` leaves the `merge_queue` rule out of the rollback's write, and
+  `GH_AGENT_TOKEN` merges the last pull request with no merge group.
+- `--wrong-parameters` returns `max_entries_to_build` one above the captured value.
+- `--early-revoke` posts the failures and the rollback's write while the call still reads
+  pending.
+- `--role-in-flight` exercises `t-cutover`'s pause: `GH_AGENT_TOKEN`, as a role, enters a pull
+  request as the pause starts. The run waits for its own entries alone and writes with that entry
+  standing. The check fails as it does for `--entry-left`.
+
+An unreadable ruleset or workflow-run listing is UNKNOWN, and so is a record that does not show
+the measured run. On every exit the run removes what it left queued and writes the captured rules
+back, after its `end` step. The fixtures under `testdata/handover` are the GitHub stand-in's
+recordings of the run and each order: `HANDOVER_RECORD_FIXTURES=1 go test -run
+TestHandoverStandIn ./cmd/merge-bot-check/` writes them again, and Biome formats them.
 
 ## Local tests
 

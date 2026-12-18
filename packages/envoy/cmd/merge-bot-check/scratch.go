@@ -15,6 +15,12 @@ import (
 // commit to branch, and opens a pull request of it against main, answered as GitHub reads it. It
 // refuses a pull request whose head is not that commit, so a run measures only its own commits.
 func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, branch, title, body string, entries []any) (pullRequest, error) {
+	return c.openScratchPullOn(ctx, repo, base, baseTree, branch, "main", title, body, entries)
+}
+
+// openScratchPullOn is openScratchPull against the branch target, as a stack's upper layer targets
+// the layer below it.
+func (c *apiClient) openScratchPullOn(ctx context.Context, repo, base, baseTree, branch, target, title, body string, entries []any) (pullRequest, error) {
 	var tree, commit struct {
 		SHA string `json:"sha"`
 	}
@@ -30,7 +36,7 @@ func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, b
 	var opened struct {
 		Number int `json:"number"`
 	}
-	if err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body}, &opened); err != nil {
+	if err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": target, "body": body}, &opened); err != nil {
 		return pullRequest{}, err
 	}
 	pr, err := c.pullRequest(ctx, repo, opened.Number)
@@ -104,13 +110,7 @@ func (c *apiClient) mergeQueueEntries(ctx context.Context, repo string) ([]queue
 // checkMergeQueueSettings checks the queue settings of ruleset 12331919 after the cutover: 50
 // entries to build and to merge, HEADGREEN, SQUASH, a minimum of 1 with no wait, and a positive
 // check-response timeout.
-func checkMergeQueueSettings(r ruleset) result { return checkQueueSettings(r, true) }
-
-// checkQueueShape checks every queue setting but the entries to build and to merge, which the
-// handover changes as it runs.
-func checkQueueShape(r ruleset) result { return checkQueueSettings(r, false) }
-
-func checkQueueSettings(r ruleset, sizes bool) result {
+func checkMergeQueueSettings(r ruleset) result {
 	var out result
 	count := 0
 	for _, rule := range r.Rules {
@@ -124,10 +124,7 @@ func checkQueueSettings(r ruleset, sizes bool) result {
 			value *int
 			want  int
 		}
-		ints := []intSetting{{"min_entries_to_merge", p.MinMerge, 1}, {"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0}}
-		if sizes {
-			ints = append([]intSetting{{"max_entries_to_build", p.MaxBuild, 50}, {"max_entries_to_merge", p.MaxMerge, 50}}, ints...)
-		}
+		ints := []intSetting{{"max_entries_to_build", p.MaxBuild, 50}, {"max_entries_to_merge", p.MaxMerge, 50}, {"min_entries_to_merge", p.MinMerge, 1}, {"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0}}
 		for _, setting := range ints {
 			if setting.value == nil {
 				out.unread("merge queue %s is unreadable", setting.name)
