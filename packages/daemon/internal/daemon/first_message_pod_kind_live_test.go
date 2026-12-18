@@ -297,17 +297,26 @@ func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext str
 func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod string) map[string]int {
 	t.Helper()
 	out, err := exec.Command("kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
-		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "args").CombinedOutput()
+		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "pid=,args=").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list issue-pod processes: %v\n%s", err, out)
 	}
+	return podRoleCounts(string(out))
+}
+
+// podRoleCounts counts the `launcher role-init` processes of a `ps -eo pid=,args=` listing by the
+// role each names, each pid once: ps prints a process twice where gVisor's /proc listing repeats
+// its pid (google/gvisor#15504).
+func podRoleCounts(listing string) map[string]int {
 	roles := map[string]int{}
-	for _, line := range strings.Split(string(out), "\n") {
+	seen := map[string]bool{}
+	for _, line := range strings.Split(listing, "\n") {
 		words := strings.Fields(line)
-		if len(words) < 3 || words[1] != "launcher" || words[2] != "role-init" {
+		if len(words) < 4 || words[2] != "launcher" || words[3] != "role-init" || seen[words[0]] {
 			continue
 		}
-		for i := 3; i+1 < len(words); i++ {
+		seen[words[0]] = true
+		for i := 4; i+1 < len(words); i++ {
 			if words[i] == "--role" {
 				roles[words[i+1]]++
 				break

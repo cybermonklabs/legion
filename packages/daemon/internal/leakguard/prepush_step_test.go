@@ -1434,6 +1434,33 @@ func TestPushStepEndsADescendantInASessionOfItsOwn(t *testing.T) {
 	})
 }
 
+// TestPushStepEndsADescendantInASessionOfItsOwn where every `ps` prints its answer twice, as
+// procps does for a process gVisor's /proc listing names twice (google/gvisor#15504): a ps first
+// on the push's PATH runs the real one and prints what it printed twice over. The work still
+// writes one session id, so the step's end of the session takes it: the commit passes and no
+// process of the push is left (push), the wrapper's grandchild in its own session among them.
+func TestPushStepEndsTheSessionWherePsNamesAProcessTwice(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		commit := r.commit(t, repo, r.tree(map[string]string{"WRAPPER": "x\n"}), "a commit whose check leaves a wrapper of an action in a session of its own", r.main[2])
+		r.branch(t, repo, "twice", commit)
+		twice := standInBin(t, filepath.Join(r.root, "ps-twice"), map[string]func(string) string{"ps": func(real string) string {
+			return "#!/bin/sh\n" +
+				"out=$(" + shellprefix.Literal(real) + " \"$@\") || exit\n" +
+				"printf '%s\\n%s\\n' \"$out\" \"$out\"\n"
+		}})
+		res := r.push(t, repo, prepushPush{args: client.push("twice"), path: []string{twice}})
+		r.landed(t, res, r.q, "twice", commit)
+		saysLine(t, res, "prepush "+commit+": pass")
+		if _, err := os.Stat(filepath.Join(res.runs[0].dir, "wrapped")); err != nil {
+			t.Errorf("the stand-in's child started no grandchild in a session of its own: %v", err)
+		}
+	})
+}
+
 // A commit whose stand-in check fails is refused when this process sends SIGSTOP to the work's
 // shell as soon as the step's FAIL line for that commit appears: the step prints FAIL only once it
 // has recorded it, so however the stopped work then ends, the push is refused for it. A second

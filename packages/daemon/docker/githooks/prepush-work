@@ -11,8 +11,11 @@
 # prepush-check then kills its session, reads what it wrote and gives the push its status.
 
 # The session's id, written as the work's first act: setsid can fork, so prepush-check's $! need
-# not be that id.
-ps -o sid= -p $$ | tr -d ' ' >"$PREPUSH_DIR/sid"
+# not be that id. It is field 6 of the shell's own /proc/<pid>/stat, the fourth after the command's
+# name. `ps -o sid= -p $$` reads the same field but walks every process's directory to find the
+# one, and where gVisor's /proc listing repeats a pid (google/gvisor#15504) it prints the line
+# twice; prepush-check's kill_session refuses such a sid and ends nothing of the session.
+awk '{ sub(/.*\) /, ""); print $4 }' "/proc/$$/stat" >"$PREPUSH_DIR/sid"
 # The work's own mark of the bound's first SIGTERM (bound), after which it starts no commit and
 # gives no verdict (at_bound).
 trap 'touch "$PREPUSH_DIR/bound"' TERM

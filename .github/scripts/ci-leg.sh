@@ -791,6 +791,8 @@ machine_line() {
     swap=$(awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 } END { print total - free }' /proc/meminfo)
     disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
     load=$(cut -d ' ' -f 1 /proc/loadavg)
+    # Each process once: ps prints a process twice where gVisor's /proc listing repeats its pid
+    # (google/gvisor#15504), and the two lines would take two of the three places.
     while read -r pid rss comm; do
       target=$(test_target_of "$pid")
       package=""
@@ -801,7 +803,7 @@ machine_line() {
       # A process that shares the host can carry any TEST_TARGET, so keep this diagnostic one line.
       where=${where//$'\n'/ }
       largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
-    done < <(ps -eo pid=,rss=,comm= --sort=-rss | head -n 3)
+    done < <(ps -eo pid=,rss=,comm= --sort=-rss | awk '!seen[$1]++' | head -n 3)
   fi
   echo "ci-leg: machine $(date -u +%H:%M:%SZ): available memory ${memory:-unknown} kB, swap used ${swap:-unknown} kB, free disk ${disk:-unknown} kB, load ${load:-unknown}; largest: ${largest:-unknown}"
 }

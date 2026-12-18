@@ -58,6 +58,10 @@ Read each name of the listing once, and leave a reader that stops at its first m
   through `uniq`, and pipe a glob's names handed to `find -files0-from -` through `uniq -z`.
 - procps: pipe a `pgrep` listing that is counted or walked through `sort -un`, and send one
   SIGTERM per distinct pid in place of `pkill -TERM`.
+- `ps`: `ps -o X= -p PID` walks the whole listing and prints the one process's line once for each
+  time the listing names it, so take one line (`sort -un` for a number), or read the field from
+  `/proc/PID/stat` without the walk. Key a counted `ps -e` listing by its pid (`ps -eo pid=,…`).
+  A `ps` behind a check for `/proc` runs only where there is none (macOS), and needs nothing.
 
 A test that wants to show a reader reads each name once takes a real `os.ReadDir` listing and
 repeats its entries, as gVisor does: no directory on a normal file system lists a name twice.
