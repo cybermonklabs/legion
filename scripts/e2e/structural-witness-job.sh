@@ -127,8 +127,13 @@
 # reclaim on --node-selector's Spot class), at most 3 times, with podReplacementPolicy Failed; the
 # Job fails at once when the check container exits nonzero, so a check that fails by itself never
 # runs again, while a stopped pod's rows, which reached no verdict, all run again in the new pod;
-# ttlSecondsAfterFinished 86400; and a checkpoint of the results every 300 seconds while the rows
-# run.
+# ttlSecondsAfterFinished 86400; a checkpoint of the results every 300 seconds while the rows run;
+# and a time budget for each step of a Job, which ends 600 seconds before the Job's deadline
+# (--deadline, which the Job reads as SWJ_DEADLINE), counted from the start of its script. Each
+# step runs in the background, in a process group of its own: at the budget's end the Job stops
+# the group (TERM, then KILL 5 seconds later), records the step's status as timeout and ends its
+# script, whose last checkpoint uploads that step's log; a pod stopped at its deadline runs the
+# script's TERM trap at once, so it stops the step and uploads its results the same way.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
@@ -138,8 +143,9 @@
 # compare-controls.ts's output; and summary.json: the commit, the base, this driver's and the
 # in-Job script's provenance, each file's provenance under scripts, the image and its postgres step,
 # every Job's name and results object, each shard's counts and failing and skipped titles and the
-# skips it may not make, the controls' verdicts, each comparison's output and exit status, the grep,
-# and the start and end times.
+# skips it may not make, the controls' verdicts, the rows of each side and process count, each
+# comparison's output and exit status, why a row count or a comparison falls short, the grep, and
+# the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -168,10 +174,15 @@
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
 #      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
 #      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
-#      Job that stopped before its controls or its rows, a Job that could not keep its witness
-#      records, a base-side Job that listed no rows, missing results, or shards that together did
-#      not run every row. Nothing is proved either way.
-#   3  a Job reached no verdict inside its deadline. Nothing is proved either way.
+#      Job that stopped before its controls or its rows other than at its deadline or its time
+#      budget, a Job that could not keep its witness records, a base-side Job that listed no rows,
+#      missing results, or shards that together did not run every row or a comparison without
+#      every shard's records, for a cause other than a Job that reached no verdict. Nothing is
+#      proved either way.
+#   3  a Job reached no verdict inside its deadline: its controls or its rows had not finished by
+#      then, or one of its steps reached its time budget. The rows such Jobs did not run, and a
+#      comparison their records are missing from, count here too where no other shard falls
+#      short. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
 # run, else 3; summary.json gives each Job's own verdict and reasons. Read the verdict from the Jobs'
@@ -583,7 +594,7 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # object the driver names, after every step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
-: "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}"
+: "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
 W=/work
 OUT=$W/out
 SRC=$W/src
@@ -619,9 +630,35 @@ structural_witness_checkpoint() {
   tar -C "$OUT" --warning=no-file-changed -czf "$W/results.tgz" . || rc=$?
   [ "$rc" -le 1 ] && structural_witness_upload "$W/results.tgz"
 }
+# Each step runs in the background, in a process group of its own, so that the time budget below
+# and the pod's own stop end it with everything it started, and so that the TERM trap runs while it
+# runs: bash runs a trap only once its foreground command returns.
+running=""
+structural_witness_start() { # structural_witness_start <log> <command...>: the command as the running step
+  local log=$1
+  shift
+  set -m
+  "$@" > "$log" 2>&1 &
+  running=$!
+  set +m
+}
+structural_witness_stop() { # structural_witness_stop: TERM to the running step's process group, then KILL 5 seconds later
+  local waited=0
+  [ -n "$running" ] || return 0
+  kill -TERM -- "-$running" 2> /dev/null
+  while kill -0 -- "-$running" 2> /dev/null && [ "$waited" -lt 5 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  kill -KILL -- "-$running" 2> /dev/null
+  wait "$running" 2> /dev/null
+  running=""
+}
 structural_witness_finish() {
   local rc=$?
   trap - EXIT
+  trap '' TERM # a second stop must not cut the final checkpoint short
+  structural_witness_stop
   printf '%s\n' "$rc" > "$OUT/exit-status"
   date -u +%FT%TZ > "$OUT/ended-at"
   structural_witness_checkpoint || { echo 'the results upload failed' >&2; rc=97; }
@@ -637,10 +674,28 @@ sha256sum "$W/job.sh" | cut -d ' ' -f 1 > "$OUT/job-script.sha256"
 printf '%s\n' "commit=$SWJ_COMMIT" "base=$SWJ_BASE" "side=$SWJ_SIDE" "processes=$SWJ_PROCESSES" \
   "shard=$SWJ_SHARD/$SWJ_SHARDS" "grep=$SWJ_GREP" > "$OUT/job.env"
 
+# Every step ends BUDGET_END seconds into this script ($SECONDS), 600 seconds before the Job's
+# deadline. That deadline runs from the Job's start, which precedes this script's by the pod's
+# scheduling and image pull, unseen here; the margin covers those, the stop of the step and the
+# final checkpoint. Where they take longer, the pod's stop at the deadline still runs the EXIT trap.
+BUDGET_END=$((SWJ_DEADLINE - 600))
+structural_witness_over_budget() { # structural_witness_over_budget <name>: the running step stopped, <name>=timeout in statuses, and the script ended
+  structural_witness_stop
+  printf '%s=timeout\n' "$1" | tee -a "$OUT/statuses"
+  tail -n 40 "$OUT/$1.log"
+  exit 124
+}
 structural_witness_step() { # structural_witness_step <name> <command...>: its own log, its status in statuses, then a checkpoint
   local name=$1 rc=0
   shift
-  "$@" > "$OUT/$name.log" 2>&1 || rc=$?
+  structural_witness_start "$OUT/$name.log" "$@"
+  while kill -0 "$running" 2> /dev/null; do
+    [ "$SECONDS" -lt "$BUDGET_END" ] || structural_witness_over_budget "$name"
+    sleep 1 &
+    wait "$!"
+  done
+  wait "$running" || rc=$?
+  running=""
   printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
   [ "$rc" -eq 0 ] || tail -n 40 "$OUT/$name.log"
   structural_witness_checkpoint || echo "the checkpoint after $name failed" >&2
@@ -823,18 +878,14 @@ if [ "$controls_records" -ne 0 ]; then
   exit 2
 fi
 
-# This Job's shard of the rows, in the background so its records are uploaded as they come.
+# This Job's shard of the rows, a step whose records are uploaded as they come.
 collected="e2e/test-results/witness-$SWJ_SIDE/$count"
-(
-  env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/collect-report.json" bunx playwright test \
-    --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
-    --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS" --output="$collected" "$spec" "${grep_args[@]}" \
-    > "$OUT/collect.log" 2>&1
-  echo "$?" > "$OUT/collect.rc"
-) &
-runner=$!
+structural_witness_start "$OUT/collect.log" env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/collect-report.json" bunx playwright test \
+  --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
+  --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS" --output="$collected" "$spec" "${grep_args[@]}"
 kept=$SECONDS
-while kill -0 "$runner" 2> /dev/null; do
+while kill -0 "$running" 2> /dev/null; do
+  [ "$SECONDS" -lt "$BUDGET_END" ] || structural_witness_over_budget collect
   sleep 10 &
   wait "$!"
   if [ $((SECONDS - kept)) -ge 300 ]; then
@@ -846,8 +897,9 @@ while kill -0 "$runner" 2> /dev/null; do
     kept=$SECONDS
   fi
 done
-wait "$runner"
-collect=$(cat "$OUT/collect.rc" 2> /dev/null || echo missing)
+collect=0
+wait "$running" || collect=$?
+running=""
 printf 'collect=%s\n' "$collect" | tee -a "$OUT/statuses"
 structural_witness_step collect-records structural_witness_keep_results collect "$collected"
 collect_records=$?
@@ -974,7 +1026,8 @@ structural_witness_render_manifest() {
                   {name: "SWJ_SHARDS", value: $shards},
                   {name: "SWJ_GREP", value: $grep},
                   {name: "SWJ_BUCKET", value: $bucket},
-                  {name: "SWJ_OBJECT", value: $object}
+                  {name: "SWJ_OBJECT", value: $object},
+                  {name: "SWJ_DEADLINE", value: ($deadline | tostring)}
                 ],
                 securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
                 volumeMounts: [{name: "work", mountPath: "/work"}],
@@ -1202,13 +1255,14 @@ structural_witness_clean_of() { jq -r 'if . != null and .unexpected == 0 and .fl
 any_fail=0
 any_cannot=0
 any_late=0
-declare -A collected_part=() listed_part=() ran_part=()
+declare -A collected_part=() listed_part=() ran_part=() late_part=()
 
 # structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
+  local budget_step budget_reason
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1246,6 +1300,10 @@ structural_witness_judge_part() {
       *) cannot=1; reasons+=("no results: the Job left no record of its steps") ;;
     esac
   else
+    # A step the time budget ended records timeout and ends the Job's script, so it is the step the
+    # Job stopped at.
+    budget_step=$(awk -F= '$2 == "timeout" { print $1; exit }' "$dir/statuses")
+    budget_reason="no verdict inside the deadline: $budget_step reached its time budget"
     if [ -n "$ran_sha" ] && [ "$ran_sha" != "$job_script_sha256" ]; then
       fail=1
       reasons+=("the Job ran a script of sha256 $ran_sha, not the $job_script_sha256 this driver wrote")
@@ -1267,13 +1325,18 @@ structural_witness_judge_part() {
         reasons+=("the Job built the merge base [$base_built], not $base")
       fi
     fi
-    if [ -z "$controls" ]; then
+    if [ -z "$controls" ] || [ "$controls" = timeout ]; then
       local stopped
       stopped=$(awk -F= '$2 != "0" { print $1 "=" $2; exit }' "$dir/statuses")
-      case "$state" in
-        no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the Job stopped before its controls${stopped:+, at $stopped}") ;;
-        *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
-      esac
+      if [ -n "$budget_step" ]; then
+        late=1
+        reasons+=("$budget_reason")
+      else
+        case "$state" in
+          no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the Job stopped before its controls${stopped:+, at $stopped}") ;;
+          *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
+        esac
+      fi
     elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ] ||
       [ "$(jq -r '.skipped' <<< "$controls_report")" != 0 ]; then
       if [ "$controls" != 0 ] || [ "$controls_report" != null ]; then
@@ -1283,14 +1346,22 @@ structural_witness_judge_part() {
         cannot=1
         reasons+=("the controls passed but wrote no report")
       fi
+    elif [ "$controls_records" = timeout ]; then
+      late=1
+      reasons+=("$budget_reason")
     elif [ "$controls_records" != 0 ]; then
       cannot=1
       reasons+=("the controls passed, but the Job could not keep their records (controls-records=${controls_records:-unrecorded})")
-    elif [ -z "$collect" ]; then
-      case "$state" in
-        no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
-        *) cannot=1; reasons+=("the Job stopped while its rows ran") ;;
-      esac
+    elif [ -z "$collect" ] || [ "$collect" = timeout ]; then
+      if [ -n "$budget_step" ]; then
+        late=1
+        reasons+=("$budget_reason")
+      else
+        case "$state" in
+          no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
+          *) cannot=1; reasons+=("the Job stopped while its rows ran") ;;
+        esac
+      fi
     elif [ "$collect_report" = null ]; then
       cannot=1
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
@@ -1325,6 +1396,9 @@ structural_witness_judge_part() {
       # collected_part and both read its records as absent.
       if [ "$collect_records" = 0 ]; then
         collected_part[$part]=1
+      elif [ "$collect_records" = timeout ]; then
+        late=1
+        reasons+=("$budget_reason")
       else
         cannot=1
         reasons+=("the Job could not keep its collected records (collect-records=${collect_records:-unrecorded}), so they count as absent")
@@ -1334,7 +1408,7 @@ structural_witness_judge_part() {
   [ "$rows" = null ] || listed_part[$part]=$rows
   if [ "$fail" -eq 1 ]; then verdict=fail
   elif [ "$cannot" -eq 1 ]; then verdict="could not run"
-  elif [ "$late" -eq 1 ]; then verdict="no verdict"
+  elif [ "$late" -eq 1 ]; then verdict="no verdict"; late_part[$part]=1
   else verdict=pass
   fi
   [ "$fail" -eq 0 ] || any_fail=1
@@ -1384,38 +1458,54 @@ for side in head base; do
     [ "${#group[@]}" -gt 0 ] || continue
     listed_values=()
     ran_sum=0
-    complete=1
+    late_short=0
+    other_short=0
     for part in "${group[@]}"; do
-      if [ -n "${listed_part[$part]:-}" ]; then listed_values+=("${listed_part[$part]}"); else complete=0; fi
+      [ -z "${listed_part[$part]:-}" ] || listed_values+=("${listed_part[$part]}")
       if [ -n "${collected_part[$part]:-}" ]; then
         ran=${ran_part[$part]}
         ran_sum=$((ran_sum + ran))
-      else
-        complete=0
+      fi
+      if [ -z "${listed_part[$part]:-}" ] || [ -z "${collected_part[$part]:-}" ]; then
+        if [ -n "${late_part[$part]:-}" ]; then late_short=1; else other_short=1; fi
       fi
     done
     listed=null
+    agree=1
     if [ "${#listed_values[@]}" -gt 0 ]; then
       listed=${listed_values[0]}
       for value in "${listed_values[@]}"; do
-        [ "$value" = "$listed" ] || complete=0
+        [ "$value" = "$listed" ] || agree=0
       done
     fi
     # Every shard listed the same rows, every shard's report is read, the file lists at least one
     # row, and the shards' rows add up to the rows it lists. A skipped row is in that sum: each
-    # Job's verdict judges its skips.
+    # Job's verdict judges its skips. Where the only shards short of a listing or of collected
+    # records reached no verdict inside their deadline, and the others ran no more rows than the
+    # file lists, the rows are unproved for want of time, not for a fault.
     exhaustive=false
-    if [ "$complete" -eq 1 ] && [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
+    reason=""
+    if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] &&
+      [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
       exhaustive=true
+    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] &&
+      { [ "$listed" = null ] || { [ "$listed" -gt 0 ] && [ "$ran_sum" -le "$listed" ]; }; }; then
+      any_late=1
+      reason="a shard reached no verdict inside its deadline"
     else
       any_cannot=1
+      if [ "$other_short" -eq 1 ]; then reason="a shard left no listing or no collected records"
+      elif [ "$agree" -eq 0 ]; then reason="the shards listed different numbers of rows"
+      elif [ "$listed" = 0 ]; then reason="the file lists no row"
+      else reason="the shards ran $ran_sum rows, and the file lists $listed"
+      fi
     fi
-    echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive"
+    echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive${reason:+, since $reason}"
     coverage+=("$(jq -cn --arg side "$side" --argjson processes "$processes" --argjson listed "$listed" \
       --argjson ran "$ran_sum" --argjson shards "${#group[@]}" --argjson exhaustive "$exhaustive" \
-      --argjson each "$(printf '%s\n' "${listed_values[@]}" | jq -sc 'map(select(. != null))')" \
+      --argjson each "$(printf '%s\n' "${listed_values[@]}" | jq -sc 'map(select(. != null))')" --arg reason "$reason" \
       '{side: $side, processes: $processes, rows_listed: $listed, rows_listed_by_each_shard: $each,
-        rows_ran: $ran, shards: $shards, exhaustive: $exhaustive}')")
+        rows_ran: $ran, shards: $shards, exhaustive: $exhaustive} + (if $reason == "" then {} else {reason: $reason} end)')")
   done
 done
 
@@ -1426,23 +1516,33 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
   echo "== compare-controls.ts, from $repo_root"
   for processes in 1 2; do
-    ready=1
+    missing_late=0
+    missing_other=0
     for side in head base; do
       mkdir -p "$out/compare/$side-$processes"
       for part in "${parts[@]}"; do
         [[ $part == "$side-$processes-"* ]] || continue
         if [ -n "${collected_part[$part]:-}" ] && [ -d "$out/jobs/$part/results/collect" ]; then
           ln -s "$out/jobs/$part/results/collect" "$out/compare/$side-$processes/$part"
+        elif [ -n "${late_part[$part]:-}" ]; then
+          missing_late=1
         else
-          ready=0
+          missing_other=1
         fi
       done
     done
-    if [ "$ready" -eq 0 ]; then
+    reason=""
+    if [ "$missing_other" -eq 1 ]; then
       any_cannot=1
-      echo "  $processes process(es): not run, since a shard of either side left no collected records"
-      comparisons+=("$(jq -cn --argjson processes "$processes" \
-        '{processes: $processes, exit: null, output: null, reason: "a shard of either side left no collected records"}')")
+      reason="a shard of either side left no collected records"
+    elif [ "$missing_late" -eq 1 ]; then
+      any_late=1
+      reason="a shard of either side reached no verdict inside its deadline"
+    fi
+    if [ -n "$reason" ]; then
+      echo "  $processes process(es): not run, since $reason"
+      comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$reason" \
+        '{processes: $processes, exit: null, output: null, reason: $reason}')")
       continue
     fi
     compare_exit=0
@@ -1504,7 +1604,7 @@ jq -n \
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
-    controls: [$jobs[] | {part, job, controls: (if .controls == null then null
+    controls: [$jobs[] | {part, job, controls: (if .controls == null or .statuses.controls == "timeout" then null
       elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and .controls.skipped == 0 and (.controls.errors | length) == 0 then "pass"
       else "fail" end)}],
     rows: $coverage, comparisons: $comparisons}' > "$out/summary.json"
