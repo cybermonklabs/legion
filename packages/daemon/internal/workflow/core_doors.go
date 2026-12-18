@@ -23,11 +23,13 @@ import (
 // from where the work stands, the report of the step that ended, handoff, the row that report
 // completed (startReport), and the move's reason; the entry is raised and the run opened (enter),
 // and the start is queued (started), carrying the original owed identity and its opening
-// generation. from is the phase the move left and movedBack whether it went back. It answers
-// whether it started the step: a step whose role or model the deployment no longer defines starts
-// nothing (refuseLostStart), and its obligation stays open.
+// generation. from is the phase the move left and movedBack whether it went back. fresh, the owe's
+// Fresh (the retry of a step no run has entered asks a session of its own: the core's restartEnter,
+// INFRA-3570 S6), starts the claim in a session of its own (record.SuperviseRequest.FreshSession).
+// It answers whether it started the step: a step whose role or model the deployment no longer
+// defines starts nothing (refuseLostStart), and its obligation stays open.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, fresh bool,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -37,6 +39,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession = fresh
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed)}, marks, taskPull{})
 }

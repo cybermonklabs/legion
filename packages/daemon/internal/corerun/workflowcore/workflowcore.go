@@ -31,11 +31,12 @@ type Engine interface {
 	Now() time.Time
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
-	// start names owed, the owe_task effect it carries out. It answers false where it started
-	// nothing: the deployment no longer defines the step's role or model, the refusal is recorded
-	// and told, and the obligation stays open.
+	// start names owed, the owe_task effect it carries out, and starts its claim in a session of its
+	// own where fresh (the owe's Fresh). It answers false where it started nothing: the deployment
+	// no longer defines the step's role or model, the refusal is recorded and told, and the
+	// obligation stays open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64) (bool, error)
+		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, fresh bool) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed;
 	// the end of the run the task left stays the one the core named. It answers false where the move
