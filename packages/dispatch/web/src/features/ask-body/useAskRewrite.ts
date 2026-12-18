@@ -126,10 +126,7 @@ export function useAskRewrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
-    write: (press: RewritePress, bounds) =>
-      press.instructions === undefined
-        ? rewrite(press.ask.id, bounds)
-        : rewrite(press.ask.id, bounds, press.instructions),
+    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSettled: (_answer, _error, press) => readAgain(press.ask),
   });
   // The press's state is the body's only while the press is of the ask on screen: a host draws
@@ -215,7 +212,6 @@ export function useAskRewrite({
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      changesInstructions: failedInstructions !== undefined,
       onRetry: isOpen ? (failedInstructions === undefined ? () => send() : openBox) : undefined,
       onToggle: toggleOriginal,
       rewrite: shownRewrite,
