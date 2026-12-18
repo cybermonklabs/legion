@@ -1501,9 +1501,11 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "- Bravo one\n\n  Bravo two\n- Alpha\n\n  two\n")
 
-		stood := placement{quote: "one Alpha", orphaned: true}
+		// The upload moves the orphan's own item without change, and no other block of either
+		// text holds its content, so the item keeps its id and the orphan stands beside it.
+		stood := placement{quote: "one Alpha", orphaned: true, block: new(item), anchorBlock: item}
 		rig.requireComment(t, "after an upload swapped the two list items", comment.ID, stood)
-		rig.requireCleared(t, "after an upload swapped the two list items", "comments", comment.ID, item)
+		rig.requireCleared(t, "after an upload swapped the two list items", "comments", comment.ID, "")
 	})
 
 	t.Run("upload, Q then Q", func(t *testing.T) {

@@ -438,8 +438,9 @@ func writtenBlockIDs(doc *Node) map[string]string {
 //
 // next's children are paired with live's by what they hold (carryChildren), so a block keeps its
 // id wherever the upload put it among blocks it inserted, deleted or moved, and a block the upload
-// moved without change among its siblings keeps its own where no other block of either text holds
-// its content (uniqueMoves). live is compared with its anchor marks
+// moved without change keeps its own wherever it went, under another parent too, a typed block
+// that names another id included, where no other block of either text holds its content
+// (uniqueMoves). live is compared with its anchor marks
 // stripped, which the markdown never holds, with every untyped block's id masked, and with a
 // typed block's id masked too where next names none for it, along with the whole of that block's
 // server state, which an upload resets (unchangedAttrs). An id goes to unchanged content, and to
@@ -457,33 +458,44 @@ func carryBlockIDs(next, live *Node) {
 		return
 	}
 	compared := StripAnchorMarks(live)
-	carrier := blockIDCarrier{named: blockIDCounts(next), moves: uniqueMoves(next, compared)}
+	moves := uniqueMoves(next, compared)
+	carrier := blockIDCarrier{
+		named:   blockIDCounts(next),
+		moves:   moves,
+		moved:   make(map[*Node]bool, len(moves)),
+		carried: map[string]bool{},
+	}
+	for _, block := range moves {
+		carrier.moved[block] = true
+	}
 	carrier.carryChildren(next.Children, compared.Children)
+	carrier.carryMoves(next)
 }
 
 // blockIDCarrier carries live's ids onto next (carryBlockIDs). named counts every id next names
 // before any is carried, which no carried id may take. moves is each block of next that holds the
-// content of one live block that no other block of either text holds (uniqueMoves).
+// content of one live block that no other block of either text holds (uniqueMoves), and moved is
+// each of those live blocks: the positional pairing leaves both alone, and carryMoves gives the
+// one the other's ids wherever each stands. carried is each id carried so far.
 type blockIDCarrier struct {
-	named map[string]int
-	moves map[*Node]*Node
+	named   map[string]int
+	moves   map[*Node]*Node
+	moved   map[*Node]bool
+	carried map[string]bool
 }
 
 // carryChildren pairs next with live, a block's children in each tree, and carries live's ids
-// over each pair. It pairs them in three passes:
+// over each pair. It pairs them in two passes:
 //
 //  1. One longest common subsequence of the two runs under unchangedChild (commonSubsequence):
 //     each child in it is unchanged and stands among the others in the order it stood, so it
 //     carries every id of its subtree, however many blocks an upload inserted, deleted or moved
 //     around it.
-//  2. A move: a child the subsequence left out that holds the content of one live child of the
-//     same parent, where no other block of either text holds that content (uniqueMoves), is that
-//     child moved, and carries its ids. Where another block holds the same content, the text
-//     cannot show which one moved, so it carries nothing; and a block the upload put under
-//     another parent is paired by that parent's pairing, or by none.
-//  3. The children no pass took stand in runs, one between each two neighbouring pairs of the
-//     subsequence, and each run is paired as updateChildren pairs a fragment's children
-//     (carryRun), so a list that gained an item keeps its id and its unchanged items theirs.
+//  2. The children the subsequence left stand in runs, one between each two neighbouring pairs of
+//     it, and each run is paired as updateChildren pairs a fragment's children (carryRun), so a
+//     list that gained an item keeps its id and its unchanged items theirs. A child that is one
+//     side of a move (uniqueMoves) stays out of the runs: carryMoves pairs it once every parent
+//     is paired, wherever the upload put it.
 //
 // What is left unpaired takes fresh ids. An id lands only on a child a pass has already taken,
 // so nothing carried is compared again.
@@ -498,19 +510,19 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 		c.carryUnchangedChild(nextChildren[pair.next], liveChildren[pair.live])
 		nextTaken[pair.next], liveTaken[pair.live] = true, true
 	}
-	siblings := make(map[*Node]int, len(liveChildren))
-	for index, child := range liveChildren {
-		if !child.isText() {
-			siblings[child.element] = index
-		}
-	}
 	for index, child := range nextChildren {
-		if nextTaken[index] || child.isText() {
+		if child.isText() || c.moves[child.element] == nil {
 			continue
 		}
-		if at, sibling := siblings[c.moves[child.element]]; sibling && !liveTaken[at] {
-			c.carryUnchangedChild(child, liveChildren[at])
-			nextTaken[index], liveTaken[at] = true, true
+		if nextTaken[index] {
+			// The subsequence paired the move where it stood and carried its subtree.
+			delete(c.moves, child.element)
+		}
+		nextTaken[index] = true
+	}
+	for index, child := range liveChildren {
+		if !child.isText() && c.moved[child.element] {
+			liveTaken[index] = true
 		}
 	}
 	nextFrom, liveFrom := 0, 0
@@ -523,10 +535,31 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	}
 }
 
+// carryMoves gives each block of next that a move names (uniqueMoves) and the subsequence left
+// unpaired its live block's id, where neither next names that id nor a pairing carried it
+// already, and its live block's subtree's ids. It reads node's blocks from the top down, so a
+// moved container carries its whole subtree and its blocks are not weighed again. A typed block
+// whose markdown names its live block's id holds it already and carries its subtree's; one whose
+// markdown names another id is another block (carryKept), and an unchanged block inside it keeps
+// its own all the same.
+func (c blockIDCarrier) carryMoves(node *Node) {
+	for _, block := range blockChildren(node) {
+		if live := c.moves[block]; live != nil {
+			named, holds := storedBlockID(block)
+			id, storable := storedBlockID(live)
+			if holds && named == id || !holds && storable && !c.carried[id] && c.named[id] == 0 {
+				c.carryUnchanged(block, live)
+				continue
+			}
+		}
+		c.carryMoves(block)
+	}
+}
+
 // uniqueMoves is each block of next, at any depth, that holds the content of exactly one block of
 // live, anywhere in it, where no other block of next holds that content either: a block no other
-// block of either text could be. Blocks are compared within a bucket of one type and one text
-// (blockTextKey), by unchangedNode.
+// block of either text could be, wherever the upload put it. Blocks are compared within a bucket
+// of one type and one text (blockTextKey), by unchangedNode.
 func uniqueMoves(next, live *Node) map[*Node]*Node {
 	nextIn, liveIn := map[string][]*Node{}, map[string][]*Node{}
 	var read func(node *Node, into map[string][]*Node)
@@ -830,9 +863,9 @@ func (c blockIDCarrier) carryNamed(next, live []normalizedChild) ([]normalizedCh
 // assert that a new list exists where none does and reparent every untouched sibling onto it.
 // That place is what the call site has established, so it is not weighed again here:
 // carryRun comes here only for the pair it keeps at one place of one parent, whose kinds match
-// (sameChildKind, or the id a typed block's markdown names), and a container it pairs with nothing - another kind in that place, one
-// under another parent, one live never held - reaches EnsureBlockIDs instead and is minted a
-// fresh id there.
+// (sameChildKind, or the id a typed block's markdown names), and a container it pairs with nothing - another kind in that place, a
+// changed one under another parent, one live never held - reaches EnsureBlockIDs instead and is
+// minted a fresh id there.
 //
 // Every other changed untyped block takes a fresh id, a leaf included, as the spec has it: "A
 // changed leaf still takes a fresh id". A paragraph, a heading, a code block or a frontmatter
@@ -913,6 +946,7 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 		return
 	}
 	next.Attrs = next.Attrs.withID(id)
+	c.carried[id] = true
 }
 
 // childEqualityFactor is computeChildEqualityFactor over two trees: how many of next's and live's

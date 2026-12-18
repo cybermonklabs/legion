@@ -84,11 +84,10 @@ func readReplayInput(t *testing.T) replayInput {
 	return input
 }
 
-// replayBlock is one block of a document's text read with blocks=true: its id and its type, the
-// markdown its range indexes, which is what it holds, and holder, the id of the innermost typed
-// block that holds it, "" for one no typed block holds.
+// replayBlock is one block of a document's text read with blocks=true: its id and its type, and
+// the markdown its range indexes, which is what it holds.
 type replayBlock struct {
-	id, kind, markdown, holder string
+	id, kind, markdown string
 }
 
 // readReplayBlocks is every block of the document as the text route answers it with blocks=true.
@@ -111,41 +110,21 @@ func readReplayBlocks(t *testing.T, p *dispatchProcess, artifactID string) []rep
 		t.Fatalf("the text of %s lists no block", artifactID)
 	}
 	blocks := make([]replayBlock, 0, len(answer.Blocks))
-	// The typed blocks whose range holds the block read now, innermost last: the list names each
-	// block in document order, and a block's range holds every block inside it.
-	type typed struct {
-		id string
-		to int
-	}
-	var open []typed
 	for _, block := range answer.Blocks {
 		if block.From < 0 || block.To > len(answer.Markdown) || block.From > block.To {
 			t.Fatalf("the block %s of %s ranges [%d, %d) over %d bytes", block.ID, artifactID, block.From, block.To, len(answer.Markdown))
 		}
-		for len(open) > 0 && open[len(open)-1].to <= block.From {
-			open = open[:len(open)-1]
-		}
-		holder := ""
-		if len(open) > 0 {
-			holder = open[len(open)-1].id
-		}
-		markdown := answer.Markdown[block.From:block.To]
-		blocks = append(blocks, replayBlock{id: block.ID, kind: block.Type, markdown: markdown, holder: holder})
-		if strings.HasPrefix(markdown, ":::") {
-			open = append(open, typed{id: block.ID, to: block.To})
-		}
+		blocks = append(blocks, replayBlock{id: block.ID, kind: block.Type, markdown: answer.Markdown[block.From:block.To]})
 	}
 	return blocks
 }
 
-// uniqueContents is the id of each block whose type, markdown and holder no other block of blocks
-// shares. The holder is part of what a block is: a typed block whose markdown names another id is
-// another block (pmdoc's carryKept), and a block the upload put inside it is one of its own, so
-// a paragraph moved into a new typed block is no block both texts hold.
+// uniqueContents is the id of each block whose type and markdown no other block of the whole
+// document shares, under any parent: R5 keeps the id of such a block wherever the upload moved it.
 func uniqueContents(blocks []replayBlock) map[string]string {
 	ids, seen := map[string]string{}, map[string]int{}
 	for _, block := range blocks {
-		key := block.holder + "\x00" + block.kind + "\x00" + block.markdown
+		key := block.kind + "\x00" + block.markdown
 		seen[key]++
 		ids[key] = block.id
 	}
@@ -258,8 +237,8 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		}
 		found.kept++
 		if got != id {
-			parts := strings.SplitN(key, "\x00", 3)
-			found.lost = append(found.lost, fmt.Sprintf("the %s %.60q took %s in place of %s", parts[1], parts[2], got, id))
+			kind, markdown, _ := strings.Cut(key, "\x00")
+			found.lost = append(found.lost, fmt.Sprintf("the %s %.60q took %s in place of %s", kind, markdown, got, id))
 		}
 	}
 	for index, quote := range input.quotes {

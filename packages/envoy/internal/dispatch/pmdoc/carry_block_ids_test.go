@@ -104,10 +104,13 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newID == "ask-1" || slices.Contains(blockIDsOf(live), newID) {
 					t.Fatalf("the ask naming no id has id %q, a live block's; want a fresh one", newID)
 				}
-				for _, id := range newInner {
-					if slices.Contains(oldInner, id) {
-						t.Fatalf("a block inside the new ask took id %q from inside the replaced ask (%q)", id, oldInner)
-					}
+				// Only the question changed: it takes a fresh id, and the option list and its
+				// blocks, unchanged and held by no other block of either text, keep live's.
+				if slices.Contains(blockIDsOf(live), newInner[0]) {
+					t.Errorf("the changed question took live id %q, want a fresh one", newInner[0])
+				}
+				if !slices.Equal(newInner[1:], oldInner[1:]) {
+					t.Errorf("the unchanged options inside the new ask have ids %q, want live's %q", newInner[1:], oldInner[1:])
 				}
 			})
 		}
@@ -171,12 +174,8 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("an uploaded ask naming an id of its own", func(t *testing.T) {
-		for _, test := range []struct {
-			name    string
-			named   string
-			carried bool
-		}{
-			{name: "the id the live ask carries", named: "ask-1", carried: true},
+		for _, test := range []struct{ name, named string }{
+			{name: "the id the live ask carries", named: "ask-1"},
 			{name: "an id the live ask does not carry", named: "ask-9"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -200,18 +199,12 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newAsk.Type != "ask" || id != test.named {
 					t.Fatalf("block 1 after the upload is a %s with id %q, want the ask holding the id its markdown names, %q", newAsk.Type, id, test.named)
 				}
+				// The ask's own id is the one its markdown names, and each block inside it is
+				// unchanged and held by no other block of either text, so it keeps its live id.
 				oldInner := blockIDsOf(&Node{Type: "doc", Children: live.Children[1].Children})
 				newInner := blockIDsOf(&Node{Type: "doc", Children: newAsk.Children})
-				if test.carried {
-					if !slices.Equal(newInner, oldInner) {
-						t.Errorf("the blocks inside the ask naming its own id have ids %q, want live's %q", newInner, oldInner)
-					}
-					return
-				}
-				for _, inner := range newInner {
-					if slices.Contains(oldInner, inner) {
-						t.Errorf("a block inside the ask naming %q took id %q from inside the live ask (%q)", test.named, inner, oldInner)
-					}
+				if !slices.Equal(newInner, oldInner) {
+					t.Errorf("the blocks inside the ask naming %q have ids %q, want live's %q", test.named, newInner, oldInner)
 				}
 			})
 		}
@@ -509,15 +502,18 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		}
 
 		doc, frag, live, markdown = liveMarkdown(t, typedDocument)
+		liveCallout = live.Children[1]
 		renamed, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, "{#held ", "{#renamed ", 1))
 		t.Logf("the upload naming the callout anew: diff update %d bytes", diff)
 		callout = renamed.Children[1]
 		if got := blockIDOfNode(t, callout); got != "renamed" {
 			t.Fatalf("the callout the upload names renamed has id %q", got)
 		}
+		// The callout named anew is another block, and each paragraph inside it is unchanged and
+		// held by no other block of either text, so it keeps its own id under the new callout.
 		for index, child := range callout.Children {
-			if id := blockIDOfNode(t, child); slices.Contains(blockIDsOf(live), id) {
-				t.Errorf("paragraph %d of the callout named anew has live id %q, want a fresh one: it is another block", index, id)
+			if got, want := blockIDOfNode(t, child), blockIDOfNode(t, liveCallout.Children[index]); got != want {
+				t.Errorf("paragraph %d of the callout named anew has id %q, want live's %q", index, got, want)
 			}
 		}
 	})
@@ -536,13 +532,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 				old:      "- Alpha item\n- Beta item\n- Gamma item",
 				written:  "1. Alpha item\n2. Beta item\n3. Gamma item",
 				list:     func(after *Node) *Node { return after.Children[1] },
-			},
-			{
-				name:     "the same list under another parent",
-				document: listDocument,
-				old:      "- Alpha item\n- Beta item\n- Gamma item",
-				written:  "> - Alpha item\n> - Beta item\n> - Gamma item",
-				list:     func(after *Node) *Node { return after.Children[1].Children[0] },
 			},
 			{
 				name:     "a list live never held",
@@ -568,6 +557,27 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 					t.Errorf("the %s has live id %q, want a fresh one", list.Type, id)
 				}
 			})
+		}
+	})
+
+	t.Run("an unchanged list moved under another parent keeps its ids", func(t *testing.T) {
+		doc, frag, live, markdown := liveMarkdown(t, listDocument)
+		old := "- Alpha item\n- Beta item\n- Gamma item"
+		quoted := strings.Replace(markdown, old, "> - Alpha item\n> - Beta item\n> - Gamma item", 1)
+		if quoted == markdown {
+			t.Fatalf("the rendered document does not hold %q:\n%s", old, markdown)
+		}
+		after, diff := uploadOver(t, doc, frag, live, quoted)
+		t.Logf("diff update %d bytes", diff)
+		list := after.Children[1].Children[0]
+		if list.Type != "bullet_list" {
+			t.Fatalf("the block inside the quote is a %s, want the list", list.Type)
+		}
+		if got, want := blockIDsOf(&Node{Type: "doc", Children: []*Node{list}}), blockIDsOf(&Node{Type: "doc", Children: []*Node{live.Children[1]}}); !slices.Equal(got, want) {
+			t.Errorf("the moved list and its blocks have ids %q, want live's %q", got, want)
+		}
+		if id := blockIDOfNode(t, after.Children[1]); slices.Contains(blockIDsOf(live), id) {
+			t.Errorf("the new quote has live id %q, want a fresh one", id)
 		}
 	})
 
