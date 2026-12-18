@@ -158,6 +158,36 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
+// hiddenIssueRefs is hidden with, at the index of each of references written under an issue (an
+// issue, an ask, a comment, a message, a document or a block of one on an issue), true where the
+// issue's project is one the caller ctx carries does not read now (viewerReads), so its title, its
+// status and its post's words are answered gone, as a document of such a project is
+// (hiddenDocumentRefs). The caller's projects are read only where a reference names an issue.
+func (s *server) hiddenIssueRefs(ctx context.Context, references []text.Ref, hidden []bool) ([]bool, error) {
+	var viewer *model.Viewer
+	for index, ref := range references {
+		project, _, named := strings.Cut(ref.IssueKey, "-")
+		if !named || project == "" {
+			continue
+		}
+		if viewer == nil {
+			read, err := s.requestViewer(ctx)
+			if err != nil {
+				return nil, err
+			}
+			viewer = &read
+		}
+		if viewerReads(*viewer, project) {
+			continue
+		}
+		if hidden == nil {
+			hidden = make([]bool, len(references))
+		}
+		hidden[index] = true
+	}
+	return hidden, nil
+}
+
 func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
 	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
@@ -177,6 +207,9 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	ctx = withRequestViewer(ctx, caller)
 	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
 	if err != nil {
+		return nil, err
+	}
+	if hidden, err = s.hiddenIssueRefs(ctx, parsed, hidden); err != nil {
 		return nil, err
 	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
