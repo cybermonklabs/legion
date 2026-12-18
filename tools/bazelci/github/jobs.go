@@ -20,6 +20,9 @@ type Job struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	// RunnerName is the runner that ran the job, and Labels the labels the job asked for.
+	RunnerName string   `json:"runner_name"`
+	Labels     []string `json:"labels"`
 }
 
 // Jobs lists all jobs belonging to exactly one run attempt, not the latest jobs of the run.

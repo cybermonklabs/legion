@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -69,10 +70,15 @@ type Artifact struct {
 	Expired     bool      `json:"expired"`
 	CreatedAt   time.Time `json:"created_at"`
 	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
-	ExpiresAt   time.Time `json:"expires_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// Digest is GitHub's digest of the archive, "sha256:<hex>".
+	Digest      string `json:"digest"`
 	WorkflowRun struct {
-		ID      int64  `json:"id"`
-		HeadSHA string `json:"head_sha"`
+		ID               int64  `json:"id"`
+		HeadSHA          string `json:"head_sha"`
+		HeadBranch       string `json:"head_branch"`
+		RepositoryID     int64  `json:"repository_id"`
+		HeadRepositoryID int64  `json:"head_repository_id"`
 	} `json:"workflow_run"`
 }
 
@@ -85,12 +91,66 @@ type Client struct {
 	repo  string
 	token string
 	http  *http.Client
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
+
+	mu       sync.Mutex
+	readings []RateReading
 }
 
 // NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
 // carry token; an empty token sends none.
 func NewClient(base, repo, token string) *Client {
-	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{}}
+	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{}, now: time.Now, sleep: sleep}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// RateReading is one hour of the rate headers GitHub answered the client's calls with: the
+// budget's limit and the lowest remaining it reported.
+type RateReading struct {
+	Hour   time.Time `json:"hour"`
+	Limit  int       `json:"limit"`
+	Lowest int       `json:"lowest_remaining"`
+	Calls  int       `json:"calls"`
+}
+
+// Low says the hour's lowest remaining fell below a fifth of its limit.
+func (r RateReading) Low() bool { return r.Limit > 0 && r.Lowest*5 < r.Limit }
+
+// Readings are the hours of the client's calls, oldest first.
+func (c *Client) Readings() []RateReading {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]RateReading(nil), c.readings...)
+}
+
+// observe keeps an answer's rate headers in its hour's reading.
+func (c *Client) observe(h http.Header) {
+	limit, errLimit := strconv.Atoi(h.Get("X-RateLimit-Limit"))
+	remaining, errRemaining := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
+	if errLimit != nil || errRemaining != nil {
+		return
+	}
+	hour := c.now().UTC().Truncate(time.Hour)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := len(c.readings); n > 0 && c.readings[n-1].Hour.Equal(hour) {
+		r := &c.readings[n-1]
+		r.Calls++
+		r.Limit, r.Lowest = limit, min(r.Lowest, remaining)
+		return
+	}
+	c.readings = append(c.readings, RateReading{Hour: hour, Limit: limit, Lowest: remaining, Calls: 1})
 }
 
 // newRequest is a request of the repository's path, with the API's headers.
@@ -118,27 +178,61 @@ func unwrapURL(err error) error {
 	return err
 }
 
-// get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound.
-// Transport errors unwrap *url.Error so redirected signed storage URLs never appear in error text.
+// tries is how many times get asks for a path that GitHub answers with a server fault or a spent
+// budget.
+const tries = 3
+
+// get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound. It
+// asks again after a 5xx answer (one second, then two), and after GitHub's answer to a spent
+// budget: a 429 or 403 with Retry-After waits that long, and one with X-RateLimit-Remaining 0 waits
+// until X-RateLimit-Reset. Transport errors unwrap *url.Error so redirected signed storage URLs
+// never appear in error text.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
-	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
-		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ErrNotFound)
-	}
-	if resp.StatusCode != http.StatusOK {
+	for try := 1; ; try++ {
+		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
+		}
+		c.observe(resp.Header)
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET /repos/%s%s: %s: %s", c.repo, path, resp.Status, body)
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ErrNotFound)
+		}
+		wait, again := c.retryWait(resp, try)
+		if !again || try == tries {
+			return nil, fmt.Errorf("GET /repos/%s%s: %s: %s", c.repo, path, resp.Status, body)
+		}
+		if err := c.sleep(ctx, wait); err != nil {
+			return nil, fmt.Errorf("GET /repos/%s%s: %s, then %w", c.repo, path, resp.Status, err)
+		}
 	}
-	return resp, nil
+}
+
+// retryWait is how long to wait before asking again after the answer, and whether to ask again.
+func (c *Client) retryWait(resp *http.Response, try int) (time.Duration, bool) {
+	if resp.StatusCode >= 500 {
+		return time.Duration(try) * time.Second, true
+	}
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return 0, false
+	}
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
+		return time.Duration(s) * time.Second, true
+	}
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			return max(time.Unix(reset, 0).Sub(c.now()), 0), true
+		}
+	}
+	return 0, false
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, v any) error {
