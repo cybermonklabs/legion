@@ -14,6 +14,22 @@ func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedFill)
 }
 
+// RunIssueResolvedAncestorsFill backfills the nullable ancestry column using its own progress
+// record, without a lease, as RunIssueResolvedFill does for the original projection.
+func RunIssueResolvedAncestorsFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedAncestorsFill)
+}
+
+// RunIssueResolvedValuesFill runs store.FillIssueResolvedValues, the fill of issue_resolved's
+// copies of the list's order fields, at boot in the background with no lease, as
+// RunIssueResolvedFill runs its fill, until the fill records itself done, its progress row is gone,
+// or ctx ends. Until its row reads done, the orders that walk the copies (issueResolvedOrders) sort
+// the filtered rows, testing the row in the statement that reads the page
+// (issueResolvedValuesFilled).
+func RunIssueResolvedValuesFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedValuesFill)
+}
+
 // issueResolvedFilled answers whether a listing that names an `advances` key reads each row's
 // repository, priority and component owner from issue_resolved (listingResolved): whether the fill
 // of issue_resolved has recorded itself done (store.IssueResolvedFillDone) and the read is of the

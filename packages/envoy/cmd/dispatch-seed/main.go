@@ -26,7 +26,7 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--projects <n>] [--issues <n>] [--no-migrate]
 package main
 
 import (
@@ -67,6 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	counts := addSizeFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -95,11 +96,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+	if !(*scale > 0) || *scale > maxSeedScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most %d, not %v\n", maxSeedScale, *scale)
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := counts.refusal(flags); err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		return 2
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Counts: *counts, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -153,6 +158,7 @@ var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 type Options struct {
 	DatabaseURL string
 	Scale       float64
+	Counts      sizeCounts
 	Migrate     bool
 	Out         io.Writer
 }
@@ -187,15 +193,14 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, options.Scale, out)
+	_, err = seed(ctx, database, newSizes(options.Scale, options.Counts), out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, scale float64, out io.Writer) (*seedRun, error) {
-	sizes := newSizes(scale)
+func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}

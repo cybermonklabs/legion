@@ -22,7 +22,9 @@
  * `packages/envoy-client/src/go-space.ts` builds from its source; and `goTrimSpace` below. It
  * trims a role's name as the Envoy listener trims a claim's, in
  * `packages/pi-envoy/extensions/envoy.ts`'s session-role read and the Envoy plugin's
- * `listenerRoleName` (`packages/pi-envoy/src/listener-role-name.ts`).
+ * `listenerRoleName` (`packages/pi-envoy/src/listener-role-name.ts`), and the Issues list's
+ * logins, labels, projects and assignee as the Dispatch server trims them
+ * (`packages/dispatch/web/src/features/issues-list/list-order.ts`).
  *
  * `packages/envoy/internal/dispatch/text/refs.go` records a split of the same class in another
  * pair of sets ("The whitespace is spelled out rather than written `\s`, which means another

@@ -108,18 +108,20 @@ func TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders(t *testing.
 func TestIssueResolvedRecomputeRefusesAFixedSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, issueResolvedFillVersion)
-	for _, isolation := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable, pgx.ReadCommitted} {
-		tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
-		if err != nil {
-			t.Fatalf("begin %s: %v", isolation, err)
-		}
-		_, err = tx.Exec(ctx, `select public.issue_resolved_recompute(array['NONE-1'], true)`)
-		_ = tx.Rollback(ctx)
-		var pgErr *pgconn.PgError
-		refused := errors.As(err, &pgErr) && pgErr.Code == "55000"
-		if want := isolation != pgx.ReadCommitted; refused != want {
-			t.Errorf("issue_resolved_recompute under %s: refused %t (%v), want refused %t", isolation, refused, err, want)
+	for _, version := range []int{issueResolvedFillVersion, issueResolvedAncestorsFillVersion} {
+		database := openMigratedTestStore(t, version)
+		for _, isolation := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable, pgx.ReadCommitted} {
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+			if err != nil {
+				t.Fatalf("begin %s at %d: %v", isolation, version, err)
+			}
+			_, err = tx.Exec(ctx, `select public.issue_resolved_recompute(array['NONE-1'], true)`)
+			_ = tx.Rollback(ctx)
+			var pgErr *pgconn.PgError
+			refused := errors.As(err, &pgErr) && pgErr.Code == "55000"
+			if want := isolation != pgx.ReadCommitted; refused != want {
+				t.Errorf("issue_resolved_recompute at %d under %s: refused %t (%v), want refused %t", version, isolation, refused, err, want)
+			}
 		}
 	}
 }

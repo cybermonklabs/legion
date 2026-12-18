@@ -21,8 +21,9 @@ the full lane, under the job id dispatch-browser. Each caller passes its own id 
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
-the reports from the shard and alone legs and publishes the run's flake rate.
+`chromium-bus` project, the file-filtered `chromium` leg for c-quiet, and the two-process,
+fake-embedder and visual jobs. The merge job combines the reports from the shard and alone legs
+and publishes the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
@@ -65,14 +66,18 @@ budget cancels the job. So the `if: always()` and `if: failure()` upload steps s
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
 A job budget is the backstop above the sum of its step budgets, so it never fires first.
 
-One step follows another rule: the shard job's browser step, whose budget is a hang guard set
-from the runners' spread rather than from the maximum, because on that step the maximum was a
-verdict on the runner. Its 11 minutes, the maximum plus 15 per cent, cut a leg of run 44985914477
-whose every row had passed, on a runner that ran the same rows 1.75 times slower than another of
-the same minute. Its budget is that factor times the p90 of the measured legs of the lane at its
-leg count, times the worst drift a row-time table up to a week old was measured to give, and
+Two browser steps depart from that rule.
+The shard job's browser-step budget is a hang guard set from the runners' spread rather than
+from the maximum, because on that step the maximum was a verdict on the runner.
+Its 11 minutes, the maximum plus 15 per cent, cut a leg of run 44985914477 whose every row had
+passed, on a runner that ran the same rows 1.75 times slower than another of the same minute.
+Its budget is that factor times the p90 of the measured legs of the lane at its leg count,
+times the worst drift a row-time table up to a week old was measured to give, and
 [the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
 holds the derivation.
+The alone job's new file-filtered `chromium` leg instead uses the declared c-quiet row budget
+and explicit margins, not a measured CI p90, as
+[its section](#the-quiet-observation-leg-chromium) derives.
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
 runs under the calling job's `permissions:`, and a caller that declares none hands it the
@@ -114,8 +119,10 @@ check.
 ## Why the binaries job builds what the suite runs
 
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
-three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
-handed to the shard and alone jobs in one artifact.
+three commands, natsd, the bus of the alone job's `chromium-bus` leg, and merge-window and
+rank-window-github, the two commands the inherited-rank row's stack-pass bridge starts.
+Three builds in two modules write these seven binaries once here, and the shard and alone jobs
+get them in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
 inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser,
@@ -146,16 +153,18 @@ Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 
 budget, so the rule in this file's head gives this job the measured maximum of every
 step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
 on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
-run that misses it builds five commands cold, which the planner measured at 3m37s for
-./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
-rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
-its own retry arithmetic rather than its measured maximum.
+run that misses it builds seven commands cold, in two modules, and two minutes would cancel
+it: the planner measured 3m37s for ./cmd/dispatch alone, a figure that predates the step's
+builds of merge-window and, in packages/daemon, rank-window-github. So the budget carries
+the cold build rather than the warm one, as the multiprocess job's Playwright install step,
+"Install Playwright Chromium", carries its own retry arithmetic rather than its measured maximum.
 
 ## Why the binaries job restores go-browser-binaries
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
-binaries) and the connections step's `go run`, each in this job's directory, and saves only what
+main with the texts of this job's two steps, the build step's three `CGO_ENABLED=0` builds (seven
+binaries, the third build in packages/daemon through `go -C ../daemon`) and the connections
+step's `go run`, each in this job's directory, and saves only what
 those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
 saves it.
 
@@ -172,8 +181,10 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 ## What the binaries build writes, and why it is static
 
 One `go build -o <directory>/` writes one binary per package, each named after it:
-dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+dispatch, dev-oidc-issuer, requestseed, natsd and merge-window; a second build names the
+broker's, from ./cmd/cipherd, broker; a third, in packages/daemon, writes rank-window-github.
+The inherited-rank row's stack-pass bridge (e2e/issues-list-stack-pass.ts) runs merge-window and
+rank-window-github from that directory, and refuses to start without them. CGO_ENABLED=0 is pinned on each build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
@@ -200,8 +211,8 @@ must find the artifact this job uploaded on the attempt before.
 ## Why one job builds the dashboard every lane serves
 
 Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
-it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
-legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
+it as `<job>-dashboard`. Its fourteen consumers in the full lane are six shard legs, five alone
+legs (including `chromium-bus` and c-quiet's `chromium`), and the visual, multiprocess and embedder jobs.
 
 The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
@@ -600,12 +611,12 @@ size and digest from it.
 ## What the shard job places, and what its budget leaves for it
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
-shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
+shard job's measured steps above); it copies the seven binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
 
 ## Why the shard job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all seven arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -993,6 +1004,8 @@ while it measures. The full lane alone: a pull request runs no clock row, since 
 job's machine cannot hold one still enough to measure. A fourth leg, `chromium-bus`, is a leg
 of this job for a reason of its own, which
 .github/ci-notes/dispatch-browser.md#the-bus-leg-chromium-bus gives.
+The fifth leg keeps c-quiet in its existing `chromium` project and selects only
+`e2e/issues-list-events.e2e.ts`; [its section](#the-quiet-observation-leg-chromium) explains why.
 
 Its steps are the shard job's, with three differences - one worker rather than four, the
 Playwright command of .github/scripts/dispatch-browser-alone-suite.sh, and no file store on the machine - and their commands are kept
@@ -1010,9 +1023,10 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget, its `timeout-minutes: 3`, is measured, on the full-lane run of the head that sharded
-this suite, 42316487530. The pull-request lane runs no leg of this job, so there is one
-run and three legs behind each figure, in seconds:
+The old legs' browser-step budget, 3 minutes, is measured on the full-lane run of the head that
+sharded this suite, 42316487530.
+The pull-request lane runs no leg of this job, so there is one run and three legs behind each
+figure, in seconds:
 
   step                                    chromium-alone  firefox-alone  webkit-alone
   Browser-test dispatch dashboard                    116            111           141
@@ -1078,8 +1092,64 @@ same budget and second attempt as there, and the pull is counted at that 355 s. 
 budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
 137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
 or 17 min 48 s, rounded up to 18 minutes.
-The browser step's own budget is unchanged, and it still
-fires first.
+The old legs' browser-step and job budgets stay unchanged, and the browser step still fires first.
+The new c-quiet leg has the separate derived guards below.
+
+## The quiet-observation leg, chromium
+
+The full lane runs `e2e/issues-list-events.e2e.ts` once, in project `chromium`, on a fifth leg of
+the existing alone job.
+The workflow passes that explicit file filter to
+`.github/scripts/dispatch-browser-alone-suite.sh <project> <connections> [file]`.
+Omitting the optional file argument, or passing it empty, keeps existing two-argument calls'
+whole-project selection.
+The new leg never runs the entire Chromium project.
+Neither `clockSpecNames` nor browser project membership changes, so the approved Verification
+selection `e2e/issues-list-events.e2e.ts --project=chromium` still selects c-quiet once.
+The same file also selects three failed-read regression rows: rank failure and Retry, rank
+answers during a held drag, and a failed three-page wave resumed by Retry.
+They require a server whose global delivery-rank route answers.
+
+The full shard arm's existing positional `lane_files` mechanism passes a negative-lookahead
+regular expression against each absolute spec path, excluding only this file.
+The pull-request and references arms are unchanged.
+The c-quiet row's declared v19 passing budget is 1,954 s, only 86 s below the shared browser
+step's 2,040 s cap.
+Its unmeasured 3.64 s shard fallback is not evidence of its runtime.
+An independent leg keeps that long real-time observation from stranding unrelated rows on a
+shared shard.
+
+Only this new leg gets a 40-minute browser-step guard.
+Its four rows declare 1,954 + 3 × 60 = 2,134 s: c-quiet's 1,954 s and the default 60 s timeout
+for each failed-read regression row.
+That leaves 266 s for the harness and teardown within the 2,400 s guard.
+Its job guard keeps the old alone job's non-browser allowance of 4 x 120 + 408 = 888 s:
+2,400 + 888 = 3,288 s, or 54 min 48 s, rounded up to 55 minutes.
+These are derived guards, not measured CI p90 values or guarantees of future runtime.
+The ordinary shards retain their 34-minute browser-step and 56-minute job limits.
+The four old alone legs retain their 3-minute browser-step and 18-minute job limits.
+
+The invocation explicitly passes `--workers=1 --retries=0` and no `--shard`.
+Ordinary Chromium has one whole-test retry on CI; this leg instead follows the existing
+isolated projects' zero-retry policy.
+The script makes that policy explicit for every alone leg, without changing the old projects'
+behavior or c-quiet's approved three internal timely write tries.
+
+The workflow names every alone job `alone (<project>)` explicitly, so adding a file value to
+the matrix does not add that value to the job name the merge job reads.
+The new project's name `chromium` differs from `chromium-alone`, so its existing artifact
+templates produce distinct names without changing old legs' names.
+Its blob is `report-alone-chromium.zip`, its count is `rows/alone-chromium.txt`, and its blob
+artifact is `<job>-blob-alone-chromium-<attempt>`.
+The existing uploads, attempt selection, report merge and row accounting include this leg.
+
+`packages/dispatch/e2e/__tests__/pull-request-lane.test.ts` uses actual Playwright listings to
+compare the full arm's former unfiltered selection with the filtered shared selection plus the
+isolated selection read from the workflow.
+Sorted row lists, including expected status, fail on either a lost row or a duplicate.
+The test also requires c-quiet once in Chromium and each of the three failed-read rows once,
+all absent from the shared selection and present together in the new leg.
+The pull-request subset, 350-row budget and 150-real-stack-row budget remain.
 
 ## The bus leg, chromium-bus
 
@@ -1104,7 +1174,8 @@ that would see the file ignores it, and the project carries `default: false`.
 Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
 runs one project on one stack
-(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
+(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project"`, with
+`.github/scripts/dispatch-browser-alone-suite.sh#--workers=1 --retries=0`), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
 downloads the binaries and the dashboard, builds the contracts, and starts one stack's Postgres
 without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
@@ -1152,7 +1223,7 @@ directory and why there is a second; the four steps are the same here.
 
 ## Why the alone job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all seven arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
@@ -1186,15 +1257,15 @@ One stack here, not four: it is one per Playwright worker, and this leg runs one
 worker, which the command of .github/scripts/dispatch-browser-alone-suite.sh says in
 `--workers=1` rather than leaning on the
 configuration's own default of the same number (`workers: 1`,
-e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
-three other stacks on the machine would be in the reading. That stack is a harness and
-a Postgres of its own, that last one an initdb and a pg_ctl out of
+e2e/playwright.config.ts). The clock projects' rows measure wall time, and
+three other stacks on the machine would be in the reading; c-quiet also runs on its own leg.
+That stack is a harness and a Postgres of its own, that last one an initdb and a pg_ctl out of
 DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with
 pgvector; the binaries directory is set on the command line, not in this step's
 `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
-legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
+legs run are clock specs, and neither they, the bus leg's spec nor c-quiet upload or download files.
 `chromium-alone` runs all five wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`, `heavy-bodies`,
 `inbox-dismissed-timing` and `nested-directive` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
@@ -1216,10 +1287,11 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 3`, is the 3 minutes the job's head derives from the sharded head's own
-run, and the containerised reading taken on sha256:ba003193 does not move it: the most
-this step took over the nine legs the job's head lists is 69 s, well under
+The old legs' browser-step budget, 3 minutes, is what the job's head derives from the sharded
+head's own run, and the containerised reading taken on sha256:ba003193 does not move it:
+the most this step took over the nine legs the job's head lists is 69 s, well under
 webkit-alone's 141 s there, so the pooled maximum the rule reads is still 141 s.
+The new c-quiet leg instead uses [its derived 40-minute guard](#the-quiet-observation-leg-chromium).
 
 ## Why the alone job's blob upload is always
 
@@ -1236,9 +1308,11 @@ store log to collect.
 
 Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
 since they say what the stack's servers did while the clock was read, and the memory and
-CPU readings are also what says the machine was quiet while it measured. These three
-projects and `chromium-bus` set `retries: 0` of their own (e2e/playwright.config.ts), so no row
-of this job is retried and none is reported flaky.
+CPU readings are also what says the machine was quiet while it measured.
+The three clock projects and `chromium-bus` set `retries: 0` of their own
+(e2e/playwright.config.ts); the script explicitly passes `--retries=0` for every alone leg,
+including c-quiet's otherwise retryable `chromium`, so no row of this job is retried and none is
+reported flaky.
 
 ## Why the alone job uploads the failed rows' traces
 

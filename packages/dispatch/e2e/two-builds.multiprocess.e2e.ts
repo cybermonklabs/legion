@@ -373,6 +373,17 @@ function highlightsCode(dist: Dist): boolean {
   return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
 }
 
+/** The Issues list's page chunk (`features/issues-list/IssuesListPage.tsx`), as a build's dist
+ *  names it. */
+const issuesListChunk = /^\/assets\/IssuesListPage-[A-Za-z0-9_-]+\.js$/;
+
+/** Whether a page of `dist` draws the Issues list at `/issues`: whether that build holds the
+ *  list's page chunk. A build from before the list has no such route, and draws its not-found
+ *  page there; the walk opens pages of both builds, as `highlightsCode` says. */
+function listsIssues(dist: Dist): boolean {
+  return [...dist.files.keys()].some((file) => issuesListChunk.test(file));
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -460,6 +471,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .locator(`[data-testid="window-pane"][data-agent="${session.session_id}"]`),
       ],
       url: `/machines/${machine}`,
+    },
+    {
+      // The list's first row, which it draws once its first page has answered, under its own
+      // heading; a page of a build from before the list draws its not-found page here.
+      route: "/issues",
+      shows: (page) =>
+        listsIssues(dist)
+          ? [heading(page, "Issues"), page.locator("[data-issue-key]").first()]
+          : [heading(page, "Page not found")],
+      url: "/issues",
     },
     { route: "/issues/:key/*", shows: (page) => [issueHeading(page, shown.issue)], url: issue },
     {

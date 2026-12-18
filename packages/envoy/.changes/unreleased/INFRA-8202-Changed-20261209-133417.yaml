@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` test a page's and its `total`'s
+  visibility against the projects the caller sees, bound as a `text[]`
+  (`access.SeenProjectClause`), rather than against the jsonb of the caller's visibility argument,
+  so an index of issues by project can serve the count instead of a test of every row. The
+  hierarchy filters and each row's `parent` and `ancestors` keep the jsonb test. Every answer is
+  unchanged: the same rows, order, `total`, `visible_projects` and refusals.
+time: 2026-12-09T13:34:17Z
+custom:
+    Issue: INFRA-8202

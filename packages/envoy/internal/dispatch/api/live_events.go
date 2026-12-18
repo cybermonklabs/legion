@@ -164,7 +164,8 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 	}
 
-	replay, err := s.resolveEventReplay(ctx, since, subscription.head, head, replacedFrom, behind)
+	caller := stream.Caller()
+	replay, err := s.resolveEventReplay(ctx, caller, since, subscription.head, head, replacedFrom, behind)
 	if err != nil {
 		s.endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
 		return
@@ -197,6 +198,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// log it was reading; the relay ends the generation at a reset instead, which ends this
 	// subscription, and the page comes back on a new one, which clamps its since against the log
 	// as it then stands.
+	//
+	// Each event goes out cut for this subscription's reader (liveFrameFor): the viewer the replay
+	// resolved after its read, and again after each event that can move what the reader sees
+	// (sightMovingEvents) and at each catch-up, so every event after such an event is cut by the
+	// sight it left.
+	viewer := replay.viewer
 	after := replay.after
 	for {
 		select {
@@ -207,10 +214,21 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
+				frame, err := liveFrameFor(sub, event, viewer)
+				if err != nil {
+					s.endEventsAfterFailure(ctx, stream, sub, "cut a relayed event for its reader", err)
+					return
+				}
+				if stream.SendWait(ctx, frame) != nil {
 					return
 				}
 				after = event.Event.ID
+				if sightMovingEvents[event.Event.Type] {
+					if viewer, err = s.readerViewer(ctx, caller); err != nil {
+						s.endEventsAfterFailure(ctx, stream, sub, "resolve what its reader sees", err)
+						return
+					}
+				}
 				continue
 			}
 			select {
@@ -223,7 +241,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				return
 			default:
 			}
-			next, caughtUp, ok := s.resumeAfterOverflow(ctx, after)
+			next, caughtUp, ok := s.resumeAfterOverflow(ctx, caller, after)
 			if !ok {
 				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 				return
@@ -233,7 +251,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			if !sendReplayedEvents(ctx, stream, sub, caughtUp.events) {
 				return
 			}
-			after = caughtUp.after
+			viewer, after = caughtUp.viewer, caughtUp.after
 		}
 	}
 }
@@ -251,13 +269,28 @@ func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, ev
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
 // overflow (resumeAfterOverflow): the events to send, whether they are everything the page lacks
-// (complete), the id its events_start names (start), and the id at or below which the live loop
-// skips an event (after).
+// (complete), the id its events_start names (start), the id at or below which the live loop
+// skips an event (after), and the viewer of the subscription's reader (viewer, nil for a reader
+// that resolved to none), which cut the replayed events and which the live loop cuts by until an
+// event moves it. It is resolved after the replay's read, so no change of access that the
+// replayed events hold is newer than it.
 type eventReplay struct {
 	events   []relayedEvent
 	complete bool
 	start    int64
 	after    int64
+	viewer   *model.Viewer
+}
+
+// unreplayed is replay, which replays nothing, with the viewer of caller, the subscription's
+// reader (readerViewer), resolved now.
+func (s *server) unreplayed(ctx context.Context, caller model.Actor, replay eventReplay) (eventReplay, error) {
+	viewer, err := s.readerViewer(ctx, caller)
+	if err != nil {
+		return eventReplay{}, err
+	}
+	replay.viewer = viewer
+	return replay, nil
 }
 
 // resolveEventReplay answers a subscription whose relay subscription began at the cursor the relay
@@ -284,30 +317,32 @@ type eventReplay struct {
 // never lowers it, resumes from an id of the old log: it is replayed nothing, is not complete and
 // starts at published, so the new log's events reach it rather than sitting below a since that
 // will never be passed.
-func (s *server) resolveEventReplay(ctx context.Context, since *int64, published, head, replacedFrom int64, behind int) (eventReplay, error) {
+//
+// caller is the subscription's reader, whose viewer every answer carries (eventReplay.viewer).
+func (s *server) resolveEventReplay(ctx context.Context, caller model.Actor, since *int64, published, head, replacedFrom int64, behind int) (eventReplay, error) {
 	if since == nil {
 		if replacedFrom < 0 {
-			return eventReplay{start: published, after: published}, nil
+			return s.unreplayed(ctx, caller, eventReplay{start: published, after: published})
 		}
-		return s.replayThrough(ctx, min(replacedFrom, published), published, false, -1)
+		return s.replayThrough(ctx, caller, min(replacedFrom, published), published, false, -1)
 	}
 	resume := *since
 	if resume > published {
 		if resume <= head {
-			return eventReplay{complete: true, start: resume, after: resume}, nil
+			return s.unreplayed(ctx, caller, eventReplay{complete: true, start: resume, after: resume})
 		}
-		return eventReplay{start: published, after: published}, nil
+		return s.unreplayed(ctx, caller, eventReplay{start: published, after: published})
 	}
-	return s.replayThrough(ctx, resume, published, true, behind)
+	return s.replayThrough(ctx, caller, resume, published, true, behind)
 }
 
-// replayThrough is the bounded replay of (from, published]: every event there, each encoded once,
-// when they are at most maxLiveReplay of them and their encodings total at most maxLiveReplayBytes,
-// and complete says so in the events_start. Past either bound nothing is replayed and the
-// subscription starts at published, not complete, so its page refreshes what it shows. behind is
-// how many events stand there, counted up to maxLiveReplay+1, or below zero when the caller has not
-// counted them, and it counts them itself.
-func (s *server) replayThrough(ctx context.Context, from, published int64, complete bool, behind int) (eventReplay, error) {
+// replayThrough is the bounded replay of (from, published]: every event there, each cut for
+// caller, the subscription's reader, and encoded once, when they are at most maxLiveReplay of them
+// and their encodings total at most maxLiveReplayBytes, and complete says so in the events_start.
+// Past either bound nothing is replayed and the subscription starts at published, not complete, so
+// its page refreshes what it shows. behind is how many events stand there, counted up to
+// maxLiveReplay+1, or below zero when the caller has not counted them, and it counts them itself.
+func (s *server) replayThrough(ctx context.Context, caller model.Actor, from, published int64, complete bool, behind int) (eventReplay, error) {
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
 			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
@@ -316,13 +351,22 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 		}
 	}
 	if behind > maxLiveReplay {
-		return eventReplay{start: published, after: published}, nil
+		return s.unreplayed(ctx, caller, eventReplay{start: published, after: published})
 	}
 	// The replay serves whoever subscribed, and this read resolves no credential of theirs, so it
 	// reads as one that proves no author: an ask reserved for its author carries no detail here
 	// (refs' visibility registry).
 	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
+		return eventReplay{}, err
+	}
+	// What the reader sees is read after the rows, and the rows are cut for it before they are
+	// encoded, so the byte bound counts what the page is sent.
+	viewer, err := s.readerViewer(ctx, caller)
+	if err != nil {
+		return eventReplay{}, err
+	}
+	if err := s.cutEvents(ctx, viewer, missed); err != nil {
 		return eventReplay{}, err
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
@@ -334,20 +378,21 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 		}
 		size += len(encoded)
 		if size > maxLiveReplayBytes {
-			return eventReplay{start: published, after: published}, nil
+			return eventReplay{start: published, after: published, viewer: viewer}, nil
 		}
 		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded})
 	}
-	return eventReplay{events: replayed, complete: complete, start: from, after: published}, nil
+	return eventReplay{events: replayed, complete: complete, start: from, after: published, viewer: viewer}, nil
 }
 
 // resumeAfterOverflow answers a subscription the relay dropped, holding every event through after:
 // a new relay subscription and what it missed, (after, published] of that new subscription,
-// resolved as a resume from after (resolveEventReplay). The new subscription is made before the
-// caller cancels the dropped one, so the generation runs on between them. false is a catch-up that
-// is not complete (past the replay's bounds, or from a log replaced meanwhile) or that failed; the
-// subscription then ends, and its page subscribes again from the last id it applied.
-func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySubscription, eventReplay, bool) {
+// resolved as a resume from after (resolveEventReplay) for caller, the subscription's reader,
+// whose viewer it resolves again. The new subscription is made before the caller cancels the
+// dropped one, so the generation runs on between them. false is a catch-up that is not complete
+// (past the replay's bounds, or from a log replaced meanwhile) or that failed; the subscription
+// then ends, and its page subscribes again from the last id it applied.
+func (s *server) resumeAfterOverflow(ctx context.Context, caller model.Actor, after int64) (relaySubscription, eventReplay, bool) {
 	next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, false
@@ -357,7 +402,7 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, false
 	}
-	caughtUp, err := s.resolveEventReplay(ctx, &after, next.head, head, -1, behind)
+	caughtUp, err := s.resolveEventReplay(ctx, caller, &after, next.head, head, -1, behind)
 	if err != nil || !caughtUp.complete {
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, false
@@ -410,8 +455,9 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 
 // liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
 // which is what a page reads every event as. The relay encodes each live event once for every
-// subscriber and a replay encodes each missed event once, so a frame sent live and the same frame
-// replayed carry the same bytes.
+// subscriber and a replay encodes each missed event once, each cut for the subscription's reader
+// before it is encoded (liveFrameFor, replayThrough), so a frame sent live and the same frame
+// replayed to the same reader carry the same bytes.
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,

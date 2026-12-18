@@ -96,10 +96,14 @@ func TestRankAcrossProjects(t *testing.T) {
 				if index%3 == 0 {
 					labels = append(labels, "second-filter")
 				}
+				var assignee any
+				if index%2 == 0 {
+					assignee = "alice"
+				}
 				if _, err := database.Pool.Exec(t.Context(), `update issues
 					set rank = $2, created_at = $3, status = $4, updated_at = $5,
-					    closed_at = $6, priority = $7, labels = $8, route = 'role:rank-list-worker'
-					where key = $1`, key, fmt.Sprintf("U%03d", index), created, status, updated, closed, ownPriority, labels); err != nil {
+					    closed_at = $6, priority = $7, labels = $8, route = 'role:rank-list-worker', assignee = $9
+					where key = $1`, key, fmt.Sprintf("U%03d", index), created, status, updated, closed, ownPriority, labels, assignee); err != nil {
 					t.Fatalf("set list fixture %s: %v", key, err)
 				}
 			}
@@ -109,7 +113,7 @@ func TestRankAcrossProjects(t *testing.T) {
 		// as_of shadow reads consistent with that fixture before taking the cut.
 		if _, err := database.Pool.Exec(t.Context(), `update events e set payload = e.payload ||
 			jsonb_build_object('rank', i.rank, 'status', i.status, 'priority', i.priority,
-			    'labels', i.labels, 'route', i.route, 'updated_at', i.updated_at, 'closed_at', i.closed_at)
+			    'labels', i.labels, 'assignee', i.assignee, 'route', i.route, 'updated_at', i.updated_at, 'closed_at', i.closed_at)
 			from issues i where e.issue_key = i.key and e.type in ('issue.created', 'issue.updated', 'issue.closed')`); err != nil {
 			t.Fatalf("record the SQL fixture in its state payloads: %v", err)
 		}
@@ -143,6 +147,19 @@ func TestRankAcrossProjects(t *testing.T) {
 		byKey := make(map[string]model.IssueSummary, len(all))
 		for _, row := range all {
 			byKey[row.Key] = row
+		}
+		isBelowFirst := func(row model.IssueSummary) bool {
+			for row.Parent != nil {
+				if *row.Parent == first {
+					return true
+				}
+				parent, present := byKey[*row.Parent]
+				if !present {
+					t.Fatalf("fixture parent %s is missing", *row.Parent)
+				}
+				row = parent
+			}
+			return false
 		}
 		statesAdvance := func(row model.IssueSummary) bool {
 			return slices.ContainsFunc(row.Advances, func(advance model.IssueAdvance) bool {
@@ -208,11 +225,34 @@ func TestRankAcrossProjects(t *testing.T) {
 					rows["as_of"] = []rankListFilterRow{{query: url.Values{"as_of": {cut.String()}}}}
 				} else {
 					orderKey, shape = "sort", reflect.TypeOf(issueListV2Query{})
+					rows["roots"] = []rankListFilterRow{{query: url.Values{"roots": {"true"}}, keep: func(row model.IssueSummary) bool { return row.Parent == nil }}}
+					rows["ancestor"] = []rankListFilterRow{{query: url.Values{"ancestor": {first}}, keep: isBelowFirst}}
 					rows["updated_from"] = []rankListFilterRow{{query: url.Values{"updated_from": {stamp}}, keep: func(row model.IssueSummary) bool { return !row.UpdatedAt.Before(watermark) }}}
 					rows["updated_to"] = []rankListFilterRow{{query: url.Values{"updated_to": {stamp}}, keep: func(row model.IssueSummary) bool { return row.UpdatedAt.Before(watermark) }}}
 					rows["closed_from"] = []rankListFilterRow{{query: url.Values{"closed_from": {stamp}}, keep: func(row model.IssueSummary) bool { return row.ClosedAt != nil && !row.ClosedAt.Before(watermark) }}}
 					rows["closed_to"] = []rankListFilterRow{{query: url.Values{"closed_to": {stamp}}, keep: func(row model.IssueSummary) bool { return row.ClosedAt != nil && row.ClosedAt.Before(watermark) }}}
 					rows["ref"] = []rankListFilterRow{{query: url.Values{"ref": {first}}, keep: func(row model.IssueSummary) bool { return row.Key == first }}}
+					rows["assignee"] = []rankListFilterRow{
+						{query: url.Values{"assignee": {"me"}}, keep: func(row model.IssueSummary) bool { return row.Assignee != nil && *row.Assignee == "alice" }},
+						{query: url.Values{"assignee": {"none"}}, keep: func(row model.IssueSummary) bool { return row.Assignee == nil }},
+					}
+					rows["without_label"] = []rankListFilterRow{{query: url.Values{"without_label": {"RANK-FILTER"}}, keep: func(row model.IssueSummary) bool {
+						return !slices.Contains(row.Labels, "rank-filter")
+					}}}
+					rows["group"] = []rankListFilterRow{{query: url.Values{"group": {"project"}}, compare: func(a, b model.IssueSummary) int {
+						aProject, _, _ := strings.Cut(a.Key, "-")
+						bProject, _, _ := strings.Cut(b.Key, "-")
+						if order := strings.Compare(aProject, bProject); order != 0 {
+							return order
+						}
+						return compareRankListRows(a, b)
+					}}}
+					// after reads the page after ranked[9], its position in the rank order written
+					// from the row's own fields as a client writes it (issueRowPosition,
+					// checkRankListAfterPage).
+					position := issueRowPosition(t, issueListItemV2{IssueSummary: ranked[9]}, "rank", "none")
+					rows["after"] = []rankListFilterRow{{query: url.Values{"after": {position}}}}
+					requireRankListRefusal(t, handler, "/api/v2/issues?"+url.Values{"sort": {"rank"}, "after": {position}, "offset": {"7"}}.Encode(), "INVALID_QUERY")
 				}
 				rows[orderKey] = []rankListFilterRow{{}}
 				keys := rankListQueryKeys(shape)
@@ -235,6 +275,18 @@ func TestRankAcrossProjects(t *testing.T) {
 								if len(want) == 0 || len(want) == len(ranked) {
 									t.Fatalf("filter fixture %s selects %d of %d, want a nonempty proper subset", query.Encode(), len(want), len(ranked))
 								}
+							}
+							if row.compare != nil {
+								want = slices.Clone(want)
+								slices.SortFunc(want, row.compare)
+								if slices.Equal(summaryKeys(want), summaryKeys(ranked)) {
+									t.Fatalf("group fixture %s does not change rank order", query.Encode())
+								}
+							}
+							if key == "after" {
+								query.Set("limit", "250")
+								checkRankListAfterPage(t, handler, query, ranked, 10)
+								return
 							}
 							limit, offset := 250, 0
 							if key == "offset" {
@@ -485,12 +537,8 @@ func testCrossRankOrderedPagePlan(t *testing.T) {
 				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 					t.Run(mode, func(t *testing.T) {
 						plan, raw := explainCrossRankPage(t, r.db, *listing, mode)
-						var page *analyzedNode
+						page := pageTerm(plan)
 						for _, node := range plan.everyNode() {
-							if node.SubplanName == "CTE page" {
-								copy := node
-								page = &copy
-							}
 							if node.NodeType == "Sort" || node.NodeType == "Incremental Sort" {
 								if node.Rows > 250 {
 									t.Errorf("%s produces %.0f rows, want at most 250\n%s", node.name(), node.Rows, raw)
@@ -531,7 +579,7 @@ func explainCrossRankPage(t *testing.T, database *store.Store, listing storetest
 		}
 	}()
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, format json) execute rank_page"+speedLiterals(t, listing.Args)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) execute rank_page"+speedLiterals(t, listing.Args)).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var plans []struct {
@@ -563,8 +611,9 @@ func crossRankPageReadsIndex(node analyzedNode, index string) bool {
 }
 
 type rankListFilterRow struct {
-	query url.Values
-	keep  func(model.IssueSummary) bool
+	query   url.Values
+	keep    func(model.IssueSummary) bool
+	compare func(model.IssueSummary, model.IssueSummary) int
 }
 
 func compareRankListRows(a, b model.IssueSummary) int {
@@ -620,6 +669,25 @@ func checkRankListPage(t *testing.T, handler http.Handler, version string, query
 			got, total, gotLimit, gotOffset, want, len(all), limit, offset)
 	}
 	return got
+}
+
+// checkRankListAfterPage reads the /api/v2 page query names, which reads after the row of all at
+// from-1, and holds it to the rows of all from from on, within the page's limit: the page starts
+// after the position, at offset 0, and total still counts all, the rows before it among them.
+func checkRankListAfterPage(t *testing.T, handler http.Handler, query url.Values, all []model.IssueSummary, from int) {
+	t.Helper()
+	target := "/api/v2/issues?" + query.Encode()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Errorf("GET %s: status=%d body=%s, want 200 serving the page after the position", target, response.Code, response.Body.String())
+		return
+	}
+	answer := decodeBody[page[model.IssueSummary]](t, response)
+	want := summaryKeys(all[from:min(from+answer.Limit, len(all))])
+	if got := summaryKeys(answer.Items); !slices.Equal(got, want) || answer.Total != len(all) || answer.Offset != 0 || answer.Limit != 250 {
+		t.Errorf("GET %s: keys=%v total=%d limit=%d offset=%d, want keys=%v total=%d limit=250 offset=0", target,
+			got, answer.Total, answer.Limit, answer.Offset, want, len(all))
+	}
 }
 
 func requireRankListRefusal(t *testing.T, handler http.Handler, target, code string) {
@@ -913,6 +981,11 @@ func testCrossRankTitleAndRankEvent(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	a, b, c := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("CC", "M", 3)
 	moved, tail := r.issue("PP", "y", 4), r.issue("TT", "z", 5)
+	// Both rewritten suffix members have parents, with different ancestor depths, so the
+	// emitted payloads must retain the batch's result for each issue rather than a root's [].
+	asOfWrite(t, r.h, http.MethodPatch, "/api/v1/issues/"+b, map[string]any{"parent": a}, "alice")
+	asOfWrite(t, r.h, http.MethodPatch, "/api/v1/issues/"+c, map[string]any{"parent": b}, "alice")
+	ancestors := map[string][]string{b: {a}, c: {b, a}}
 	titles := make(map[string]string, 5)
 	for _, key := range []string{a, b, c, moved, tail} {
 		titles[key] = readTestIssue(t, r.h, key).Title
@@ -970,6 +1043,9 @@ func testCrossRankTitleAndRankEvent(t *testing.T) {
 		var payload model.IssueEventPayload
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			t.Fatal(err)
+		}
+		if want := ancestors[payload.Key]; !slices.Equal(payload.Ancestors, want) {
+			t.Errorf("event on %s has ancestors %v, want actual parent chain %v", payload.Key, payload.Ancestors, want)
 		}
 		if payload.Title != titles[payload.Key] {
 			t.Errorf("event on %s has title %q, want %q", payload.Key, payload.Title, titles[payload.Key])

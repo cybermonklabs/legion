@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
@@ -32,14 +32,24 @@ import { columnFilterSpec, type Item } from "./issues-table-model";
  *  reason: from its own press until the list read again moves its issue up the queue and takes
  *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
 export function IssueRow({
+  across = false,
   busy,
+  drag,
   index,
   measure,
   moved,
   onStartNext,
   row,
 }: {
+  /** A row of the Issues list across projects (`IssuesTable`'s listing `{ across }`): it is
+   *  named by its cells, so a reader hears the status, the labels, the project and the holder it
+   *  shows beside its key and title, and it carries `data-issue-key`, which the list's browser
+   *  checks find a row by (`e2e/issues-list-seed.ts`). */
+  across?: boolean;
   busy: boolean;
+  /** Optional sortable-row props supplied by the listing. Its ref includes `measure`; ordinary
+   *  project rows neither register a drag nor load a sortable hook. */
+  drag?: ComponentProps<"tr">;
   index: number;
   measure: (element: Element | null) => void;
   /** The issues this action has just changed, which the row shows until the next one. */
@@ -54,13 +64,15 @@ export function IssueRow({
   const changed = moved.has(issue.key);
   return (
     <tr
-      aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
+      {...drag}
+      aria-label={across ? undefined : `${issue.key} ${issue.title}`}
+      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""} ${drag === undefined ? "" : "cursor-grab"}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
+      data-issue-key={across ? issue.key : undefined}
       data-issue-row={issue.key}
       data-moved={changed || undefined}
-      ref={measure}
+      ref={drag?.ref ?? measure}
       tabIndex={-1}
     >
       <DataTableCells

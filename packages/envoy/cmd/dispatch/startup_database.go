@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -139,6 +140,26 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	} else if filled > 0 {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
+	}
+
+	// issue_last_event (migration 20261203094524) holds each issue's largest events.id, one row
+	// for each issue with an event, 20261203094525's triggers keep it in step for every writer,
+	// events.Broker writes it in the statement that appends an event, and this writes the row of
+	// each issue whose events were stored before the triggers went live, in committed batches
+	// before the server listens. A batch that a copy write of issue_resolved refuses with 40001
+	// runs again with the fill's backoff (store.FillIssueLastEventIDs). A failed fill exits this
+	// pod, stops the rollout and leaves the old pods serving: the /api/v2 issue lists read the
+	// table with no test of a fill, so a process that served over an unfilled table would order
+	// every earlier issue that has no row as one with no event.
+	// The gatecontrol build serves a database without the table, so it fills nothing
+	// (events.GateControl).
+	if events.GateControl {
+		slog.Warn(gateControlLine)
+	} else if filled, err := database.FillIssueLastEventIDs(ctx); err != nil {
+		slog.Error("dispatch: fill issue_last_event for the events stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
 	}
 
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
@@ -351,6 +372,10 @@ func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, 
 // makes every element its block schema stages for the next version creatable
 // (pmdoc.CreateStagedForTest).
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
+
+// gateControlLine is the line the gatecontrol build (events.GateControl), the write-cost gate's
+// control server, logs at boot in place of the fill of issue_last_event.
+const gateControlLine = "dispatch: this gatecontrol build appends each event with no issue_list and no issue_last_event row, and runs no fill of issue_last_event or of issue_resolved's ancestors and copies"
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.

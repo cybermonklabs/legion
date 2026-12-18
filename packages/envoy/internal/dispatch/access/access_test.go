@@ -235,6 +235,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
+		"SeenProjectClause":          SeenProjectClause("p.key", "$1", "$2"),
 		"OpenClause":                 OpenClause("$1"),
 		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),

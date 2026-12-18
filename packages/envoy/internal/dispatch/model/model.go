@@ -1099,8 +1099,21 @@ type IssueSummary struct {
 	PriorityFrom     *string  `json:"priority_from"`
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
-	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
+	// Parent is the issue's parent; a row of GET /api/v2/issues or GET /api/v2/projects/{key}/issues
+	// answers it null where its reader may not read that parent, and the issue reads as a root.
+	Parent *string `json:"parent"`
+	// Ancestors is on every row of those two routes, whatever the page, its order or its hierarchy
+	// filter: the keys of the issues above the issue, nearest first, as its stored row of
+	// issue_resolved holds them, cut before the first entry its reader may not read (CutAncestry),
+	// so [] for a root and for an issue whose parent its reader may not read. It is absent where
+	// that row holds no chain (unknown), never [] for one, and on every row of GET /api/v1/issues.
+	Ancestors []string `json:"ancestors,omitzero"`
+	// LastEventID is the id of the issue's newest event, nil where it has none, as a row of those
+	// two routes reads it (their item's last_event_id, which only they answer: api's
+	// issueListItemV2). It is no member of any answer of this type, so GET /api/v1/issues answers
+	// as it did.
+	LastEventID *int64   `json:"-"`
+	BlockedBy   []string `json:"blocked_by"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -5162,12 +5175,103 @@ type Event struct {
 	Notify     bool      `json:"notify"`
 	CreatedAt  time.Time `json:"created_at"`
 	Payload    any       `json:"payload"`
+	// IssueList is the issue's list fields as the event's write left them, on every event an
+	// issue owns (IssueKey set): EventIssueList. It rides beside the payload, so every event of
+	// the issue carries it whatever its payload's type, and a list can test an issue it holds no
+	// row of against its view and its filters without a read. Nil on an event no issue owns and on
+	// one written before Dispatch stored the fields (events.issue_list null), so the member is
+	// absent from both, and a reader built before it ignores it.
+	IssueList *EventIssueList `json:"issue_list,omitempty"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+}
+
+// EventIssueList is what an issue list filters its rows by, of the issue an event belongs to, as
+// the event's write left it: Issue's Status, Labels and Assignee, in the type and the form an
+// issue read answers them (the labels as the row stores them, the assignee's login), the issue's
+// own parent, the priority the issue resolves to where the event's insert can know it, and the
+// chain of issues above it where the insert can know that. The insert reads them in the statement
+// that moves the issue's updated_at (events.Broker.QueueAppend), so they are the row the
+// transaction's earlier statements left, and a read of the log gives each event the fields it was
+// written with: a later write moves no stored event's fields, and appends an event of its own with
+// the fields it leaves.
+//
+// It names neither the project, which the envelope's Project carries, nor a pin, which is one
+// person's own and goes on no event every reader is sent: a list tests a pin against its own
+// reader's pins.
+type EventIssueList struct {
+	Status   string   `json:"status"`
+	Labels   []string `json:"labels"`
+	Assignee *string  `json:"assignee"`
+	// Parent is the issue's parent as the insert read the issue's row (parent_key), held as the
+	// JSON it is so a decode and an encode keep each of three states apart: a key, the parent;
+	// null, a root; and absent (nil), the event does not know it. The insert writes the member on
+	// every event, read from the row the event's own transaction left, so an event of a reparent
+	// carries the parent it wrote; it is absent from an event a release before the member wrote,
+	// and from one such a release writes while a newer one rolls out. A reader takes an absent
+	// parent as unknown, never as a root. KnownParent writes it and ParentKey reads it.
+	Parent json.RawMessage `json:"parent,omitempty"`
+	// ResolvedPriority is the priority the issue resolves to, read by the insert from the
+	// issue's stored row of issue_resolved, in one of three states, held as the JSON it is so a
+	// decode and an encode keep each one: a priority from 0 to 3; null, the issue resolves none;
+	// or absent (nil), the insert cannot know it. It is absent where the issue has no stored row
+	// yet (an issue its own transaction created, or one the fill has not reached), and on every
+	// event of a transaction that moved a priority or a parent: issue_resolved's triggers recompute
+	// at the commit, so inside such a transaction a stored row can still hold the answer from
+	// before it. The writer marks its write batch (store.WriteBatch.MarkResolvedPriorityPending). A reader takes an
+	// absent priority as unknown, never as none.
+	ResolvedPriority json.RawMessage `json:"resolved_priority,omitempty"`
+	// Ancestors is the keys of the issues above the issue, nearest first (its parent first), up to
+	// the root or the chain's depth bound of 32 links (refs.IssueDepthCap), as the issue's stored
+	// row of issue_resolved holds them (issue_resolved.ancestors), read by the insert in the same
+	// read of that row as ResolvedPriority. It holds three states, which a decode and an encode
+	// keep apart: a chain; empty and not nil, a root, which encodes as []; and nil, which omitzero
+	// leaves out, the insert cannot know it. It is nil wherever ResolvedPriority is absent, and
+	// where the stored row holds no chain yet (ancestors null, a row stored before
+	// 20261208100000_issue_resolved_ancestors that store.FillIssueResolvedAncestors has not
+	// reached). A reader takes absent ancestors as unknown, never as an empty chain.
+	Ancestors []string `json:"ancestors,omitzero"`
+}
+
+// KnownParent is the Parent of list fields whose insert read the issue's parent: key as JSON, or
+// null for a root (nil key).
+func KnownParent(key *string) json.RawMessage {
+	if key == nil {
+		return json.RawMessage("null")
+	}
+	// A string has nothing json.Marshal can fail on.
+	encoded, _ := json.Marshal(*key)
+	return encoded
+}
+
+// ParentKey is the parent the list fields name: its key and known, nil and known for a root, and
+// nil and not known where the event holds no parent member. A member that is neither a string nor
+// null is an error.
+func (l EventIssueList) ParentKey() (key *string, known bool, err error) {
+	if l.Parent == nil {
+		return nil, false, nil
+	}
+	if err := json.Unmarshal(l.Parent, &key); err != nil {
+		return nil, true, fmt.Errorf("decode issue_list parent %s: %w", l.Parent, err)
+	}
+	return key, true, nil
+}
+
+// ScanIssueList sets IssueList from the events.issue_list column a read of the log scanned whole:
+// nil for a null column, which is an event no issue owns or one written before the column was.
+func (e *Event) ScanIssueList(column []byte) error {
+	e.IssueList = nil
+	if column == nil {
+		return nil
+	}
+	if err := json.Unmarshal(column, &e.IssueList); err != nil {
+		return fmt.Errorf("decode event issue_list: %w", err)
+	}
+	return nil
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

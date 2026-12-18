@@ -257,8 +257,8 @@ test.each(["badge", "header"] as const)(
     try {
       expect(screen.getByText("P2", { selector: "span" }), `${variant} own priority`).toBeVisible();
       expect(screen.queryByRole("link"), `${variant} own priority has no source`).toBeNull();
-      expect(trigger(), `${variant} own priority has no description`).not.toHaveAttribute(
-        "aria-describedby"
+      expect(trigger(), `${variant} own priority classification`).toHaveAccessibleDescription(
+        /The level is a classification\. The level does not order delivery rank:/
       );
     } finally {
       own.unmount();
@@ -296,10 +296,11 @@ test.each(["badge", "header"] as const)(
     try {
       const before = inherited.container.textContent;
       const source = screen.queryByRole("link", { name: "ACME-1" });
-      // The list marks Unset, the issue's own priority, and the badge says P0 alone, so the
-      // trigger's description says the priority the issue works at and where it comes from.
+      // The list marks Unset, the issue's own priority. Its description keeps the source before
+      // the classification, while its accessible name still says only the control and level.
+      expect(trigger()).toHaveAccessibleName(`${PRIORITY} P0`);
       expect(trigger(), `${variant} inherited priority description`).toHaveAccessibleDescription(
-        "P0, from ACME-1"
+        /^P0, from ACME-1\. The level is a classification\. The level does not order delivery rank:/
       );
       await pick(inherited.user, PRIORITY, "P1");
       await waitFor(() =>

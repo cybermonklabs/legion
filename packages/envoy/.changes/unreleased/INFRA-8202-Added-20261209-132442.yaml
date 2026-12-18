@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` takes `after`, the page after a row of the list's own order, so a deep
+  page seeks to the last row of the page before rather than walking every row above it. A
+  position is the row's value of each field of its order, comma-joined, then its key:
+  `status,rank,created_at,key` for the default order, `rank,created_at,key`,
+  `priority,rank,created_at,key`, `updated_at,key` and `created_at,key` for the other sorts,
+  each with the group's field (`project`, `status` or `priority`) first under a group, and the
+  same fields for a descending sort. The page answers `offset` 0 and the exact `total` of the
+  whole filtered list, and a page of an order an index serves reads that index from the
+  position. A position that is not the order's is `400 POSITION_INVALID` naming `after` and the
+  order's fields, and `after` beside an `offset` other than 0 or beside `route_status` is
+  `400 INVALID_QUERY`. The route index entry of each route carries `positions`, one for each
+  order of a collection read by position (`[]` elsewhere), and the OpenAPI operation
+  `x-positions`. A request with no `after` answers as before;
+  `GET /api/v2/projects/{key}/issues` and `/api/v1` take no `after`.
+time: 2026-12-09T13:24:42Z
+custom:
+    Issue: INFRA-8202

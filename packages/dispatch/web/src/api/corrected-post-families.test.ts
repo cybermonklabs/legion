@@ -438,6 +438,7 @@ test("every computed query key resolves to the families it names", () => {
   // The positive control: the reader finds C-Q1's families and the computed ones C-Q1 misses.
   expect(SOURCE_FAMILIES.has("issue-messages")).toBe(true);
   expect(SOURCE_FAMILIES.has("me replies")).toBe(true);
+  expect(SOURCE_FAMILIES.has("issues-list")).toBe(true);
 });
 
 // A source is read as TypeScript reads it: a `//` inside a string is code, and a comment is no

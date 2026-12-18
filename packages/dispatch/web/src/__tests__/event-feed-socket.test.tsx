@@ -298,6 +298,35 @@ test("an out-of-order lower id never lowers the cursor", () => {
   }
 });
 
+// The page reads an event as the JSON Dispatch sent, so the list fields of the issue it belongs
+// to (`issue_list`) reach every reader of the feed's events, the issue's event log among them,
+// with no decoder between the socket and them to drop a member.
+test("an event's issue_list reaches the issue's event log as Dispatch sent it", () => {
+  const queryClient = newClient();
+  queryClient.setQueryData(["events", "CORE-1"], {
+    pages: [[issueUpdated(1)]],
+    pageParams: [undefined],
+  });
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  try {
+    const { socket, sub } = openFeed("1");
+    const event = {
+      ...issueUpdated(2),
+      issue_list: { status: "todo", labels: ["ready"], assignee: "bob", resolved_priority: 1 },
+    } as DispatchEvent;
+    receive(socket, eventFrame(sub, event));
+    const log = queryClient.getQueryData<{ pages: DispatchEvent[][] }>(["events", "CORE-1"]);
+    expect(log?.pages[0]?.[0]?.issue_list).toEqual({
+      status: "todo",
+      labels: ["ready"],
+      assignee: "bob",
+      resolved_priority: 1,
+    });
+  } finally {
+    hook.unmount();
+  }
+});
+
 /** Moves the fake clock `ms` on, in steps fine enough for the windows this file pins. */
 const advance = (ms: number) => tick(ms, 50);
 

@@ -23,7 +23,7 @@ import { flexRender } from "./DataTable";
  * radio group of the page's own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`), and a value
  * import of the table library (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds
  * query parameters through `URLSearchParams` or `URL`, not by joining strings
- * (`HAND_JOINED_QUERY`); exact API request URLs are outside that rule. In the eight features
+ * (`HAND_JOINED_QUERY`); exact API request URLs are outside that rule. In the nine features
  * whose address that module owns (`ADDRESS_FEATURES`) it refuses every read and write of the
  * address that goes round it - the router's hooks, a hand-built query, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
@@ -207,12 +207,13 @@ const ADDRESS_FEATURES = [
   "artifacts",
   "delivery",
   "inbox",
+  "issues-list",
   "priorities",
   "project",
   "search",
 ];
 
-/** The marks only those eight carry: a direct read or write of the page address, by the names
+/** The marks only those nine carry: a direct read or write of the page address, by the names
  *  the pages used before one module owned it, and the hooks and the redirect the router offers. */
 const ADDRESS_MARKS: readonly Mark[] = [
   {

@@ -37,6 +37,11 @@ type WriteBatch struct {
 	builds   []func() ([]any, error)
 	advisory advisorystore.Batch
 	run      string
+	// resolvedPriorityPending records that this batch's transaction changed an issue's priority or
+	// parent_key, so issue_resolved's deferred triggers have not recomputed yet. Every event this
+	// batch appends omits resolved_priority from its issue_list, whether queued before or after
+	// MarkResolvedPriorityPending.
+	resolvedPriorityPending bool
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -99,6 +104,18 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
 	return queued
+}
+
+// MarkResolvedPriorityPending marks this batch as part of a transaction that changed an issue's
+// priority or parent_key, so every event appended by this batch omits resolved_priority from its
+// issue_list, whether queued before or after this call.
+func (b *WriteBatch) MarkResolvedPriorityPending() {
+	b.resolvedPriorityPending = true
+}
+
+// ResolvedPriorityPending reports whether this batch carries the pending-priority mark.
+func (b *WriteBatch) ResolvedPriorityPending() bool {
+	return b.resolvedPriorityPending
 }
 
 // queueAdvisory preserves Queue's error context while tracking the lock's result in Send.
@@ -212,6 +229,7 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	defer func() { b.resolvedPriorityPending = false }()
 	if b.batch.Len() == 0 {
 		return nil
 	}

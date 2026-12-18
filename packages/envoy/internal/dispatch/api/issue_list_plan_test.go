@@ -22,7 +22,8 @@ import (
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term.
+// "CTE <term>", and a scan of one names its term. A sort's keys and a one-time filter that proves
+// a node's input empty are what the paging contract reads (requirePageWalk).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
@@ -33,6 +34,8 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
+	OneTimeFilter    string         `json:"One-Time Filter,omitempty"`
+	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`
 	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`

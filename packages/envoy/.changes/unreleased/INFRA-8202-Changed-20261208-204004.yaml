@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Unpaged issue lists that read stored priority membership fetch matched issues through their
+  tuple addresses, without hashing every issue's listing columns. Listing scans reuse their
+  row and scan-target storage, clearing the row before each scan so results keep independent
+  pointer and slice values. Response fields, visibility and ordering are unchanged.
+time: 2026-12-08T20:40:04Z
+custom:
+    Issue: INFRA-8202

@@ -139,6 +139,8 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// skipWriteConflictMapping removes the projection-conflict answer for its negative control.
+	skipWriteConflictMapping bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -623,6 +625,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.skipWriteConflictMapping = options.skipWriteConflictMapping
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

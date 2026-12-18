@@ -19,6 +19,16 @@
       "id": "3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f",
       "body": "**Ship it** on Friday."
     },
+    "issue_list": {
+      "status": "todo",
+      "labels": [
+        "ui"
+      ],
+      "assignee": "octocat@example.com",
+      "parent": null,
+      "resolved_priority": 1,
+      "ancestors": []
+    },
     "trees": {
       "payload.body": {
         "type": "doc",

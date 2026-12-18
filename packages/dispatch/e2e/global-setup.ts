@@ -63,6 +63,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { stackPassSelected } from "./harness-stack-pass";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -255,7 +256,14 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // `config.workers` is this run's resolved worker count, a `--workers` on the command line
   // included, and under `--shard` it is this process's own.
   const count = config.workers;
-  const stacks = await startStacks(count, { bus });
+  const stackPass = stackPassSelected({
+    argv: process.argv,
+    env: process.env,
+    projects: config.filteredProjects.map((project) => project.name),
+    processes: harnessProcessCount,
+    signIn: harnessSignIn,
+  });
+  const stacks = await startStacks(count, { bus, stackPass });
   // Every worker inherits what this writes (Playwright carries the environment `globalSetup`
   // leaves behind into each worker process), and resolves its own stack out of the manifest
   // through `TEST_PARALLEL_INDEX`; a process with no index of its own, this one included, reads

@@ -1,0 +1,40 @@
+-- 20261206131324_events_issue_list.up.sql
+--
+-- Event-time issue-list contract: the list fields of the issue an event belongs to, as the event's write
+-- left them.
+--
+--   issue_list   on an event an issue owns (issue_key set), the object
+--                {status, labels, assignee, resolved_priority} of that issue
+--                (model.EventIssueList): its status, its labels and its assignee as its row held
+--                them in the statement that inserted the event, which holds every write its
+--                transaction made before it, and the priority it resolves to as its stored row of
+--                issue_resolved holds it, null where it resolves none and left out where the
+--                insert cannot know it (store.WriteBatch.MarkResolvedPriorityPending or no stored row). The insert
+--                reads them in the statement that moves the issue's updated_at
+--                (events.Broker.QueueAppend), so a list that holds no row of the issue tests the
+--                event against its view and its filters with no read. Null on an event no issue
+--                owns, and on every event written before this migration or by the release before
+--                it.
+--
+-- The column is written once, by the event's insert, and never again: a later write to the issue
+-- appends an event of its own with the fields it leaves. Every reader of the log by the API, the
+-- live socket and the outbox reads it beside the payload and answers it as the event's
+-- `issue_list` member, which it leaves out where the column is null.
+--
+-- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
+-- events ACCESS EXCLUSIVE only for the catalog write. It must first wait for every transaction
+-- that holds the table: the runner bounds that wait at pgmigrate.LockTimeout (five seconds) and
+-- tries again up to pgmigrate.LockTimeoutAttempts times, after which the migration fails the
+-- boot, and every append queued behind the ALTER waits as long as it does. The census admits an
+-- `add column` of a base type with no default at any size of the table (pgmigrate's
+-- catalogOnlyAlterTable).
+--
+-- The release before this one neither reads nor writes the column: its insert names its columns
+-- and its reads name theirs. So the two roll side by side (cmd/dispatch/README.md, "Database
+-- migrations"), and an event that release appends while they do holds null, which this release
+-- reads as an event with no issue_list. No backfill writes the column for the events already
+-- stored: a census that rewrites a row refuses the deploy (cmd/dispatch/README.md, "Pre-deploy
+-- census"), and an issue's present fields are not the fields it had when an earlier event was
+-- written. Rolling back past this migration is an image rollback alone; the column left behind is
+-- read by nothing, and 20261206131324_events_issue_list.down.sql drops it by hand.
+alter table events add column issue_list jsonb;

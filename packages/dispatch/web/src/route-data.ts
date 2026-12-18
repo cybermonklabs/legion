@@ -3,7 +3,7 @@
  * that draws it, and one entry for each redirect. app.tsx maps over `ROUTES` to draw its
  * routes, and route-table.tsx holds the component the router draws for each entry. Scripts, e2e
  * modules and the build's checks read the routes here without loading React, React Router or a
- * page, so this module imports nothing and each path is a literal. Nine of the paths are also
+ * page, so this module imports nothing and each path is a literal. Ten of the paths are also
  * constants of app-route-paths.ts, which the app's other modules import; route-table.test.ts holds
  * each of those literals to its constant.
  *
@@ -112,6 +112,13 @@ export const ROUTES = [
     paths: ["/machines/:machine"],
     module: "features/machines/MachinePage.tsx",
     component: "MachinePage",
+    load: "lazy",
+  },
+  {
+    id: "issues",
+    paths: ["/issues"],
+    module: "features/issues-list/IssuesListPage.tsx",
+    component: "IssuesListPage",
     load: "lazy",
   },
   {

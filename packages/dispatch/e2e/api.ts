@@ -7,9 +7,11 @@ import {
   type InboxThreadKind,
   type paths,
 } from "@legion/contracts";
-import type { Cookie } from "@playwright/test";
+import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { APIRequestContext, Cookie } from "@playwright/test";
 import {
   type Body,
+  type Json200,
   type Op,
   type PathParams,
   type PathsOf,
@@ -522,22 +524,87 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/coverage", { params: { key: issue } }, options);
 }
 
-/** The project list in the server's order: lifecycle status, then rank.
+/** The project list in the server's order: lifecycle status, then rank; with `project`
+ *  undefined, the issues of every project the caller may read, in the same order.
  *
  *  The route answers the page object where the call asks for one with `limit` or `offset`, and
  *  the whole list otherwise; this read asks for neither. */
-export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project } }, options);
+export async function listIssues(project: string | undefined, options: ApiOptions = {}) {
+  const answered = await get(
+    "/api/v1/issues",
+    { query: project === undefined ? {} : { project } },
+    options
+  );
   if (!Array.isArray(answered)) {
     throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
   }
   return answered;
 }
 
+// The two `/api/v2` routes below are typed from the `/api/v2` document (`@legion/contracts/
+// dispatch-api-v2`), whose shapes the `/api/v1` document's `paths` does not hold: each names its
+// pattern as a key of that document, so a route the document drops is an error here.
+
+/** `GET /api/v2/issues`, the read the Issues list (`/issues`) makes. */
+const ISSUE_LIST_V2 = "/api/v2/issues" satisfies keyof PathsV2;
+type IssueListV2 = PathsV2[typeof ISSUE_LIST_V2]["get"];
+
+/** What one read of `GET /api/v2/issues` asks: its filters, `sort`, `group`, `limit`, and where
+ *  the page starts, `after` a row's position (as the Issues list reads a later page) or `offset`,
+ *  under the names the route reads. */
+export type IssueListV2Query = QueryParams<IssueListV2>;
+
+/** One page of `GET /api/v2/issues`: `items`, `total`, `limit`, `offset` and
+ *  `visible_projects`. */
+export type IssueListV2Page = Json200<IssueListV2>;
+
+/** One issue of such a page. */
+export type IssueListV2Item = NonNullable<IssueListV2Page["items"]>[number];
+
+/**
+ * One page of `GET /api/v2/issues` for `query`, read as `options` says (alice's cookie unless it
+ * names another caller), or through `options.via`, a browser context's own request client: the
+ * read then carries that context's cookies, its signed-in person's session, as a read the page
+ * itself makes would. A refusal throws, naming the status and the server's answer.
+ */
+export async function listIssuesV2(
+  query: IssueListV2Query,
+  options: ApiOptions & { via?: APIRequestContext } = {}
+): Promise<IssueListV2Page> {
+  const path = routeUrl(ISSUE_LIST_V2, {}, query);
+  if (options.via === undefined) {
+    return request<IssueListV2Page>(path, "GET", undefined, options);
+  }
+  const answer = await options.via.get(path);
+  if (!answer.ok()) {
+    throw new Error(`GET ${path} failed: ${answer.status()} ${await answer.text()}`);
+  }
+  return (await answer.json()) as IssueListV2Page;
+}
+
+/** `POST /api/v2/_test/projects/{key}/visibility`, the test hook that makes a project public or
+ *  private. */
+const PROJECT_VISIBILITY_V2 = "/api/v2/_test/projects/{key}/visibility" satisfies keyof PathsV2;
+type ProjectVisibilityV2 = PathsV2[typeof PROJECT_VISIBILITY_V2]["post"];
+
+/**
+ * Makes project `key` public or private, with its `project.access_changed` event, in one
+ * transaction. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh): no
+ * route a deployment serves makes a project private, and a row writes its data through the
+ * server. The caller is alice unless `options` names another; the answer is the project's access
+ * after the change.
+ */
+export function setProjectVisibility(
+  key: string,
+  visibility: NonNullable<RequestBody<ProjectVisibilityV2>>["visibility"],
+  options: ApiOptions = {}
+): Promise<Json200<ProjectVisibilityV2>> {
+  return request(routeUrl(PROJECT_VISIBILITY_V2, { key }), "POST", { visibility }, options);
+}
+
 // The five priority routes. A priority belongs to no project, so each of these reads or writes
-// the whole deployment's one order. Every caller here is the signed-in person rather than the
-// agent bearer (the default `as`), because a priority's margin draws who made each act and a
-// bearer would name a session there.
+// the whole deployment's one order. The default signed-in caller names who made each act.
+// A bearer would instead name a session there.
 
 /** `GET /api/v1/priorities`: every live priority in rank order with the work under each, and
  *  the two faults the same read answers. */

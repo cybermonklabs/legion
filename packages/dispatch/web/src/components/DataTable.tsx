@@ -24,10 +24,18 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import { type PlaceRect, ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import {
   borderDefault,
@@ -53,9 +61,14 @@ export { flexRender };
 /** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
 export const WINDOW_OVERSCAN = 12;
 
+/** How near the end of the rows it holds the visible range comes before the table asks for more
+ *  (`onNearEnd`): within this many held rows of the last. */
+const NEAR_END_ROWS = 20;
+
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
+const ANCHOR_COMPENSATES = () => false;
 
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
@@ -107,10 +120,21 @@ export interface DataTableNames {
   readonly keymap: RowKeymap;
 }
 
+/** A server group's stable value and the name drawn at its boundary, never a count. */
+export interface ServerGroup {
+  readonly value: string;
+  readonly label: string;
+}
+
 export interface DataTableOptions<Row> {
   readonly rows: Row[];
   readonly columns: ColumnDef<Row>[];
   readonly getRowId: (row: Row) => string;
+  /** The server already sorted, filtered, grouped and paged these rows. No client row model
+   *  may reorder or remove them. A grouping inserts a plain heading at each value boundary. */
+  readonly serverOrder?: {
+    readonly group?: (row: Row) => ServerGroup;
+  };
   /** The caller's `useTableLayout`, made before the columns because a column's width can
    *  follow the box it measures. */
   readonly layout: TableLayoutModel;
@@ -150,6 +174,8 @@ export interface DataTableOptions<Row> {
 /** One line the table draws: a row, or a group's heading. */
 export interface DisplayRow<Row> {
   readonly row: TableRow<Row>;
+  /** A heading inserted between neighbouring server rows, never a focusable issue row. */
+  readonly serverGroup?: ServerGroup;
   /** The heading of a group that began on an earlier page, repeated at this page's top. */
   readonly continued?: boolean;
   /** How many of the group's rows this page shows. */
@@ -161,8 +187,11 @@ export interface DataTableModel<Row> {
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
   readonly virtualizer: Virtualizer<HTMLDivElement, Element>;
+  readonly viewKey: string;
   /** Whether `ViewportAnchor` may hold the row in hand across this commit. */
   readonly anchorEnabled: () => boolean;
+  /** Reports the box's corrected offset without scrolling it or changing its rows. */
+  readonly reportScrollOffset: () => void;
   /** Focuses a row or a control inside it, scrolling an undrawn row in first and focusing it once
    *  it lands. A `"nearest"` hand-off places the control whole, measured once drawn, rather than
    *  letting the row's approximate virtual offset decide where it ends up. */
@@ -221,6 +250,7 @@ export function useDataTable<Row>({
   onSortingChange,
   rowHeight = 64,
   rows,
+  serverOrder,
   search,
   selection,
   state,
@@ -265,6 +295,10 @@ export function useDataTable<Row>({
     paginateExpandedRows: true,
     autoResetExpanded: false,
     groupedColumnMode: false,
+    manualSorting: serverOrder !== undefined,
+    manualFiltering: serverOrder !== undefined,
+    manualGrouping: serverOrder !== undefined,
+    manualPagination: serverOrder !== undefined,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getSortedRowModel: sortedRowModel,
@@ -290,17 +324,30 @@ export function useDataTable<Row>({
       const group = row.getParentRow()?.id;
       if (group !== undefined) onThisPage.set(group, (onThisPage.get(group) ?? 0) + 1);
     }
-  const displayRows: DisplayRow<Row>[] = [
-    ...(continued === undefined
-      ? []
-      : [{ row: continued, continued: true, shown: onThisPage.get(continued.id) }]),
-    ...pageRows.flatMap((row) => {
-      if (!row.getIsGrouped()) return [{ row }];
-      if (!row.getIsExpanded()) return [{ row }];
-      const here = onThisPage.get(row.id) ?? 0;
-      return here === 0 ? [] : [{ row, shown: here }];
-    }),
-  ];
+  const displayRows: DisplayRow<Row>[] = [];
+  if (serverOrder !== undefined) {
+    let previousGroup: string | undefined;
+    for (const row of pageRows) {
+      const group = serverOrder.group?.(row.original);
+      if (group !== undefined && group.value !== previousGroup) {
+        displayRows.push({ row, serverGroup: group });
+      }
+      displayRows.push({ row });
+      previousGroup = group?.value;
+    }
+  } else {
+    displayRows.push(
+      ...(continued === undefined
+        ? []
+        : [{ row: continued, continued: true, shown: onThisPage.get(continued.id) }]),
+      ...pageRows.flatMap((row) => {
+        if (!row.getIsGrouped()) return [{ row }];
+        if (!row.getIsExpanded()) return [{ row }];
+        const here = onThisPage.get(row.id) ?? 0;
+        return here === 0 ? [] : [{ row, shown: here }];
+      })
+    );
+  }
   // The box measures itself: `useTableLayout` observes its size and the section around it, so
   // neither the rows this page holds nor a notice above the table is measured from here. What it
   // is told is which rows the page holds - its leaves, gathered in the walk above - whose cells
@@ -311,12 +358,26 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
+  const reportOffset = useRef<((offset: number, isScrolling: boolean) => void) | undefined>(
+    undefined
+  );
   const virtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => layout.scrollRef.current,
-    estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
+    observeElementOffset: (instance, report) => {
+      reportOffset.current = report;
+      const unsubscribe = observeElementOffset(instance, report);
+      return () => {
+        reportOffset.current = undefined;
+        unsubscribe?.();
+      };
+    },
+    estimateSize: (index) =>
+      displayRows[index]?.serverGroup !== undefined || displayRows[index]?.row.getIsGrouped()
+        ? 48
+        : rowHeight,
     getItemKey: (index) =>
-      `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
+      `${displayRows[index]?.serverGroup === undefined ? "" : "server-group-"}${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
     initialRect: { width: 1000, height: 600 },
     overscan: WINDOW_OVERSCAN,
   });
@@ -352,12 +413,17 @@ export function useDataTable<Row>({
 
   return {
     anchorEnabled: () => previousView.current === viewKey,
+    reportScrollOffset: () => {
+      const box = virtualizer.scrollElement;
+      if (box !== null) reportOffset.current?.(box.scrollTop, false);
+    },
     displayRows,
     focusRow,
     layout,
     names,
     table,
     virtualizer,
+    viewKey,
   };
 }
 
@@ -420,6 +486,12 @@ export interface DataTableProps<Row> {
   readonly label: string;
   /** The `data-testid` of the box the rows scroll in. */
   readonly scrollTestId: string;
+  /** A next page exists. Without one, nearing the end sends no read. */
+  readonly hasMore?: boolean;
+  /** Once the visible range is within `NEAR_END_ROWS` held rows of the end, once per growing row
+   *  count and per view. Overscan is not visible, and re-renders or scrolling back do not send
+   *  it again. */
+  readonly onNearEnd?: () => void;
   /** What the box says when no row is listed. */
   readonly empty: ReactNode;
   /** The column whose header filter is open, which the caller keeps: what it reads can depend
@@ -489,6 +561,12 @@ export interface DataTableProps<Row> {
    *  hold the row in hand where it stood. A row no press names, taken away by a live update, is
    *  made up for, so the rows in view stay where they were. A table given none names no row. */
   readonly leaving?: (id: string) => boolean;
+  /** How the box's anchor measures where an element stands as it keeps the reader's place
+   *  (`ViewportAnchor`'s `placeRect`): a caller whose rows a drag translates measures them
+   *  without that translation (`sortableRowPlace`), so a carried row and the rows moved aside
+   *  for it scroll the box for nothing, while a row that grows still does. A table given none
+   *  measures each element's bounding rectangle. */
+  readonly placeRect?: (element: Element) => PlaceRect;
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
@@ -671,6 +749,10 @@ function headingAtPlace(
  * A focused row the box scrolls out of its drawn window is no case of a hand-off: it goes with
  * the focus, which is left on the page rather than pulling the box back to where the row was.
  *
+ * While a row's place is held, ViewportAnchor owns the box's scroll compensation and the
+ * virtualizer yields. Releasing the place restores the virtualizer's default resize rules.
+ * Each correction reports the actual offset so size updates draw the window at the corrected place.
+ *
  * The table says how many rows it has (`aria-rowcount`) and each drawn line where it sits among
  * them (`aria-rowindex`), so a screen reader hears the whole page's rows rather than the drawn
  * ones alone.
@@ -682,13 +764,16 @@ export function DataTable<Row>({
   filterCounts,
   filterUnloaded,
   fitRows = false,
+  hasMore = false,
   label,
   leaving,
   model,
   noun,
+  onNearEnd,
   onOpenFilterChange,
   openFilter,
   pager,
+  placeRect,
   renderFilter,
   renderGroup,
   renderRow,
@@ -700,6 +785,32 @@ export function DataTable<Row>({
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
   const body = useRef<HTMLTableSectionElement>(null);
+  const heldPlaceChanged = useCallback(
+    (held: boolean) => {
+      // Undefined restores TanStack's own first-measure and backward-scroll rules unchanged.
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = held
+        ? ANCHOR_COMPENSATES
+        : undefined;
+    },
+    [virtualizer]
+  );
+  const recordMountedSizes = () => {
+    // The correction was measured from these rows. Record their actual heights before its
+    // scroll can unmount them: a ResizeObserver entry for a departed row is discarded.
+    const previous = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = ANCHOR_COMPENSATES;
+    try {
+      for (const line of body.current?.children ?? []) {
+        if (!line.matches("tr[data-index]")) continue;
+        virtualizer.resizeItem(
+          Number(line.getAttribute("data-index")),
+          Math.round(line.getBoundingClientRect().height)
+        );
+      }
+    } finally {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = previous;
+    }
+  };
   // A focus is counted in the row around it, or in the group's heading line around it, which the
   // caller's row attribute never names (`HAND_OFF_CONTAINER`). A heading line that has left the
   // table names the heading line now at its place, and the table's own stop past it.
@@ -728,6 +839,26 @@ export function DataTable<Row>({
   // The space the rows above and below the drawn window would take.
   const first = virtualRows[0];
   const last = virtualRows.at(-1);
+  const visibleEnd = virtualizer.range?.endIndex;
+  const visibleRow = visibleEnd === undefined ? undefined : displayRows[visibleEnd]?.row.index;
+  const heldRows = table.options.data.length;
+  const nearEnd = useRef({ view: model.viewKey, rows: 0 });
+  useEffect(() => {
+    if (nearEnd.current.view !== model.viewKey) {
+      nearEnd.current = { view: model.viewKey, rows: 0 };
+    }
+    if (
+      !hasMore ||
+      onNearEnd === undefined ||
+      visibleRow === undefined ||
+      heldRows <= nearEnd.current.rows ||
+      heldRows - visibleRow - 1 > NEAR_END_ROWS
+    ) {
+      return;
+    }
+    nearEnd.current.rows = heldRows;
+    onNearEnd();
+  }, [hasMore, heldRows, model.viewKey, onNearEnd, visibleRow]);
   // The rows `aria-rowcount` and `aria-rowindex` count, every line of the page whether drawn
   // or not: the header's, one per TanStack header group (`getHeaderGroups`), then `displayRows`,
   // the page's lines - TanStack's row model for this page (`getRowModel`, after grouping,
@@ -782,10 +913,15 @@ export function DataTable<Row>({
         }}
       >
         <ViewportAnchor
+          afterCorrection={model.reportScrollOffset}
+          beforeCorrection={recordMountedSizes}
           item={names.rowAttribute}
           className="w-max min-w-full"
           group={names.groupAttribute}
           leaving={leaving}
+          onHeldPlaceChange={heldPlaceChanged}
+          ownsScrollAnchoring
+          placeRect={placeRect}
           scroller={layout.scrollRef}
           enabled={model.anchorEnabled}
         >
@@ -838,9 +974,28 @@ export function DataTable<Row>({
                 const line = { index: virtual.index, measure: virtualizer.measureElement };
                 return (
                   <Fragment key={virtual.key}>
-                    {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
+                    {entry.serverGroup !== undefined ? (
+                      <tr
+                        {...HAND_OFF_CONTAINER}
+                        className={surfaceMutedBg}
+                        data-index={virtual.index}
+                        data-list-group={entry.serverGroup.value}
+                        ref={virtualizer.measureElement}
+                      >
+                        <td
+                          className="px-2 py-2 font-semibold"
+                          colSpan={
+                            table.getVisibleLeafColumns().length + (trailingWidth > 0 ? 1 : 0)
+                          }
+                        >
+                          <span className="sticky left-0">{entry.serverGroup.label}</span>
+                        </td>
+                      </tr>
+                    ) : entry.row.getIsGrouped() ? (
+                      renderGroup({ ...line, entry })
+                    ) : (
+                      renderRow({ ...line, row: entry.row })
+                    )}
                   </Fragment>
                 );
               })}

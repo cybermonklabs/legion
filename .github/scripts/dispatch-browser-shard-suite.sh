@@ -11,8 +11,8 @@
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
 # file beside it and the title of the sampler's readings. <lane> is the run's lane, the
 # workflow's own `lane` input, `pull-request`, `full` or `references`: it decides which projects
-# run, whether the run is held to the `@pr` rows and whether it is held to the references lane's
-# spec files, and an unknown one ends this script below.
+# run, whether the run is held to the `@pr` rows, and which positional file filters it takes.
+# The full lane leaves c-quiet's file to its isolated leg; an unknown lane ends this script below.
 # <connections> is the connection limit each stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -146,7 +146,9 @@ case "$lane" in
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
     --project=chromium-plain-http-sign-out --project=stub --project=stub-phone"
     lane_grep=""
-    lane_files=""
+    # A positional file-filter regex over the absolute spec path, as in references below.
+    # c-quiet keeps its Chromium project and runs once on its own alone-job leg instead.
+    lane_files="^(?!.*[/]e2e[/]issues-list-events[.]e2e[.]ts$)"
     ;;
   references)
     # The eleven spec files the reference framework's Verification document names, the

@@ -40,6 +40,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { staleBoardMessage } from "../issue/rank-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -47,7 +48,7 @@ import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";
-import { staleBoardMessage, useBoardMoves } from "./board-moves";
+import { useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

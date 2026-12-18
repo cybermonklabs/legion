@@ -148,11 +148,15 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 // relayedEvent is one committed event as the relay publishes it: the event and its own JSON
-// encoding, made once for every subscriber (encodeLiveEvent). Every subscriber receives the same
-// event and the same bytes, so none of them modifies either.
+// encoding, made once for every subscriber (encodeLiveEvent), with the project of each issue key
+// the event's page names (namedIssueProjects), read once for the page and shared by its events.
+// Every subscriber receives the same event, the same bytes and the same projects, so none of them
+// modifies any of them: an events subscription cuts a copy for its reader (liveFrameFor), and
+// sends the shared bytes where the cut changes nothing.
 type relayedEvent struct {
 	Event   model.Event
 	Encoded []byte
+	Issues  model.IssueProjects
 }
 
 // eventStreamRelay is the live source of every events subscription on this process (the event
@@ -564,6 +568,14 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			return safe, horizon.Gap(), true
 		}
+		// One read of the projects the page names, for every subscriber's cut of its events.
+		issues, err := r.server.namedIssueProjects(tracked, committed)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: the event stream relay could not read the projects of the issues its events name; retrying", "error", err)
+			}
+			return 0, events.GapNone, false
+		}
 		relayed := make([]relayedEvent, len(committed))
 		for index, event := range committed {
 			encoded, err := encodeLiveEvent(event)
@@ -571,7 +583,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
 				return 0, events.GapNone, false
 			}
-			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
+			relayed[index] = relayedEvent{Event: event, Encoded: encoded, Issues: issues}
 		}
 		r.publish(g, relayed)
 		if len(committed) < maxEventReplay {

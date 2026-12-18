@@ -16,8 +16,12 @@ export function isLiveSocket(socket: BrowserWebSocket): boolean {
 
 /** Lets a routed live socket use Dispatch's own messages and preserves its close code, so a row
  *  that routes the live socket to hold one of its opens still talks to the real server. `closed`,
- *  where given, is told each code Dispatch closes the socket with, as the page is handed it. */
-export function connect(route: WebSocketRoute, closed?: (code: number | undefined) => void): void {
+ *  where given, is told each code Dispatch closes the socket with, as the page is handed it.
+ *  Answers the server side, for a row that also reads or rewrites the frames. */
+export function connect(
+  route: WebSocketRoute,
+  closed?: (code: number | undefined) => void
+): WebSocketRoute {
   const server = route.connectToServer();
   server.onClose((code, reason) => {
     closed?.(code);
@@ -26,6 +30,7 @@ export function connect(route: WebSocketRoute, closed?: (code: number | undefine
       ...(reason === undefined ? {} : { reason }),
     });
   });
+  return server;
 }
 
 /** What a page's live sockets did: those open now, every one it opened, every frame it sent, and

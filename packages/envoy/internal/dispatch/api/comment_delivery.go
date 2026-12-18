@@ -1175,7 +1175,19 @@ func mentionsDecideRoutes(created model.Event) bool {
 // the creating request's model.CommentEventPayload or, for every later sender, the map
 // loadCommentCreatedEvent decoded, as mentionsDecideRoutes reads it; either is copied, never
 // written, since the mention sender hands one event to every mention of its comment.
+//
+// The frame's recipient is a session, of which Dispatch holds no credential to resolve a viewer
+// from (access.Resolve), so its issue_list is cut as for a reader that resolved to no viewer
+// (model.EventIssueList.CutFor with none): parent null, and ancestors [] where the stored chain is
+// known and still absent where it is not. That fails closed, and is the decided rule applied to a
+// reader who may read nothing above the issue (issue_ancestry_reads.go); a comment.created
+// payload names no parent of its own, so the payload is not cut.
 func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
+	if created.IssueList != nil {
+		if list, changed := created.IssueList.CutFor(nil, nil); changed {
+			created.IssueList = &list
+		}
+	}
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
@@ -1210,14 +1222,14 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
-	var actor, payload []byte
+	var actor, payload, issueList []byte
 	if err := q.QueryRow(ctx, eventSelect+`
 		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
-		&actor, &event.Notify, &event.CreatedAt, &payload,
+		&actor, &event.Notify, &event.CreatedAt, &payload, &issueList,
 	); err != nil {
 		return model.Event{}, err
 	}
@@ -1226,6 +1238,9 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	}
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
+	}
+	if err := event.ScanIssueList(issueList); err != nil {
+		return model.Event{}, fmt.Errorf("decode comment-created event: %w", err)
 	}
 	return event, nil
 }

@@ -589,8 +589,9 @@ them.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+What dispatch-browser.yaml's binaries job compiles, and nothing else: the three `CGO_ENABLED=0`
+builds (seven binaries from two modules, natsd, the bus of the alone job's `chromium-bus` leg,
+and packages/daemon's rank-window-github among them) of its
 "Build the binaries the browser suite runs" step and the `go run` of its connections step. The
 job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on

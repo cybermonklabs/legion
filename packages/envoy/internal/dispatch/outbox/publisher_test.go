@@ -2137,6 +2137,13 @@ func appendEvent(t *testing.T, database *store.Store, broker *events.Broker, eve
 // one of them reads them all, and returns them as appended.
 func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, written ...model.Event) []model.Event {
 	t.Helper()
+	return appendEventsInBatch(t, database, broker, func(*store.WriteBatch) {}, written...)
+}
+
+// appendEventsInBatch is appendEvents with prepare run on the transaction's write batch before its
+// first append, so a mark prepare sets holds for every event appended (appendPendingPriorityEvent).
+func appendEventsInBatch(t *testing.T, database *store.Store, broker *events.Broker, prepare func(*store.WriteBatch), written ...model.Event) []model.Event {
+	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin event transaction: %v", err)
@@ -2144,6 +2151,7 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	defer tx.Rollback(context.Background())
 	appended := make([]model.Event, len(written))
 	if err := store.RunWrite(context.Background(), tx, func(batch *store.WriteBatch) error {
+		prepare(batch)
 		for i, event := range written {
 			if err := broker.QueueAppend(batch, event, func(event model.Event) { appended[i] = event }); err != nil {
 				return err

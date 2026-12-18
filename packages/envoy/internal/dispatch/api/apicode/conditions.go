@@ -713,6 +713,8 @@ var (
 	ParentLoop = Condition{"parent loop"}
 	// DependencyLoop is a dependency that would make an issue wait on itself.
 	DependencyLoop = Condition{"dependency loop"}
+	// ProjectionWriteConflict is a recompute whose target row is held by a write in flight.
+	ProjectionWriteConflict = Condition{"projection target row held by a write in flight"}
 	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
 	// another project is open (refuseOpenForeignChildren, #4884).
 	OpenForeignChild = Condition{"open foreign child"}

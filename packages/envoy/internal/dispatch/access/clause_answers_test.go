@@ -19,9 +19,15 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"a restricted member with no session": `{"person": "bob@other.example", "sees": ["PRIV"], "open": false, "all": false, "private": true}`,
 		"a listing token of no person":        `{"sees": ["PUB"], "open": false, "all": false, "private": true}`,
 	}
+	// SeenProjectClause reads the viewer's projects off a text[] of their own, SeenProjects of the
+	// Viewer whose Sees the visibility argument carries; these statements bind the argument alone,
+	// so its list is read off the argument's sees.
+	const seen = `array(select jsonb_array_elements_text($1::jsonb->'sees'))`
 	clauses := map[string]string{
 		"ProjectClause over a missing key":                        ProjectClause("null::text", "$1"),
 		"ProjectClause over a hidden key":                         ProjectClause("'OTHER'", "$1"),
+		"SeenProjectClause over a missing key":                    SeenProjectClause("null::text", "$1", seen),
+		"SeenProjectClause over a hidden key":                     SeenProjectClause("'OTHER'", "$1", seen),
 		"PersonClause over a missing login":                       PersonClause("null::text", "$1"),
 		"PersonClause over a stranger":                            PersonClause("'stranger@example.com'", "$1"),
 		"SessionClause over a missing session":                    SessionClause("null::text", "$1"),

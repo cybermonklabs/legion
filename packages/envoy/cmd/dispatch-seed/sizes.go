@@ -1,22 +1,63 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"math"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// Zero leaves a count at its scale default. An explicitly supplied zero is refused by the
+// flag reader, before the command opens a database.
+type sizeCounts struct {
+	Projects int
+	Issues   int
+}
+
+const (
+	defaultIssueCount = 20_000
+	maxSeedScale      = 1000
+	// The generated key SEED<n> must fit the project key's ten-character bound.
+	maxSeedProjects = 999_999
+	maxSeedIssues   = defaultIssueCount * maxSeedScale
+)
+
+func addSizeFlags(flags *flag.FlagSet) *sizeCounts {
+	counts := new(sizeCounts)
+	flags.IntVar(&counts.Projects, "projects", 0, "exact project count, 1 to 999999; default 10")
+	flags.IntVar(&counts.Issues, "issues", 0, "exact issue count, 1 to 20000000; default 20000 times scale")
+	return counts
+}
+
+func (counts sizeCounts) refusal(flags *flag.FlagSet) error {
+	var err error
+	flags.Visit(func(f *flag.Flag) {
+		var count, most int
+		switch f.Name {
+		case "projects":
+			count, most = counts.Projects, maxSeedProjects
+		case "issues":
+			count, most = counts.Issues, maxSeedIssues
+		default:
+			return
+		}
+		if err == nil && (count < 1 || count > most) {
+			err = fmt.Errorf("--%s must be 1 to %d, not %d", f.Name, most, count)
+		}
+	})
+	return err
+}
+
 // sizes is how many rows of each kind one run writes. Every figure is the parent spec's Decision
 // "Test database sizes" (ten times production) multiplied by Scale, except where the comment on
-// the field names another source. A figure never falls below one, so the shape survives the small
-// scale the CI test runs at: a data set with no message has no message arm of the graph.
+// the field names another source. Scaled row counts never fall below one, so the shape survives
+// the small scale the CI test runs at: a data set with no message has no message arm of the graph.
 type sizes struct {
 	Scale float64
 
-	// Projects is fixed at every scale. It is a shape, not a row count: the spec's "one project
-	// with 8,000 of the 20,000 issues" is a statement about the share of one project in ten, and
-	// a scale that rounded ten projects down to one would hold no such share and would leave the
-	// per-project term statistics with one row to build.
+	// Projects stays 10 at every scale unless --projects replaces it. It is a shape, not a
+	// scaled row count: rounding it down to one would leave no per-project distribution.
 	Projects int
 	// BigProjectIssues is the one project of 8,000 issues; the rest are spread over the others.
 	BigProjectIssues int
@@ -118,14 +159,15 @@ const (
 	tablesPerVersion       = 2
 )
 
-// newSizes is the data set at scale, every count rounded to the nearest row and held at one.
-func newSizes(scale float64) sizes {
+// newSizes is the data set at scale, with explicit counts replacing their defaults before the
+// dependent document, version and relation bounds are applied.
+func newSizes(scale float64, counts sizeCounts) sizes {
 	at := func(full int) int { return scaled(full, scale) }
 	s := sizes{
 		Scale:                scale,
 		Projects:             10,
 		BigProjectIssues:     at(8_000),
-		Issues:               at(20_000),
+		Issues:               at(defaultIssueCount),
 		BlockedBy:            at(19_800),
 		HubLinks:             99,
 		Documents:            at(40_000),
@@ -151,6 +193,17 @@ func newSizes(scale float64) sizes {
 		OldDeliveries:              at(10_000),
 		OldSessionWindowDeliveries: at(20),
 	}
+	if counts.Projects != 0 {
+		s.Projects = counts.Projects
+	}
+	if counts.Issues != 0 {
+		s.Issues = counts.Issues
+		// Keep the large project's two-fifths share when the issue count is replaced.
+		s.BigProjectIssues = max(1, s.Issues*2/5)
+	}
+	if s.Projects == 1 {
+		s.BigProjectIssues = s.Issues
+	}
 	// Each issue owns a primary document, so the extra documents are what is left; and a scale
 	// that leaves fewer documents than issues still gives every issue its primary one.
 	if s.Documents < s.Issues {
@@ -171,7 +224,7 @@ func newSizes(scale float64) sizes {
 	}
 	// The hub cannot have more children or more blockers than the big project has other issues.
 	if room := s.BigProjectIssues - 1; room < s.HubLinks {
-		s.HubLinks = max(room, 1)
+		s.HubLinks = room
 	}
 	if s.BlockedBy < s.HubLinks {
 		s.BlockedBy = s.HubLinks

@@ -78,8 +78,9 @@ func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
 	s.createCommentFor(w, r, owner)
 }
 
+// listArtifactEvents answers a document's event log, each event cut for its reader (cutEvents).
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.eventReader(w, r)
 	if !ok {
 		return
 	}
@@ -94,6 +95,10 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.readEvents(r.Context(), who, owner, options)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.cutEvents(r.Context(), viewer, events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

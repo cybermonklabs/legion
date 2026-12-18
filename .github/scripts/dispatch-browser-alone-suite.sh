@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# One `-alone` leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
-# one unsharded project one row at a time, the row count the merge job reads, and the memory and
-# CPU sampler this leg starts and reads back.
+# One isolated leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
+# one unsharded project (optionally held to one file) one row at a time, the row count the merge
+# job reads, and the memory and CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections>
+#   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections> [file]
 #
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
-# the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
-# blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
-# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
+# the three `-alone` ones, `chromium-bus`, or `chromium` held to c-quiet's file: it is the
+# `--project` the run takes, and it names the blob report this leg writes, the row count file
+# beside it and the title of the sampler's readings. `chromium-bus`'s stack starts a natsd of its
+# own, the one the binaries job built into the DISPATCH_E2E_BROKER_BIN_DIR exported below
+# (packages/dispatch/e2e/harness-bus.ts).
 # <connections> is the connection limit the stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# [file], when non-empty, is one positional Playwright file filter. Omitted or empty, it leaves
+# the project's selection unchanged. The full lane passes e2e/issues-list-events.e2e.ts for its
+# `chromium` leg, not the whole Chromium project.
 #
-# Both are arguments rather than keys of the step's `env:`, for the reason
+# These are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out of
 # check-ci-filters.sh's reduction of what a go command compiles.
@@ -36,14 +40,16 @@ set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and the" \
-    "stack's connection limit: .github/scripts/dispatch-browser-alone-suite.sh <project>" \
-    "<connections>. It was given: $*"
+    "stack's connection limit, optionally one file: .github/scripts/dispatch-browser-alone-suite.sh" \
+    "<project> <connections> [file]. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage "$@"
 project=$1
 connections=$2
+files=()
+[ -z "${3:-}" ] || files=("$3")
 
 # $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
@@ -77,12 +83,7 @@ export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatc
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
-# `--project` and `--workers=1` are the whole selection, and the first of them selects
-# this leg's rows and nothing else. Until dispatch://INFRA-1280 it did not: each
-# `-alone` project named every parallel project in its `dependencies`, so this command
-# carried `--no-deps`, without which Playwright would have run the whole suite here
-# before this leg's own rows, and the shard jobs had run it already. Those
-# `dependencies` are gone, and that flag with them.
+# `--project` and the optional file filter select this leg's rows and nothing else.
 #
 # `--workers=1` says the thing the measurement rests on instead of leaning on a
 # default. The configuration's own default is the same one worker (the top-level
@@ -92,6 +93,9 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `config.workers` is above one, printing the one-worker command that fixes it. So the
 # guard is what makes the reading honest, and this line is what says what the run is:
 # one project, one row at a time, on a machine with nothing else on it.
+# `--retries=0` makes the isolated projects' existing policy explicit and applies it to the
+# file-filtered Chromium leg too, instead of Chromium's ordinary one whole-test retry on CI.
+# It does not change c-quiet's three internal timely write tries.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
@@ -105,7 +109,8 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ bunx playwright test --config e2e/playwright.config.ts --project="$project" "${files[@]}" \
+    --workers=1 --retries=0 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")

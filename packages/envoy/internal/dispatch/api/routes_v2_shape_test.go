@@ -423,7 +423,7 @@ func shapeRules() []shapeRule {
 			},
 		},
 		{
-			name: "log-position", rule: "R1.5 and R5: a log names its position field and takes after and before",
+			name: "log-position", rule: "R1.5 and R5: a log names its position field and takes after and before, and a collection takes after only where its row declares a position of each of its orders",
 			faults: func(route apiRoute, _ shapeTable) []string {
 				fields := queryFieldsOf(route)
 				_, after := fields["after"]
@@ -435,6 +435,10 @@ func shapeRules() []shapeRule {
 					return []string{"a log naming no position field"}
 				case route.Kind == kindLog && (!after || !before):
 					return []string{"a log that does not take both after and before"}
+				case len(route.Positions) > 0 && (route.Kind != kindCollection || !after || before || route.Position != (positionField{})):
+					return []string{"declares a position of each order, and is no collection that takes after alone"}
+				case len(route.Positions) > 0:
+					return orderPositionFaults(route, fields)
 				case route.Kind != kindLog && (route.Position != (positionField{}) || after || (before && !opaqueHistoryBefore)):
 					return []string{"no log, and names a position"}
 				}
@@ -452,7 +456,18 @@ func shapeRules() []shapeRule {
 					pageQuery
 					After *string `query:"after"`
 				}{}
-				return []routeRow{unpositioned, positioned}
+				// A collection that declares its orders' positions and takes no after.
+				ordered := row(http.MethodGet, "/gizmos", "gizmos", kindCollection)
+				ordered.Positions = []orderPosition{{Sort: "name", Field: "name,id"}}
+				// A collection that takes after and declares a position of one of its two orders.
+				halfOrdered := row(http.MethodGet, "/sprockets", "sprockets", kindCollection)
+				halfOrdered.Query = struct {
+					pageQuery
+					Sort  querySort `query:"sort" enum:"name,created" default:"name"`
+					After *string   `query:"after"`
+				}{}
+				halfOrdered.Positions = []orderPosition{{Sort: "name", Field: "name,id"}}
+				return []routeRow{unpositioned, positioned, ordered, halfOrdered}
 			},
 		},
 		{
@@ -582,6 +597,41 @@ func actionWordOf(segment string) string {
 		}
 	}
 	return ""
+}
+
+// orderPositionFaults is every way the positions route's row declares (routeRow.Positions) fail
+// to be one position of each order its query's sort and group name, fields its query declares by
+// key: a position of an order the query does not take, one that names no field or does not end in
+// the route's key, and an order with no position or with more than one. A query that takes no
+// group names its orders by sort alone, each position's Group empty.
+func orderPositionFaults(route apiRoute, fields map[string]queryField) []string {
+	sorts := fields["sort"].enum
+	groups := []string{""}
+	if group, grouped := fields["group"]; grouped {
+		groups = group.enum
+	}
+	key := strings.Trim(route.Key, "{}")
+	declared := map[[2]string]int{}
+	var faults []string
+	for _, position := range route.Positions {
+		order := [2]string{position.Sort, position.Group}
+		declared[order]++
+		names := strings.Split(position.Field, ",")
+		if !slices.Contains(sorts, position.Sort) || !slices.Contains(groups, position.Group) {
+			faults = append(faults, fmt.Sprintf("a position of sort=%s group=%s, an order its query does not take", position.Sort, position.Group))
+		}
+		if slices.Contains(names, "") || names[len(names)-1] != key {
+			faults = append(faults, fmt.Sprintf("the position of sort=%s group=%s, %q, does not end in the key %s", position.Sort, position.Group, position.Field, key))
+		}
+	}
+	for _, sort := range sorts {
+		for _, group := range groups {
+			if count := declared[[2]string{sort, group}]; count != 1 {
+				faults = append(faults, fmt.Sprintf("%d positions of sort=%s group=%s, want one", count, sort, group))
+			}
+		}
+	}
+	return faults
 }
 
 // TestTheV2TableKeepsTheOneShape is this file's /api/v2 half: every route the rules of /api/v2 bind

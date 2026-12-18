@@ -384,6 +384,21 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // header.
     ready: documentDrawn,
   },
+  {
+    kind: "reviewed",
+    // Scanned, not shot: a shot of it in both themes would make 50 snapshots, past the "about
+    // 40" that `e2e/__tests__/review-routes.test.ts` holds the shot set to (at most 48); the
+    // layout layer reads it at every width (`e2e/layout-routes.ts`).
+    layers: ["scan"],
+    name: "issues-list",
+    path: () => "/issues",
+    pattern: "/issues",
+    // The list's first row, the first row of its first page (`[data-issue-key]`,
+    // `e2e/issues-list-seed.ts`): the page draws its heading and its controls while that page is
+    // still out, over its loading state (`features/project/IssuesTable.tsx`'s listing across
+    // projects), so a page read on the heading alone would be the skeleton.
+    ready: (page) => [page.locator("[data-issue-key]").first()],
+  },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
   // page's own heading is on the screen while the priorities read is still out, over `Loading

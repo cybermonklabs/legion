@@ -240,9 +240,19 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 // of every test of issue_resolved in this package and of the two-build suite's, to refusing a table
 // that is not the walks, and to naming each row that differs with its own side's values. A priority
 // written into a row and held by no source is a difference in each direction: the table's row with
-// the written priority and the walk's with the priority the chain resolves. A row taken out of the
-// table is a difference of the walk alone. A census that read no difference whatever the table held
-// would let each of those tests pass over a projection that its triggers no longer keep.
+// the written priority and the walk's with the priority the chain resolves. So are a row's
+// ancestors set null, as a row stored before 20261208100000_issue_resolved_ancestors holds them
+// until the ancestry fill writes them: null is unknown, never the walk's chain. A recompute of that
+// row writes the chain, since the row it would write differs from the stored one in its ancestors
+// alone. A row taken out of the table is a difference of the walk alone. A census that read no
+// difference whatever the table held would let each of those tests pass over a projection that its
+// triggers no longer keep.
+//
+// Negative controls: a census that leaves ancestors out of its comparison reads the null row as
+// equal and fails with `want it to refuse with the table's row {... Ancestors:} and the walk's
+// {... Ancestors:{RCEN-1}}`; a recompute whose write-only-a-changed-row comparison leaves ancestors
+// out leaves the null row as it is, and the test fails at `after the child's null ancestors are
+// recomputed: issue_resolved disagrees with the walk`.
 func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -263,12 +273,12 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 		report.Write(&lines)
 		return report, lines.String()
 	}
-	walked := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "1", PrioritySource: root}
+	walked := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "1", PrioritySource: root, Ancestors: "{" + root + "}"}
 
 	const written = "after a priority no source holds is written into the child's row"
 	execResolved(t, database, "write a priority no source holds into the child's row", `update issue_resolved set priority = 3, priority_source = null where issue_key = $1`, child)
 	report, lines := census(written)
-	stored := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "3"}
+	stored := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "3", Ancestors: "{" + root + "}"}
 	if report.Equal() || report.OnlyInTable != 1 || report.OnlyInWalk != 1 ||
 		!slices.Equal(report.ReportedOnlyInTable, []IssueResolvedRow{stored}) ||
 		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
@@ -278,6 +288,21 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 	t.Logf("%s:\n%s", written, lines)
 	execResolved(t, database, "recompute the child's row", `select public.issue_resolved_recompute(array[$1::text], false)`, child)
 	requireIssueResolvedEqual(t, database, "after the child's row is recomputed")
+
+	const unfilled = "after the child's ancestors are set null, as a row stored before the ancestry migration holds them"
+	execResolved(t, database, "set the child's ancestors null", `update issue_resolved set ancestors = null where issue_key = $1`, child)
+	report, lines = census(unfilled)
+	unknown := walked
+	unknown.Ancestors = ""
+	if report.Equal() || report.OnlyInTable != 1 || report.OnlyInWalk != 1 ||
+		!slices.Equal(report.ReportedOnlyInTable, []IssueResolvedRow{unknown}) ||
+		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
+		!strings.Contains(lines, "census: issue_resolved REFUSED (2 difference(s))\n") {
+		t.Fatalf("%s, the census reads:\n%swant it to refuse with the table's row %+v and the walk's %+v", unfilled, lines, unknown, walked)
+	}
+	t.Logf("%s:\n%s", unfilled, lines)
+	execResolved(t, database, "recompute the child's row over its null ancestors", `select public.issue_resolved_recompute(array[$1::text], false)`, child)
+	requireIssueResolvedEqual(t, database, "after the child's null ancestors are recomputed")
 
 	const removed = "after the child's row is taken out of the table"
 	execResolved(t, database, "take the child's row out of the table", `delete from issue_resolved where issue_key = $1`, child)

@@ -185,7 +185,7 @@ func (p *seedPlan) blockedByLinks() [][2]int {
 	links := make([][2]int, 0, p.sizes.BlockedBy)
 	seen := make(map[[2]int]struct{}, p.sizes.BlockedBy)
 	add := func(issue, blocker int) bool {
-		if issue == blocker || issue < 0 || blocker < 0 {
+		if issue == blocker || issue < 0 || blocker < 0 || issue >= len(p.issues) || blocker >= len(p.issues) {
 			return false
 		}
 		pair := [2]int{issue, blocker}

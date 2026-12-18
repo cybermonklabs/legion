@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -16,10 +16,11 @@ import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../..
 import { runningAgent } from "../credentials/agent-fixture";
 import { claimIssue as base, sessionClaim as claim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
+import { AGENT_REGISTRY_POLL_MS, AgentRegistryPoller } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { claimIsTakeable } from "./ClaimChip";
+import { ClaimChip, claimIsTakeable } from "./ClaimChip";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
@@ -575,5 +576,67 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
     unsubscribe.mockRestore();
     agents.mockRestore();
     subscribers.mockRestore();
+  }
+});
+
+test("the no-poll holder form reads only cached naming, mounts no poller and draws no running state", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const fetch = spyOn(globalThis, "fetch");
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ClaimChip claim={claim} live={false} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const chip = screen.getByTestId("issue-claim");
+    expect(chip).toHaveTextContent("Claimed by Implementer");
+    expect(chip.querySelector("a")).toBeNull();
+    const query = client.getQueryCache().find({ queryKey: ["agents"] });
+    // Only useAgentText's disabled cache reader is mounted; a poller would add an observer.
+    expect(query?.getObserversCount()).toBe(1);
+    expect(query?.isActive()).toBe(false);
+    act(() => {
+      client.setQueryData(
+        ["agents"],
+        [runningAgent({ session_id: "session-one", title: "Cached holder", state: "unresponsive" })]
+      );
+    });
+    await waitFor(() => expect(chip).toHaveTextContent("Claimed by Cached holder"));
+    expect(chip.textContent).not.toMatch(/running|unresponsive|takeable/i);
+    expect(agents).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    fetch.mockRestore();
+  }
+});
+
+test("the no-poll holder form never enables the shell's registry poller, even after its cadence", async () => {
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  jest.useFakeTimers();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentRegistryPoller />
+        <ClaimChip claim={claim} live={false} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await tick(AGENT_REGISTRY_POLL_MS * 2);
+    expect(screen.getByTestId("issue-claim")).toHaveTextContent("Claimed by Implementer");
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    environmentManager.setIsServer(() => wasServer);
+    await realClock();
   }
 });

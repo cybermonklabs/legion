@@ -1,0 +1,51 @@
+{
+  "source": "dispatch-real-harness",
+  "serverCommit": "980e0d9724c922bb1f8ac1c1ba238c8f93b2e210",
+  "capturedAt": "2026-12-06T18:30:01.140Z",
+  "command": "'bun' '/legion/scratch/tmp/capture-retained.ts' '--server-commit' '980e0d9724c922bb1f8ac1c1ba238c8f93b2e210' '--capture-retained' '--out' '/legion/scratch/tmp/out/capture'; GET /api/v2/events?after=2&limit=1000",
+  "event": {
+    "id": 3,
+    "issue_key": "ALPHA-1",
+    "artifact_id": null,
+    "project": "ALPHA",
+    "seq": 2,
+    "type": "comment.created",
+    "actor": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2026-12-06T18:30:01.09858Z",
+    "payload": {
+      "id": "9f132981-1402-464c-85aa-1b43d2356751",
+      "body": "Real Issues-list fixture comment.",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "ALPHA-1",
+      "created_at": "2026-12-06T18:30:01.100767Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": ["alice"],
+      "suppress_route": false
+    }
+  }
+}
