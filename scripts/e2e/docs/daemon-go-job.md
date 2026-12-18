@@ -26,6 +26,10 @@ A commit that `origin/main` does not hold arrives in a bundle, and the Job fetch
 `origin/main` holds main's commits down to the checkout, without their files, so the checkout's merge base with it is the same as in a clone.
 When a test reads an object of another commit, git fetches it from GitHub.
 No other branch and no tag is fetched.
+The history is cut at the checkout's commit and at the bundle's starting commits, so a test that names a commit beneath them gets a wrong answer where a clone gives the right one.
+A short commit id, `HEAD~<n>`, `HEAD^` or `origin/main~<n>` names no commit beneath the cut, and `git merge-base --is-ancestor <commit> HEAD` answers no for a commit of main beneath it.
+Name such a commit by its full id, as the store test reads the one `LEGION_BASE_SHA` names: git fetches that commit when the test first reads it.
+A test that asks about the history beneath the checkout fetches that history first, as `packages/daemon/internal/daemon/delivery_rank_base_live_test.go` does.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.

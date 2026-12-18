@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { scriptFunctions } from "./script-functions";
 
 const scratch = temporaryDirectories("daemon-go-job");
@@ -437,25 +438,29 @@ test("an unpushed ref is bundled and sent as an input", () => {
   expect(readFileSync(join(dir, "marker"), "utf8")).toContain(head.stdout.toString().trim());
 });
 
-/** Runs git in `cwd` with the fixture's identity and no setting of the machine: the global
- *  configuration is `config`, else none. */
-function gitIn(cwd: string, args: string[], config = "/dev/null") {
+/** The environment a fixture's git runs in: versionControlEnvironment's, on a home of its own,
+ *  without this process's GIT_ names, and with `config` as the global configuration if given. */
+function gitEnvironment(config?: string): Record<string, string | undefined> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
   );
+  return {
+    ...env,
+    ...versionControlEnvironment(scratch()),
+    ...(config ? { GIT_CONFIG_GLOBAL: config } : {}),
+  };
+}
+
+/** Runs git in `cwd` with the fixture's identity in gitEnvironment(config). */
+function gitIn(cwd: string, args: string[], config?: string) {
   return Bun.spawnSync(
     ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args],
-    {
-      cwd,
-      env: { ...env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
+    { cwd, env: gitEnvironment(config), stdout: "pipe", stderr: "pipe" }
   );
 }
 
 /** gitIn's output without its last line break; a failed git fails the test. */
-function fixtureGit(cwd: string, args: string[], config = "/dev/null"): string {
+function fixtureGit(cwd: string, args: string[], config?: string): string {
   const result = gitIn(cwd, args, config);
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
@@ -490,9 +495,6 @@ function podCheckout(dir: string, origin: string, ref: string, bundle?: string) 
       "[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n"
   );
   const pod = join(dir, "pod");
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
-  );
   const result = Bun.spawnSync(
     [
       "bash",
@@ -501,11 +503,7 @@ function podCheckout(dir: string, origin: string, ref: string, bundle?: string) 
       ref,
       ...(bundle ? [bundle] : []),
     ],
-    {
-      env: { ...env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
+    { env: gitEnvironment(config), stdout: "pipe", stderr: "pipe" }
   );
   return { pod, config, code: result.exitCode, stderr: result.stderr.toString() };
 }
