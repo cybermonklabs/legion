@@ -14,18 +14,19 @@ import (
 
 type object = map[string]any
 
-// Github returns the recorded body named by name, or a named consumer scenario built from one.
+// Github returns the fixture body named by name, or a named consumer scenario built from a
+// recorded body. Literal fixtures include the reduced provider examples used by identity tests.
 func Github(t testing.TB, root, name string) []byte {
 	t.Helper()
-	if strings.HasPrefix(name, "recorded/") {
-		raw, err := os.ReadFile(filepath.Join(root, name+".json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+	raw, err := os.ReadFile(filepath.Join(root, name+".json"))
+	if err == nil {
 		return raw
 	}
+	if strings.HasPrefix(name, "recorded/") || !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	capture, change := scenario(name)
-	raw, err := os.ReadFile(filepath.Join(root, "recorded", capture+".json"))
+	raw, err = os.ReadFile(filepath.Join(root, "recorded", capture+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +156,17 @@ func scenario(name string) (string, func(object)) {
 			e["repository"] = repository("example-org", "example-repo")
 			e["deleted"] = false
 			set(e, object{"ref": "refs/heads/main", "before": strings.Repeat("4", 40), "after": strings.Repeat("5", 40), "compare": "https://example.invalid/example-org/example-repo/compare/4444444...5555555", "head_commit": object{"message": "Exercise the local acceptance driver"}, "commits": []any{object{"id": strings.Repeat("5", 40), "added": []string{"docs/acceptance.md"}, "removed": []string{}, "modified": []string{"README.md"}}}, "pusher": object{"name": "octocat"}, "sender": object{"login": "octocat", "type": "User"}})
+		}
+	case "sub-issues-added":
+		return "issues-opened", func(e object) {
+			e["repository"] = repository("example-org", "example-repo")
+			e["sender"] = object{"login": "octocat", "type": "User"}
+			e["action"] = "sub_issue_added"
+			e["parent_issue_id"] = 3216548790
+			e["parent_issue"] = object{"number": 41, "title": "Parent acceptance issue", "html_url": "https://example.invalid/example-org/example-repo/issues/41", "user": object{"login": "octocat"}}
+			e["sub_issue_id"] = 3216548890
+			e["sub_issue"] = object{"number": 43, "title": "Child acceptance issue", "html_url": "https://example.invalid/example-org/example-repo/issues/43", "user": object{"login": "octocat"}}
+			delete(e, "issue")
 		}
 	case "check-run-first", "check-run-second", "check-run-cancelled", "check-run-superseding", "check-run-actions-job-without-pr", "check-run-actions-job-merge-queue":
 		return "check_run-completed", func(e object) { checkScenario(e, name) }
