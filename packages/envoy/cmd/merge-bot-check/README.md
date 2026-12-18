@@ -287,6 +287,15 @@ the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and
 rule above that is not met refuses the run before its first write, and so does CODEOWNERS that owns
 the run's files; a record of such rules or such a read gives UNKNOWN.
 
+Before its first write it also reads, with `GH_TOKEN`, each ruleset that applies one of those rules
+to `main`: every `ruleset_id` that the linear-history, `pull_request` and required-check rules name
+(`GET /repos/<repo>/rulesets/<id>`). Each must answer `current_user_can_bypass` `never`. A bot token
+that may bypass a ruleset (`always`, or `pull_requests_only`, which covers a pull request's merge)
+merges past its rules, so the plain pull request's `PUT .../merge` would not show that `merge-bot`
+and the approval gated it. Any other value, or a ruleset the token cannot read, refuses the run
+before its first write and names the ruleset and the value. The record keeps each read under
+`ruleset_bypass`, and a replay judges it again.
+
 The group: it reads `main` (the tested main), and with the author's token opens one plain one-file
 pull request on `main` and `--layers` one-file layers (2 through 30), each on the one below it and
 the first on `main`, makes the layers a native stack (`POST /repos/<repo>/stacks`) and reads each
@@ -358,9 +367,10 @@ judge (none, 401, 403, 404, 429 or 5xx, and for `merge-async` 400 and 409) to th
 outcome cannot be read or that did not test what it names (its approvals, each submitted no later
 than its call; its posts, each App 5341240's success posted before its call and right after a read
 of the case's tested main; its call; and for `moved-head` the read of the moved head before the
-first post), a record with no writes, and, under a code-owner rule, a missing or unreadable read of
-CODEOWNERS or one whose file owns the run's files. A replay needs the record's `--layers`. On every
-exit the command keeps the pull requests and refs as evidence.
+first post), a record with no writes, a missing read of `current_user_can_bypass` on a ruleset of
+the route's rules or one that is not `never`, and, under a code-owner rule, a missing or unreadable
+read of CODEOWNERS or one whose file owns the run's files. A replay needs the record's `--layers`.
+On every exit the command keeps the pull requests and refs as evidence.
 
 ## Measure the success window
 

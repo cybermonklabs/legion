@@ -431,9 +431,11 @@ retains the collected evidence, including an unsuccessful check.
   cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. When `main` requires a code owner's
   review, it refuses before its first write if the CODEOWNERS GitHub applies gives any of its files
-  a code owner, or cannot be read: an App's approval cannot be a code owner's. It refuses the
-  production repository, and any `--repo` that GitHub answers under another name. Never use this
-  check as a read-only production query.
+  a code owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
+  before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
+  that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
+  bypass a ruleset merges past its rules. It refuses the production repository, and any `--repo`
+  that GitHub answers under another name. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
