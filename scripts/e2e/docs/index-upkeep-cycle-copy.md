@@ -16,6 +16,8 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/index-upkeep-cycle-c
 `--cycle-limit` is the copy's cycle limit, which the spec's Design ("The deadline and the windows") gives, 1.5 times the measured cycle; `--pgvector-version` is production's, 0.8.7.
 `--base-commit` is the commit of `main` the change stacks on, whose server the second control runs.
 None of the four has a default, so no run passes on a guessed value.
+`--control-cycle-limit` is the limit each control's cycle is judged within, 30 minutes by default, and so how long each waits for a first rebuild that never comes; the head keeps `--cycle-limit`.
+A control needs no head's limit: the head's whole cycle at the copy's size takes minutes, so a limit well past that still lets a correct server pass, which is what keeps the control meaningful, while each wrong build fails within the hour rather than within the head's hours.
 The helper ([`lib/index-upkeep.sh`](lib/index-upkeep.md#cycle-copy)) needs a `python3` that imports `numpy` and `psycopg2`, and that guide shows the uv route for the builds runner.
 
 The driver migrates a database with the head's store and builds its search indexes, so `embeddings` holds every index of main's migrations and its four HNSW graphs.
