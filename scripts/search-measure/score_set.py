@@ -23,8 +23,8 @@ from quality_gate import (
     aimed_classes, build_record, check_step_name, gate_history, print_aims, print_comparison, save_record, start_check,
 )
 from quality_judge import (
-    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, is_set_judge, kappa_text, load_prompt,
-    parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
+    JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
+    kappa_text, load_prompt, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
 from quality_run import (
@@ -170,7 +170,7 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
 
-def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
+def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
     if args.no_judge:
         judged = read_known_grades(query_set, judging)
         if not (judged.refused or judged.unjudged):
@@ -180,7 +180,7 @@ def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item
                        refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in candidates},
                        unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in candidates})
     candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
-    return grade_runs(query_set, artifacts, items, candidates, judging, baseline_runs=baseline_runs)
+    return grade_runs(query_set, items, candidates, judging, baseline_runs=baseline_runs)
 
 
 @dataclass
@@ -212,11 +212,15 @@ class _ScoringInputs:
     judging: JudgingSetup
 
 
+def _cache_dir(args):
+    return args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+
+
 def _scoring_inputs(args, query_set, artifacts, client, judging):
     if not args.no_judge:
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
-    judging = prepare_judgments(artifacts, judging, args.judgments.read_bytes() if args.judgments else b"")
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    judging = prepare_judgments(judging, args.judgments.read_bytes() if args.judgments else b"")
+    cache = _cache_dir(args)
     # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
     for directory in (cache, *cache.parents):
         if directory.is_symlink() or directory.exists():
@@ -227,14 +231,14 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
     return _ScoringInputs(items, reference_tree(client), judging)
 
 
-def _prepare_scoring(args, query_set, artifacts, inputs, runs, groups, *, baseline_runs=(), later=None):
+def _prepare_scoring(args, query_set, inputs, runs, groups, *, baseline_runs=(), later=None):
     items = inputs.items
     keep_item = keep_items(runs.values(), inputs.owners, items.owner)
     late, unknown_dates, run_removals = set(), set(), None
     if later is not None:
         late, unknown_dates = date_exclusions(later, items, keep_item)
         run_removals = {later_label(mode): late for mode in later}
-    judged = _grade_runs(args, query_set, artifacts, items, inputs.judging, groups=groups, keep_item=keep_item,
+    judged = _grade_runs(args, query_set, items, inputs.judging, groups=groups, keep_item=keep_item,
                          baseline_runs=baseline_runs, run_removals=run_removals)
     return _Scoring(judged, keep_item, items.owner_unknown, run_removals, len(late), unknown_dates)
 
@@ -284,8 +288,12 @@ def _score(args):
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
+    if args.no_save:
+        # A run that saves nothing uploads no grades either: its new grades stay in the cache, and
+        # the next --no-save run with the same cache reads them back.
+        judging = replace(judging, store=KeptJudgments(judging.store, _cache_dir(args) / "judgments" / args.set_issue))
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
-    scoring = _prepare_scoring(args, query_set, artifacts, inputs, runs, groups,
+    scoring = _prepare_scoring(args, query_set, inputs, runs, groups,
                                baseline_runs=baseline.values())
     judge_id, grades = scoring.judged.judge_id, scoring.judged.grades
     scored = {}
@@ -355,10 +363,10 @@ def _validate_later(query_set, later):
     validate_run_queries(query_set, {later_label(mode): run for mode, run in later.items()})
 
 
-def _report_outcome(args, query_set, later, artifacts, baseline, version_one, grading_set, inputs):
+def _report_outcome(args, query_set, later, baseline, version_one, grading_set, inputs):
     groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
     runs = {label: run for group in groups for label, run in group.items()}
-    scoring = _prepare_scoring(args, grading_set, artifacts, inputs, runs, groups,
+    scoring = _prepare_scoring(args, grading_set, inputs, runs, groups,
                                baseline_runs=baseline.values(), later=later)
     report_outcome(query_set, version_one, runs, scoring.judged.judge_id, scoring.judged.grades,
                    keep_item=scoring.keep_item, run_removals=scoring.run_removals, seed=args.seed)
@@ -378,7 +386,7 @@ def _outcome(args):
     _validate_later(query_set, later)
     judging = _judging_for(args, query_set, artifacts)
     inputs = _outcome_inputs(args, query_set, artifacts, client, judging, baseline)
-    _report_outcome(args, query_set, later, artifacts, *inputs)
+    _report_outcome(args, query_set, later, *inputs)
 
 
 def _print_production_times(runs):
@@ -427,7 +435,7 @@ def _production(args):
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path)
             write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
         _print_production_times(later)
-        _report_outcome(args, query_set, later, artifacts, *inputs)
+        _report_outcome(args, query_set, later, *inputs)
 
 
 def _gate_groups(args):
@@ -523,7 +531,7 @@ def _gate(args):
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
-    scoring = _prepare_scoring(args, query_set, grading_artifacts, inputs, named_runs, groups)
+    scoring = _prepare_scoring(args, query_set, inputs, named_runs, groups)
     judged = scoring.judged
 
     missing = set()
@@ -613,7 +621,9 @@ def main(argv=None):
     score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     add_judge_arguments(score)
     score.add_argument("--cache", type=Path)
-    score.add_argument("--no-save", action="store_true")
+    score.add_argument("--no-save", action="store_true",
+                       help="upload neither answers nor new grades; "
+                            "keep the grades in --cache for the next --no-save run")
     score.add_argument("--seed", type=int, default=7)
 
     outcome = commands.add_parser("outcome", help="compare saved answers with the baseline without searching")
