@@ -167,12 +167,13 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// refuses --ignore-working-copy (on 0.44 and 0.45, after registering the workspace and creating
 	// its directory), so the add snapshots the clone's own working copy. The jj commands that make a
 	// clone are not onClone's either (cloneSteps): `jj git init --colocate`, which opens no
-	// repository yet, and the clear and the abandon that leave an issue pod's directly filled
-	// clone with no working tree, which must act on the working copy (issuePodClone). Every other
-	// command provisioning and removal run on the clone is onClone's, and so is every command a
-	// refusal prints (wayOut). The add registers the workspace with no files (--sparse-patterns
-	// empty), so it is quick under the store lock; Provision writes the working copy after letting
-	// the lock go (checkout).
+	// repository yet, the clear and the abandon that leave an issue pod's directly filled clone
+	// with no working tree, which must act on the working copy (issuePodClone), and the tmux
+	// runtime's `jj new` on the default branch, which writes its clone's working copy
+	// (cloneFromGitHub). Every other command provisioning and removal run on the clone is
+	// onClone's, and so is every command a refusal prints (wayOut). The add registers the
+	// workspace with no files (--sparse-patterns empty), so it is quick under the store lock;
+	// Provision writes the working copy after letting the lock go (checkout).
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}

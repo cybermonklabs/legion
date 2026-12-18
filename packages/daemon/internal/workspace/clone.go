@@ -417,22 +417,27 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 // algorithms: client sha1; server sha256", jj 0.46). It copies no template, so the clone holds no
 // hook, as jj's did not, and it checks nothing out: a git checkout applies the repository's
 // .gitattributes (eol, ident, working-tree-encoding) and the host's filter drivers (git-lfs among
-// them), which `jj git clone` never did. The default branch GitHub's HEAD names loses its local ref,
-// so `jj git init --colocate` starts at the root with no file, as an issue pod's clone does
-// (issuePodClone); the branch then tracks its remote bookmark, and `jj new` on it has jj write the
-// working copy, as `jj git clone` did. That command snapshots a working copy, which onClone never
-// does; like issuePodClone's sparse set and abandon, it runs on a clone no agent has touched yet.
+// them), which `jj git clone` never did. HEAD names jj's unborn ref (rootHeadRef) before `jj git
+// init --colocate`, so jj starts at the root with no file, as an issue pod's clone does
+// (issuePodClone); the default branch, read from HEAD as a whole ref, since git's short name of it
+// is `heads/<name>` where a tag has its name, then tracks its remote bookmark, and `jj new` on it
+// has jj write the working copy, as `jj git clone` did. That command snapshots a working copy,
+// which onClone never does; like issuePodClone's sparse set and abandon, it runs on a clone no
+// agent has touched yet.
 func cloneFromGitHub(ctx context.Context, run Runner, steps cloneSteps, temporary, url string, source remote) error {
 	if err := steps.run(ctx, run, []string{"git", "clone", "--quiet", "--no-checkout", "--template=", url, temporary}, source.env); err != nil {
 		return err
 	}
 	gitDir := filepath.Join(temporary, ".git")
-	head, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "--short", "HEAD")
+	head, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD")
 	if err != nil {
 		return err
 	}
-	branch := strings.TrimSpace(head.Stdout)
-	if _, err := CacheGit(ctx, run, gitDir, "update-ref", "-d", "refs/heads/"+branch); err != nil {
+	branch, ok := strings.CutPrefix(strings.TrimSpace(head.Stdout), "refs/heads/")
+	if !ok || branch == "" {
+		return fmt.Errorf("the clone of %s names %q as its HEAD, not a branch", url, strings.TrimSpace(head.Stdout))
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
 		return err
 	}
 	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {

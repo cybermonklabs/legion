@@ -1729,26 +1729,19 @@ func TestTheCacheAndAnIssuesCloneTakeTheObjectFormatGitHubNames(t *testing.T) {
 			// format too, tracks the default branch at origin, and the issue's workspace starts there.
 			// jj, not git, writes the clone's files, as `jj git clone` did: a .gitattributes that asks
 			// git to rewrite a file on checkout (here CRLF line ends) leaves the bytes the blob holds,
-			// and the default workspace holds no change.
+			// and the default workspace holds no change. A tag named as the default branch is, which
+			// git's short names would put before the branch, leaves the branch the one tracked.
 			t.Run("the tmux runtime's provision", func(t *testing.T) {
 				t.Parallel()
 				run := &recordingRunner{t: t, remote: remoteInFormat(t, format), timeout: testTimeout, tools: testTools(t)}
-				seed := filepath.Join(t.TempDir(), "attributes")
-				runSetup(t, filepath.Dir(seed), "git", "clone", "--quiet", run.remote, seed)
-				for name, text := range map[string]string{".gitattributes": "* text eol=crlf\n", "a.txt": "hello\n"} {
-					if err := os.WriteFile(filepath.Join(seed, name), []byte(text), 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
-				runSetup(t, seed, "git", "add", ".gitattributes", "a.txt")
-				runSetup(t, seed, "git", "commit", "--quiet", "-m", "attributes")
-				runSetup(t, seed, "git", "push", "--quiet", "origin", "main")
+				pushTreeFiles(t, run.remote, "main", map[string]string{".gitattributes": "* text eol=crlf\n", "a.txt": "hello\n"})
+				runSetup(t, run.remote, "git", "--git-dir="+run.remote, "tag", "main", "refs/heads/main")
 				working, err := Provision(testwait.Context(t), run, provisionRequest(t))
 				if err != nil {
 					t.Fatalf("Provision: %v", err)
 				}
 				requireObjectFormat(t, filepath.Join(working.Clone, ".git"), format)
-				main := strings.TrimSpace(runSetup(t, run.remote, "git", "--git-dir="+run.remote, "rev-parse", "main"))
+				main := strings.TrimSpace(runSetup(t, run.remote, "git", "--git-dir="+run.remote, "rev-parse", "refs/heads/main"))
 				if got := commitOf(t, working.Clone, `tracked_remote_bookmarks(exact:"main", exact:"origin")`); got != main {
 					t.Errorf("the clone tracks main@origin at %q, want the remote's main %s", got, main)
 				}

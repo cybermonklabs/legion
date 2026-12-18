@@ -3821,6 +3821,11 @@ export const LegionChildRequest = z.strictObject({
   issue: nonEmptyString,
 });
 
+/** A head as Legion names one: the full lower-case hex id of a commit, 40 characters in a
+ * repository whose objects GitHub names in SHA-1 and 64 in one it names in SHA-256 (the daemon's
+ * `reviewround.IsHead`). pi-shared's `RECORD_HEAD` is this pattern. */
+export const LEGION_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
@@ -3843,7 +3848,7 @@ export const LegionReviewAssignRequest = z.strictObject({
   issue: nonEmptyString,
   repo: nonEmptyString,
   pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  head: z.string().regex(LEGION_HEAD),
 });
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of

@@ -61,11 +61,12 @@ const CloneTimeout = 30 * time.Minute
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
 // repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
 // reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
-// rather than one of its own. One write of the largest repository a project then worked in,
-// a private proofs repository of 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
-// in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
-// measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
-// minutes).
+// rather than one of its own. The tmux runtime's first write of its shared clone (cloneFromGitHub's
+// `jj new`) is one of the shared clone's steps instead, under CloneTimeout. One write of the
+// largest repository a project then worked in, a private proofs repository of 282,134 files and
+// 11.56 GiB, took 548.8 s and 554.9 s in an issue pod: this is 6.5 times that measured run, and
+// three times it at the worst rate measured over a 60-second window of it (10.0 MiB/s, which
+// writes the 11.56 GiB in 19.7 minutes).
 const CheckoutTimeout = time.Hour
 
 // Command is one process the provisioner runs, each bounded independently of every other: most

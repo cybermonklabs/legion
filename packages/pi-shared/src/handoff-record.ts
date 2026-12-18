@@ -2,7 +2,12 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
+import {
+  LEGION_HEAD,
+  LEGION_PHASES,
+  type LegionIssue,
+  type LegionPhase,
+} from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -406,10 +411,9 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-/** A commit as a handoff record names it: 40 lower-case hexadecimal characters, or 64 where GitHub
- * names the repository's objects in SHA-256, the shape every role's prompt asks for and the one
- * the daemon compares a completion's head against. */
-export const RECORD_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** A commit as a handoff record names it: contracts' `LEGION_HEAD`, the shape every role's prompt
+ * asks for and the one the daemon compares a completion's head against. */
+export const RECORD_HEAD = LEGION_HEAD;
 
 /** The head a handoff record's `body` names, the commit the work that record reports was done
  * against, or `undefined` when the body is no JSON object, carries no `head`, or carries one of
