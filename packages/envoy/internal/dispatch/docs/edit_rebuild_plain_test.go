@@ -4,8 +4,8 @@
 // compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history
 // these tests build cannot be smaller. The edit rebuild's refusals in the edit's own words stay
 // under the detector in edit_rebuild_refusal_test.go, and the shared rebuild's concurrent paths in
-// the parallel tests of upload_rebuild_test.go. envoy-go-race-impossible's step "Test what the race
-// build cannot run at all or at full size" runs them at full size.
+// the parallel tests of upload_rebuild_test.go. docs_edit_rebuild_test, a plain build
+// (BUILD.bazel), runs them at full size.
 
 package docs
 

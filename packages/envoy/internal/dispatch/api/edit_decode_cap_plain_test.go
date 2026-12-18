@@ -2,8 +2,8 @@
 
 // This file holds the HTTP answer to an edit past the decode cap, which the race build does not
 // compile: the rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history the
-// test builds cannot be smaller. envoy-go-race-impossible's step "Test what the race build cannot
-// run at all or at full size" runs it at full size (api_norace_test).
+// test builds cannot be smaller. //packages/envoy/internal/dispatch/api:api_norace_test runs it at
+// full size.
 
 package api
 
