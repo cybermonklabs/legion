@@ -705,15 +705,18 @@ interface OutcomeRead {
 }
 
 /** Reads the view's words for the last Stop press every 100 ms until `end`, and keeps the first
- *  read and each change. */
+ *  read, each change, and the words at `end`. */
 function watchStopOutcome(view: LiveView): { end: () => Promise<OutcomeRead[]> } {
   const reads: OutcomeRead[] = [];
   let open = true;
+  const read = async () => {
+    const text = await view.stopOutcome().catch(() => undefined);
+    if (text !== undefined && (reads.length === 0 || reads.at(-1)?.text !== text))
+      reads.push({ at: Date.now(), text });
+  };
   const loop = (async () => {
     while (open) {
-      const text = await view.stopOutcome().catch(() => undefined);
-      if (text !== undefined && (reads.length === 0 || reads.at(-1)?.text !== text))
-        reads.push({ at: Date.now(), text });
+      await read();
       await sleep(100);
     }
   })();
@@ -721,6 +724,9 @@ function watchStopOutcome(view: LiveView): { end: () => Promise<OutcomeRead[]> }
     end: async () => {
       open = false;
       await loop;
+      // A caller ends the watch as soon as its own wait sees the words change, which can come
+      // between two rounds of reads.
+      await read();
       return reads;
     },
   };
