@@ -833,31 +833,18 @@ totals as (
 }
 
 // searchBM25MatchCount is the count of the matches searchBM25Totals describes, to one past
-// searchTotalCap: the search_items rows that pass searchBM25CountTest, through the GIN index
-// searchBM25CountIndex, or the fused hits' rows alone while that index is missing.
+// searchTotalCap: the search_items rows that match the words and pass searchBM25Filters, through
+// the GIN index searchBM25CountIndex, or the fused hits' rows alone while that index is missing.
 func searchBM25MatchCount(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
-	filtered := searchBM25CountTest(projects, kinds, p)
+	words, must := searchParam(p.words), searchParam(p.must)
+	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	filtered := searchBM25Label(projects) + ` and ` + matches + searchBM25Filters(projects, kinds, p)
 	if missing.Has(searchBM25CountIndex) {
 		return `(select count(*) from fused f
     where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + filtered + `))`
 	}
-	return searchBM25CountOf("search_items s", filtered)
-}
-
-// searchBM25CountTest is the test every count of a statement of the present makes of a
-// search_items row s: the row's own project label first (searchBM25Label), then its match of the
-// words, or of the conditions where the words hold no lexeme, and searchBM25Filters.
-func searchBM25CountTest(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	words, must := searchParam(p.words), searchParam(p.must)
-	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
-	return searchBM25Label(projects) + ` and ` + matches + searchBM25Filters(projects, kinds, p)
-}
-
-// searchBM25CountOf counts the rows of rows, a from item named s, that pass filtered, to one past
-// searchTotalCap.
-func searchBM25CountOf(rows, filtered string) string {
-	return `(select count(*) from (select 1 from ` + rows + `
+	return `(select count(*) from (select 1 from search_items s
    where ` + filtered + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 }
@@ -884,51 +871,106 @@ func searchBM25Unmatched(p searchBM25Params) string {
 
 // searchBM25KeywordTotals is the totals CTE of the keyword statement of the present
 // (searchBM25QueryBody), which a search by keywords alone answers by, and every search whose meaning
-// half did not run or ran out falls back to (displaymodel.SearchResponse.Total). Its count counts
-// only rows that pass searchBM25CountTest, the test of the matches' count, the row's own project
-// label first, read in the statement's own snapshot: so it holds no item hidden from the reader,
-// whom a count of such items would tell they exist, and every write the page shows. Which rows it
-// tests depends on the read (keyword_read, searchBM25KeywordCountRows):
+// half did not run or ran out falls back to (displaymodel.SearchResponse.Total). Each part of it
+// counts items the reader may see, since a count of items hidden from the reader would tell him
+// they exist:
 //
-//   - After an exact read that is not complete, the rows the matches' count tests
-//     (searchBM25MatchCount), exact to searchTotalCap and marked past it. A statement its bound ends
-//     while it counts falls back to the capped read (runKeywordSearch).
-//   - After a complete read, which holds every match, the rows of its own candidates, exact.
-//   - After the capped read, which a search reads only where the exact one ran out or its query
-//     writes a phrase, the rows of its own candidates too, always marked as a lower bound, since
-//     that read stops at its slice and leaves the matches past it.
+//   - Where the bm25 read is complete (keyword_read), every match is among its candidates, each of
+//     which passed every narrowing of the search and the reader's visibility, and the count is
+//     theirs, exact.
+//   - For a query of plain words with none of q's filters, no kind named and no end to its window,
+//     the projects' term statistics count how many items of each project the search names and the
+//     reader may read hold each word (searchTermStatisticsCount), as of their last refresh
+//     (SearchTermStatsInterval, 10 minutes). They hold every item of a project, so they are read
+//     only where the store holds no node of a search row's kind the reader may not see
+//     (searchHiddenItemNode); they hold no item of no project.
+//   - After the exact read, the count is the statistics' for one word where the read holds no
+//     candidate of no project and no more candidates than they count, and otherwise today's count
+//     of the matches' rows (searchBM25MatchCount), exact to searchTotalCap: so a search whose read
+//     answers within its bound counts as it did. That count read every match's row and its owner,
+//     a median of 5.6 s and up to 110 s with every cache emptied on the recipe's fixture; a statement
+//     its bound ends there falls back to the capped read (runKeywordSearch).
+//   - After the capped read, which a search reads only where the exact one ran out, the count reads
+//     no row of the matches. Where the statistics serve it is theirs, the largest word's for
+//     several, with the read's candidates of no project added; otherwise it is the read's
+//     candidates. It is a lower bound unless it is the statistics' for one word, no candidate of no
+//     project is added and the read holds no more candidates than they count.
 //
 // A lower bound is marked as a count past searchTotalCap is (capped: total_capped), so the answer
 // says more may match. The hits a count of the matches leaves out are added as searchBM25Totals adds
-// them (searchBM25Unmatched).
-func searchBM25KeywordTotals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+// them (searchBM25Unmatched). everyKind says the statement names no kind.
+func searchBM25KeywordTotals(projects searchProjectScope, window searchWindow, kinds searchKinds, everyKind bool, p searchBM25Params,
+	missing store.SearchIndexSet) string {
+	statistics := searchTermStatisticsCount(projects, p, everyKind && window == searchSince)
 	limit := strconv.Itoa(searchTotalCap)
-	return `counted as (select ` + searchBM25CountOf(searchBM25KeywordCountRows(missing), searchBM25CountTest(projects, kinds, p)) + ` as matched),
+	return `keyword_statistics as ` + statistics + `,
+counted as (
+  select r.complete, r.exact, h.hits, u.unowned, w.words,
+         case when w.words = 1 then w.every when w.words > 1 then w.most end as statistics
+    from keyword_read r,
+         (select count(*) as hits from (select distinct t.kind, t.id from keyword_top t) hit) h,
+         (select count(*) as unowned from (select distinct l.kind, l.id from legs l
+                                            where not l.own and l.list in (` + store.QuoteLiteral(searchListKeyword) + `, ` + store.QuoteLiteral(searchListTitle) + `)
+                                              and l.issue_key is null and l.owner_project is null) unowned) u,
+         keyword_statistics w
+),
+keyword_count as (
+  select case when complete then hits
+              when exact and words = 1 and unowned = 0 and statistics >= hits then statistics
+              when exact then ` + searchBM25MatchCount(projects, kinds, p, missing) + `
+              when statistics is not null then greatest(hits, statistics + unowned)
+              else hits end as matched,
+         not complete and not exact and (statistics is null or words > 1 or unowned > 0 or hits > statistics) as partial
+    from counted
+),
 totals as (
-  select least((select matched from counted), ` + limit + `) + ` + searchBM25Unmatched(p) + ` as total,
+  select least(m.matched, ` + limit + `) + ` + searchBM25Unmatched(p) + ` as total,
          (select count(*) from fused) as reachable,
-         (select matched from counted) > ` + limit + ` or not (select r.exact from keyword_read r) as capped
+         m.matched > ` + limit + ` or m.partial as capped
+    from keyword_count m
 ),
 `
 }
 
-// searchBM25KeywordCountRows is the search_items rows the keyword statement's count tests
-// (searchBM25KeywordTotals), as s. After an exact read that is not complete (keyword_read) they are
-// the rows searchBM25MatchCount tests: every row, which the count test's match of the words reads
-// through the GIN index searchBM25CountIndex, or the fused hits' rows alone while that index is
-// missing. After any other read they are the rows of the read's own candidates, by key, so the
-// count reads no other match's row. The two arms share the one count test, so no count of the
-// statement can test less than the matches' count does; each arm's test of keyword_read is a
-// constant of the statement, so the arm the read does not choose reads no row.
-func searchBM25KeywordCountRows(missing store.SearchIndexSet) string {
-	const everyMatch = `(select r.exact and not r.complete from keyword_read r)`
-	exact := `select s.* from search_items s where ` + everyMatch
-	if missing.Has(searchBM25CountIndex) {
-		exact += ` and (s.kind, s.id) in (select f.kind, f.id from fused f)`
+// searchTermStatisticsCount is the term statistics' count of the keyword statement
+// (searchBM25KeywordTotals): for each lexeme of the words the query ranks by, the items of each
+// project the search names and the reader may read that hold it (search_term_stats' ndoc), read
+// through the statistics' key by project and lexeme; how many lexemes there are, and the sum and
+// the largest of their counts. It reads them only for a query that writes no condition, under none
+// of q's three filters, where the store holds no node of a search row's kind hidden from the reader
+// (searchHiddenItemNode); otherwise it answers no lexeme. It read 16 to 68 pages, in 0.01 to 0.05 s,
+// with every cache emptied on the recipe's fixture. A statement whose search the statistics cannot
+// count, one that names a kind or an end of its window (counts false), reads none of them, and holds
+// the text all the same: it is what binds the statement's project parameter where the search asks
+// for no issue, whose named-key arm alone names it (searchBM25Legs).
+func searchTermStatisticsCount(projects searchProjectScope, p searchBM25Params, counts bool) string {
+	gate := ""
+	if !counts {
+		gate = "false and "
 	}
-	return `(` + exact + `
-         union all
-         select s.* from search_items s where not ` + everyMatch + ` and (s.kind, s.id) in (select t.kind, t.id from keyword_top t)) s`
+	return `(select count(*) as words, sum(n)::bigint as every, max(n) as most
+           from (select (select coalesce(sum(t.ndoc), 0)::bigint
+                           from projects p join search_term_stats t on t.project_key = p.key
+                          where t.lexeme = w.lexeme and ` + projects.ofReadableBy("p.key", searchParam(p.viewer)) + `) as n
+                   from (select distinct u.lexeme from unnest(to_tsvector('english', ` + searchParam(p.words) + `)) u) w
+                  where ` + gate + searchParam(p.must) + ` = '' and ` + searchParam(p.status) + ` = '' and ` + searchParam(p.author) + ` = ''
+                    and ` + searchParam(p.since) + `::timestamptz is null
+                    and not ` + searchHiddenItemNode(searchParam(p.seen)) + `) per_word)`
+}
+
+// searchHiddenItemNode is the test that the store holds a node of a search row's kind
+// (searchRowNodeKinds) that the reader, whose credential is bound at seen, may not see: a node
+// reserved for an author he is not (refs.VisibleKindRow). Each kind's test reads
+// graph_nodes_hidden, which holds the nodes of every kind not visible to every reader of their
+// project (refs.MayBeRefusedRow), and so reads no row where the store holds none, as no writer of
+// this build writes one of these kinds (graphstore.CheckVisibilityAdmitted).
+func searchHiddenItemNode(seen string) string {
+	tests := make([]string, len(searchRowNodeKinds))
+	for i, kind := range searchRowNodeKinds {
+		tests[i] = `exists (select 1 from graph_nodes hidden_item where hidden_item.kind = ` + store.QuoteLiteral(kind) + ` and ` +
+			refs.MayBeRefusedRow(kind, "hidden_item") + ` and not ` + refs.VisibleKindRow(kind, "hidden_item", seen) + `)`
+	}
+	return `(` + strings.Join(tests, "\n                         or ") + `)`
 }
 
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
@@ -944,7 +986,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25KeywordTotals(projects, kinds, p, missing) +
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25KeywordTotals(projects, window, kinds, exclude == "", p, missing) +
 		searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
@@ -1114,8 +1156,8 @@ type searchBM25Read struct {
 	engine            searchEngine
 	// complete says the read holds every item that matches, so that a count of its own items is
 	// the search's total (runExactBM25Read, searchBM25KeywordTotals), and exact that it is the
-	// exact read, after which the keyword statement counts the matches' rows where its own
-	// candidates do not count them exactly; after any other read the count is a lower bound.
+	// exact read, after which the keyword statement counts the matches' rows where neither its own
+	// candidates nor the term statistics count them exactly.
 	complete, exact bool
 }
 
