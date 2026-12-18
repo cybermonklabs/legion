@@ -724,7 +724,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.AwaitAgentAgain": [
-        "Cores.Workflow.C5",
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Faults.AwaitAgentRetakes": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -733,7 +733,7 @@ MODULES = {
         "Cores.Workflow.C5Answers",
     ],
     "Cores.Workflow.Faults.AwaitLosesSince": [
-        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
@@ -833,7 +833,7 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.OpenTwice": [
-        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
@@ -954,8 +954,7 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.StartWhileBusy": [
-        "Cores.Workflow.C5Answers",
-        "Cores.Workflow.StartHandedOff",
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Faults.UnreadWaits": [
         "Cores.Workflow.UnreadRules",

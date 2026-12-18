@@ -5686,6 +5686,31 @@
       "name": "Workflow.Witnesses.HandOffLegacy.handoff_then_boot",
       "module": "Cores.Workflow.Witnesses.HandOffLegacy",
       "test": "TestLean_Witnesses_HandOffLegacy_handoff_then_boot"
+    },
+    {
+      "name": "Workflow.Faults.AwaitAgentAgain.control",
+      "module": "Cores.Workflow.Faults.AwaitAgentAgain",
+      "test": "TestLean_Faults_AwaitAgentAgain_control"
+    },
+    {
+      "name": "Workflow.Faults.AwaitLosesSince.control",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "test": "TestLean_Faults_AwaitLosesSince_control"
+    },
+    {
+      "name": "Workflow.Faults.OpenTwice.unchanged",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "test": "TestLean_Faults_OpenTwice_unchanged"
+    },
+    {
+      "name": "Workflow.Faults.OpenTwice.control",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "test": "TestLean_Faults_OpenTwice_control"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.control_stale",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_control_stale"
     }
   ],
   "faults": [
