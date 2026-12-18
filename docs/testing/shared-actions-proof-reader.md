@@ -91,7 +91,7 @@ The summary holds only numbers, text the copy's own source spells, the reduced t
 Before anything is kept, it refuses the reading when a printed line holds any `dispatch://` text, with no exception, so even a placeholder that printed would publish nothing.
 It also refuses an issue key or a session id that the copy's source does not spell; the Actions job cannot read the list of this deployment's projects, so it refuses every key-shaped text the copy does not spell.
 It then runs `check-private-names.sh` in its public-only mode over the summary's lines, and refuses the reading if the script refuses them.
-It refuses no hostname as such: the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts; the script's own host rules cover private and Tailscale hosts.
+It refuses no hostname: a host name is not private, and the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts.
 
 Version 23 reads the merge train's lines from the train issue's Dispatch comments.
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.

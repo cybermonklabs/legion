@@ -268,9 +268,6 @@ var (
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
 	InsertDoesNotFit     = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
-	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
-	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
-	// name followed by a method call as a host under the internal domain, and refuses the push.
 	InternalError        = both("INTERNAL", http.StatusInternalServerError)
 	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
 	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)

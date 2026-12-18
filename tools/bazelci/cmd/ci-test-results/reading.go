@@ -394,9 +394,9 @@ func readKeys(name string) (map[string]string, error) {
 // would be new in public: an issue key (the copy holds only ACME-<n> forms of this deployment's
 // keys) and a session id. A Dispatch link is refused wherever it comes from: the copy cites by
 // marker, so even a placeholder of its help text that printed would publish nothing. The scan
-// refuses no hostname as such: the report prints test and workflow file names (`code-pass.json`,
-// `matrix.model.id`) that any hostname rule takes for hosts, and check-private-names.sh's own host
-// rules run over the summary instead.
+// refuses no hostname: a host name is not private, and the report prints test and workflow file
+// names (`code-pass.json`, `matrix.model.id`) that any hostname rule takes for hosts.
+// check-private-names.sh's public-only rules run over the summary too.
 var summaryLeaks = []struct {
 	kind          string
 	pattern       *regexp.Regexp
