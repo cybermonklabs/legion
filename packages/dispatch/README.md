@@ -283,7 +283,6 @@ Null answers can then recover from a temporary failure or a changed permission.
 
 A reader or connection change withdraws retained and in-flight source.
 Repository invalidation events withdraw matching source.
-This release's server appends no such event (`github_repository.invalidated` is withheld, as `packages/envoy/README.md` says), so an open page keeps source it drew until it reloads, while each new read of a repository whose authority ended is refused.
 An event with no repository ids, or an incomplete event replay, withdraws all source.
 Rendered bodies restore their original links.
 Proof widgets clear their owned contents without changing document nodes or editable DOM.
@@ -763,7 +762,8 @@ The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
 An ignored second press emits no timing mark.
-The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
+The other timing marks are `dispatch.send`, `dispatch.display`, `dispatch.display-missing` and `dispatch.model-aid`.
+`dispatch.model-aid` is one action for each press of Rewrite or Define: `shown` with the milliseconds from the press to the render of its words and of the whole answer, `failed` when its failure rendered, or `abandoned` when the person left it first; `e2e/acceptance/model-aid-timing.sh` reads it.
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
 

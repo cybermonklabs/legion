@@ -86,9 +86,10 @@ const windowReviewPages = 10
 // late delivery finds them and does not record them afresh.
 const windowReplayHorizon = 72 * time.Hour
 
-// CIRecords is what the reconcile reads failed checks from: the listener's CI record bucket
-// (cistore.Reader) in the server, a fake in a test. Head answers false where the bucket holds no
-// record of the head, and an error for a read that failed.
+// CIRecords is what the reconcile reads failed checks from, and the intake a merged head's runs
+// (keepMergedHeadCI): the listener's CI record bucket (cistore.ClientReader) in the server, a fake
+// in a test. Head answers false where the bucket holds no record of the head, and an error for a
+// read that failed.
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }

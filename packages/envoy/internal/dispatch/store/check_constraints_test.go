@@ -183,8 +183,8 @@ var checkKinds = map[string]checkClass{
 		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
 		listedReason: "access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
 	},
-	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalIssuerRows),
-	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalSubjectRows),
+	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalIssuerRows),
+	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalSubjectRows),
 	"github_connections.github_connections_access_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("access_token")),
 	"github_connections.github_connections_check1": testedBy(
 		"auth.Principal.Valid: a connection's issuer and subject are the verified browser principal the link routes take (routes/github_link.go's browserPrincipal), which a sign-in binds, and an IAP assertion names, only when Valid",
@@ -260,6 +260,7 @@ var checkKinds = map[string]checkClass{
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
+	"handoffs.handoffs_step_session_check":                                            canonicalText,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"head_approvals.head_approvals_number_check":                                      onlySQL("createHeadApproval refuses a number below 1 inline, with no named Go predicate the check could share"),
 	"head_approvals.head_approvals_session_check":                                     onlySQL("createHeadApproval stores the session a broker-issued token proved and refuses a credential that names none; no Go predicate rechecks the stored text"),
