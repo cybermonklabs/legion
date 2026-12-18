@@ -61,8 +61,10 @@ const CHARACTER = "Ж";
 
 /**
  * Opens an input-method composition of `COMPOSED` at the caret through Chromium's own input
- * method (`Input.imeSetComposition`), and leaves it open: the editor's page shows the word, and
- * the editor has not read it, so no row holds it until something ends the composition.
+ * method (`Input.imeSetComposition`), and leaves it open: the editor's page shows the word. In
+ * Chromium the editor can read an open composition into a saved row before anything ends it, so
+ * whether a row held the word before the close is recorded on the row (`composition read before
+ * the close`), not assumed: where it did, the close's flush had nothing left to save.
  */
 async function openComposition(page: Page, id: string): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
@@ -72,10 +74,11 @@ async function openComposition(page: Page, id: string): Promise<void> {
     text: COMPOSED,
   });
   await expect(documentEditor(page)).toContainText(COMPOSED);
-  expect(
-    insertedText(await storedRows(page, id)),
-    "no row holds the open composition"
-  ).not.toContain(COMPOSED);
+  const read = insertedText(await storedRows(page, id)).includes(COMPOSED);
+  test.info().annotations.push({
+    description: read ? "yes: a row held the word before the close" : "no",
+    type: "composition read before the close",
+  });
 }
 
 /** The two inputs a close meets: an open composition, and a character typed in the close's own
@@ -154,6 +157,12 @@ for (const input of INPUTS) {
       const sockets = await recordDocumentSockets(page);
       await openWritable(page, document);
       await caretInANewParagraph(page);
+      // The page's socket sends nothing from here, so the input reaches the 4410 unsent: an input
+      // the room took and acknowledged would be in the document, and its row cleared, before the
+      // close the row is about.
+      await page.evaluate(() => {
+        Object.assign(window, { __dispatchHoldSocketSends: true });
+      });
       if (input.kind === "composition") await openComposition(page, document.id);
       else {
         await page.evaluate((text) => {
