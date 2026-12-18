@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,6 +179,139 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if strings.Contains(since(), interestsUnread) {
 		t.Fatalf("the restart failed reading the session's interests:\n%s", since())
 	}
+}
+
+// SCRATCH CONTROL (INFRA-6469), not part of the fix: it runs main's sequence of
+// TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt and this head's under one
+// plant. The plant holds the session's done reply to the first frame for 2 s (the stand-in answers
+// received at once), and drops it when the row has begun its cut by then: a done reply the relay
+// has not heard when the session-consumer connection reconnects is lost with that connection.
+func TestControlMainsSequenceUnderALateDoneReadsTheResend(t *testing.T) {
+	// Not parallel: the message must reach the session within 500 ms of the reconnect.
+	first, frame := relayMainReconnectControl(t, false)
+	if frame.item.EventID != first.EventID {
+		t.Fatalf("control: main's sequence under the plant read %v, want the first message's resend %s", frameEvents([]relayedFrame{frame}), first.EventID)
+	}
+	t.Logf("control: main's sequence under the plant fails as in CI: frames carry %v, want the message stored during the cut", frameEvents([]relayedFrame{frame}))
+}
+
+func TestControlFixedSequenceUnderALateDonePasses(t *testing.T) {
+	// Not parallel: the message must reach the session within 500 ms of the reconnect.
+	relayMainReconnectControl(t, true)
+}
+
+func relayMainReconnectControl(t *testing.T, waitForAck bool) (contracts.Envelope, relayedFrame) {
+	url := testnats.URL(t)
+	hub := testnats.StartProxy(t, url)
+	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's main connection through the proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_main_reconnect_" + id.New()
+	waiting := make(chan struct{}, 1)
+	rig.relays.beforeReconnectWait = func(id string) {
+		if id == sessionID && strings.Contains(rig.harness.logs.String(), "session relay lost its NATS connection to read the session's interests") {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	rig.relays.setOwned(true)
+	agent := contracts.LegacyAgentSubject(sessionID)
+	var (
+		standIn  *sessionStandIn
+		frames   atomic.Int32
+		cutBegun atomic.Bool
+		lateDone = make(chan struct{})
+	)
+	answer := func(frame relayedFrame) []string {
+		if frames.Add(1) != 1 {
+			return answerDone(frame)
+		}
+		go func() {
+			defer close(lateDone)
+			time.Sleep(2 * time.Second)
+			if cutBegun.Load() {
+				t.Logf("plant: dropped the first frame's done reply, the cut having begun")
+				return
+			}
+			standIn.reply(frame, relayReplyDone)
+			t.Logf("plant: sent the first frame's done reply 2 s late")
+		}()
+		return []string{relayReplyReceived}
+	}
+	standIn = startSessionStandIn(t, url, sessionID, answer)
+	t.Cleanup(func() { <-lateDone })
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	first, firstSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	if waitForAck {
+		awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	}
+	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
+
+	cutBegun.Store(true)
+	hub.Cut()
+	waitFor(t, "the main connection to be down", func() bool { return !client.Connected() })
+	logged := len(rig.harness.logs.String())
+	since := func() string { return rig.harness.logs.String()[logged:] }
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
+	}
+	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
+	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelInfo()
+	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
+		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
+	}
+	if client.Connection().IsConnected() {
+		t.Fatal("the main connection is back while the proxy is cut")
+	}
+	if strings.Contains(since(), interestsUnread) {
+		t.Fatalf("the restart failed reading the session's interests while the main connection was reconnecting, want it waiting for that connection:\n%s", since())
+	}
+	if held := len(rig.relays.restarts); held != 0 {
+		t.Fatalf("the relay holds %d restart turn(s) while waiting for the main connection, want 0:\n%s", held, since())
+	}
+	testwait.Returns(t, "the session lock to be free while the relay waits for the main connection", func() {
+		rig.deps.consumers.locks.lock(sessionID)()
+	})
+
+	direct := testnats.Connect(t, url)
+	t.Cleanup(direct.Close)
+	js, err := direct.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the test's connection: %v", err)
+	}
+	second := listenerTestEnvelope(agent, "relay-test-"+id.New())
+	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second)); err != nil {
+		t.Fatalf("store a message on %s: %v", agent, err)
+	}
+	back := client.Connection().StatusChanged(natsgo.CONNECTED)
+	hub.Restore()
+	select {
+	case <-back:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the main connection did not reconnect within 30 s of the proxy's restore")
+	}
+	reconnectedAt := time.Now()
+	frame := standIn.collect(t, 1, 10*time.Second)[0]
+	took := time.Since(reconnectedAt)
+	if !waitForAck {
+		return first, frame
+	}
+	requireFrames(t, []relayedFrame{frame}, second)
+	if took > 500*time.Millisecond {
+		t.Fatalf("the session had the message stored during the cut %s after the main connection reconnected, want within 500ms:\n%s", took.Round(time.Millisecond), since())
+	}
+	t.Logf("control: this head's sequence under the plant passes; the message stored during the cut came %s after the reconnect", took.Round(time.Millisecond))
+	if strings.Contains(since(), interestsUnread) {
+		t.Fatalf("the restart failed reading the session's interests:\n%s", since())
+	}
+	return first, frame
 }
 
 // A message stored once a session's relay has restarted after an in-place reconnect of the
