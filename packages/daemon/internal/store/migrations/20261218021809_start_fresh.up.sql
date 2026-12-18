@@ -1,0 +1,24 @@
+-- 20261218021809_start_fresh.up.sql — a held start keeps that a retry asked for a fresh session.
+--
+-- The workflow core takes the operator's retry of a step's worker (its retry event, INFRA-3570 S6).
+-- A retry of a start held for a busy agent keeps that start held, and where the retry asks for a
+-- fresh session (`legion claims retry --fresh-session`) the core holds it again fresh: the start
+-- after the wait must begin its claim in a session of its own. The wait spans facts, so the start
+-- the task's row keeps for after its wait (record.WaitedStart, KeepWaitedStart) keeps it too:
+-- plan_tasks.start_fresh. The core reads it as its wait's start (workflow.AgentWaiter.Start.Fresh),
+-- and the start after the wait asks for that session (workflow's StartWaitedStep). Every move and
+-- every stop of the task clears it with the rest of the kept start (record's endsStepWait), and a
+-- carry that carries its run copies it (CarryPlan). false is a start that asked for no fresh
+-- session, and the value of every row this migration finds.
+--
+-- Way back, with every daemon sharing this database stopped: the release before this one names
+-- every column of plan_tasks in each statement it runs and names none of this one, so it boots and
+-- writes with the column in place, at its default. A start held fresh at the rollback starts in the
+-- session its claim recorded instead. The way back drops the column and deletes this migration's
+-- row; each statement runs again with no error where the column or the table is gone.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists start_fresh;
+-- delete from schema_version where version = 20261218021809;
+-- commit;
+alter table plan_tasks add column start_fresh boolean not null default false;

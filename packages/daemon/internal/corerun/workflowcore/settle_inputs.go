@@ -128,7 +128,7 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 			ClaimAgent: claimAgent, ChildrenHeld: record.StartHeldByChildren(issue, stored, t.ID, l.phases[at-1]),
 			Start: workflow.Owe{Claim: claimed, Role: line.Role, Task: t.ID, Place: at, Phase: line.Phase}}
 		if row, ok := stored.TaskOf(t.ID); ok {
-			w.Start.MovedBack, w.Start.Reason = row.StartMovedBack, row.StartReason
+			w.Start.MovedBack, w.Start.Reason, w.Start.Fresh = row.StartMovedBack, row.StartReason, row.StartFresh
 			if row.StepWaitSince != nil {
 				w.Since = TimeOf(*row.StepWaitSince)
 			}

@@ -324,7 +324,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	return e.coreEvents.Request(ctx, tx, issue.Key, coreworkflow.NewRetry(0, coreworkflow.Retry{Role: string(fact.Role),
+	return e.coreEvents.Request(ctx, tx, issue.Key, "", coreworkflow.NewRetry(0, coreworkflow.Retry{Role: string(fact.Role),
 		Claim: string(fact.Claim), Fresh: fact.FreshSession, Reason: operatorRetryReason}))
 }
 

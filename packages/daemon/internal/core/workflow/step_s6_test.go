@@ -328,3 +328,28 @@ func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 		t.Errorf("a lost worker of another role emitted %v, want nothing", kinds(effects))
 	}
 }
+
+// The move back's stale words are the engine's (intake's staleGeneration and staleEntry, whose
+// cases of the move back these were): a run counted zero times is named as its run, and the zero
+// run as no run of a step.
+func TestBackwardStaleWords(t *testing.T) {
+	t.Parallel()
+	accepting := func(starts int64) StepEntry { return StepEntry{Task: "a", Kind: "step", Place: 2, Starts: starts} }
+	for _, c := range []struct{ name, got, want string }{
+		{"another generation", backwardStaleGenerationWords("LEGION-208", 1, 2),
+			"the backward move was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you move it back. This move changed nothing."},
+		{"a run of accepting that is over", backwardStaleEntryWords("LEGION-208", accepting(1), StepEntry{}),
+			"the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. " +
+				"Read the run that stands before you move it back. This move changed nothing."},
+		{"a run counted zero times", backwardStaleEntryWords("LEGION-208", accepting(0), accepting(1)),
+			"the backward move was asked of run 0 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 1 of the step at place 2 of task a now. " +
+				"Read the run that stands before you move it back. This move changed nothing."},
+		{"the zero run", backwardStaleEntryWords("LEGION-208", StepEntry{}, accepting(1)),
+			"the backward move was asked of no run of a step of LEGION-208, and LEGION-208 stands at run 1 of the step at place 2 of task a now. " +
+				"Read the run that stands before you move it back. This move changed nothing."},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, c.got, c.want)
+		}
+	}
+}

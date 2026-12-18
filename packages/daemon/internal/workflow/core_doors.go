@@ -109,9 +109,10 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // the wait kept on the task's row, whole (record.PlanTask.WaitedStart: its report, reason, mark,
 // task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
-// a step waits for its agent, so the role is the role of a step place.
+// a step waits for its agent, so the role is the role of a step place. fresh, the held start's Fresh
+// (a retry's fresh session kept through the wait), starts the claim in a session of its own.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
-	obligationGeneration uint64,
+	obligationGeneration uint64, fresh bool,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -124,7 +125,9 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession = fresh
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
 }
 
 // StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
@@ -255,8 +258,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
-			AgentWaitEffect: agentWaitEffectOf(owed)}}
+		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: withCarried(reason, runs.carried[issue.Key+"/"+id]),
+			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed)}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
@@ -291,20 +294,43 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	return TriggerStepPassed
 }
 
-// SendOwedEntryOfStep sends run's original entry with the exact obligation
-// identity and opening generation, then applies the engine's sent-worker hold.
+// SendOwedEntryOfStep sends run's original entry with the exact obligation identity and opening
+// generation, then applies the engine's sent-worker hold. fresh, a retry's Fresh, starts the claim
+// in a session of its own (record.SuperviseRequest.FreshSession).
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
 ) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession = fresh
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}
 	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+}
+
+// CarryReturn carries each open defect reported in issue's generation that no change carries yet for
+// task (carryReturn), which a move back out of its retro or its merge returns: the workflow core's
+// carry_defects, carried before the start of the place the move reaches. The defects it carried, and
+// every one an earlier return carried for task, are kept on the fact for that start's task to name
+// (EnterStep, withCarried).
+func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	carried, err := e.carryReturn(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if runs.carried == nil {
+		runs.carried = map[string][]record.Defect{}
+	}
+	runs.carried[issue.Key+"/"+task] = carried
+	return nil
 }
 
 // JudgeClose is the judge of issue's close (judgeClose), which the merger's completion in verifying

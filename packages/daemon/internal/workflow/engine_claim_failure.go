@@ -250,16 +250,30 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// that entry again, with its obligation open and owned by the issue's architect, so the task's
 	// worker is started again and the obligation stands while no session works it; where the core
 	// owes it already, or the step moved on, it changes nothing. The architect is told the failure.
+	// The event is keyed by the claim and its attempt (workerLostKey), so a report again of the same
+	// attempt's failure, as the boot's replay of a failure makes, changes nothing and tells no one.
 	worker, err := claimOf(*issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if _, err := e.coreEvents.Request(ctx, tx, issue.Key, coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker),
-		Role: string(fact.Role)})); err != nil {
+	lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
+		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role)}))
+	if err != nil || lost.Duplicate {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// workerLostKey is the key of the worker_lost event of the failure of worker, a claim of issue, at
+// its attempt startRow: the outbox start row its launch ran for (supervise.Claim.LastStartRow), which
+// a relaunch raises and a report again of the same failure keeps. "" for a claim no start row ran
+// for, whose attempt nothing names: each of its reports is a failure of its own.
+func workerLostKey(issue string, worker claim.Token, startRow int64) string {
+	if startRow == 0 {
+		return ""
+	}
+	return fmt.Sprintf("worker_lost:%s:%s:%d", issue, worker, startRow)
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

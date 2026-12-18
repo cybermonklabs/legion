@@ -44,9 +44,10 @@ type CoreEvents interface {
 	// longer live (OwedStartFinished).
 	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
-	// of a step's worker, a lost worker), in the fact's transaction: the core's refusal is the
-	// fact's answer, and otherwise what it moved is carried as every core move is.
-	Request(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.Event) (intake.Result, error)
+	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
+	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
+	// nothing, and otherwise what it moved is carried as every core move is.
+	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

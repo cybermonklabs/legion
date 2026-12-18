@@ -132,18 +132,26 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 // Request has the core judge and apply r, a request it decides on issue (a move back, a retry of a
 // step's worker, a lost worker: workflow.NewBackward, NewRetry, NewWorkerLost), in the transaction
 // of the engine's fact, and answers the core's refusal as the fact's, with its status, code and
-// words. Each request is an apply of its own: its key is the request's kind and issue with a nonce,
-// since the fact names no id of its own and a second request alike is a request again, which the
-// core judges on the state the first left. Its source time is the engine's clock (Engine.Now). A
-// record key that is no issue key holds no state the core loads, so it answers nothing.
-func (e Events) Request(ctx context.Context, tx pgx.Tx, issue string, r workflow.Event) (intake.Result, error) {
+// words. key is the request's own, which spends it: a request under a key the core spent already is
+// a repeat, which changes nothing and answers Duplicate, as a lost worker's report again of one
+// attempt of its claim is. "" names none, for a request whose fact carries no id of its own: its key
+// is its kind and issue with a nonce, so a second request alike is a request again, which the core
+// judges on the state the first left. Its source time is the engine's clock (Engine.Now). A record
+// key that is no issue key holds no state the core loads, so it answers nothing.
+func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r workflow.Event) (intake.Result, error) {
 	if !claim.IsIssueKey(issue) {
 		return intake.Result{}, nil
 	}
+	if key == "" {
+		key = string(r.Kind) + ":" + issue + ":" + rand.Text()
+	}
 	r.At = TimeOf(e.core.flow.Now())
-	result, err := e.runner.ApplyIn(ctx, tx, issue, string(r.Kind)+":"+issue+":"+rand.Text(), Event(issue, r))
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, r))
 	if err != nil {
 		return intake.Result{}, fmt.Errorf("apply the %s request to %s: %w", r.Kind, issue, err)
+	}
+	if result.Repeat {
+		return intake.Result{Duplicate: true}, nil
 	}
 	if refusal := AnswerOf(result).Refusal; refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words}}, nil

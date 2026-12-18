@@ -48,9 +48,14 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
+	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
+	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh).
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-		owed record.ObligationRef, obligationGeneration uint64) error
+		owed record.ObligationRef, obligationGeneration uint64, fresh bool) error
+	// CarryReturn carries each open defect of the issue's generation that no change carries yet for
+	// task, which a move back out of its retro or its merge returns (the core's carry_defects): the
+	// start of the place it reaches names them.
+	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
@@ -99,9 +104,10 @@ type Engine interface {
 		movedBack bool) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
-	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
+	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait); fresh, the held start's
+	// Fresh, starts the claim in a session of its own.
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64, fresh bool) error
 	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
 	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
@@ -224,7 +230,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds, workflow.EffectCarryDefects:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true

@@ -119,10 +119,11 @@ func backwardNotTheWorkerWords(by, role, issue, worker string) string {
 	return fmt.Sprintf("%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing", by, role, issue, worker)
 }
 
-// backwardMoveReason is the move back as the issue shows it, posted on the issue: the phase it left,
+// BackwardMoveReason is the move back as the issue shows it, posted on the issue: the phase it left,
 // the one it went to, the role that asked and that role's own words, or that it gave none. The route
-// refuses a reason past its bounds before the fact.
-func backwardMoveReason(from, to Phase, role, reason string) string {
+// measures it against Dispatch's bounds and refuses a reason past them before the fact (api's
+// phaseBackward).
+func BackwardMoveReason(from, to Phase, role, reason string) string {
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, role)
 	switch {
 	case reason == "":

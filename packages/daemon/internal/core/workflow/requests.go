@@ -335,7 +335,7 @@ func (st *stepping) applyBackward(ti int, target int64, b Backward) {
 		st.emit(Effect{Kind: EffectCarryDefects, Step: StepRecord{Task: t.ID, Place: t.At, Role: here.Role}})
 	}
 	st.moveBack(ti, target, b.Reason, ended, worked)
-	st.emit(Effect{Kind: EffectPost, Message: Message{Role: b.Role, Body: backwardMoveReason(stands, to.Phase, b.Role, b.Reason)}})
+	st.emit(Effect{Kind: EffectPost, Message: Message{Role: b.Role, Body: BackwardMoveReason(stands, to.Phase, b.Role, b.Reason)}})
 }
 
 // backward is a move back (request_backward_move): its refusal changes nothing, else it moves
