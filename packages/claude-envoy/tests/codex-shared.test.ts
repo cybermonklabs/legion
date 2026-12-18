@@ -7,7 +7,7 @@
 // NATS hub and a stand-in `codex` binary that writes each `codex queue` it is asked for to a file.
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -23,7 +23,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import type { Subprocess } from "bun"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexInboxDirectory,
@@ -52,15 +52,10 @@ import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
-import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
+import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-
-// Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and its bound only names a step that is stuck.
-setDefaultTimeout(ROW_TIMEOUT_MS)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -71,7 +66,7 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
+})
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
@@ -110,6 +105,15 @@ function childrenOf(parent: number): number[] {
       return []
     }
   })
+}
+
+/** Sends SIGKILL to process `pid`, which may have ended since it was read. */
+function killExact(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL")
+  } catch {
+    // It ended between the look and the kill.
+  }
 }
 
 /** Whether process `pid` is a separate standby (`--codex-standby`), from its command line. */
@@ -233,6 +237,15 @@ async function startSharedAppServer(
     TMUX_PANE: "%999",
     ...NO_TRANSPILER_CACHE,
   }
+  let stderr = ""
+  /** Reads `stream` into `stderr` from the spawn on. A read that fails is written there too, so the
+   *  promise fulfils, when the stream has ended, whatever the read met. */
+  const collect = (stream: ReadableStream<Uint8Array>): Promise<void> =>
+    (async () => {
+      for await (const chunk of stream.pipeThrough(new TextDecoderStream())) stderr += chunk
+    })().catch((error: unknown) => {
+      stderr += `\n(reading stderr failed: ${String(error)})\n`
+    })
   // `sh -c <script> app-server …`: the arguments after the script start with `app-server`, which
   // is what names Codex's shared app server. `exec 3<&0` keeps the shell's standard input for the
   // servers, since a background job's own is /dev/null. `$4` names a module each server preloads.
@@ -258,23 +271,32 @@ async function startSharedAppServer(
       stderr: "pipe",
     },
   )
-  let stderr = ""
-  void (async () => {
-    for await (const chunk of app.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
-  })()
+  const appStderr = collect(app.stderr)
   const started = processStarted(app.pid)
   if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
   const threads = join(state, "codex-sessions", String(app.pid))
   const serversDirectory = join(state, "codex-servers", String(app.pid))
+  // The signal of every tool call a row makes through this fixture, aborted at its stop.
+  const toolCalls = new AbortController()
+  // Set when one of this fixture's waits gave up (`failedWith`): its stop then ends its processes
+  // at once, rather than after the grace a healthy stop gives them.
+  let failed = false
   stops.push(async () => {
     try {
+      toolCalls.abort()
       app.stdin.end()
-      const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
-      if (exited !== true) {
-        for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
-        app.kill("SIGKILL")
-        await app.exited
+      if (!failed) {
+        // Each plugin server reads the end of its MCP pipe and stops; a healthy stop waits 10 s.
+        const grace = Promise.withResolvers<void>()
+        const timer = setTimeout(grace.resolve, 10_000)
+        await Promise.race([app.exited, grace.promise])
+        clearTimeout(timer)
       }
+      if (app.exitCode === null && app.signalCode === null) {
+        for (const child of childrenOf(app.pid)) killExact(child)
+        app.kill("SIGKILL")
+      }
+      await settled("the stand-in app server's exit", app.exited)
       // A standby a plugin server started ends only after the app server has, and writes its last
       // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
       // goes after it. With the app server gone nothing starts another, so /proc is read once and
@@ -290,22 +312,18 @@ async function startSharedAppServer(
             return false
           }
         })
+      if (failed) for (const standby of running()) killExact(standby)
       try {
-        await waitFor(
-          async () => running().length === 0,
-          "the standbys of the stand-in app server to end",
-          undefined,
-          20_000,
+        await until(
+          failed
+            ? "the killed standbys of the stand-in app server to end"
+            : "the standbys of the stand-in app server to end",
+          () => running().length === 0,
         )
       } finally {
-        for (const standby of running()) {
-          try {
-            process.kill(standby, "SIGKILL")
-          } catch {
-            // It ended between the look and the kill.
-          }
-        }
+        for (const standby of running()) killExact(standby)
       }
+      await settled("the stand-in app server's stderr to end", appStderr)
     } finally {
       listener.stop(true)
       await hub.stop()
@@ -392,6 +410,13 @@ async function startSharedAppServer(
   }
   const describeState = (): string =>
     `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}; queued ${JSON.stringify(queued())}; stderr:\n${stderr}`
+  /** Marks this fixture failed, so its stop ends its processes at once, and gives `error` back with
+   *  the fixture's state after its message, the original as its cause. */
+  const failedWith = (error: unknown): Error => {
+    failed = true
+    const message = error instanceof Error ? error.message : String(error)
+    return new Error(`${message}; ${describeState()}`, { cause: error })
+  }
   /** Relays one message to thread `thread`'s session, as the listener relays its consumer. */
   const send = (thread: string, seq: number, text: string, reply: string): void => {
     hub.deliverRelay(thread, {
@@ -435,20 +460,19 @@ async function startSharedAppServer(
         stderr: "pipe",
       },
     )
-    void (async () => {
-      for await (const chunk of standby.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
-    })()
+    const standbyStderr = collect(standby.stderr)
     stops.push(async () => {
       if (standby.exitCode === null && standby.signalCode === null) standby.kill("SIGKILL")
-      await standby.exited
+      await settled("a spawned standby's exit", standby.exited)
+      await settled("a spawned standby's stderr to end", standbyStderr)
     })
     return standby
   }
   return {
     app,
     deregistrations,
-    describeState,
     end,
+    failedWith,
     hub,
     live,
     leaveRegistration,
@@ -465,16 +489,45 @@ async function startSharedAppServer(
     startStandby: () => app.stdin.write(`${started}\n`),
     /** Everything the stand-in app server's processes and the spawned standbys wrote to stderr. */
     stderr: () => stderr,
+    toolSignal: toolCalls.signal,
   }
 }
 
-/** Waits for a fact of the stand-in app server, naming its state when it never holds. */
-function until(
-  run: { readonly describeState: () => string },
-  condition: () => boolean,
+/** Waits for a fact of the stand-in app server until the row's deadline. One that never holds
+ *  fails the fixture (`failedWith`), naming its state. */
+async function runUntil(
+  run: { readonly failedWith: (error: unknown) => Error },
+  condition: () => boolean | Promise<boolean>,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  try {
+    await until(what, condition)
+  } catch (error) {
+    throw run.failedWith(error)
+  }
+}
+
+/** Waits for `promise` until the row's deadline, as `runUntil` waits for a fact. Its rejection
+ *  comes back as it is: it is the promise's own outcome, not a wait that gave up. */
+async function runSettled<T>(
+  run: { readonly failedWith: (error: unknown) => Error },
+  promise: PromiseLike<T>,
+  what: string,
+): Promise<T> {
+  let outcome: { readonly value: T } | { readonly error: unknown }
+  try {
+    outcome = await settled(
+      what,
+      Promise.resolve(promise).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      ),
+    )
+  } catch (error) {
+    throw run.failedWith(error)
+  }
+  if ("error" in outcome) throw outcome.error
+  return outcome.value
 }
 
 describe("Codex delivery transcript synchronization", () => {
@@ -549,14 +602,14 @@ describe("Codex delivery transcript synchronization", () => {
       stops.push(async () => release.resolve())
       await run.record(A, "alpha", "resume", transcript)
       // Registration must not wait for the held replay.
-      await until(
+      await runUntil(
         run,
         () => run.live(A) && existsSync(snapshotTaken),
         "the registered session and its held transcript size snapshot",
       )
       appendFileSync(transcript, line("task_started", "resumed"))
       run.send(A, 1, "card-after-stale-snapshot", "_INBOX.snapshot")
-      await until(run, () => existsSync(readRequested), "the delivery's fresh read request")
+      await runUntil(run, () => existsSync(readRequested), "the delivery's fresh read request")
       release.resolve()
 
       const inbox = codexInboxDirectory(join(run.root, "state"), A)
@@ -573,7 +626,7 @@ describe("Codex delivery transcript synchronization", () => {
             frame.subject === reply && (frame.payload === "done" || frame.payload === "nak"),
         )
       const takeCard = async (nonce: string, reply: string): Promise<void> => {
-        await until(
+        await runUntil(
           run,
           () => waiting() || answered(reply),
           "the running turn's card, or an incorrect completed delivery",
@@ -583,7 +636,7 @@ describe("Codex delivery transcript synchronization", () => {
         expect(cards).toHaveLength(1)
         expect(inboxContext(cards.map(({ item }) => item))).toContain(nonce)
         expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
-        await until(run, () => answered(reply), "the hook-taken card's delivery answer")
+        await runUntil(run, () => answered(reply), "the hook-taken card's delivery answer")
         expect(
           run.hub.published
             .filter((frame) => frame.subject === reply)
@@ -597,7 +650,7 @@ describe("Codex delivery transcript synchronization", () => {
       // notifications disabled: a completed initial replay cannot classify the next delivery.
       appendFileSync(transcript, line("task_complete", "resumed"))
       run.send(A, 2, "idle-between-turns", "_INBOX.idle")
-      await until(run, () => answered("_INBOX.idle"), "the idle delivery's answer")
+      await runUntil(run, () => answered("_INBOX.idle"), "the idle delivery's answer")
       expect(run.queued()).toHaveLength(1)
       expect(run.queued()[0]?.join(" ")).toContain("idle-between-turns")
       appendFileSync(transcript, line("task_started", "next"))
@@ -681,13 +734,17 @@ describe("Codex delivery transcript synchronization", () => {
       releaseNewBinding.resolve()
     })
     await run.record(A, "alpha", "resume", idleTranscript)
-    await until(run, () => run.live(A), "the idle legacy session registered")
+    await runUntil(run, () => run.live(A), "the idle legacy session registered")
     run.send(A, 1, "must-not-queue-to-new-binding", "_INBOX.before-binding")
-    await until(run, () => synchronized, "the completed fresh read held before classification")
+    await runUntil(run, () => synchronized, "the completed fresh read held before classification")
     await run.record(B, "beta", "startup", runningTranscript)
-    await until(run, () => newBindingRead, "the new legacy record's follower before its first read")
+    await runUntil(
+      run,
+      () => newBindingRead,
+      "the new legacy record's follower before its first read",
+    )
     releaseRead.resolve()
-    await until(
+    await runUntil(
       run,
       () =>
         run.hub.published.some(
@@ -708,9 +765,9 @@ describe("Codex delivery transcript synchronization", () => {
 
     releaseNewBinding.resolve()
     await writeSessionHandoff(sessionHandoffFile(join(run.root, "state"), run.app.pid), B)
-    await until(run, () => run.live(B), "the new legacy session registered")
+    await runUntil(run, () => run.live(B), "the new legacy session registered")
     run.send(B, 1, "card-for-new-binding", "_INBOX.after-binding")
-    await until(
+    await runUntil(
       run,
       () => {
         if (
@@ -735,7 +792,7 @@ describe("Codex delivery transcript synchronization", () => {
     expect(cards).toHaveLength(1)
     expect(inboxContext(cards.map(({ item }) => item))).toContain("card-for-new-binding")
     expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
-    await until(
+    await runUntil(
       run,
       () =>
         run.hub.published.some(
@@ -750,11 +807,11 @@ describe("Codex delivery transcript synchronization", () => {
 describe("under Codex's shared app server", () => {
   test("the owner registers each recorded thread as its own session, titled by its directory and short id, before any tool call", async () => {
     const run = await startSharedAppServer(1)
-    await until(run, () => run.serversInOrder().length === 1, "the server's entry")
+    await runUntil(run, () => run.serversInOrder().length === 1, "the server's entry")
     await run.record(A, "alpha")
     await run.record(B, "beta")
     const registered = (thread: string) => run.registrations.find((each) => each.session === thread)
-    await until(
+    await runUntil(
       run,
       () => registered(A) !== undefined && registered(B) !== undefined,
       "a registration of each thread",
@@ -773,7 +830,7 @@ describe("under Codex's shared app server", () => {
     expect(registered(A)?.instance).toBeDefined()
     expect(registered(A)?.instance).not.toBe(registered(B)?.instance)
     expect([...new Set(run.registrations.map((each) => each.session))].sort()).toEqual([A, B])
-    await until(
+    await runUntil(
       run,
       () => run.live(A) && run.live(B),
       "each thread registered, with its relay subject",
@@ -784,7 +841,7 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
     await run.record(B, "beta")
-    await until(
+    await runUntil(
       run,
       () => run.live(A) && run.live(B),
       "each thread registered, with its relay subject",
@@ -796,7 +853,7 @@ describe("under Codex's shared app server", () => {
         .queued()
         .filter((call) => call.some((arg) => arg.includes(nonce)))
         .map((call) => call[2] ?? "")
-    await until(
+    await runUntil(
       run,
       () => holding("nonce-for-alpha").length > 0 && holding("nonce-for-beta").length > 0,
       "each nonce queued",
@@ -806,7 +863,7 @@ describe("under Codex's shared app server", () => {
     for (const call of run.queued()) expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
     const answers = (reply: string): string[] =>
       run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
-    await until(
+    await runUntil(
       run,
       () => answers("_INBOX.alpha").includes("done") && answers("_INBOX.beta").includes("done"),
       "both frames answered done",
@@ -823,7 +880,7 @@ describe("under Codex's shared app server", () => {
     const transcript = join(run.root, "idle-transcript.jsonl")
     writeFileSync(transcript, "")
     await run.record(A, "alpha", "startup", transcript)
-    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    await runUntil(run, () => run.live(A), "thread A registered, with its relay subject")
     const sendAsCard = (seq: number, messageId: string, body: string): void =>
       run.hub.deliverRelay(A, {
         subject: legacyAgentSubject(A),
@@ -863,7 +920,7 @@ describe("under Codex's shared app server", () => {
     const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
       const argument = (): string | undefined =>
         run.queued().find((args) => args.some((arg) => arg.includes(body)))?.[3]
-      await until(run, () => argument() !== undefined, `the card of ${body} queued`)
+      await runUntil(run, () => argument() !== undefined, `the card of ${body} queued`)
       const time = Date.now().toString(16).padStart(12, "0")
       return {
         text: (argument() ?? "").slice("--message=".length),
@@ -885,12 +942,7 @@ describe("under Codex's shared app server", () => {
         type: "event_msg",
       })}\n`
     const takenWhen = (messageId: string, what: string): Promise<void> =>
-      waitFor(
-        async () => (await recordedTakes(state, A)).has(messageId),
-        what,
-        run.describeState,
-        PROCESS_WAIT_MS,
-      )
+      runUntil(run, async () => (await recordedTakes(state, A)).has(messageId), what)
     const first = "11111111-1111-4111-8111-111111111111"
     const second = "22222222-2222-4222-8222-222222222222"
 
@@ -931,11 +983,11 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1)
     const transcript = join(run.root, "late-transcript.jsonl")
     await run.record(A, "alpha", "startup", transcript)
-    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    await runUntil(run, () => run.live(A), "thread A registered, with its relay subject")
     for (const seq of [1, 2]) {
       const reply = `_INBOX.unreadable${seq}`
       run.send(A, seq, `unreadable-${seq}`, reply)
-      await until(
+      await runUntil(
         run,
         () => run.hub.published.some((frame) => frame.subject === reply && frame.payload === "nak"),
         "the unreadable transcript's delivery refused",
@@ -949,7 +1001,7 @@ describe("under Codex's shared app server", () => {
     )
     run.send(A, 3, "after-late-replay", "_INBOX.late")
     const waiting = join(codexInboxDirectory(join(run.root, "state"), A), "waiting")
-    await until(
+    await runUntil(
       run,
       () => {
         try {
@@ -965,7 +1017,7 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}\n',
     )
-    await until(
+    await runUntil(
       run,
       () =>
         run.hub.published.some(
@@ -984,9 +1036,9 @@ describe("under Codex's shared app server", () => {
     const transcript = join(run.root, "ended-transcript.jsonl")
     await run.record(A, "alpha", "startup", transcript)
     await run.record(B, "beta")
-    await until(run, () => run.live(A) && run.live(B), "both threads registered")
+    await runUntil(run, () => run.live(A) && run.live(B), "both threads registered")
     run.send(A, 1, "not-for-ended-thread", "_INBOX.ended")
-    await until(
+    await runUntil(
       run,
       () =>
         run.hub.published.some(
@@ -995,14 +1047,14 @@ describe("under Codex's shared app server", () => {
       "thread A's delivery received",
     )
     await run.end(A)
-    await until(
+    await runUntil(
       run,
       () => run.deregistrations.some((each) => each.session === A),
       "thread A deregistered",
     )
     writeFileSync(transcript, "{}\n")
     run.send(B, 1, "only-live-thread", "_INBOX.live")
-    await until(
+    await runUntil(
       run,
       () =>
         run.hub.published.some(
@@ -1020,14 +1072,14 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
     await run.record(B, "beta")
-    await until(
+    await runUntil(
       run,
       () => run.live(A) && run.live(B),
       "each thread registered, with its relay subject",
     )
     const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
     await run.end(A)
-    await until(
+    await runUntil(
       run,
       () => run.deregistrations.some((each) => each.session === A),
       "thread A's deregistration",
@@ -1036,7 +1088,7 @@ describe("under Codex's shared app server", () => {
     const before = run.registrations.length
 
     await run.load(A, "alpha")
-    await until(
+    await runUntil(
       run,
       () => run.registrations.slice(before).some((each) => each.session === A),
       "thread A registered again",
@@ -1052,7 +1104,7 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
     await run.record(B, "beta")
-    await until(
+    await runUntil(
       run,
       () => run.live(A) && run.live(B),
       "each thread registered, with its relay subject",
@@ -1061,50 +1113,56 @@ describe("under Codex's shared app server", () => {
       callSharedCodexTool(
         run.serversDirectory,
         { args: {}, name: "envoy_whoami", thread },
-        AbortSignal.timeout(PROCESS_WAIT_MS),
+        run.toolSignal,
       )
     // A runtime answers "starting" until its start has ended.
-    await waitFor(
+    await runUntil(
+      run,
       () =>
         whoami(B).then(
           () => true,
           () => false,
         ),
       "thread B's runtime to answer",
-      run.describeState,
-      PROCESS_WAIT_MS,
     )
-    await waitFor(
+    await runUntil(
+      run,
       () =>
         whoami(A).then(
           () => true,
           () => false,
         ),
       "thread A's runtime to answer",
-      run.describeState,
-      PROCESS_WAIT_MS,
     )
-    expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
-    expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
-    await expect(whoami("019c0000-0000-7000-8000-000000000000")).rejects.toThrow(
-      "has no active session",
-    )
+    expect(await runSettled(run, whoami(B), "thread B's answer")).toMatchObject({
+      session_id: B,
+      dir: join(run.root, "beta"),
+    })
+    expect(await runSettled(run, whoami(A), "thread A's answer")).toMatchObject({
+      session_id: A,
+      dir: join(run.root, "alpha"),
+    })
+    await expect(
+      runSettled(run, whoami("019c0000-0000-7000-8000-000000000000"), "an unknown thread's answer"),
+    ).rejects.toThrow("has no active session")
     await run.end(A)
-    await until(
+    await runUntil(
       run,
       () => run.deregistrations.some((each) => each.session === A),
       "thread A's deregistration",
     )
-    await expect(whoami(A)).rejects.toThrow("has no active session")
+    await expect(runSettled(run, whoami(A), "the ended thread A's answer")).rejects.toThrow(
+      "has no active session",
+    )
   })
 
   test("when Codex stops the owner's server, the next server registers every live thread again, and an ended one stays ended", async () => {
     const run = await startSharedAppServer(2)
-    await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    await runUntil(run, () => run.serversInOrder().length === 2, "both servers' entries")
     const [owner, next] = run.serversInOrder()
     await run.record(A, "alpha")
     await run.record(B, "beta")
-    await until(
+    await runUntil(
       run,
       () => run.live(A) && run.live(B),
       "each thread registered, with its relay subject",
@@ -1112,7 +1170,7 @@ describe("under Codex's shared app server", () => {
     const first = run.registrations.find((each) => each.session === B)?.instance
     // Codex unloads A, whose server is the owner: its marker, then the owner's server stops.
     await run.end(A)
-    await until(
+    await runUntil(
       run,
       () => run.deregistrations.some((each) => each.session === A),
       "thread A's deregistration",
@@ -1123,7 +1181,7 @@ describe("under Codex's shared app server", () => {
     // next server registers B under a client instance of its own, which replaces the entry.
     const takenOver = () =>
       run.registrations.slice(before).find((each) => each.session === B && each.instance !== first)
-    await until(
+    await runUntil(
       run,
       () => takenOver() !== undefined,
       "thread B registered again by the next server",
@@ -1134,7 +1192,7 @@ describe("under Codex's shared app server", () => {
     expect(new Set(run.deregistrations.map((each) => each.session))).toEqual(new Set([A]))
     // The next server read A's marker before it started any session: A stays ended.
     expect(run.registrations.slice(before).filter((each) => each.session === A)).toEqual([])
-    await until(
+    await runUntil(
       run,
       () => !run.serversInOrder().includes(owner ?? 0),
       "the stopped owner's entry removed",
@@ -1144,7 +1202,7 @@ describe("under Codex's shared app server", () => {
     expect(successor).toBe(next ?? 0)
     for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
     // And B's tool calls reach it there.
-    await until(
+    await runUntil(
       run,
       () =>
         run.relaySubscribed(B) &&
@@ -1155,29 +1213,30 @@ describe("under Codex's shared app server", () => {
       callSharedCodexTool(
         run.serversDirectory,
         { args: {}, name: "envoy_whoami", thread: B },
-        AbortSignal.timeout(PROCESS_WAIT_MS),
+        run.toolSignal,
       )
-    await waitFor(
+    await runUntil(
+      run,
       () =>
         whoami().then(
           () => true,
           () => false,
         ),
       "thread B's runtime on the next server to answer",
-      run.describeState,
-      PROCESS_WAIT_MS,
     )
-    expect(await whoami()).toMatchObject({ session_id: B })
+    expect(await runSettled(run, whoami(), "thread B's answer on the next server")).toMatchObject({
+      session_id: B,
+    })
   })
 
   test("beside a live sibling server, the owner still starts a separate standby once a thread is recorded", async () => {
     const run = await startSharedAppServer(2)
-    await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    await runUntil(run, () => run.serversInOrder().length === 2, "both servers' entries")
     const servers = run.serversInOrder()
     await run.record(A, "alpha")
     // The sibling can take over while the app server runs, but it stops with the app server, so
     // only a separate standby is left to deregister A after a stop.
-    await until(
+    await runUntil(
       run,
       () => run.serversInOrder().some(isSeparateStandby),
       "a separate standby's live entry",
@@ -1208,7 +1267,7 @@ describe("under Codex's shared app server", () => {
       `,
     )
     const run = await startSharedAppServer(2, { preload })
-    await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    await runUntil(run, () => run.serversInOrder().length === 2, "both servers' entries")
     const [owner] = run.serversInOrder()
     if (owner === undefined) throw new Error("the owner has no entry")
     // The sibling stops with the app server, so the owner can still read its entry at the stop.
@@ -1218,9 +1277,9 @@ describe("under Codex's shared app server", () => {
     // A directory where the standby's log goes fails every separate standby start at its spawn.
     mkdirSync(codexStandbyLogFile(run.serversDirectory))
     await run.record(A, "alpha")
-    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    await runUntil(run, () => run.live(A), "thread A registered, with its relay subject")
     // The owner's start from its poll failed, and said so, before any stop began.
-    await until(
+    await runUntil(
       run,
       () => run.stderr().includes("could not start the Codex Envoy standby"),
       "the owner's failed standby start",
@@ -1229,7 +1288,7 @@ describe("under Codex's shared app server", () => {
     // Each plugin server reads the end of its MCP pipe and stops. The stand-in app server waits
     // for them, so it still runs when the owner decides.
     run.app.stdin.end()
-    await until(run, () => run.app.exitCode !== null, "the app server's exit")
+    await runUntil(run, () => run.app.exitCode !== null, "the app server's exit")
     // No process outlives the app server to deregister A: the owner did, before it stopped.
     expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
     // At its stop, the owner tried to start a separate standby again: it did not keep A for the
@@ -1243,33 +1302,33 @@ describe("under Codex's shared app server", () => {
 
   test("a separate standby that starts after its app server exited deregisters the thread a killed owner left registered", async () => {
     const run = await startSharedAppServer(1)
-    await until(run, () => run.serversInOrder().length === 1, "the server's entry")
+    await runUntil(run, () => run.serversInOrder().length === 1, "the server's entry")
     const [owner] = run.serversInOrder()
     if (owner === undefined) throw new Error("the owner has no entry")
     // A directory where the standby's log goes fails the owner's own standby starts.
     mkdirSync(codexStandbyLogFile(run.serversDirectory))
     await run.record(A, "alpha")
-    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    await runUntil(run, () => run.live(A), "thread A registered, with its relay subject")
     const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
     // Codex's group SIGKILL ends the owner before it deregisters A, and the stand-in app server,
     // whose only server it was, exits with it.
     process.kill(owner, "SIGKILL")
-    await until(run, () => run.app.exitCode !== null, "the app server's exit")
+    await runUntil(run, () => run.app.exitCode !== null, "the app server's exit")
     expect(run.deregistrations).toEqual([])
     // The stop overtook the standby's start: the standby starts only now.
     const standby = run.spawnStandby()
-    await until(run, () => standby.exitCode !== null, "the standby's exit")
+    await runUntil(run, () => standby.exitCode !== null, "the standby's exit")
     expect(standby.exitCode).toBe(0)
     expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
   })
 
   test("a standby that cannot read at its start whether its app server exited sends no DELETE, keeps the registrations and warns", async () => {
     const run = await startSharedAppServer(1)
-    await until(run, () => run.serversInOrder().length === 1, "the server's entry")
+    await runUntil(run, () => run.serversInOrder().length === 1, "the server's entry")
     // A directory where the standby's log goes fails the owner's own standby starts.
     mkdirSync(codexStandbyLogFile(run.serversDirectory))
     await run.record(A, "alpha")
-    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    await runUntil(run, () => run.live(A), "thread A registered, with its relay subject")
     const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
     if (instanceOfA === undefined) throw new Error("thread A's registration names no instance")
     const started = processStarted(run.app.pid)
@@ -1289,10 +1348,10 @@ describe("under Codex's shared app server", () => {
       `,
     )
     const standby = run.spawnStandby(preload)
-    await until(run, () => standby.exitCode !== null, "the standby's exit")
+    await runUntil(run, () => standby.exitCode !== null, "the standby's exit")
     expect(standby.exitCode).toBe(0)
     const warning = `could not read whether Codex app server ${run.app.pid} exited; its threads' registrations stay`
-    await until(
+    await runUntil(
       run,
       () => run.stderr().includes(warning),
       "the standby's warning that the registrations stay",
@@ -1333,19 +1392,14 @@ describe("under Codex's shared app server", () => {
       run.startStandby()
       // No runtime was started for A. Its old registration's DELETE holds the idle owner's
       // cleanup after its empty scan, precisely where a first prompt could be missed.
-      await clearing.promise
+      await runSettled(run, clearing.promise, "the idle standby to enter registration cleanup")
       await run.record(B, "beta")
       // SessionStart writes the record before this check. Seeing this owner, it starts no helper.
       const departing = await acceptingCodexOwner(run.serversDirectory)
       expect(departing).toBeDefined()
       release.resolve()
-      await waitFor(
-        async () => run.live(B),
-        "the late first prompt registered by a successor",
-        run.describeState,
-        10_000,
-      )
-      await until(
+      await runUntil(run, () => run.live(B), "the late first prompt registered by a successor")
+      await runUntil(
         run,
         () => !run.serversInOrder().includes(departing?.pid ?? 0),
         "the idle standby's entry removed",
@@ -1354,19 +1408,20 @@ describe("under Codex's shared app server", () => {
         callSharedCodexTool(
           run.serversDirectory,
           { args: {}, name: "envoy_whoami", thread: B },
-          AbortSignal.timeout(10_000),
+          run.toolSignal,
         )
-      await waitFor(
+      await runUntil(
+        run,
         () =>
           whoami().then(
             () => true,
             () => false,
           ),
         "the late first prompt's runtime to answer",
-        run.describeState,
-        10_000,
       )
-      expect(await whoami()).toMatchObject({ session_id: B })
+      expect(await runSettled(run, whoami(), "the late first prompt's answer")).toMatchObject({
+        session_id: B,
+      })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.
       expect(run.deregistrations).toEqual([{ instance: previousInstance, session: A }])
     } finally {
@@ -1374,6 +1429,59 @@ describe("under Codex's shared app server", () => {
     }
   })
 })
+
+/** A hook's exit code and everything it wrote to stderr. */
+interface HookExit {
+  readonly code: number
+  readonly stderr: string
+}
+
+/**
+ * Takes a hook process the row started into the row's cleanup, which kills it, with the hooks a
+ * shell of hooks runs (its children, by exact pid), if it still runs then, and awaits its exit
+ * and stderr. Its stderr is read from its spawn, so a wait that gives up says what it wrote.
+ * Gives back the wait for its exit, which ends at the row's deadline.
+ */
+function ownHook(
+  hook: {
+    readonly pid: number
+    readonly exited: Promise<number>
+    readonly exitCode: number | null
+    readonly signalCode: string | null
+    readonly stderr: ReadableStream<Uint8Array>
+    kill(signal: "SIGKILL"): void
+  },
+  what: string,
+): () => Promise<HookExit> {
+  const stderr = collected(hook.stderr)
+  // Both outcomes of the read are taken now, so a read that fails is reported, never unhandled.
+  const read = stderr.ended.then(
+    () => undefined,
+    (error: unknown) => `reading its stderr failed: ${String(error)}`,
+  )
+  stops.push(async () => {
+    if (hook.exitCode === null && hook.signalCode === null) {
+      for (const child of childrenOf(hook.pid)) killExact(child)
+      hook.kill("SIGKILL")
+    }
+    await settled(`${what}: its exit after its stop`, hook.exited)
+    await settled(`${what}: its stderr after its stop`, read)
+  })
+  return async () => {
+    let outcome: [number, string | undefined]
+    try {
+      outcome = await settled(`${what} to exit`, Promise.all([hook.exited, read]))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`${message}; it wrote to stderr: ${stderr.text() || "nothing"}`, {
+        cause: error,
+      })
+    }
+    const [code, failure] = outcome
+    if (failure !== undefined) throw new Error(`${what}: ${failure}`)
+    return { code, stderr: stderr.text() }
+  }
+}
 
 describe("the SessionStart and SessionEnd hooks under Codex's shared app server", () => {
   test("record each thread on its own, end only its captured load, resume it, and record no fork", async () => {
@@ -1411,7 +1519,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       '"$2" "$3" session-start < fork.json > fork.out',
       "echo $$ > pid",
     ].join("; ")
-    const hooks: Subprocess = Bun.spawn(
+    const hooks = Bun.spawn(
       [
         "sh",
         "-c",
@@ -1435,7 +1543,11 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
         stderr: "pipe",
       },
     )
-    expect(await hooks.exited).toBe(0)
+    const hooksExit = ownHook(
+      hooks,
+      "the hooks of the stand-in app server (SessionStart, SessionEnd, the resume and the fork)",
+    )
+    expect((await hooksExit()).code).toBe(0)
     const read = (name: string): string => readFileSync(join(root, name), "utf8")
     expect(read("fork.out")).toContain("keeps no transcript")
     expect(read("start.out")).not.toContain("does not register")
@@ -1474,14 +1586,56 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const file = sharedCodexRecordFile(state, process.pid, A)
     const gate = sharedCodexMutationDirectory(file, started)
     const holder = await registerServer(gate, process.pid, started)
+    // Released after the hook's own stop, which the cleanup runs first.
+    stops.push(() => unregisterServer(gate, holder))
+    // The hook notes its gate acquisition as it goes: the signal `writeSharedCodexRecord` takes is
+    // the acquisition's, so the preload notes the duration that signal was made with, its abort,
+    // the error the write rejects with and the gate report, in the order the hook meets them. The
+    // row reads the gate's deadline from those notes, so the time the hook's start takes is in none
+    // of them.
+    const acquisition = join(root, "acquisition.jsonl")
     const preload = join(root, "hook-preload.ts")
     writeFileSync(
       preload,
       `
         import { spyOn } from "bun:test"
+        import { appendFileSync } from "node:fs"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
         spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
         spyOn(records, "sharedAppServer").mockReturnValue(true)
+        const note = (event) => appendFileSync(${JSON.stringify(acquisition)}, JSON.stringify(event) + "\\n")
+        const timeout = AbortSignal.timeout.bind(AbortSignal)
+        const made = new WeakMap()
+        let count = 0
+        spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const signal = timeout(ms)
+          const id = ++count
+          made.set(signal, id)
+          note({ event: "made", id, ms })
+          return signal
+        })
+        const write = records.writeSharedCodexRecord
+        spyOn(records, "writeSharedCodexRecord").mockImplementation((path, value, signal) => {
+          const id = made.get(signal) ?? null
+          note({ event: "acquiring", id })
+          signal?.addEventListener(
+            "abort",
+            () => note({ event: "aborted", id, reason: signal.reason?.name ?? String(signal.reason) }),
+            { once: true },
+          )
+          return write(path, value, signal).catch((error) => {
+            const deadline =
+              error === signal?.reason ||
+              (error?.name === "AbortError" && error.cause === signal?.reason)
+            note({ event: "rejected", id, by: deadline ? "its deadline" : String(error) })
+            throw error
+          })
+        })
+        const writeStderr = process.stderr.write.bind(process.stderr)
+        spyOn(process.stderr, "write").mockImplementation((chunk, ...rest) => {
+          if (String(chunk).includes("shared-record gate")) note({ event: "reported" })
+          return writeStderr(chunk, ...rest)
+        })
       `,
     )
     const config = join(root, "envoy.json")
@@ -1489,7 +1643,6 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       config,
       JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
     )
-    const before = performance.now()
     const hook = Bun.spawn([process.execPath, "--preload", preload, hookEntry, "session-start"], {
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -1501,23 +1654,31 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       stdin: new TextEncoder().encode(
         JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
       ),
-      stdout: "pipe",
+      stdout: "ignore",
       stderr: "pipe",
     })
-    try {
-      const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
-      expect(exitCode).toBe(0)
-      const elapsed = performance.now() - before
-      expect(elapsed).toBeGreaterThanOrEqual(3_000)
-      expect(elapsed).toBeLessThan(8_000)
-      expect(stderr).toContain("shared-record gate")
-      expect(existsSync(file)).toBe(false)
-      expect(readdirSync(gate)).toEqual(["1.json"])
-    } finally {
-      if (hook.exitCode === null) hook.kill("SIGKILL")
-      await hook.exited
-      await unregisterServer(gate, holder)
-    }
+    const { code: exitCode, stderr } = await ownHook(hook, "the blocked SessionStart")()
+    expect(exitCode).toBe(0)
+    expect(stderr).toContain("shared-record gate")
+    expect(existsSync(file)).toBe(false)
+    expect(readdirSync(gate)).toEqual(["1.json"])
+    // The report follows the abort of the acquisition's own signal, made for the 3 s gate
+    // deadline, and the write failed with that deadline: the hook neither gave up before it nor
+    // waited on after it.
+    const events = readFileSync(acquisition, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { readonly event: string; readonly id?: number | null })
+    const acquiring = events.filter(({ event }) => event === "acquiring")
+    expect(acquiring).toHaveLength(1)
+    const id = acquiring[0]?.id
+    expect(events.filter((each) => each.id === id || each.event === "reported")).toEqual([
+      { event: "made", id, ms: 3_000 },
+      { event: "acquiring", id },
+      { event: "aborted", id, reason: "TimeoutError" },
+      { event: "rejected", id, by: "its deadline" },
+      { event: "reported" },
+    ])
   })
 
   test("SessionStart preserves a record write error after its acquisition signal aborts", async () => {
@@ -1565,21 +1726,19 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       stdin: new TextEncoder().encode(
         JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
       ),
-      stdout: "pipe",
+      stdout: "ignore",
       stderr: "pipe",
     })
-    try {
-      const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
-      expect(exitCode).toBe(0)
-      expect(stderr).toContain("could not record the session id")
-      expect(stderr).toContain("EISDIR")
-      expect(stderr).not.toContain("shared-record gate")
-      expect(existsSync(file)).toBe(false)
-      expect(readdirSync(gate)).toEqual([])
-    } finally {
-      if (hook.exitCode === null) hook.kill("SIGKILL")
-      await hook.exited
-    }
+    const { code: exitCode, stderr } = await ownHook(
+      hook,
+      "the SessionStart whose record write fails",
+    )()
+    expect(exitCode).toBe(0)
+    expect(stderr).toContain("could not record the session id")
+    expect(stderr).toContain("EISDIR")
+    expect(stderr).not.toContain("shared-record gate")
+    expect(existsSync(file)).toBe(false)
+    expect(readdirSync(gate)).toEqual([])
   })
 
   test("SessionStart does not report a recorded thread as unrecorded when ticket release fails", async () => {
@@ -1623,10 +1782,13 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       stdin: new TextEncoder().encode(
         JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
       ),
-      stdout: "pipe",
+      stdout: "ignore",
       stderr: "pipe",
     })
-    const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
+    const { code: exitCode, stderr } = await ownHook(
+      hook,
+      "the SessionStart whose ticket release fails",
+    )()
     expect(exitCode).toBe(0)
     expect(existsSync(file)).toBe(true)
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
@@ -1643,15 +1805,15 @@ describe("shared-record reclamation after runtime shutdown", () => {
   test("distinct load/end/cleanup cycles return record, marker and registration counts to baseline", async () => {
     const run = await startSharedAppServer(1)
     await run.record(B, "retained")
-    await until(run, () => run.live(B), "the retained sibling registered")
+    await runUntil(run, () => run.live(B), "the retained sibling registered")
     const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
     const baseline = readdirSync(threads).sort()
     for (let cycle = 0; cycle < 8; cycle++) {
       const thread = `churn-${cycle}`
       await run.record(thread, `work-${cycle}`)
-      await until(run, () => run.live(thread), `churn thread ${cycle} registered`)
+      await runUntil(run, () => run.live(thread), `churn thread ${cycle} registered`)
       await run.end(thread)
-      await until(
+      await runUntil(
         run,
         () => !readdirSync(threads).some((name) => name.startsWith(`${thread}.json`)),
         `churn thread ${cycle} fully reclaimed`,
@@ -1678,13 +1840,17 @@ describe("shared-record reclamation after runtime shutdown", () => {
       await run.end(A)
       const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
       run.startStandby()
-      await entered.promise
+      await runSettled(
+        run,
+        entered.promise,
+        "the idle standby to enter its awaited registration cleanup",
+      )
       expect(run.serversInOrder()).toHaveLength(1)
       expect(readdirSync(threads)).toContain(`${A}.json`)
       expect(readdirSync(threads)).toContain(`${A}.json.${instance}.registration`)
       expect(readdirSync(threads).filter((name) => name.endsWith(".ended"))).toHaveLength(1)
       release.resolve()
-      await until(
+      await runUntil(
         run,
         () => run.serversInOrder().length === 0,
         "the idle standby to finish cleanup and remove its entry",
@@ -1710,9 +1876,9 @@ describe("shared-record reclamation after runtime shutdown", () => {
     })
     try {
       await run.record(A, "stopping")
-      await until(run, () => run.live(A), "thread A registered")
+      await runUntil(run, () => run.live(A), "thread A registered")
       await run.end(A)
-      await entered.promise
+      await runSettled(run, entered.promise, "thread A's runtime to enter its held DELETE")
       const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
       expect(readdirSync(threads)).toContain(`${A}.json`)
       const started = processStarted(run.app.pid)
@@ -1720,10 +1886,10 @@ describe("shared-record reclamation after runtime shutdown", () => {
       const ended = await readSharedCodexState(join(run.root, "state"), run.app.pid, started)
       expect(ended.endedRecords.map(({ session_id }) => session_id)).toContain(A)
       await run.record(B, "while-stopping")
-      await until(run, () => run.live(B), "thread B registered while A's DELETE is held")
+      await runUntil(run, () => run.live(B), "thread B registered while A's DELETE is held")
       expect(readdirSync(threads)).toContain(`${A}.json`)
       release.resolve()
-      await until(
+      await runUntil(
         run,
         () => !readdirSync(threads).some((name) => name.startsWith(`${A}.json`)),
         "thread A reclaimed after its runtime and DELETE finished",
