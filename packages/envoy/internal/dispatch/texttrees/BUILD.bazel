@@ -19,7 +19,10 @@ go_library(
 
 go_test(
     name = "texttrees_test",
-    srcs = ["texttrees_test.go"],
+    srcs = [
+        "texttrees_hooks_test.go",
+        "texttrees_test.go",
+    ],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [

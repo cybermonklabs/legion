@@ -26,6 +26,7 @@ go_test(
         "pacing_test.go",
         "retention_builds_hooks_test.go",
         "retention_builds_test.go",
+        "texttreefill_hooks_test.go",
         "texttreefill_test.go",
     ],
     embed = [":texttreefill"],

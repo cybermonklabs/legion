@@ -1,4 +1,4 @@
-//go:build !race && testhooks
+//go:build linux && !race && testhooks
 
 package docs
 

@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "poolguard",
-    srcs = ["poolguard.go"],
+    srcs = [
+        "nohooks.go",
+        "poolguard.go",
+        "testhooks.go",
+    ],
     importpath = "github.com/sjawhar/envoy/poolguard",
     visibility = ["//visibility:public"],
     deps = ["@org_golang_x_sync//errgroup"],
