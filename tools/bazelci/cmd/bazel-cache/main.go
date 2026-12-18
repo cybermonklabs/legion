@@ -8,10 +8,13 @@
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
 //     check failures even when later evidence is incomplete (verdict.go);
 //   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
-//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
+//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go);
+//   - cases reads test legs' evidence artifacts and compares, case by case, the Playwright report of
+//     each browser target's cached run with its run from nothing (cases.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
+// difference, replayed invocation, reused fresh result or incomplete evidence; for cases, a
+// difference or a report it cannot read), 2 a usage error. verdict reports
 // PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict --follow exits 3 for a
 // confirmed native failure whose marker write failed; other CLI errors are never check verdicts.
 package main
@@ -76,7 +79,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Read native verdicts and target execution, and compare cached and fresh BEPs",
+		Short:         "Read native verdicts and target execution, and compare cached and fresh BEPs and Playwright reports",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -88,6 +91,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout), newCases(stdout))
 	return root
 }

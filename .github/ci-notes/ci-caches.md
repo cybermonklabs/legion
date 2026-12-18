@@ -1168,6 +1168,26 @@ Equal keys and counts exit 0.
 A difference exits 1, so the command can gate the same-head comparison.
 `--diff` and `--compare` are separate modes and cannot be combined.
 
+### The case reader compares a browser target's Playwright cases
+
+`bazel-cache daily` compares each target's native statuses, and a browser target reads PASSED even where a Playwright case passed only on its retry, or ran on one side and was skipped or absent on the other.
+`bazel-cache cases DIR...` compares the two runs' Playwright reports case by case.
+Each DIR is one leg's downloaded `bazel-bep-<job>-<leg>` artifact from a run that owes the daily pair, as `leg-evidence.sh` lays it out: `ordinary/` holds the leg's ordinary run, which reads the cache, and `fresh/` the daily step's run from nothing.
+The reader takes each report at `testlogs/<package>/<target>/test.outputs/playwright-report.json` under either run, and reads nothing else of the artifact.
+Give one DIR for each leg: a target's two reports are in one DIR, and a target found in two is an error.
+Without `--target` it compares each target that has a report on either side; with repeatable `--target //package:target` it compares those targets alone, and a named target with no report on a side differs.
+
+```sh
+gh run download <run> -p 'bazel-bep-test-*' -D legs
+bazel-cache cases --target //<package>:<target> legs/bazel-bep-test-browser-1 legs/bazel-bep-test-browser-2
+```
+
+A case is one project's spec, named by its file, its describe titles and its title.
+Its outcome is the status of its last try, or skipped where it has none.
+A target differs where it has a report on one side only, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped, as `ran` reads a retried row.
+For each target, in label order, the reader prints `same` with its count of cases, or `differs` and an indented line for each difference, which names the case and the side.
+It exits 0 when every target is the same, 1 on a difference, on a report it cannot read, which it names, or where no DIR holds a report, and 2 on a usage error.
+
 ### The remote cache
 
 Each job of this repository's runs that builds or tests through `.github/actions/setup-bazel`, and receives the four secrets below, reads and writes the Bazel remote cache in R2.
