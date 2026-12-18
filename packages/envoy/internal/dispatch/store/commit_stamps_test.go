@@ -11,6 +11,7 @@ import (
 // one). The statement is autocommitted, so each notification is delivered at once, and the test
 // hears one per payload regardless of the order they arrive in.
 func TestNotifyCommitsNotifiesEachPayloadOnCommitsChannel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openTestStore(t).Pool
 	conn, err := pool.Listener(ctx)

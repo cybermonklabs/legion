@@ -48,7 +48,7 @@ import (
 // A Dispatch of a release before read requests lists verify requests alone (verifyRequestKeys), so
 // it reads none of these and leaves each in the bucket until its TTL; a listener of a release
 // before them decodes one as a record stored under another key than its own and keeps none of it
-// (decodeState).
+// (DecodeState).
 const (
 	// readKeyPrefix begins every read request's key: readKeyPrefix, then the head's record key,
 	// five tokens as a verify request has (isRequestKey).
@@ -126,7 +126,9 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 // ReadRequests lists every read request the bucket holds, each with the revision it holds it at,
 // which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait on the
 // writer's clock, and a watch that ends before it has delivered every request is an error. A
-// value that does not name the head of its own key asks for no read.
+// value that does not name the head of its own key asks for no read. The watch's stop, once it has
+// delivered every request, ends at the loss of its connection (bus.KeyWatcher.Stop), so a listing
+// whose consumer delete the loss cut off answers at the loss and not at that delete's 5 s.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -158,8 +160,11 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 // DoneReading deletes head's read request if the bucket still holds it at revision, the one the
 // caller read and answered. A request written since is a newer one, which the delete leaves for
 // the next read, and a request already gone is no error. The delete is sent under ctx
-// (bus.KeyValue.DeleteWithin).
+// (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as DoneVerifying's is and
+// for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {

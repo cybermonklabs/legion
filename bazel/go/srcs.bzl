@@ -1,4 +1,4 @@
-"""go_srcs: the repository's own Go sources a host `go build` of some Go packages reads.
+"""go_srcs: the source files of Go packages, for a host `go build` or a test that reads them.
 
 A Bun or shell test that runs `go build`, `go run` or `go test -c` itself names in its data a
 go_srcs over the go_binary, go_library or go_test targets of the packages it builds. The target's
@@ -9,66 +9,40 @@ them), which the test's copy of its declared files must hold for the host go to 
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the
 workspace and module files the host go reads.
 
-A go_test with services (bazel/go/defs.bzl) is named by its public label too, that of the
-service_test `<name>`, which runs the sh_test `<name>_run`, which runs rules_go's go_test
-`<name>_inner`. An aspect on deps follows the service_test's `test` to that runner, which its one
-src, //bazel/go:service-test-run.sh, tells from any other sh_test, and takes the GoArchive of the
-go_test in the runner's data: the files are `<name>_inner`'s, as a dep on `<name>_inner` would
-give, and still nothing is compiled. Any other dep, the service_test of a harness_test among them,
-fails the target with its label, rather than add no file.
+A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
+bazel/go/inner_archive.bzl's aspect takes that test's GoArchive, as for a direct Go test
+dependency.
+
+A test that reads the source files of a package of another module names that package's import
+path in external_importpaths of a go_srcs whose deps build with it, and finds the files through
+$(rlocationpaths) in its env. They are the package's srcs and embedsrcs at the module version the
+build pins, so the test reads no module cache and runs in the sandbox. A package of another module
+that external_importpaths does not name, a dep's own included, is left out: the host go fetches it
+from its proxy or its module cache. The rules Gazelle writes for another module keep a package's
+files private to it, and an internal package private to that module, but Bazel checks visibility
+on direct dependencies alone, so a dep that imports the package reaches its files.
 """
 
-load("@rules_go//go:def.bzl", "GoArchive")
-
-# The one src of the sh_test `<name>_run` that bazel/go/defs.bzl's go_test writes for a test with
-# services; that sh_test's data holds the go_test `<name>_inner` it runs.
-_RUNNER = Label("//bazel/go:service-test-run.sh")
-
-_RunnerArchiveInfo = provider(
-    doc = "The GoArchive of the go_test `<name>_inner` that the runner `<name>_run` runs.",
-    fields = {"archive": "The GoArchive of `<name>_inner`."},
-)
-
-_ServiceTestArchiveInfo = provider(
-    doc = "The GoArchive of the go_test `<name>_inner` that the service_test `<name>` runs.",
-    fields = {"archive": "The GoArchive of `<name>_inner`."},
-)
-
-def _service_test_archive_impl(_target, ctx):
-    attr = ctx.rule.attr
-    if ctx.rule.kind == "service_test":
-        if attr.test and _RunnerArchiveInfo in attr.test:
-            return [_ServiceTestArchiveInfo(archive = attr.test[_RunnerArchiveInfo].archive)]
-    elif ctx.rule.kind == "sh_test" and [src.label for src in attr.srcs] == [_RUNNER]:
-        archives = [dep[GoArchive] for dep in attr.data if GoArchive in dep]
-        if len(archives) == 1:
-            return [_RunnerArchiveInfo(archive = archives[0])]
-    return []
-
-_service_test_archive = aspect(
-    implementation = _service_test_archive_impl,
-    attr_aspects = ["test"],
-    doc = "The GoArchive of the go_test a service_test of bazel/go/defs.bzl's go_test runs.",
-)
+load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _go_srcs_impl(ctx):
+    external = {importpath: True for importpath in ctx.attr.external_importpaths}
+    found = {}
     files = []
     for dep in ctx.attr.deps:
-        if GoArchive in dep:
-            archive = dep[GoArchive]
-        elif _ServiceTestArchiveInfo in dep:
-            archive = dep[_ServiceTestArchiveInfo].archive
-        else:
-            fail(("go_srcs %s: %s is neither a go_binary, go_library or go_test nor the service_test " +
-                  "of a go_test with services (bazel/go/defs.bzl), so it names no Go sources") % (ctx.label, dep.label))
-        for package in archive.transitive.to_list():
+        for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
-                # A module the host go fetches from its proxy or its module cache.
-                continue
+                if package.importpath not in external:
+                    # A package the host go fetches from its proxy or its module cache.
+                    continue
+                found[package.importpath] = True
 
             # _embedsrcs is rules_go 0.65.0's own field of GoArchiveData (actions/archive.bzl):
             # the files a package's //go:embed lines name.
             files.extend([f for f in package.srcs + package._embedsrcs if f.is_source])
+    missing = [importpath for importpath in ctx.attr.external_importpaths if importpath not in found]
+    if missing:
+        fail("go_srcs: the deps of %s build with no package of another module %s" % (ctx.label, ", ".join(missing)))
     files = depset(files)
     return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
 
@@ -76,11 +50,14 @@ go_srcs = rule(
     implementation = _go_srcs_impl,
     attrs = {
         "deps": attr.label_list(
-            aspects = [_service_test_archive],
+            aspects = [inner_archive],
             mandatory = True,
-            doc = "The go_binary, go_library or go_test targets of the packages the test builds; " +
-                  "a go_test with services by its service_test.",
+            doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
+        ),
+        "external_importpaths": attr.string_list(
+            doc = "The import paths of packages of other modules that deps build with, whose sources are also read.",
         ),
     },
-    doc = "The repository's Go sources a host go build of deps reads, compiling nothing.",
+    doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
+          "other modules external_importpaths names, compiling nothing.",
 )

@@ -48,7 +48,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			ctx := context.Background()
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri})
@@ -150,7 +150,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, err := store.State(context.Background())
@@ -181,7 +181,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)

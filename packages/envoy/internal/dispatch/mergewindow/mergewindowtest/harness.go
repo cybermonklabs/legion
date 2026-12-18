@@ -2,12 +2,8 @@ package mergewindowtest
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha1"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -74,12 +70,13 @@ type Pull struct {
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
-// the token it carried.
+// the token it carried. ExternalID is the external_id a create sent, which GitHub lists with the
+// run.
 type PostedCheckRun struct {
-	Method                                  string
-	ID                                      int64
-	Head, Conclusion, Title, Summary, Token string
-	CompletedAt                             time.Time
+	Method                                              string
+	ID                                                  int64
+	Head, Conclusion, Title, Summary, Token, ExternalID string
+	CompletedAt                                         time.Time
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
@@ -297,10 +294,13 @@ func (g *GitHub) Attempts() int {
 // CheckCreateFault interrupts one matching create at the HTTP boundary. Before runs after the
 // request arrives but before GitHub accepts it; After runs after acceptance but before its answer.
 // Neither holds the fake's mutex. LoseResponse accepts the run but returns an unreadable answer.
+// Status, where it is not zero, accepts the run and answers that status in place of 201, as a hop
+// in front of GitHub can answer a request GitHub took.
 type CheckCreateFault struct {
 	Head, Conclusion string
 	Before, After    func()
 	LoseResponse     bool
+	Status           int
 }
 
 func (g *GitHub) FaultNextCheckCreate(fault CheckCreateFault) {
@@ -754,6 +754,15 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 // alone makes the approval count.
 func (h *Harness) Approve(n int, commit string) {
 	h.t.Helper()
+	h.ApproveUnread(n, commit)
+	h.refresh()
+}
+
+// ApproveUnread is Approve with no refresh: the fake GitHub holds the approval and its event is
+// delivered, and the approval counts only once a refresh reads the writers' reviews (Refresh), as
+// before the reconcile reads the reviews the event wakes it for.
+func (h *Harness) ApproveUnread(n int, commit string) {
+	h.t.Helper()
 	h.mu.Lock()
 	h.reviews++
 	id := h.reviews
@@ -766,6 +775,14 @@ func (h *Harness) Approve(n int, commit string) {
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(id),
 		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+}
+
+// Refresh is the reconcile's refresh (refresh) for a test that delivered events with no refresh
+// (ApproveUnread, PushUnread, MoveUnread): one refresh reads what they all left due, as the
+// reconcile's runner, which refreshes at most once each wake gap and keeps a wake that arrives
+// during a refresh, reads together every approval the wakes before it left due.
+func (h *Harness) Refresh() {
+	h.t.Helper()
 	h.refresh()
 }
 
@@ -824,8 +841,9 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
-// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits. It clones the worktree once on first use under h.mu.
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit and
+// every commit Commit made before it, which Commit wrote into the origin alone; Commit makes each
+// later commit in it too. It clones the worktree once on first use under h.mu.
 func (h *Harness) Work() string {
 	h.t.Helper()
 	h.mu.Lock()
@@ -837,9 +855,18 @@ func (h *Harness) Work() string {
 }
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
+// While the harness has no worktree, Commit writes the commit into the origin alone
+// (commitOnOrigin), with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
+// origin, so it holds every commit Commit made before it. Once a worktree exists, Commit also
+// makes each commit in it (Origin.Commit).
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
+	h.mu.Lock()
+	if h.work == "" {
+		defer h.mu.Unlock()
+		return h.Origin.commitOnOrigin(h.t, parent, message, files)
+	}
+	h.mu.Unlock()
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
@@ -885,30 +912,15 @@ func (h *Harness) Posted() []PostedCheckRun {
 	return append([]PostedCheckRun(nil), h.GitHub.posted...)
 }
 
-// appKey is the PEM of the one RSA key every App client of this test binary signs with, made at
-// the first ask, as githubapptest.Key writes it. The fake GitHub reads only the bearer token of a
-// request, never the signature of the App's JWT, so one key serves every test, which then skips
-// a 2048-bit key generation each.
-var appKey = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
-// gh.
+// appClient is a GitHub App client, signed with the test binary's App key (githubtest.Key), of the
+// fake gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
 	return appClientWithID(t, gh, 1, options...)
 }
 
 func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	pemText, err := appKey()
-	if err != nil {
-		t.Fatalf("generate App key: %v", err)
-	}
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
@@ -1024,12 +1036,15 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(max(page-1, 0)*100, total)
 		end := min(start+100, total)
+		if filter == "all" && end < total {
+			githubtest.LinkNextPage(w, r, max(page, 1)+1)
+		}
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
 			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
-				"output": map[string]any{"title": run.Title, "summary": run.Summary}})
+				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/check-runs/"):
@@ -1137,6 +1152,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var run struct {
 			Name, Status, Conclusion string
 			HeadSHA                  string `json:"head_sha"`
+			ExternalID               string `json:"external_id"`
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
@@ -1156,7 +1172,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
 		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
-			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: run.CompletedAt})
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ExternalID: run.ExternalID, CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
 				g.mu.Unlock()
@@ -1166,6 +1182,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if fault.LoseResponse {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":`))
+				return
+			}
+			if fault.Status != 0 {
+				g.encode(w, fault.Status, map[string]any{"message": "injected answer to a create GitHub took"})
 				return
 			}
 		}

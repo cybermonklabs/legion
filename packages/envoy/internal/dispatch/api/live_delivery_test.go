@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deliveryEpoch is the moment every live delivery test's delivery clock starts at.
@@ -146,7 +147,7 @@ func messageOn(key, body string) model.Event {
 // committed.
 func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

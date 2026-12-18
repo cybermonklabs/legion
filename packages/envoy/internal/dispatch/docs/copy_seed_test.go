@@ -133,7 +133,7 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 		"answered_at": "2026-10-02T10:00:00Z",
 		"answer":      "Proceed with ACME-11.",
 	} {
-		if got := answeredBlock.Attrs[attr]; got != want {
+		if got := answeredBlock.Attrs.Block[attr]; got != want {
 			t.Errorf("#answered-1 attr %s = %#v, want %#v", attr, got, want)
 		}
 	}

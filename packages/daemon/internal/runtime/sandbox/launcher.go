@@ -40,6 +40,13 @@ type LeakCheckReader interface {
 	Get(ctx context.Context, tag string) (leakguard.Served, error)
 }
 
+// LeakCheck is this runtime's reader of the shared public leak check (Options.LeakCheck), nil for a
+// deployment that names no check and for a daemon with no GitHub App to read it with. The answer
+// loop's gh tool is to install its own copy through it, held to the same manifest digest
+// (Options.LeakCheckSetting), so that copy and the one a pod's launcher is pushed at the same tag
+// are one read (leakguard.Source keeps one copy per tag).
+func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
+
 type launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*launcherSession
@@ -72,7 +79,12 @@ type launchers struct {
 	// (Options.VolumeReported). A launchers built without it reads the frame, logs that no
 	// receiver took it, and drops it (volumeReported).
 	volume runtime.VolumeReported
-	log    *slog.Logger
+	// reported is told the claim of each launcher whose state frame has just been read
+	// (Runtime.launcherReported), so the watch evaluates that claim at once: a frame that reports
+	// the recorded generation's exit is that claim's process gone, which the next probe would
+	// otherwise be the first to read. A launchers built without it tells no one.
+	reported func(token claim.Token)
+	log      *slog.Logger
 }
 
 type launcherSession struct {
@@ -168,6 +180,9 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			if s.owner.reported != nil {
+				s.owner.reported(s.token)
+			}
 		case shimwire.LauncherStartResult:
 			s.mu.Lock()
 			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&

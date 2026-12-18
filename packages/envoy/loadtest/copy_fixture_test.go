@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -95,7 +96,7 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-fixture-signing-key"), nil)}
+	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-fixture-signing-key"), nil)}
 	docSvc := docs.New(docs.Deps{
 		Store:    database,
 		Events:   broker,
