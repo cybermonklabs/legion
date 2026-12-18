@@ -126,17 +126,11 @@ func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 		change func(t *testing.T, r *runRecord)
 		want   []string
 	}{
-		// The event fields of a dispatch selected by labels, its lane label the declared slow
-		// suite's.
-		{"a label-selected dispatch", func(t *testing.T, r *runRecord) {
-			fields, err := readEventFields(writeMember(t, []byte(`{"event_name": "workflow_dispatch", "ref": "refs/heads/scratch/proof", "sha": "`+namedCommit+
-				`", "merge_group": null, "pull_request": {"number": null, "draft": false, "base_sha": null, "labels": ["lane:test_arm64"]}, "selects_as_pull_request": true,`+
-				` "inputs": {"as-pull-request-labels": "[\"lane:test_arm64\"]"}}`)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.Selection = fields
-		}, []string{"a dispatch that records a pull request", `not the one job "" it requested`}},
+		// A dispatch whose recorded selection ran a route other than the named one, as a pull
+		// request's selection, although it started only the suite.
+		{"a dispatch whose selection is not the named route", func(t *testing.T, r *runRecord) {
+			r.Applied.Route = "pull_request"
+		}, []string{"route pull_request, not named"}},
 		{"a dispatch naming another job", func(t *testing.T, r *runRecord) {
 			r.Selection.Inputs["job"] = json.RawMessage(`"test-x86_64"`)
 			r.Applied.Started = []string{"test-x86_64"}
@@ -273,7 +267,7 @@ func TestValidateTakesInputExceptionsOfMigrationBaseAndJob(t *testing.T) {
 	for _, c := range []struct {
 		key     string
 		refused bool
-	}{{"migration-base", false}, {"job", false}, {"as-pull-request-labels", true}, {"request_id", true}, {"fresh", true}} {
+	}{{"migration-base", false}, {"job", false}, {"two-builds-previous", true}, {"request_id", true}, {"fresh", true}} {
 		m := provenanceManifest()
 		m.Schema, m.Repository, m.Profile = 1, proofRepository, "runs-recorded-v1"
 		m.Binding = consumerBinding{Consumer: "c", Population: "p"}
