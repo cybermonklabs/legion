@@ -1,8 +1,10 @@
 // Package lint holds every code-rule analyzer of this module: each rule of the module's Go code
 // is an analyzer of golang.org/x/tools/go/analysis, one package each under internal/lint, and
-// Analyzers lists them. The command cmd/code-rules runs them over the module in the Bazel test
-// //packages/envoy:code_rules_vet, once for each linux build tag set, so a change that breaks a
-// rule fails there with the file, the line and the analyzer's name.
+// Analyzers lists them. The one exception is the t.Parallel rule of package testparallel, which
+// stays the test each package that calls testparallel.Require holds. The command cmd/code-rules
+// runs the analyzers over the module in the Bazel test //packages/envoy:code_rules_vet, once for
+// each linux build tag set, so a change that breaks a rule fails there with the file, the line and
+// the analyzer's name.
 package lint
 
 import (

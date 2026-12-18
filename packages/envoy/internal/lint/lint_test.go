@@ -23,8 +23,8 @@ type deletedTest struct {
 
 // deletedTests is every test deleted, or cut to the part that reads no Go source, because an
 // analyzer holds its rule: each test that checked a rule of Go code by parsing the source or
-// reading it as text, each control that proved such a test saw a planted fault, the t.Parallel
-// rule of package testparallel, and the import rule of specgraph.
+// reading it as text, each control that proved such a test saw a planted fault, and the import rule
+// of specgraph.
 var deletedTests = []deletedTest{
 	// The files that imported go/parser or go/ast.
 	{"cmd/dispatch/document_gone_test.go", "TestNoReadReachesTheDecisionsDocument", "decisionsdoc"},

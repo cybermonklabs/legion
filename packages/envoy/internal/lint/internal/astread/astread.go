@@ -183,7 +183,7 @@ func FileNamed(pass *analysis.Pass, name string) *ast.File {
 // IgnoredFiles is each file of pass.IgnoredFiles, the files of the package that its build
 // constraints leave out, whose name reads keeps, parsed into pass.Fset with mode, in their order.
 // A file that cannot be read or parsed is reported at the package clause of the pass's first file
-// as what ("a test file", "a file") the build leaves out, and the walk goes on to the next.
+// as what (such as "a file") the build leaves out, and the walk goes on to the next.
 func IgnoredFiles(pass *analysis.Pass, mode parser.Mode, what string, reads func(name string) bool) iter.Seq[*ast.File] {
 	return func(yield func(*ast.File) bool) {
 		for _, name := range pass.IgnoredFiles {
