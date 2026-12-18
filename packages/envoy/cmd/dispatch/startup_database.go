@@ -63,6 +63,13 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// A revert of INFRA-9244 leaves text_trees a plain table with its partitioning migrations still
+	// recorded, so the migrations above ran nothing and no partition could be attached: refuse to
+	// start, with the remedy, rather than serve a table every display tree store fails on.
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
+		os.Exit(1)
+	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {

@@ -451,6 +451,34 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 	if got := countAtVersion(t, store, 12); got != 5 {
 		t.Errorf("a read at version 12 answers %d rows after the pass, want the 5 it held", got)
 	}
+
+	// The control: the same counters see an ATTACH that scans. text_trees_v13, detached with its
+	// rows, loses the CHECK its detach left, and its ATTACH then reads its rows to prove the bound.
+	ensure(t, store, 13)
+	insertTextTrees(t, store, 13, 5, "seed")
+	if err := detachTextTreePartition(ctx, retention, "text_trees_v13", detachConcurrently); err != nil {
+		t.Fatalf("detach text_trees_v13: %v", err)
+	}
+	var check string
+	if err := store.Pool.QueryRow(ctx, `select conname::text from pg_constraint
+		where conrelid = 'public.text_trees_v13'::regclass and contype = 'c'`).Scan(&check); err != nil {
+		t.Fatalf("control: read the CHECK the detach of text_trees_v13 left: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees_v13 drop constraint `+pgx.Identifier{check}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	var v13 uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v13'::regclass::oid`).Scan(&v13); err != nil {
+		t.Fatal(err)
+	}
+	unchecked := readTableReads(t, store.Pool, v13)
+	if _, err := retention.Exec(ctx, `alter table public.text_trees attach partition public.text_trees_v13 for values from (13) to (14)`); err != nil {
+		t.Fatalf("control: attach text_trees_v13 without its CHECK: %v", err)
+	}
+	flushTableStats(t, retention)
+	if scanned := readTableReads(t, store.Pool, v13); scanned.SeqScans == unchecked.SeqScans && scanned.HeapBlocks == unchecked.HeapBlocks {
+		t.Errorf("control: an ATTACH of text_trees_v13 without its CHECK left its counters at %+v, so they cannot show that the re-attach read no row", scanned)
+	}
 }
 
 // A pass that ends between a partition's detach and its DROP - the DROP's timeout, a pod killed

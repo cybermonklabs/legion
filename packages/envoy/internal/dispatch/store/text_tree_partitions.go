@@ -145,6 +145,34 @@ func isNoTextTreePartition(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.TableName == "text_trees" && pgErr.ConstraintName == ""
 }
 
+// TextTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
+// text_trees (20261217203929, 20261217203930 and 20261217203931), so that the next boot of a build
+// that holds them runs them again. M3's .down.sql never runs it: its header gives it in the by-hand
+// command, and CheckTextTreesPartitioned names it as the remedy.
+const TextTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);"
+
+// CheckTextTreesPartitioned refuses the state a revert of INFRA-9244 leaves: text_trees a plain
+// table while schema_migrations records the migrations that partition it. In that state this
+// build's migrations run nothing, its ensure can attach no partition (42809), and every store would
+// fail, so the boot calls it right after its migrations and refuses to start on its error: a pod of
+// this build recreated during the revert's roll fails until the revert replaces it, and a rollback
+// of the revert gets the remedy, TextTreesRollbackVersionsDelete, after which its next boot
+// partitions the table again.
+func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
+	var kind string
+	var recorded int
+	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),
+		(select count(*)::int from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931))`).Scan(&kind, &recorded); err != nil {
+		return fmt.Errorf("read whether text_trees is partitioned: %w", err)
+	}
+	if kind == "p" || recorded == 0 {
+		return nil
+	}
+	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (20261217203929, 20261217203930 and 20261217203931): "+
+		"a revert of INFRA-9244 ran 20261217203931_text_trees_partitioned.down.sql, and this build stores display trees only in a partitioned text_trees. "+
+		"To serve this build, run %s on its database and restart it: its next boot partitions text_trees again", kind, recorded, TextTreesRollbackVersionsDelete)
+}
+
 // ensuredVersions is the set of display-tree versions one database is known to have a partition of
 // text_trees for (Pool.textTreeVersions, which makes it).
 type ensuredVersions struct {

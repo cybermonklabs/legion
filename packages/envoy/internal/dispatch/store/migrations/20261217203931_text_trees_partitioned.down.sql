@@ -1,9 +1,9 @@
 -- Rollback of the three migrations that partition text_trees (20261217203929, 20261217203930 and
--- 20261217203931, dispatch://INFRA-9244). Run it by hand in one transaction (psql -1), or ship it
--- as a forward migration with a revert of INFRA-9244: a build without the partition ensure cannot
--- store at a version no partition covers, so a revert must not ship alone.
+-- 20261217203931, dispatch://INFRA-9244). A revert of INFRA-9244 ships it as a forward migration:
+-- a build without the partition ensure cannot store at a version no partition covers, so a revert
+-- must not ship alone.
 --
--- It works in either state the partitioned table can be in:
+-- It works in each state text_trees can be in:
 --   - text_trees_legacy attached: it detaches it, drops the partitioned parent with its other
 --     partitions, gives the legacy table and its key their old names, and drops the bound
 --     20261217203929 added. The legacy table keeps its rows.
@@ -11,21 +11,32 @@
 --     (a fresh database's first pass, production's after the next display-tree version raise), or
 --     pending: it drops the partitioned parent with its partitions and makes text_trees again as
 --     20261105121325 made it, empty.
+--   - text_trees already a plain table (the file run a second time): it changes nothing, so the
+--     cache the build before keeps there stays.
 -- The trees it drops are a cache: a reader shown no tree reads the markdown and stores the tree
--- again. In both states it then drops each standalone text_trees_legacy or text_trees_v<N> that a
--- retention pass left between its detach and its drop.
+-- again. With a partitioned text_trees it then drops each standalone text_trees_legacy or
+-- text_trees_v<N> that a retention pass left between its detach and its drop.
 --
--- Its last statement deletes the three migrations' versions from schema_migrations, so the next
--- boot of a build that holds them partitions text_trees again. Run by hand, without it, that boot
--- would skip them, text_trees would stay a plain table and every partition ensure would fail
--- (42809). Shipped as a forward migration, the revert build holds none of the three files, and the
--- runner leaves a recorded version with no file as it is (pgmigrate's NoFile), so the same delete
--- is what lets a later roll forward run them again.
+-- It leaves the three migrations' versions in schema_migrations. As a revert's forward migration
+-- that is what keeps a process of this build that boots afterwards (a pod recreated during the
+-- revert's roll, or a rollback of the revert) from running them again and partitioning the table
+-- behind the revert's back: such a boot runs no migration and refuses to start instead
+-- (store.CheckTextTreesPartitioned), naming the delete below.
+--
+-- By hand, run it and the delete of the three versions in one transaction, from this directory with
+-- the database's URL in PGDATABASE or after -d, so the next boot of a build that holds them
+-- partitions text_trees again (psql 18 wraps every -f and -c in one transaction under -1, and with
+-- ON_ERROR_STOP=1 rolls back all of it on an error):
+--   psql -1 -v ON_ERROR_STOP=1 -f 20261217203931_text_trees_partitioned.down.sql -c "delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);"
+-- After a revert ran this file, the delete alone serves a rollback of the revert.
 --
 -- The DETACH and the DROP take ACCESS EXCLUSIVE on text_trees until the transaction ends.
 do $$
 declare leftover text;
 begin
+  if (select relkind from pg_class where oid = 'public.text_trees'::regclass) is distinct from 'p' then
+    return;
+  end if;
   if exists (select from pg_inherits
               where inhparent = 'public.text_trees'::regclass
                 and inhrelid = to_regclass('public.text_trees_legacy')
@@ -55,4 +66,3 @@ begin
     execute format('drop table public.%I', leftover);
   end loop;
 end $$;
-delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);

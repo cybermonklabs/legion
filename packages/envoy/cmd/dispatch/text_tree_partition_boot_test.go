@@ -121,3 +121,36 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 		t.Errorf("text_trees has no partition of version %d once the process serves:\n%s", version, process.Output.String())
 	}
 }
+
+// A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
+// table while schema_migrations records the three partitioning migrations, so its migrations run
+// nothing. It refuses to start, naming the state and the delete that lets a boot partition the table
+// again, and leaves the table as it is, rather than serve a table no partition ensure can attach to.
+func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table public.text_trees`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
+		created_at timestamptz not null default now(), primary key (sum, mode, version))`); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
+	process.WaitExit(t, "booting over a text_trees a revert left plain")
+	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
+		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
+	}
+	if !process.logged(store.TextTreesRollbackVersionsDelete) {
+		t.Errorf("the process's output does not name %q:\n%s", store.TextTreesRollbackVersionsDelete, process.Output.String())
+	}
+	var kind string
+	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" {
+		t.Errorf("text_trees is of kind %q after the refused boot, want the plain table r", kind)
+	}
+}

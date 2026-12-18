@@ -31,8 +31,9 @@
 -- and its stores at its own version route to the legacy partition. Rollback: an image rollback alone
 -- while a partition covers the rolled-back release's version (on production, the legacy partition);
 -- a revert of this change ships this file's .down.sql as a forward migration with it, which takes
--- text_trees back whether retention has dropped the legacy partition or not, and deletes the three
--- migrations' versions so a later build partitions the table again.
+-- text_trees back whether retention has dropped the legacy partition or not and leaves the three
+-- migrations' versions recorded, so a boot of this build after the revert refuses to start rather
+-- than partition the table again; the .down.sql header gives the by-hand command, which deletes them.
 set local lock_timeout = '1s';
 set local statement_timeout = '2s';
 create table public.text_trees_partitioned (
