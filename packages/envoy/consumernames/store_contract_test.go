@@ -44,7 +44,7 @@ func kvSubject(t *testing.T) consumernamestest.Subject {
 		t.Fatalf("create %s: %v", consumernames.SessionBucket, err)
 	}
 	return consumernamestest.Subject{
-		Store:       consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}),
+		Store:       consumernames.NewKVStore(consumernames.NewConnRequester(conn)),
 		Family:      consumernames.SessionFamily,
 		SentinelKey: consumernames.SentinelKey,
 		PutSentinel: func(t *testing.T, data []byte) {
