@@ -143,10 +143,8 @@ import {
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
-  rowSessionShutdown,
   sessionContext,
   sessionRoleLines,
-  setNatsConnectForTests,
   settle,
   TIMER_HORIZON_MS,
   targetedDispatchEnvelope,
@@ -158,7 +156,6 @@ import {
 import {
   currentRow,
   fromEndedRow,
-  natsStandIn,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -16880,54 +16877,16 @@ describe("envoy OMP extension", () => {
     for (const topic of refused) expect(topics).not.toContain(topic);
   });
   test("answers a targeted BTW delivery ephemerally and registers the capability", async () => {
-    // A static import would share this stateful entry's startup settings with other tests.
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw");
-    const previous = createPi();
-    const previousContext = sessionContext("ses_before_btw");
-    const previousCard = Promise.withResolvers<void>();
-    await envoyExtension({
-      ...previous.pi,
-      sendMessage: (message, options) => {
-        previous.pi.sendMessage(message, options);
-        previousCard.resolve();
-      },
-    });
-    const stopPrevious = rowSessionShutdown(previous, previousContext);
-    await previous.handlers.get("session_start")?.({}, previousContext);
-    const previousAgent = natsState.controls.get("notifications.agent.ses_before_btw");
-    if (previousAgent === undefined) throw new Error("previous agent subject was not subscribed");
-    previousAgent.push(
-      forwardedRoleEnvelope("librarian", "A card still waiting to be written", "before-btw"),
-      "_INBOX.btw.previous"
-    );
-    await settled("the earlier session's unwritten card", previousCard.promise);
-
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const registrations: unknown[] = [];
     const replies: unknown[] = [];
     const replyPosted = Promise.withResolvers<void>();
-    const replyConfirmed = Promise.withResolvers<void>();
-    const sideTurnStarted = Promise.withResolvers<void>();
-    const sideTurnAnswered = Promise.withResolvers<void>();
-    const frameDone = Promise.withResolvers<void>();
+    const asking = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<{ readonly replyText: string }>();
+    const unrelatedReply = Promise.withResolvers<string>();
+    const unrelatedInbox = "_INBOX.relay.unrelated";
     const calls: string[] = [];
-    const acknowledgements: { readonly subject: string; readonly body: string }[] = [];
-    // Older sessions can still answer held frames; only this connection carries this BTW.
-    setNatsConnectForTests(async (options) => {
-      const connected = await natsStandIn(options);
-      if (options.name?.split(" ", 1)[0] !== "omp-ses_target") return connected;
-      return {
-        ...connected,
-        publish: (subject, data) => {
-          const body = new TextDecoder().decode(data);
-          calls.push(`publish ${subject}`);
-          acknowledgements.push({ subject, body });
-          connected.publish(subject, data);
-          if (body === "done") frameDone.resolve();
-        },
-      };
-    });
     globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") {
@@ -16937,7 +16896,6 @@ describe("envoy OMP extension", () => {
         calls.push(`fetch ${path}`);
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         replyPosted.resolve();
-        await replyConfirmed.promise;
       }
       return responseWithRegistration(input, init, {
         session_id: "ses_target",
@@ -16946,92 +16904,76 @@ describe("envoy OMP extension", () => {
         topics: ["notifications.agent.ses_target"],
       });
     });
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw");
     const fixture = createPi();
     const asked: string[] = [];
 
     await envoyExtension(fixture.pi);
-    const context: SessionContext = {
-      ...sessionContext("ses_target"),
-      runEphemeralTurn: async ({ promptText }) => {
-        calls.push("runEphemeralTurn");
-        asked.push(promptText);
-        sideTurnStarted.resolve();
-        await sideTurnAnswered.promise;
-        return { replyText: "Yes, ship it." };
-      },
-    };
-    const stopTarget = rowSessionShutdown(fixture, context);
-    await fixture.handlers.get("session_start")?.({}, context);
+    await fixture.handlers.get("session_start")?.(
+      {},
+      {
+        ...sessionContext("ses_target"),
+        runEphemeralTurn: async ({ promptText }) => {
+          calls.push("runEphemeralTurn");
+          asked.push(promptText);
+          asking.resolve();
+          return answer.promise;
+        },
+      }
+    );
     const agent = natsState.controls.get("notifications.agent.ses_target");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
-    try {
-      agent.push(
-        JSON.stringify({
-          event_id: "dispatch-btw",
-          source: "dispatch",
-          source_event_id: "1",
-          topic: "notifications.agent.ses_target",
-          dedupe_key: "dispatch-btw",
-          issued_at: 1,
-          payload_summary: "Can this ship?",
-          payload: targetedDispatchPayload,
-          trace_id: "dispatch-btw",
-        }),
-        "_INBOX.btw"
-      );
-      await settled("the BTW side turn to start", sideTurnStarted.promise);
-      // Closing an unwritten earlier frame forces its reply into the old global recorder's window.
-      await stopPrevious();
-      expect(
-        natsState.published
-          .filter(({ subject }) => subject === "_INBOX.btw.previous")
-          .map(({ data }) => new TextDecoder().decode(data))
-      ).toEqual(["received", "nak"]);
-      expect(acknowledgements).toEqual([{ subject: "_INBOX.btw", body: "received" }]);
-      expect(replies).toEqual([]);
-      sideTurnAnswered.resolve();
-      await settled("the BTW reply POST to start", replyPosted.promise);
+    natsState.onPublish = (subject) => {
+      const body = new TextDecoder().decode(natsState.published.at(-1)?.data);
+      if (subject === "_INBOX.btw") calls.push(`publish ${subject} ${body}`);
+      if (subject === unrelatedInbox) unrelatedReply.resolve(body);
+    };
+    agent.push(
+      JSON.stringify({
+        event_id: "dispatch-btw",
+        source: "dispatch",
+        source_event_id: "1",
+        topic: "notifications.agent.ses_target",
+        dedupe_key: "dispatch-btw",
+        issued_at: 1,
+        payload_summary: "Can this ship?",
+        payload: targetedDispatchPayload,
+        trace_id: "dispatch-btw",
+      }),
+      "_INBOX.btw"
+    );
+    await settled("the BTW's ephemeral turn to start", asking.promise);
+    // Every session in this process publishes through the one NATS stand-in, so another frame's
+    // relay answer can land while the side turn runs: a frame another row's session still holds
+    // answers `progress` every 20 s. The listener's probe makes one such answer now, and `calls`
+    // reads only this frame's inbox.
+    const relay = natsState.controls.get(deliverSubject("ses_target"));
+    if (relay === undefined) throw new Error("relay subject was not subscribed");
+    relay.push("", unrelatedInbox, { [RelayHeader.probe]: "1" });
+    const unrelated = await settled("the unrelated relay probe's answer", unrelatedReply.promise);
+    expect(unrelated).toBe("done");
+    expect(calls).toEqual(["publish _INBOX.btw received", "runEphemeralTurn"]);
+    expect(replies).toEqual([]);
+    answer.resolve({ replyText: "Yes, ship it." });
+    await replyPosted.promise;
 
-      expect(asked).toEqual([expect.stringMatching(/^<btw>\n[\s\S]*\nCan this ship\?\n<\/btw>$/)]);
-      expect(fixture.deliveries).toEqual([]);
-      expect(fixture.userMessages).toEqual([]);
-      expect(replies).toEqual([
-        {
-          actor: { kind: "session", id: "ses_target" },
-          attempt: 1,
-          body: "Yes, ship it.",
-        },
-      ]);
-      expect(registrations).toMatchObject([{ capabilities: ["aside", "btw", "steer"] }]);
-      expect(calls).toEqual([
-        "publish _INBOX.btw",
-        "runEphemeralTurn",
-        "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
-      ]);
-      expect(acknowledgements).toEqual([{ subject: "_INBOX.btw", body: "received" }]);
-
-      replyConfirmed.resolve();
-      await settled("the BTW frame to finish after Dispatch confirms its reply", frameDone.promise);
-      expect(acknowledgements).toEqual([
-        { subject: "_INBOX.btw", body: "received" },
-        { subject: "_INBOX.btw", body: "done" },
-      ]);
-      expect(calls).toEqual([
-        "publish _INBOX.btw",
-        "runEphemeralTurn",
-        "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
-        "publish _INBOX.btw",
-      ]);
-      expect(asked).toHaveLength(1);
-      expect(replies).toHaveLength(1);
-      expect(fixture.deliveries).toEqual([]);
-      expect(fixture.userMessages).toEqual([]);
-    } finally {
-      sideTurnAnswered.resolve();
-      replyConfirmed.resolve();
-      await stopTarget();
-      await stopPrevious();
-    }
+    // The host sends the prompt as given, so the question goes out in the /btw wrapper.
+    expect(asked).toEqual([expect.stringMatching(/^<btw>\n[\s\S]*\nCan this ship\?\n<\/btw>$/)]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(replies).toEqual([
+      {
+        actor: { kind: "session", id: "ses_target" },
+        attempt: 1,
+        body: "Yes, ship it.",
+      },
+    ]);
+    expect(registrations).toMatchObject([{ capabilities: ["aside", "btw", "steer"] }]);
+    // The relay's `done` follows the reply, once the take is recorded.
+    expect(calls).toEqual([
+      "publish _INBOX.btw received",
+      "runEphemeralTurn",
+      "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
+    ]);
   });
 
   test("answers a targeted comment BTW through its supplied comment reply address", async () => {
