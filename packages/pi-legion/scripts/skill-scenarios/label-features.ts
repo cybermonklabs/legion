@@ -187,37 +187,70 @@ function command(label: string, argv: string[], env: Environment) {
 /** The program readLabelFeatures runs in each label. */
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-/** The variables of a build's environment that change what `go build` makes of one source file. */
-const GO_BUILD_VARIABLES = [
+/** Go's settings that change what `go build` makes of one source file in a directory, as `go env`
+ * reports their effective values there: from the environment, from the GOENV file, or from the
+ * directory's go.work and go.mod, whose bytes the key reads too. */
+const GO_BUILD_SETTINGS = [
   "GOFLAGS",
+  "GOTOOLCHAIN",
+  "GOVERSION",
+  "GOWORK",
+  "GOENV",
+  "GOMOD",
   "GOOS",
   "GOARCH",
   "CGO_ENABLED",
   "GOEXPERIMENT",
-  "GOTOOLCHAIN",
 ] as const;
 
-/** This process's builds of a program, by the sha256 of its source and its GO_BUILD_VARIABLES. */
+/** This process's builds of a program, by the sha256 of its source and of its Go configuration. */
 const programBuilds = new Map<string, string>();
 let programDirectory: string | undefined;
+
+/** GO_BUILD_SETTINGS as `go env -json` gives them in `label` under `env`; undefined where it
+ * fails or answers no object. */
+function goSettings(label: string, env: Environment): Record<string, string> | undefined {
+  const result = Bun.spawnSync(["go", "env", "-json", ...GO_BUILD_SETTINGS], {
+    cwd: label,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) return undefined;
+  try {
+    const settings: unknown = JSON.parse(result.stdout.toString());
+    return typeof settings === "object" && settings !== null
+      ? (settings as Record<string, string>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The command that runs the Go program `source` in `label` under `env`, as `go run <source>` ran
  * it there: a binary built from `source` in `label`, kept for a later call with the same bytes of
- * `source` and the same GO_BUILD_VARIABLES, where `go run` loaded and linked the program again for
- * each read, most of a second each on a 4-CPU runner. Where GOFLAGS names an overlay, whose files
- * no key here reads, it is `go run` itself. The builds' directory goes as the process exits.
+ * `source` and the same Go configuration, where `go run` loaded and linked the program again for
+ * each read, most of a second each on a 4-CPU runner. The configuration is GO_BUILD_SETTINGS as
+ * `go env` reports them in `label`, with the bytes of the go.work and go.mod they name. Where that
+ * GOFLAGS names an overlay, whose files no key here reads, or `go env` fails, it is `go run`
+ * itself. The builds' directory goes as the process exits.
  */
 export function labelFeaturesCommand(
   label: string,
   env: Environment,
   source = LABEL_FEATURES_GO
 ): string[] {
-  if (/(?:^|\s)--?overlay(?:[=\s]|$)/.test(env.GOFLAGS ?? "")) return ["go", "run", source];
-  const key = createHash("sha256")
-    .update(readFileSync(source))
-    .update(JSON.stringify(GO_BUILD_VARIABLES.map((name) => env[name] ?? null)))
-    .digest("hex");
+  const settings = goSettings(label, env);
+  if (settings === undefined || /(?:^|\s)--?overlay(?:[=\s]|$)/.test(settings.GOFLAGS ?? "")) {
+    return ["go", "run", source];
+  }
+  const hash = createHash("sha256").update(readFileSync(source));
+  for (const name of GO_BUILD_SETTINGS) hash.update(JSON.stringify([name, settings[name] ?? ""]));
+  for (const file of [settings.GOWORK, settings.GOMOD]) {
+    if (file && path.isAbsolute(file) && existsSync(file)) hash.update(readFileSync(file));
+  }
+  const key = hash.digest("hex");
   const built = programBuilds.get(key);
   if (built !== undefined) return [built];
   if (programDirectory === undefined) {

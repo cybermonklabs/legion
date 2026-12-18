@@ -1,5 +1,16 @@
+import { dlopen, FFIType } from "bun:ffi";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import path from "node:path";
 import { format } from "node:util";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -199,14 +210,78 @@ function scoreCommand(runs: string, name: string) {
   };
 }
 
-/** Runs `call` with what it writes on stdout and stderr, through either stream or the console,
- * kept from the test's own output and answered beside what it returned or threw. */
-function printed<T>(call: () => T): { value?: T; threw?: string; stdout: string; stderr: string } {
-  const stdout: string[] = [];
-  const stderr: string[] = [];
+/** libc's dup, dup2 and close, with which `printed` points descriptors 1 and 2 at files of its own. */
+const libc = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
+  dup: { args: [FFIType.i32], returns: FFIType.i32 },
+  dup2: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  close: { args: [FFIType.i32], returns: FFIType.i32 },
+}).symbols;
+
+/** What stands for this process's own stdout or stderr as a child's stdio. */
+const PARENT_STREAMS = new Set<unknown>([
+  "inherit",
+  1,
+  2,
+  Bun.stdout,
+  Bun.stderr,
+  process.stdout,
+  process.stderr,
+]);
+
+/** Each of the stdout and stderr of a Bun.spawn or Bun.spawnSync call that is this process's own,
+ * as `<argv>: <stream>`; `stderr` is what the call gives where its options name none. */
+function inheritedStreams(args: readonly unknown[], stderr: "inherit" | "pipe"): string[] {
+  const [first, second] = args;
+  const options = ((Array.isArray(first) ? second : first) ?? {}) as {
+    cmd?: readonly string[];
+    stdio?: readonly unknown[];
+    stdout?: unknown;
+    stderr?: unknown;
+  };
+  const argv = (Array.isArray(first) ? first : (options.cmd ?? [])).join(" ");
+  const streams = {
+    stdout: options.stdout ?? options.stdio?.[1] ?? "pipe",
+    stderr: options.stderr ?? options.stdio?.[2] ?? stderr,
+  };
+  return Object.entries(streams)
+    .filter(([, given]) => PARENT_STREAMS.has(given))
+    .map(([name]) => `${argv}: ${name}`);
+}
+
+/**
+ * Runs `call` with what it writes on stdout and stderr kept from the test's own output, and answers
+ * that beside what it returned or threw, as the pipes of a command's process kept its output.
+ * Descriptors 1 and 2 point at files of the row's own for the call, so every write that reaches
+ * them is kept, whatever made it: `writeSync`, a write to `/dev/stderr`, a child that inherits
+ * them. The console, `process.stdout` and `process.stderr`, and `Bun.write` to Bun.stdout or
+ * Bun.stderr and their writers, which can write after the call returns, are kept as they are
+ * called. A child that Bun.spawn or Bun.spawnSync would give this process's stdout or stderr is
+ * named in `children`, whether or not it writes there.
+ */
+function printed<T>(call: () => T): {
+  value?: T;
+  threw?: string;
+  stdout: string;
+  stderr: string;
+  children: string[];
+} {
+  const kept = { stdout: [] as string[], stderr: [] as string[] };
+  const children: string[] = [];
+  const text = (data: unknown) =>
+    typeof data === "string"
+      ? data
+      : ArrayBuffer.isView(data)
+        ? Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString()
+        : String(data);
+  const keptFor = (destination: unknown) =>
+    destination === Bun.stdout || destination === 1 || destination === "/dev/stdout"
+      ? kept.stdout
+      : destination === Bun.stderr || destination === 2 || destination === "/dev/stderr"
+        ? kept.stderr
+        : undefined;
   const chunk = (into: string[]) =>
-    ((text: string | Uint8Array) => {
-      into.push(typeof text === "string" ? text : Buffer.from(text).toString());
+    ((data: string | Uint8Array) => {
+      into.push(text(data));
       return true;
     }) as typeof process.stdout.write;
   const line =
@@ -214,22 +289,98 @@ function printed<T>(call: () => T): { value?: T; threw?: string; stdout: string;
     (...args: unknown[]) => {
       into.push(`${format(...args)}\n`);
     };
-  const { log, info, debug, warn, error } = console;
-  const writes = { out: process.stdout.write, err: process.stderr.write };
-  console.log = console.info = console.debug = line(stdout);
-  console.warn = console.error = line(stderr);
-  process.stdout.write = chunk(stdout);
-  process.stderr.write = chunk(stderr);
+  const writer = (into: string[]) => () => ({
+    write: (data: unknown) => {
+      const written = text(data);
+      into.push(written);
+      return written.length;
+    },
+    flush: () => 0,
+    end: () => 0,
+    start: () => undefined,
+    ref: () => undefined,
+    unref: () => undefined,
+  });
+  const directory = fresh();
+  const files = [path.join(directory, "stdout"), path.join(directory, "stderr")] as const;
+  const capture = files.map((file) => openSync(file, "a+"));
+  const own = [libc.dup(1), libc.dup(2)];
+  const saved = {
+    console: {
+      log: console.log,
+      info: console.info,
+      debug: console.debug,
+      warn: console.warn,
+      error: console.error,
+    },
+    stdout: process.stdout.write,
+    stderr: process.stderr.write,
+    bun: { write: Bun.write, spawn: Bun.spawn, spawnSync: Bun.spawnSync },
+    writers: { stdout: Bun.stdout.writer, stderr: Bun.stderr.writer },
+  };
+  let outcome: { value?: T; threw?: string } = {};
+  let back: boolean[] = [];
   try {
-    return { value: call(), stdout: stdout.join(""), stderr: stderr.join("") };
-  } catch (thrown) {
-    const threw = thrown instanceof Error ? thrown.message : String(thrown);
-    return { threw, stdout: stdout.join(""), stderr: stderr.join("") };
+    for (const [index, descriptor] of own.entries()) {
+      if (descriptor < 0 || libc.dup2(capture[index] ?? -1, index + 1) !== index + 1) {
+        throw new Error(
+          `printed could not point descriptor ${index + 1} at ${files[index]}: dup or dup2 through bun:ffi failed`
+        );
+      }
+    }
+    console.log = console.info = console.debug = line(kept.stdout);
+    console.warn = console.error = line(kept.stderr);
+    process.stdout.write = chunk(kept.stdout);
+    process.stderr.write = chunk(kept.stderr);
+    Object.assign(Bun, {
+      write: (destination: unknown, data: unknown, ...rest: unknown[]) => {
+        const into = keptFor(destination);
+        if (into === undefined) {
+          return Reflect.apply(saved.bun.write, Bun, [destination, data, ...rest]);
+        }
+        into.push(text(data));
+        return Promise.resolve(text(data).length);
+      },
+      spawn: (...args: unknown[]) => {
+        children.push(...inheritedStreams(args, "inherit"));
+        return Reflect.apply(saved.bun.spawn, Bun, args);
+      },
+      spawnSync: (...args: unknown[]) => {
+        children.push(...inheritedStreams(args, "pipe"));
+        return Reflect.apply(saved.bun.spawnSync, Bun, args);
+      },
+    });
+    Object.assign(Bun.stdout, { writer: writer(kept.stdout) });
+    Object.assign(Bun.stderr, { writer: writer(kept.stderr) });
+    try {
+      outcome = { value: call() };
+    } catch (thrown) {
+      outcome = { threw: thrown instanceof Error ? thrown.message : String(thrown) };
+    }
   } finally {
-    Object.assign(console, { log, info, debug, warn, error });
-    process.stdout.write = writes.out;
-    process.stderr.write = writes.err;
+    Object.assign(console, saved.console);
+    process.stdout.write = saved.stdout;
+    process.stderr.write = saved.stderr;
+    Object.assign(Bun, saved.bun);
+    Object.assign(Bun.stdout, { writer: saved.writers.stdout });
+    Object.assign(Bun.stderr, { writer: saved.writers.stderr });
+    back = own.map(
+      (descriptor, index) => descriptor >= 0 && libc.dup2(descriptor, index + 1) === index + 1
+    );
+    for (const descriptor of own) if (descriptor >= 0) libc.close(descriptor);
+    for (const descriptor of capture) closeSync(descriptor);
   }
+  if (back.includes(false)) {
+    throw new Error(
+      "printed could not point descriptors 1 and 2 back at the test's own: dup2 through bun:ffi failed"
+    );
+  }
+  return {
+    ...outcome,
+    stdout: kept.stdout.join("") + readFileSync(files[0], "utf8"),
+    stderr: kept.stderr.join("") + readFileSync(files[1], "utf8"),
+    children,
+  };
 }
 
 function plantCli(options: Planted = {}) {
@@ -253,11 +404,18 @@ function plantCli(options: Planted = {}) {
   };
   /** `score.ts runs <runs> --run <name>`'s row, scored in this process and held to what the
    * command's run showed for it: the call throws nothing (the command's exit 0), writes nothing on
-   * stdout or stderr (the command printed its row alone), and its row is read back through JSON,
-   * as the command's stdout was. */
+   * stdout or stderr by any path that reached the command's pipes, and starts no child that would
+   * write on them (`printed`), and its row is read back through JSON, as the command's stdout was. */
   const scoreRun = () => {
-    const { value, threw, stdout, stderr } = printed(() => scoredRunRow(run.runs, run.name));
-    expect({ threw, stdout, stderr }).toEqual({ threw: undefined, stdout: "", stderr: "" });
+    const { value, threw, stdout, stderr, children } = printed(() =>
+      scoredRunRow(run.runs, run.name)
+    );
+    expect({ threw, stdout, stderr, children }).toEqual({
+      threw: undefined,
+      stdout: "",
+      stderr: "",
+      children: [],
+    });
     return scored(RunRow.parse(JSON.parse(JSON.stringify(value))));
   };
   /** The same row from the command itself, which exits 0 and prints nothing on stderr. */
@@ -2400,9 +2558,11 @@ test("controller-p0 T5 usage: both archived help forms after the 403 pass on bot
   ]);
 });
 
-// Most rows score in this process (scoreRun). The T5 usage row above and these three hold
-// score.ts's command to the same scoring on each path of `runs --run`: a scored run, a rig error, a
-// name of no run, and a forward run, which the command scores apart from scoredRunRow.
+// Most rows score in this process (scoreRun). The T5 usage row above and these four hold
+// score.ts's command to the same scoring on its other paths of `runs --run`: a rig error, a name of
+// no run, a forward run's rig error, which the command scores apart from scoredRunRow, and an error
+// that ends the scoring, which the command lets end its process. score.test.ts holds a forward
+// run's scored and smoke rows.
 test("score.ts runs --run prints the rig error of a controller-p0 run that never finished as scoredRunRow gives it, and exits 0", () => {
   const run = plantCli();
   writeFileSync(run.file("out.txt"), "");
@@ -2455,6 +2615,67 @@ test("score.ts runs --run prints the row a forward run's scoring writes to row.j
     run: name,
     scenario: "forward-only",
   });
+});
+
+test("score.ts runs --run fails with the error that ends a run's scoring as scoredRunRow throws it: nothing on stdout, the error on stderr, a nonzero exit", () => {
+  const run = plantCli();
+  mkdirSync(run.file("row.json"));
+  const command = scoreCommand(run.runs, run.name);
+  const { threw } = printed(() => scoredRunRow(run.runs, run.name));
+  expect(threw).toContain("EISDIR");
+  expect(command.exitCode).not.toBe(0);
+  expect(command.stdout).toBe("");
+  expect(command.stderr).toContain("EISDIR");
+  expect(command.stderr).toContain(run.file("row.json"));
+});
+
+// The rows below hold `printed`, scoreRun's check, to each path a write to stdout or stderr can take
+// that the console and process streams do not see.
+test("printed keeps a write to descriptor 2 through writeSync and one to /dev/stdout through writeFileSync", () => {
+  const raw = printed(() => {
+    writeSync(2, "descriptor 2\n");
+    writeFileSync("/dev/stdout", "descriptor 1\n");
+  });
+  expect({ stdout: raw.stdout, stderr: raw.stderr }).toEqual({
+    stdout: "descriptor 1\n",
+    stderr: "descriptor 2\n",
+  });
+});
+
+test("printed keeps a Bun.write to Bun.stderr and a write through Bun.stdout's writer", () => {
+  const bun = printed(() => {
+    void Bun.write(Bun.stderr, "Bun.stderr\n");
+    Bun.stdout.writer().write("Bun.stdout's writer\n");
+  });
+  expect({ stdout: bun.stdout, stderr: bun.stderr }).toEqual({
+    stdout: "Bun.stdout's writer\n",
+    stderr: "Bun.stderr\n",
+  });
+});
+
+test("printed names a child that inherits stderr, and keeps what the child writes there", () => {
+  const child = printed(() =>
+    Bun.spawnSync(["sh", "-c", "echo child >&2"], { stdout: "pipe", stderr: "inherit" })
+  );
+  expect({ children: child.children, stderr: child.stderr }).toEqual({
+    children: ["sh -c echo child >&2: stderr"],
+    stderr: "child\n",
+  });
+});
+
+// Catches: a call that leaves descriptor 1 or 2 pointing at printed's files, so the runner's own
+// report after it, and every later row's output, goes there and is lost.
+test("printed points descriptors 1 and 2 back at the test's own after a call that returns and after one that throws", () => {
+  const descriptors = () => [fstatSync(1), fstatSync(2)].map(({ dev, ino }) => `${dev}:${ino}`);
+  const before = descriptors();
+  expect(printed(() => "returned").value).toBe("returned");
+  expect(
+    printed(() => {
+      throw new Error("thrown inside printed");
+    }).threw
+  ).toBe("thrown inside printed");
+  expect(descriptors()).toEqual(before);
+  console.log(`printed gave descriptors 1 and 2 back: ${before.join(" ")}`);
 });
 
 test.each([
