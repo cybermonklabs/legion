@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -679,6 +680,13 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing.T) {
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t)
+	// The rig holds its routes' bounds (newSessionConsumerRigOnHarness). The control send to the
+	// live session below waits out its connection probe's second (connectionProbeTimeout), because
+	// the watch's subscription on ">" holds the session's relay subject and never answers the
+	// probe. So the routes are put back on the real clock, as the send-state rows do, and the
+	// registrations' budgets run to the test's deadline.
+	rig.deps.clock = clock.Real()
+	budgetsUntilTheDeadline(t, rig.deps)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
 	t.Cleanup(stopWakes)
 	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
