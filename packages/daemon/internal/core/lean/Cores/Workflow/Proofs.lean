@@ -238,7 +238,7 @@ def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
   let row := { row with reviews := reviewHistory s (Case.task s r) row r.role }
   let row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   let row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  let row := { row with completed := t, failedTasks := r.failedTasks }
+  let row := { row with completed := max t 1, failedTasks := r.failedTasks }
   if (Case.current s r && Case.stands s r == Retro) = true then { row with rating := r.rating, reason := r.reason }
   else row
 
@@ -353,18 +353,19 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9,
+      fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
@@ -417,7 +418,10 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent;
 - rule 15 (doc.go:514-515): 400 HANDOFF_REPORT_REQUIRED where reported ends with r.Role's handoff record and r has no
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
-- rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent. -/
+- rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent;
+- rule 16b (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8), #10082; `local/review-handler-for-go.md`): 400
+  HANDOFF_HEAD_REQUIRED where r is current, its taking passes T's step where that pass records a head, and that head
+  is empty (`passesHeadless`), unspent. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (r.write = WriteFailed → Refused s 502 "DISPATCH_WRITE_FAILED" out) ∧
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
@@ -439,7 +443,10 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
+    Refused s 400 "HANDOFF_HEAD_REQUIRED" out)
 
 /-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
@@ -1308,7 +1315,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : InvalidOutcome s r (report s t r) := by
   refine ⟨fun hw => ?_, fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
-    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
+    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_,
+    fun hJ hcl hl hRet hF hAt hB hRat hHd => ?_⟩
   -- rule 2: the write failed
   · rcases h with h | ⟨hS, -⟩ | ⟨hJ, -⟩
     · rw [report_writeFailed h]
@@ -1495,6 +1503,29 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl,
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
+  -- rule 16b: a pass that would record no head (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8))
+  · obtain ⟨hc, hh⟩ := hHd
+    obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+    have fwk := OfTheWorker.bool hJ.1
+    simp only [Case.worker] at fwk
+    have fe := hJ.entry_bools
+    have hw := returnBool_not hRet
+    obtain ⟨hb1, hb2⟩ := body_bools_not hB
+    obtain ⟨hr1, hr2⟩ := rating_bools_not hRat
+    have fc : Case.current s r = true := hc
+    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+    rw [hsite] at hw
+    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hr1 hr2
+    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
+      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
+        (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+        Decidable.not_not] using hAt
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
+      hF', hAt', hb1, hb2, hr1, hr2, hh]
+    exact refused_refuse s t _ _ _
 
 
 
@@ -9654,12 +9685,18 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 /-- Rule 16 refuses r (doc.go:516-517). -/
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
+/-- Rule 16b refuses r (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8), #10082): r is current, and its
+taking passes T's step where that pass records a head, and names none (`passesHeadless`, the row r writes its commit
+into). -/
+def HeadMissing : Prop :=
+  Current s r ∧ passesHeadless s (task s r) (stands s r) { row s r with commit := r.commit } r = true
+
+/-- Rules 10 to 16b refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ HeadMissing s r
 
-/-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 10 to 16. -/
+/-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 10 to 16b. -/
 def Invalid : Prop :=
   0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed ∨
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
@@ -9724,9 +9761,11 @@ theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
   simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
 theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
+theorem headMissing_iff : HeadMissing s r ↔ Workflow.HeadMissing s r := by
+  simp only [HeadMissing, Workflow.HeadMissing, current_iff, task_eq, stands_eq, row_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff]
+    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, headMissing_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -9821,7 +9860,10 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
+    Refused s 400 "HANDOFF_HEAD_REQUIRED" out)
 
 end Steps
 
@@ -9861,7 +9903,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, Bool.not_eq_true]
+    takes_iff, ratingMismatch_iff, endsRetro_iff, headMissing_iff, Bool.not_eq_true]
 
 end StepsEqual
 

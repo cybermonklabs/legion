@@ -907,6 +907,32 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
+/-- The head the pass of `t`'s step at its place records from `row` (`passAttested`): the row's commit, the approved
+head at a review, else `t`'s own pull request's head where `t` has one. -/
+def passHeadOf (t : Task) (row : Row) : String :=
+  let head := if (stepAt t t.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then row.decision.head
+    else row.commit
+  if head == "" && t.pullState != "" then t.pullHead else head
+
+/-- The pass of `t`'s step at its place records a head (`passAttested`): the plan attests, `t` stands at a step place
+and does not wait for its attestation, and the place is its last implementation step or the last step of its line. -/
+def passRecordsHead (s : State) (t : Task) : Bool :=
+  s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+    (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))
+
+/-- LEGION's decision of 2026-12-18 08:34Z, item (8) (#10082): a role completes without a commit today (the planner,
+and a tester or reviewer at a step that attests nothing: `api/handoff.go:351` holds the implementer, the merger and a
+role of the deployment or the plan to a commit, `api/attestation.go:63-66` an attesting step), so no contract on the
+report's commit stands, and the report is refused instead where its taking passes `t`'s step at a place whose pass
+records a head (`passRecordsHead`) and that head is empty (`passHeadOf`, `row` the report's row with its commit): the
+planner's and implementer's completions pass, a tester's and a role's of a step pass on the verdict pass, and a
+reviewer's on its round's approval. -/
+def passesHeadless (s : State) (t : Task) (stands : Phase) (row : Row) (r : Report) : Bool :=
+  passRecordsHead s t && passHeadOf t row == "" &&
+    (stands == Planning || stands == Implementing ||
+      (stands == Testing || stands == StepPhase) && r.verdict == VerdictPass ||
+      stands == Reviewing && row.decision.state == DecisionApproved)
+
 def firstAttesting (t : Task) : Int64 := Id.run do
   let mut p : Int64 := 1
   for step in t.line do
