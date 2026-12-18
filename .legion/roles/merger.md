@@ -28,6 +28,7 @@
   A departure of this head with `Reason: this stacked pull request does not include its current lower layer` gets a merge of that layer, its base, into it, as step 4 says.
   A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
   Otherwise take step 1's cases, with this in place of steps 2 and 3: end each turn with the line `WAITING: Dispatch's merge bot merges <head>` until GitHub reports the pull request merged.
+  In place of step 7's unstack, wait: the bot lands a stack's ready layers together.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check, and the phase reminder, which comes until that completion, is the wake that reads the comments again.
 
