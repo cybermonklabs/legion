@@ -1754,4 +1754,193 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
     exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
 
+/-! ## `enterReady` from a held start -/
+
+/-- `enterReady` from a held start (`fromAgent`, as `agentAvailable` and `awaitAgent` call it) only adds effects. -/
+theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (failed : FailedInput) :
+    Grows st (enterReady st t step claim mb c reason n true failed) := by
+  have hE := grows_entered st t step st.s.agentWaiters (agentRows st.s.rows t step) st.effects st.s.lastEffect
+    (grows_of_eq rfl rfl)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
+        st.s.pullRequest.mergedIntoIssueBase)
+    · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
+      dsimp only
+      split
+      · exact (((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
+          (grows_tellEnded _ n)).trans (grows_emit _ _)
+      · exact ((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
+          (grows_tellEnded _ n)
+    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed hT hB]
+      exact hE.trans (grows_tellEnded _ n)
+  · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
+    exact ((hE.trans (grows_mergerTasks _ _ _)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
+
+/-- `enterReady` from a held start (`fromAgent`: `agentAvailable`, `awaitAgent`) keeps the invariant, as
+`enterReady_keeps`: the task, idle at its step and exempt, is owed its start, or takes the merge into verifying, or
+stands at a merge into another issue's branch; its exemption leaves the list. Where the merge is taken, no occupant
+names the task. -/
+theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
+    (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
+    (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
+    (hP : (t.id, t.«at») ∈ P)
+    (hocc : step.phase = Merging → InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.childrenHeld = false → o.task ≠ t.id)
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (failed : FailedInput) :
+    Keeps Q (enterReady st t step claim mb c reason n true failed) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_enterReady_agent st t step claim mb c reason n failed))
+  have h : Keeps P st := Or.inr hI
+  have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
+  have hE := keeps_entered h (fun _ => htm) hw hP step st.s.agentWaiters (Or.inl rfl) (agentRows st.s.rows t step)
+    st.effects st.s.lastEffect (grows_of_eq rfl rfl)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
+        st.s.pullRequest.mergedIntoIssueBase)
+    · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
+      dsimp only
+      have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
+        (if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked) st.s
+        { (default : Owe) with
+          claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+          entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
+          fromAgentWait := true }
+      have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim ⟨t, htm, rfl, Or.inl ⟨hrun, hw⟩⟩) n
+      split
+      · exact emit_keeps hR _
+      · exact hR
+    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed hT hB]
+      dsimp only
+      refine tellEnded_keeps (hE.discharge htm (fun _ => ?_) hPQ) n
+      simp only [Bool.and_eq_true, beq_iff_eq] at hB
+      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
+      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
+        (Or.inr (Or.inr (Or.inr ⟨hph, hB.1.2, hB.2⟩)))
+  · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
+    dsimp only
+    have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
+    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
+
+/-! ## `waitAgent` -/
+
+/-- The withdrawals `waitAgent` makes first (`mootAgentTask`). -/
+abbrev waitMs (st : Stepping) (t : Task) : List Effect :=
+  startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+
+/-- The held start `waitAgent` puts (`waitAgent_agentWaiters`). -/
+def newWait (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) : AgentWaiter :=
+  { generation := st.s.generation, task := t.id, place := t.«at», role := step.role, claim := start.claim,
+    agent := (agentOfStep step start.claim).planned, claimAgent := (agentOfStep step start.claim).claim,
+    since := since, episode := st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1, childrenHeld := false,
+    start := { (default : Owe) with
+      claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
+
+/-- The queue's order of held starts (`waitAgent`'s `put`). -/
+abbrev waitCmp : AgentWaiter → AgentWaiter → Ordering :=
+  fun a b => (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode)
+
+theorem waitCmp_ne {y w : AgentWaiter} (h : y.task ≠ w.task) : waitCmp y w ≠ .eq := by
+  intro he
+  simp only [waitCmp, Ordering.then_eq_eq] at he
+  exact h (Std.LawfulEqOrd.eq_of_compare he.2.1)
+
+theorem grows_two (E st' : Stepping) (x y : Effect) (he : st'.effects = E.effects ++ [x, y])
+    (hl : st'.s.lastEffect = y.id) : Grows E st' :=
+  ⟨[x.id, y.id], by simp [he], Or.inr (by simp [hl])⟩
+
+theorem grows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    Grows st (waitAgent st t step start since) := by
+  rw [waitAgent_eq]
+  exact (grows_withdrawals st t.id).trans (grows_two _ _ _ _ rfl rfl)
+
+/-- `waitAgent` keeps the invariant: the task, running at its step and exempt, waits for its agent on the held start it
+puts, whose episode is the `await_agent` effect's id (above 0 or the counter wrapped); its other held starts go; no
+occupant names it. Its exemption leaves the list. -/
+theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
+    (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
+    (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1) {start : Owe}
+    (hclaim : start.claim = claimOf st.s t t.«at») (hP : (t.id, t.«at») ∈ P)
+    (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.childrenHeld = false → o.task ≠ t.id)
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (since : Core.Time) :
+    Keeps Q (waitAgent st t step start since) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_waitAgent st t step start since))
+  have hc := (invAt_iff.mp hI).1
+  have hN := hc.contract.nodup
+  have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
+  have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
+  have hg := grows_waitAgent st t step start since
+  rw [waitAgent_eq] at hg ⊢
+  rw [waitAgent_agentWaiters] at hg ⊢
+  dsimp only at hg ⊢
+  rw [hti] at hg ⊢
+  refine Keeps.step (Or.inr hI : Keeps P st) hg fun _ => ?_
+  by_cases h0 : st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1 = 0
+  · left
+    refine ⟨_, List.mem_append_right _ List.mem_cons_self, ?_⟩
+    show st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1 ≤ 0
+    rw [h0]; exact Int64.le_refl _
+  right
+  -- the task's own held starts go, its pair exempt
+  have h1 : Core P { st.s with agentWaiters := st.s.agentWaiters.filter (·.task != t.id) } := by
+    refine core_waiters hc (by same_rfl) (fun w hm => ?_) ?_
+    · have hm' := (List.mem_filter.mp hm).1
+      exact ⟨hc.contract.episodes w hm', hc.noHolds.2.2.2.2.2 w hm'⟩
+    · intro u hu _ _ hp ⟨w, hm, hW⟩
+      refine ⟨w, List.mem_filter.mpr ⟨hm, ?_⟩, hW⟩
+      simp only [bne_iff_ne, ne_eq, decide_eq_true_eq]
+      intro he
+      have hut : u = t := C5Frames.eq_of_ids_nodup hN hu htm ((heldW_task hW).symm.trans he)
+      exact hp (hut ▸ hP)
+  -- the new held start is put
+  have h2 : Core P { st.s with
+      agentWaiters := put (st.s.agentWaiters.filter (·.task != t.id)) (newWait st t step start since) waitCmp } := by
+    refine core_waiters (b := { st.s with
+      agentWaiters := put (st.s.agentWaiters.filter (·.task != t.id)) (newWait st t step start since) waitCmp })
+      h1 (by same_rfl) (fun w hm => ?_) ?_
+    · rcases mem_put_cases hm with hm | rfl
+      · have hm' := (List.mem_filter.mp hm).1
+        exact ⟨hc.contract.episodes w hm', hc.noHolds.2.2.2.2.2 w hm'⟩
+      · exact ⟨h0, rfl⟩
+    · intro u _ _ _ _ ⟨w, hm, hW⟩
+      refine ⟨w, mem_put_of_mem hm (waitCmp_ne ?_), hW⟩
+      have := (List.mem_filter.mp hm).2
+      simp only [bne_iff_ne, ne_eq, decide_eq_true_eq] at this
+      exact this
+  -- the task waits for its agent
+  have hu : (putTask st.s.tasks i { t with wait := WaitAgent }).getD i default = { t with wait := WaitAgent } :=
+    getD_putTask_self hi _
+  have hti' : taskIndex (putTask st.s.tasks i { t with wait := WaitAgent }) t.id = (i, true) := by
+    have := taskIndex_putTask hN hi (u := { t with wait := WaitAgent }) (by rw [ht])
+    exact this
+  have h3 := core_task (Q := Q) (b := { st.s with
+      agentWaiters := put (st.s.agentWaiters.filter (·.task != t.id)) (newWait st t step start since) waitCmp,
+      tasks := putTask st.s.tasks i { t with wait := WaitAgent } }) h2 hi rfl (by same_rfl)
+    (u := { t with wait := WaitAgent }) (by rw [ht]) (by rw [ht]) (by rw [ht])
+    ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩
+    (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm hch he => absurd he (hocc hI o hm hch))
+    (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
+  · exact core_same (by same_rfl) h3
+  refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => hstep, fun h => ?_, fun h => ?_, fun h => ?_,
+    fun h => ?_, fun h => ?_, fun _ _ => ?_⟩
+  · rcases h with h | h
+    · rw [hrun] at h; exact absurd h (by decide)
+    · exact absurd h (by dsimp only; decide)
+  · rw [hrun] at h; exact absurd h (by decide)
+  · exact absurd h (by dsimp only; decide)
+  · exact absurd h.2 (by dsimp only; decide)
+  · exact absurd h.2 (by dsimp only; decide)
+  rw [heldStart_iff]
+  refine ⟨newWait st t step start since, mem_put_self _ _ _, rfl, rfl, rfl, h0, ?_, rfl⟩
+  unfold invalidAgentWait
+  simp only [newWait, Id.run_pure, Id.run_bind]
+  simp only [hti', hu]
+  have hs : ∀ p, stepAt { t with wait := WaitAgent } p = stepAt t p := Rows.stepAt_congr rfl
+  have key : ∀ s : State, s.ownArchitect = st.s.ownArchitect →
+      claimOf s { t with wait := WaitAgent } t.«at» = start.claim := fun s hs' => by
+    rw [hclaim]; unfold claimOf; rw [hs', hs]
+  simp only [hs, key]
+  all_goals simp [hrun, hstep, ← hstp]
 end Workflow.ProgressEntry
