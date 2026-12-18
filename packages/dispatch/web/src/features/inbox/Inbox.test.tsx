@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -16205,7 +16204,7 @@ describe("the Dismissed window", () => {
         await afterFrameAndTasks();
         expect(rowIds()).toEqual(drawn);
         expect(sent).toEqual([{ cursor: null, purpose: "initial" }]);
-        const more = screen.getByRole("button", { name: `Show ${INBOX_DISMISSED_PAGE} more` });
+        const more = screen.getByRole("button", { name: "Show more" });
         expect(more).not.toHaveAttribute("aria-disabled");
         await user.click(more);
         await waitFor(() =>
