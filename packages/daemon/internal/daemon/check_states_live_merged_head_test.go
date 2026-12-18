@@ -3,15 +3,11 @@
 package daemon
 
 import (
-	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -199,7 +195,7 @@ func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 	r.github.pull(m.merged)
 	m.mergeDelivery = "merged-head-" + randomSuffix(r.t)
 	merging := time.Now()
-	r.postAs("pull_request", m.mergeDelivery, pullRequestHook("closed", m.merged, ""))
+	r.listener.postAs("pull_request", m.mergeDelivery, pullRequestHook("closed", m.merged, ""))
 	r.note("GitHub holds #%d merged at H; posted its closed delivery %s (merged true, head %.12s)", pull.number, m.mergeDelivery, head)
 	r.awaitKept(head, "rows-written", func(kept []keptRow) bool { return len(kept) == 2 })
 	r.awaitIntakeIdle("rows-written")
@@ -228,7 +224,7 @@ func (r *statesProof) mergedRedelivery(m *mergedHeadRun) {
 		r.fail("merged", "ci_merged_head_runs holds no row at H to compare a redelivery with")
 	}
 	stored := r.subjectMessages(m.a.number)
-	r.postAs("pull_request", m.mergeDelivery, pullRequestHook("closed", m.merged, ""))
+	r.listener.postAs("pull_request", m.mergeDelivery, pullRequestHook("closed", m.merged, ""))
 	r.awaitIntakeIdle("same-delivery")
 	time.Sleep(statesHold)
 	again := r.subjectMessages(m.a.number)
@@ -239,7 +235,7 @@ func (r *statesProof) mergedRedelivery(m *mergedHeadRun) {
 		m.mergeDelivery, stored, m.a.number, again, r.claims(m.mergeDelivery))
 
 	resent := "merged-head-" + randomSuffix(r.t)
-	r.postAs("pull_request", resent, pullRequestHook("closed", m.merged, ""))
+	r.listener.postAs("pull_request", resent, pullRequestHook("closed", m.merged, ""))
 	r.awaitClaim(resent, "redelivery-reached-dispatch")
 	r.awaitIntakeIdle("redelivery-reached-dispatch")
 	time.Sleep(statesHold)
@@ -266,7 +262,7 @@ func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 	closed.updatedAt, closed.closed = time.Now(), true
 	r.github.pull(closed)
 	delivery := "merged-head-" + randomSuffix(r.t)
-	r.postAs("pull_request", delivery, pullRequestHook("closed", closed, ""))
+	r.listener.postAs("pull_request", delivery, pullRequestHook("closed", closed, ""))
 	r.awaitClaim(delivery, "close-reached-dispatch")
 	r.awaitIntakeIdle("close-reached-dispatch")
 	time.Sleep(statesHold)
@@ -479,37 +475,6 @@ func (r *statesProof) keptPastRecord(m *mergedHeadRun) {
 		r.fail("rows-outlive-record", "the rows at H once the record expired:\n%s\nwant\n%s", indent(after), indent(raw))
 	}
 	r.note("psql, ci_merged_head_runs at H once the record expired, as before:\n%s", indent(raw))
-}
-
-// postAs sends one GitHub webhook delivery of event to the listener under the delivery id
-// delivery, signed with the run's secret as GitHub signs it, and requires its 200, as
-// statesListener.post does for a delivery id of its own.
-func (r *statesProof) postAs(event, delivery string, body map[string]any) {
-	t := r.t
-	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the %s delivery: %v", event, err)
-	}
-	mac := hmac.New(sha256.New, []byte(statesWebhookSecret))
-	mac.Write(encoded)
-	request, err := http.NewRequest(http.MethodPost, r.listener.base+"/webhook/github", bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-GitHub-Delivery", delivery)
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, delivery, err)
-	}
-	defer response.Body.Close()
-	answer, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, delivery, response.StatusCode, answer)
-	}
 }
 
 // psql runs query on Dispatch's own database with psql, unaligned, tuples only, fields split by |.
