@@ -222,11 +222,12 @@ type Request struct {
 // that ask without the check, as it returns any last reply the run has no ask or no model call
 // left to ask again for, so once it has returned the server holds such a reply to rules of its
 // own (answerRun.lastRules): it drops the block a reply writes where its title or a label writes a
-// number no read of the run returned, where the check would ask for that block again, and holds
-// the answer to the one that refuses a whole number no read of the run returned and a chart named
-// beside no block the server draws, and, unless the sentence the run asked again with invites the
-// answer of no answer, which it then asked for where what that sentence names holds none, the one
-// that refuses an answer of no answer after a read returned rows of the kind the words ask for. A
+// number no read of the run returned, where the check would ask for that block again, refuses a
+// blank answer beside the block it drops, and holds the answer to the one that refuses a whole
+// number no read of the run returned and a chart named beside no block the server draws, and,
+// unless the sentence the run asked again with invites the answer of no answer, which it then
+// asked for where what that sentence names holds none, the one that refuses an answer of no answer
+// after a read returned rows of the kind the words ask for. A
 // reply they pass is the answer the stream carries and OnOutcome is told, as a reply the check
 // accepted is, beside its block where the server kept it. A reply one of them refuses is not: a
 // replace frame voids what streamed of it, the answer is the server's own sentence
@@ -260,7 +261,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		pacer:      a.pacer,
 		named:      KindsNamed(request.Words),
 		asked:      slices.Collect(answerNumbers(request.Words)),
-		blockAsked: slices.Collect(blockNumbers(request.Words)),
+		blockAsked: slices.Collect(blockTokens(request.Words)),
 		aboutLinks: asksOfLinks(request.Words, request.Page),
 		steps: answerSteps{
 			started: started,
@@ -618,12 +619,12 @@ type answerRun struct {
 	accepted        bool
 	noAnswerInvited bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
-	// write on their own (answerNumbers), blockAsked each one they write as a block's words are
-	// read (blockNumbers), and aboutLinks whether they ask about the blocks between issues
+	// write on their own (answerNumbers), blockAsked each numeric token they write as a block's
+	// words are read (blockTokens), and aboutLinks whether they ask about the blocks between issues
 	// (asksOfLinks), each found once for the run.
 	named      []string
 	asked      []int64
-	blockAsked []int64
+	blockAsked []numberToken
 	aboutLinks bool
 	// input is the question with its items, as both calls are asked it; the structured call
 	// is asked it with the blocks it may draw besides (blockText).

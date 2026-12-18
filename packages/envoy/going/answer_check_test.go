@@ -231,9 +231,11 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 // that names the number and the field (BlockNumber), and the reply asked for again draws the block
 // without it. A digit run joined to a word by a hyphen, either part of a decimal, and either end of
 // a range is such a number too. A title that writes the person's own number, such as the 7 of
-// "closed in the last 7 days" or the weeks of "weeks 1-4", an issue key, a date, a time, or a count
-// the read returned stands as written. Either way the block the run reports parses (ParseBlock), so
-// the server draws it.
+// "closed in the last 7 days", the weeks of "weeks 1-4" or a version the words write, as "Release
+// 1.2" beside "v1.2", an issue key, a date, a month, a time, or a count the read returned stands as
+// written. A part of the person's number is not theirs: beside "release 1.10" a title's 10, and
+// beside "weeks 1-4" its 4, are refused. Either way the block the run reports parses (ParseBlock),
+// so the server draws it.
 func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 	t.Parallel()
 	const (
@@ -264,6 +266,11 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 		{name: "a number joined to a word by a hyphen", title: "Top-5 DEMO statuses", asked: fmt.Sprintf(going.BlockNumber, 5, "title")},
 		{name: "a decimal", title: "4.5% of DEMO issues by status", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
 		{name: "a range", title: "DEMO statuses in weeks 1-4", asked: fmt.Sprintf(going.BlockNumber, 1, "title")},
+		{name: "the person's own version", title: "Release 1.2 DEMO statuses", words: "Chart the DEMO issues of v1.2 by status."},
+		{name: "the person's own version after a name", title: "Go 1.22 upgrade DEMO statuses", words: "Chart the DEMO issues of the go1.22 upgrade by status."},
+		{name: "a part of the person's version", title: "Top 10 DEMO statuses", words: "Chart the DEMO statuses for release 1.10.", asked: fmt.Sprintf(going.BlockNumber, 10, "title")},
+		{name: "an end of the person's range", title: "Top 4 DEMO statuses", words: "Chart the DEMO issues closed in weeks 1-4 by status.", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
+		{name: "a month", title: "DEMO issues by status since 2026-11"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -310,7 +317,8 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 // and the answer is judged beside no block: one the rules pass stands, and the reader is shown it,
 // as the check leaves the reader the words alone beside a block the server does not draw. An
 // answer that names the chart the dropped block was is refused, since no chart is drawn beside
-// it, and the reader is given the server's own sentence. A block with no such number is drawn.
+// it, and so is a blank answer, which leaves the reader nothing once the block goes: the reader is
+// given the server's own sentence. A block with no such number is drawn.
 func TestTheLastReplyLosesABlockWritingANumberNoReadReturnedAndKeepsItsAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -333,6 +341,7 @@ func TestTheLastReplyLosesABlockWritingANumberNoReadReturnedAndKeepsItsAnswer(t 
 	}{
 		{name: "a number no read returned", answer: counts, title: top, shown: counts, kind: going.BlockNone},
 		{name: "a number no read returned, beside an answer that names the chart", answer: named, title: top, shown: going.UncheckedAnswer, kind: going.BlockNone},
+		{name: "a number no read returned, beside a blank answer", answer: "", title: top, shown: going.UncheckedAnswer, kind: going.BlockNone},
 		{name: "no such number", answer: counts, title: clean, shown: counts, kind: going.BlockChart},
 	} {
 		t.Run(c.name, func(t *testing.T) {
