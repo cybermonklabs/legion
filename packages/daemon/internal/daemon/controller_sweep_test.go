@@ -108,7 +108,7 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			known := knownClaims(tc.claims)
+			known := knownClaims(tc.claims, nil)
 			if !reflect.DeepEqual(known, tc.known) {
 				t.Fatalf("knownClaims tells the sweep %+v of the %s controller, want %+v", known, tc.name, tc.known)
 			}

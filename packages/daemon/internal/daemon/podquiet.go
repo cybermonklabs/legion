@@ -168,7 +168,7 @@ func (s *supervision) runQuietReplacements(ctx context.Context) {
 // no drift: each row is judged at its first wake with a role process in its pod. It answers false
 // where a read or the write failed, which it logs.
 func (s *supervision) startQuietReplacements(ctx context.Context) bool {
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the claims to write the quiet replacements of this start; the daemon tries again", "error", err)

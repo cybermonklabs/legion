@@ -40,7 +40,7 @@ func (s *supervision) schedulePodUpdates(ctx context.Context) {
 		case <-tick.C:
 		}
 		started := time.Now().UTC()
-		claims, err := s.sweepClaims(ctx)
+		claims, _, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read the claims for pod update scheduling", "error", err)

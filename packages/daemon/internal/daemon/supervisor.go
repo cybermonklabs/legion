@@ -629,13 +629,17 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-// knownClaims is what the orphan sweep is told of: every claim, with its process when one runs. A
-// queued or failed claim is known with no locator, so a runtime that deletes what belongs to no
-// known claim leaves what such a claim still holds.
-func knownClaims(claims []supervise.Claim) []runtime.Known {
-	known := make([]runtime.Known, 0, len(claims))
+// knownClaims is what the orphan sweep is told of: every claim of claims whose token is not unread,
+// with its process when one runs. A queued or failed claim is known with no locator, so a runtime
+// that deletes what belongs to no known claim leaves what such a claim still holds. unread is the
+// tokens of the sweep list's machine-only entries (sweepClaims), which the live read did not hold:
+// an over claim's, whose resources go, or a claim's made after the read, which the next sweep knows.
+func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {
+	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
-		known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
+		if !unread[c.Token] {
+			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
+		}
 	}
 	return known
 }

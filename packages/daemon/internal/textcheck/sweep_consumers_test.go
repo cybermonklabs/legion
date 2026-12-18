@@ -18,7 +18,8 @@ import (
 // its depth: the calls of the sweep's loop that take the list sweepClaims answers (1), and each
 // call a consumer makes that hands the list on (2 and deeper). A consumer added to the sweep is
 // added here by hand, where its reading of the list (live claims and machine-only entries,
-// sweepClaims) is a decision.
+// sweepClaims) is a decision: knownClaims takes the list with its unread tokens and tells the
+// runtime of the live claims alone, so an over claim's machine keeps none of its resources.
 var sweepConsumers = []string{
 	"1 backstopStalledTurns",
 	"1 knownClaims",
@@ -52,7 +53,7 @@ type sweepWalk struct {
 }
 
 // walkSweep parses the non-test Go files of dir, finds the loop of a sweep (the function sweep,
-// whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
+// whose statement `<list>, <unread>, err := s.sweepClaims(ctx)` names the list) and follows the list
 // into each function of dir it is handed to, through every function that hands it on.
 func walkSweep(t *testing.T, dir, sweep string) sweepWalk {
 	t.Helper()
@@ -94,7 +95,7 @@ func walkSweep(t *testing.T, dir, sweep string) sweepWalk {
 		return true
 	})
 	if list == "" {
-		t.Fatalf("%s holds no `<list>, err := s.sweepClaims(ctx)`: the sweep reads no one list", sweep)
+		t.Fatalf("%s holds no `<list>, <unread>, err := s.sweepClaims(ctx)`: the sweep reads no one list", sweep)
 	}
 	var walk sweepWalk
 	seen := map[string]bool{}
@@ -197,7 +198,7 @@ func TestTheSweepWalkFailsAConsumerThatReadsItsOwnList(t *testing.T) {
 	planted := `package daemon
 
 func (s *supervision) reconcileOrphans(ctx any) {
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	_ = err
 	s.refreshStalePlugins(claims, "sweep")
 	s.backstopStalledTurns(ctx, s.supervisor.LiveClaims(ctx))

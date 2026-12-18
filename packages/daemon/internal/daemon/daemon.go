@@ -4054,7 +4054,7 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
-			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
+			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
 			return true
@@ -4102,7 +4102,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		case <-ticker.C:
 		}
 		started := time.Now()
-		claims, unread, err := s.sweptClaims(ctx)
+		claims, unread, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -4111,9 +4111,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		}
 		claimsSeconds := time.Since(started).Seconds()
 		step := time.Now()
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool {
-			return unread[c.Token]
-		})), orphanGrace); err != nil && ctx.Err() == nil {
+		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		orphans := time.Since(step).Seconds()
@@ -4141,27 +4139,22 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // claim live at the read, through claims_live (store.LiveClaims), and a queued entry for each
 // machine the supervisor holds when that read returns whose token the read lacks, carrying the
 // identity its machine publishes (project, tree, issue, role, generation) and no step and no
-// activity of its own, all in token byte order (sweptClaims).
-func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
-	claims, _, err := s.sweptClaims(ctx)
-	return claims, err
-}
-
-// sweptClaims is sweepClaims' list and the tokens of its machine-only entries (unread).
+// activity of its own, all in token byte order; and the tokens of those machine-only entries
+// (unread).
 //
 // A token the read lacks is over at the read (a queued claim of an issue that left the workflow for
 // good, whose machine the supervisor still holds), or was made after it, so a claim made during the
-// read can appear a sweep early, as a queued entry with no process. The orphan reconciliation knows
-// the read's claims alone (reconcileOrphans), as it knew every claim that was not retired before
-// the claim words, so an over claim's resources go and a claim made during the read is known from
-// the next sweep on, inside the reconciliation's grace. The plugin refresh and the replacement
-// recovery judge each token by its machine as it stands when they run (refreshStalePlugins,
-// finishReplacements), the hold recovery reads each entry's hold and, where it differs, the hold
-// its token's machine publishes when it runs (reconcilePodReplacementHolds), so a machine-only
-// entry, which carries none, is judged by its machine, and the stall backstop and the silence pass
-// judge each claim by its listed state, so they pass a machine-only entry over as they pass over any
-// claim that runs nothing.
-func (s *supervision) sweptClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
+// read can appear a sweep early, as a queued entry with no process. The orphan reconciliation is
+// told of the read's claims alone (knownClaims), as it was told of every claim that was not retired
+// before the claim words, when each machine-only entry was listed retired: an over claim's resources
+// go, and a claim made during the read is known from the next sweep on, inside the reconciliation's
+// grace. The plugin refresh and the replacement recovery judge each token by its machine as it
+// stands when they run (refreshStalePlugins, finishReplacements), the hold recovery reads each
+// entry's hold and, where it differs, the hold its token's machine publishes when it runs
+// (reconcilePodReplacementHolds), so a machine-only entry, which carries none, is judged by its
+// machine, and the stall backstop and the silence pass judge each claim by its listed state, so
+// they pass a machine-only entry over as they pass over any claim that runs nothing.
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
 		return nil, nil, err

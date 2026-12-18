@@ -199,7 +199,7 @@ func (r *controllerSweepLive) known() []runtime.Known {
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}
-	known := knownClaims(claims)
+	known := knownClaims(claims, nil)
 	names := []string{}
 	for _, k := range known {
 		names = append(names, string(k.Claim))
