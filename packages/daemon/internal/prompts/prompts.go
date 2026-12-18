@@ -115,6 +115,9 @@ var (
 // forReview is body with each line marked for review kept without its marker, and each line
 // marked for another Review left out.
 func forReview(body []byte, review Review) []byte {
+	if !bytes.Contains(body, reviewMarkerStart) {
+		return body
+	}
 	var out bytes.Buffer
 	out.Grow(len(body))
 	for line := range bytes.Lines(body) {
