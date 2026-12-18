@@ -18,7 +18,7 @@
 set -euo pipefail
 
 : "${DISPATCH_TEST_DATABASE_URL:?the Postgres of the run}"
-outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-${RUNNER_TEMP:?a directory for the step's outputs}}
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-${RUNNER_TEMP:?a directory for the outputs of the step}}
 export DISPATCH_LOCK_ORDER_RECORD=${DISPATCH_LOCK_ORDER_RECORD:-$outputs/lock-order-records}
 events=$outputs/go-test-logs
 
