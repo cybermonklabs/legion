@@ -960,5 +960,10 @@
     "label": "v264t-undo-trace",
     "entry": "e2e/undo-reveal-trace.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264t-press-trace",
+    "entry": "e2e/live-press-trace.e2e.ts",
+    "titles": null
   }
 ]
