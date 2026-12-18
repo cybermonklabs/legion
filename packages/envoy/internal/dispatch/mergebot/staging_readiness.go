@@ -72,12 +72,12 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
-// of its base branch. Print mode reads no design gate: only stage and land act on it.
+// of its base branch. Print mode reads no design gate: only stage, drain and land act on it.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || mode == ModeLand) && !b.designGateReady(ctx, repo, pr.Rank.IssueKey, Member{Number: pr.Number, Head: head}) {
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !b.designGateReady(ctx, repo, pr.Rank.IssueKey, Member{Number: pr.Number, Head: head}) {
 		return IssueResults{DesignGateNotOpen: true}, nil
 	}
 	if b.Results == nil {

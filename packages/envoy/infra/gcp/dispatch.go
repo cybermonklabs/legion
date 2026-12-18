@@ -234,9 +234,10 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
-	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
+	// MergeBotModes is each repository's merge bot mode: off, print, stage, drain or land.
 	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
-	// pushes and reads staging groups; land also posts tested-tree checks and starts CI.
+	// pushes and reads staging groups; land also posts tested-tree checks and starts CI;
+	// drain finishes what land started and begins nothing new.
 	// Production stays off or print until the owner's cutover approval. Each repository is
 	// one of mergeWindowRepos, compared without case and named once. The
 	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
@@ -245,7 +246,7 @@ type DispatchArgs struct {
 	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
-	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage and land require
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage, drain and land require
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`

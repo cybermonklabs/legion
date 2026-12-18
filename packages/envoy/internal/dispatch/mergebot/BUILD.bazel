@@ -75,6 +75,7 @@ go_test(
         "departure_cause_retry_test.go",
         "departure_retry_test.go",
         "departure_review_adapter_test.go",
+        "drain_test.go",
         "fixed_size_test.go",
         "group_database_time_test.go",
         "group_test.go",

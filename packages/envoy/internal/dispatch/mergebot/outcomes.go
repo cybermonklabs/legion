@@ -290,7 +290,7 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 			return Outcome{}, endWaits, err
 		}
 		if pr.Merged && pr.Head == h.entry.Head {
-			if b.Modes.Of(repo) == ModeLand && h.group != "" {
+			if finishesLanding(b.Modes.Of(repo)) && h.group != "" {
 				if _, err := b.readRemoval(ctx, repo, h, state); err != nil {
 					return Outcome{}, endWaits, err
 				}

@@ -100,8 +100,8 @@ var runtimeControls = map[string]runtimeControl{
 	"workflow-drops-push-trigger": {"push-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "    branches: ['automation/merge-bot/**']", "    branches: ['automation/merge-bot-renamed/**']"}}},
 	// A bot that stages in print mode sends the seeded intended push through the staging worker.
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
-		{runtimeBot + "bot.go", "if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || mode == ModeLand || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
-		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && mode != ModePrint {"},
+		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
+		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
 	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.pushTreeCI(ctx, c); err != nil {", "if err := error(nil); err != nil {"}}},
