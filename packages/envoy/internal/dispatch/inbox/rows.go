@@ -235,3 +235,25 @@ func records(types *pgtype.Map, raw []pgtype.UndecodedBytes) []Record {
 	}
 	return read
 }
+
+// ThreadRowsApart is rows with records that share no type map and no scan plans with the page's
+// other records, so one goroutine decodes them while others decode the page's other rows: the
+// records of one column share one map and one set of plans (records), which are not safe to use at
+// once.
+func ThreadRowsApart(rows []ThreadRow) []ThreadRow {
+	types := pgtype.NewMap()
+	row, answer, rank := &plans{}, &plans{}, &plans{}
+	apart := make([]ThreadRow, len(rows))
+	for index, r := range rows {
+		apart[index] = ThreadRow{ThreadID: r.ThreadID, Row: r.Row.under(types, row), Answer: r.Answer.under(types, answer), Rank: r.Rank.under(types, rank)}
+	}
+	return apart
+}
+
+// under is the record read with types and shared in place of its column's map and plans.
+func (record Record) under(types *pgtype.Map, shared *plans) Record {
+	if record.raw == nil {
+		return record
+	}
+	return Record{types: types, raw: record.raw, plans: shared}
+}
