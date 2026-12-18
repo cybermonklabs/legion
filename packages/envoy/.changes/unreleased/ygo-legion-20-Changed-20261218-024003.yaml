@@ -7,7 +7,9 @@ body: |-
   ordinary transaction keeps its existing memory budget. The release also brings opt-in APIs that
   Dispatch does not enable: a split-work callback and the inspection of an update's inserted and
   deleted items. The library registers a guarded-commit observer when a room loads, and ordinary
-  commits produce no guarded frames. No other module version changes.
+  commits produce no guarded frames. No other module version changes. Dispatch's document writer
+  now reads each element's attributes into one buffer per write and inserts a single new child
+  without a batch; the Yjs document it writes is unchanged.
 time: 2026-12-18T02:40:03Z
 custom:
   Issue: INFRA-7430
