@@ -112,7 +112,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
-	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
+	// of a role whose model the deployment no longer lists (stopLostRole), ends the open retro beside the merge
 	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
@@ -120,8 +120,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			return err
 		}
 	}
-	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
-	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
+	// A move into a step no role may start (lostAt: the plan in force defines its role on a model the
+	// deployment no longer lists) starts no
 	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
 	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.

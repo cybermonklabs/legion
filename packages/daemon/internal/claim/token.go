@@ -142,7 +142,7 @@ var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg",
 // sub-owner, which writes the parts of a task in Dispatch, so NewToken builds a token of neither.
 // Envoy's legionclaim.IsRole reads the same grammar and refuses the controller alone, so it takes
 // the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
-// takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
+// takes Legion's six (IsBuiltin) and every other name of the grammar (IsPlanRoleName),
 // `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
 // Which of the other names the plan of a claim's issue defines is that plan's to say; no plan
 // defines a role of the controller's or the sub-owner's name.
@@ -153,10 +153,10 @@ func IsRole(role Role) bool {
 // IsBuiltin reports whether role is one of Legion's six (Roles).
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 
-// IsDeploymentRole reports whether role is a role a claim of an issue can be on (IsRole) and none
+// IsPlanRoleName reports whether role is a role a claim of an issue can be on (IsRole) and none
 // of Legion's six: the shape of a role the plan of the claim's issue defines. Whether that plan
 // defines it is the plan's to say (plan.RolesOf), which the name alone does not tell.
-func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
+func IsPlanRoleName(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
 
 // InRoleOrder is roles in the one order Legion lists the roles of an issue: each of Legion's six
 // that roles holds, in the order of Roles, then each other role it holds, by name; each once,

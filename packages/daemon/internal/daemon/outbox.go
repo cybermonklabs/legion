@@ -196,13 +196,6 @@ type outbox struct {
 	// finds open (intake.PullRequestBranchReadDone.StreamAt); set by attach, nil in an outbox a
 	// test builds by hand, where the row fails naming the missing read.
 	streamAt func(ctx context.Context) (intake.StreamPoint, error)
-	// deployment is the roles a step can name under the settings this daemon booted with
-	// (config.Config.Deployment, Legion's roles), the deployment its workflow engine reads, set by
-	// attach after newOutbox. A merge forward's message reads it (mergeForwardMessage,
-	// workflow.MergeForwardAt) with the roles the plan of the row's issue defines: a row queued for
-	// a role that neither defines ends undelivered. A test that builds the outbox by hand and leaves
-	// it zero defines no role, and a row to one of Legion's own roles is judged the same either way.
-	deployment stepplan.Deployment
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
 	// one-time rename pass over them (workflowRuntime.podEndsOn, renamePass). It runs at three

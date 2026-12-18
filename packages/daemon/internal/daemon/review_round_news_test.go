@@ -161,8 +161,9 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 // the type review (plan.TypeReview).
 const reviewStepRole claim.Role = "critic"
 
-// reviewStep gives the critic's named claim q an open review-type run of task a at entry 1.
-// Its reviewed head stays on that step's row; the task, entry and type belong to the stored run.
+// reviewStep gives the critic, a role the plan defines, a named claim q with an open review-type
+// run of task a at entry 1. Its reviewed head is q's own review in that step's row's review
+// history (record.PhaseRow.Reviews); the task, entry and type belong to the stored run.
 func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	r.t.Helper()
 	issue := r.member(reconcileRoot, "", phase.Admitted)
@@ -177,6 +178,10 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 		step := record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(reviewStepRole),
 			Type: planwords.TypeReview, Agent: "q"}
 		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		if err := r.records.PutPlanRoles(r.ctx, tx, reconcileRoot, 1, 1, []record.PlanRole{{Issue: reconcileRoot, Generation: 1, PlanVersion: 1,
+			Role: string(reviewStepRole), Type: planwords.TypeReview, Prompt: "# Critic"}}); err != nil {
 			return err
 		}
 		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, "a")
@@ -203,8 +208,11 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			}}); err != nil {
 			return err
 		}
-		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: reviewStepRole, Claim: token, StepTask: "a",
-			StepPlace: 1, ReviewedHead: reviewed}); err != nil {
+		row := record.PhaseRow{Issue: reconcileRoot, Role: reviewStepRole, Claim: token, StepTask: "a", StepPlace: 1, ReviewedHead: reviewed}
+		if reviewed != "" {
+			row.Reviews = map[claim.Token]record.ReviewRead{token: {Head: reviewed, Entry: 1}}
+		}
+		if err := r.records.PutPhase(r.ctx, tx, row); err != nil {
 			return err
 		}
 		issue.OwnState = record.IssueStateNone

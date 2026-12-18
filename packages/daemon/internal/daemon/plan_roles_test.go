@@ -36,6 +36,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -81,10 +83,11 @@ func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, i
 	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, configure...)}
 }
 
-// servingRoleFile has the rig's GitHub hold text as liveRepo's role file for role at every commit,
-// in front of the walk's stand-in (newStepRecordsGitHub), which answers every other request. The
-// daemon reads GitHub at the stand-in's url as it stands when the daemon boots.
-func servingRoleFile(role claim.Role, text string) func(*ownerStepsRig) {
+// servingRoleFile has the rig's GitHub hold text's answer as liveRepo's role file for role at every
+// commit, read at each request, and GitHub's 404 for a file the commit does not hold where text
+// answers "", in front of the walk's stand-in (newStepRecordsGitHub), which answers every other
+// request. The daemon reads GitHub at the stand-in's url as it stands when the daemon boots.
+func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 	return func(r *ownerStepsRig) {
 		behind, err := url.Parse(r.github.url)
 		if err != nil {
@@ -94,7 +97,12 @@ func servingRoleFile(role claim.Role, text string) func(*ownerStepsRig) {
 		path := "/repos/" + liveRepo + "/contents/" + repositoryRolePath(role)
 		r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodGet && request.URL.Path == path {
-				_, _ = io.WriteString(w, text)
+				served := text()
+				if served == "" {
+					w.WriteHeader(http.StatusNotFound)
+					served = `{"message":"Not Found"}`
+				}
+				_, _ = io.WriteString(w, served)
 				return
 			}
 			proxy.ServeHTTP(w, request)
@@ -228,7 +236,12 @@ func (served servedBlockSchema) planRoleCreatable() error {
 // prober another model is refused, naming the model and the list. A plan whose task a names
 // `implementer fuzzer` with no role block is taken with the role the repository's file
 // .legion/roles/fuzzer.md defines, and walks as the prober's plan does: the fuzzer starts with the
-// file's prompt and its model, and its step record has the file's type.
+// file's prompt and its model, and its step record has the file's type. A role of a file is the
+// plan's from the first version that names it: on an issue whose task a, `implementer fuzzer`,
+// runs fuzzer's step while task b, which needs a, waits, the file changes, and version 2 of the
+// plan, which adds task c, needing b, and leaves task a as it was, is taken (a running task's steps
+// may not change), and the plan in force still defines fuzzer with the prompt and type the file held
+// at version 1.
 //
 // Control (the check's own): the plan without its role block is refused, naming prober and the
 // three places a role comes from, so no plan is in force and the issue's gate opens at planning,
@@ -237,8 +250,11 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 4, servingRoleFile(planFuzzer, planFuzzerFile))
-	runs, otherModel, noBlock, fromFile := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key
+	fuzzerFile := atomic.Pointer[string]{}
+	fuzzerFile.Store(new(planFuzzerFile))
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 5,
+		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
+	runs, otherModel, noBlock, fromFile, pinned := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key, r.issues[4].key
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
@@ -285,6 +301,28 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	}
 	if err := r.walkImplementerProber(); err == nil || !strings.Contains(err.Error(), noBlock+"'s gate opened and its first step is planning") {
 		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, noBlock+"'s gate opened and its first step is planning")
+	}
+
+	r.on(pinned)
+	needing := func(id, need string) string {
+		return ":::plan_task{#" + id + " needs=\"dispatch://" + pinned + "/artifact/plan-md#b-" + need + "\" steps=\"implementer tester\"}\nWrite what " + id + " adds.\n:::\n"
+	}
+	document := r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))+needing("b", "a"))
+	if status, body := r.registerPlan(document, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan `implementer fuzzer` = %d %s, want 200", pinned, status, body)
+	}
+	if first := r.firstStep(); first != phase.Implementing {
+		t.Fatalf("%s's gate opened and its first step is %s, want implementing", pinned, first)
+	}
+	r.runStep("implementer", answerPass, phase.Step)
+	fuzzerFile.Store(new("---\ntype: review\nmodel: " + planProberModel + "\n---\n# Fuzzer, rewritten\n"))
+	r.editPlan(document, map[string]any{"op": "insert", "after": "end", "markdown": needing("c", "b")}, 2)
+	if status, body := r.registerPlan(document, 2); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's version 2, which adds task c beside running task a, after fuzzer's role file changed = %d %s, want 200", pinned, status, body)
+	}
+	held, found, err := planRoleOnPool(r.st.Pool())(context.Background(), pinned, planFuzzer)
+	if err != nil || !found || strings.TrimSpace(held.Prompt) != planFuzzerPrompt || held.Type != stepplan.TypeTesting {
+		t.Fatalf("the plan in force of %s defines fuzzer as %+v (found %t, %v), want the definition of version 1: type testing, prompt %q", pinned, held, found, err, planFuzzerPrompt)
 	}
 }
 

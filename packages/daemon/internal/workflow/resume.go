@@ -67,8 +67,8 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// that still has to run a step no role may start, of a role neither the deployment nor the plan in
-// force defines or of a role the plan defines on a model the deployment no longer lists
+// that still has to run a step no role may start, of a role the plan in force defines on a model
+// the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
 // role works, on a person or on its children, and starts no such role. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots

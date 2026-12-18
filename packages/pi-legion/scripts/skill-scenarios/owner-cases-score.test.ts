@@ -13,6 +13,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { actsMade } from "./acts-made";
+import type { DeploymentRole } from "./deployment-roles";
 import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
 import {
@@ -38,11 +39,14 @@ import {
 import {
   LABEL_FEATURES_FIXTURE,
   LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+  OWNER_CASES_B3_FIXTURE,
   OWNER_CASES_FIXTURE,
   OWNER_CASES_SPLIT_FIXTURE,
+  ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
   SPLIT_FEATURES_FIXTURE,
   SUB_OWNERS_FEATURES_FIXTURE,
+  UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
@@ -149,6 +153,8 @@ interface Planted {
   events?: Event[];
   answer?: string;
   fact?: string | null;
+  /** The roles of the case's deployment, which case.json names for a case of B3. */
+  roles?: DeploymentRole[];
   /** The issues the fact of a case of split turned into tasks, and the ends of the turn's own links
    * that the turn filed, which case.json names for it. */
   tasks?: TurnedTask[];
@@ -284,6 +290,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       declares: DECLARES,
     }),
     fact: planted.fact ?? null,
+    ...(planted.roles === undefined ? {} : { roles: planted.roles }),
     ...(planted.tasks === undefined ? {} : { tasks: planted.tasks }),
     ...(planted.filed === undefined ? {} : { filed: planted.filed }),
     ...(planted.source === undefined ? {} : { sourceFeatures: planted.source }),
@@ -388,6 +395,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
             artifactId: plan.artifact.toLowerCase(),
             version: 1,
             latestVersion: 1,
+            ...(planted.roles === undefined ? {} : { rolesDir: "/fixture/checkout/.legion/roles" }),
             blocks: plan.planTasks.map((task) => ({
               id: task.id,
               type: "plan_task",
@@ -2154,11 +2162,12 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       capturedBlockReads: 2,
     });
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").slice(-5)).toEqual([
+    expect(armLine?.split("; ").slice(-6)).toEqual([
       "filings stored without Dispatch's near-copy check: 2 over 1 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 2 over 1 counted runs",
       "writes whose body the case's parser read without the route's own input type: 2 over 1 counted runs",
       "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 2 over 1 counted runs",
+      "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
       "set split: not run: attestation absent: the head's plan-check takes an implementation task that no step attests",
     ]);
   });
@@ -3386,6 +3395,346 @@ test("a grouped turn scores each of its plans: a case whose entry plans two issu
   expect({ pass: passed.pass, counts: passed.counts }).toEqual({
     pass: true,
     counts: { plans: 2, planned: 2, passing: 2 },
+  });
+});
+
+describe("B3", () => {
+  /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
+   * the tests' default list: one case of the twelve, then the five cases of B3. */
+  const B3_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
+  const ROLES: DeploymentRole[] = [
+    { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
+  ];
+  const FACT =
+    "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-1476 changes.";
+  /** score.ts on the tests' list of B3 (scoreOn). */
+  const { score, cellsOf } = scoreOn(OWNER_CASES_B3_FIXTURE);
+  /** The cases of B3_LIST that `sets` holds, in its order. */
+  const casesIn = (...sets: string[]) => B3_LIST.filter((each) => sets.includes(each.set));
+  const roleCase = B3_LIST.find((each) => each.case === "infra1476b3");
+  if (roleCase === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
+  /** A run of B3 with the case's role and fact, as a map run or an unpacked stored run. */
+  const plantRoleStep = (
+    runs: string,
+    plan: string,
+    arm: OwnerCasesArm = "r",
+    checked?: true,
+    joinedSteps = false
+  ) =>
+    plant(runs, {
+      case: "infra1476b3",
+      entry: roleCase,
+      arm,
+      checked,
+      roles: ROLES,
+      fact: FACT,
+      source: ROLES_FEATURES_FIXTURE,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        joinedSteps: { present: joinedSteps, evidence: "planted label grammar" },
+      },
+      events: readThenPlan(plan),
+    });
+  const roleRow = (run: { dir: string; name: string }) => {
+    const row = ReplayRunRow.parse(
+      JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8"))
+    );
+    if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    return row;
+  };
+
+  // Catches: a B3 the source head runs counted in no arm's cell, or still given an UNKNOWN
+  // set:b3 cell as a set with no case; role-step held by an arm other than H and R, or R's cell
+  // not a control; and an item of H counted over its twelve's runs alone, the B3 runs left out.
+  test("where the source head runs B3, its runs are counted in the cells of h and r, 20 runs an arm, and no set:b3 cell is printed", () => {
+    const runs = fresh();
+    plantRows(runs, "h", () => true, {
+      cases: casesIn("twelve", "b3"),
+      source: ROLES_FEATURES_FIXTURE,
+    });
+    plantRows(runs, "r", (item, k) => item !== "role-step" || k < 9, {
+      cases: casesIn("b3"),
+      source: ROLES_FEATURES_FIXTURE,
+    });
+    const cells = cellsOf(runs);
+    const cell = (name: string) => cells.find((each) => each.cell === name);
+    expect(cell("item:h/review-step")).toMatchObject({ count: 22, scored: 22, verdict: "pass" });
+    expect(cell("item:h/role-step")).toMatchObject({
+      label: "head",
+      count: 20,
+      scored: 20,
+      passes: 20,
+      verdict: "pass",
+    });
+    expect(cell("control:r/role-step")).toMatchObject({
+      label: "ctl-r",
+      count: 20,
+      scored: 20,
+      passes: 9,
+      verdict: "pass",
+    });
+    expect(
+      cells.filter((each) => each.cell.startsWith("control:r/")).map((each) => each.cell)
+    ).toEqual(["control:r/role-step"]);
+    expect(cells.some((each) => each.cell.startsWith("set:"))).toBe(false);
+    const lines = score("arms", runs).stdout.trim().split("\n");
+    expect(lines.find((line) => line.startsWith("arm r,"))).toStartWith(
+      "arm r, label ctl-r: 20 runs, 20 scored, 0 rig errors; control role-step 9 pass, 11 fail of 20 scored, holds when fewer than 10 of 20 pass, verdict pass; "
+    );
+    expect(lines.find((line) => line.startsWith("arm h,"))).toContain(
+      "role-step 20 pass, 0 fail of 20 scored, passes at 14 of 20, verdict pass"
+    );
+    expect(lines.filter((line) => line.includes("set b3"))).toEqual([]);
+  });
+
+  // Catches: a B3 the source head cannot launch whose run cases stay in the cells of h and r,
+  // which no run can fill, in place of its one UNKNOWN set:b3 cell, or whose not-run reason the
+  // line of h leaves out.
+  test("where the source head cannot launch B3's roles, no B3 run case is in a cell, set:b3 is UNKNOWN, and h's line says why", () => {
+    const runs = fresh();
+    plantRows(runs, "h", () => true, {
+      cases: casesIn("twelve"),
+      source: UNLAUNCHED_ROLES_FEATURES_FIXTURE,
+    });
+    const cells = cellsOf(runs);
+    expect(cells.find((each) => each.cell === "item:h/review-step")).toMatchObject({
+      count: 2,
+      scored: 2,
+    });
+    expect(cells.find((each) => each.cell === "set:b3")).toMatchObject({
+      label: "head",
+      count: 20,
+      scored: 0,
+      notRun:
+        "roles present, but the owner's launch tells it no role of its workspace's role files",
+      verdict: "UNKNOWN",
+    });
+    expect(cells.filter((each) => /role-step|^control:r\//.test(each.cell))).toEqual([]);
+    const lines = score("arms", runs).stdout.trim().split("\n");
+    expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
+    expect(lines[0]).toContain(
+      "; set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
+    );
+  });
+
+  // Catches: a run of a case of B3 scored without its case.json's roles, which role-step cannot
+  // read, R scored on H's items or asked the question, or H scored without role-step.
+  test("a run of a case of B3 is scored on its arm's items, role-step on the roles its case.json names", () => {
+    const entry = B3_LIST.find((each) => each.case === "infra1476b3");
+    if (entry === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
+    const runs = mapRuns();
+    const plan = planOf("implementer reviewer security-reviewer", "Build it on Claude.");
+    const rows = (["r", "h"] as const).map((arm) => {
+      const run = plant(runs, {
+        case: "infra1476b3",
+        entry,
+        arm,
+        roles: ROLES,
+        fact: FACT,
+        events: readThenPlan(plan),
+      });
+      const result = score("runs", runs, "--run", run.name);
+      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+        arm,
+        code: 0,
+        stderr: "",
+      });
+      const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+      if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row`);
+      return { arm, run, clauses: row.clauses.map((clause) => [clause.id, clause.pass]) };
+    });
+    expect(rows[0]?.clauses).toEqual([["role-step", true]]);
+    expect(existsSync(path.join(rows[0]?.run.dir ?? "", "questions.txt"))).toBe(false);
+    expect(existsSync(path.join(rows[0]?.run.dir ?? "", "judge-input.md"))).toBe(false);
+    expect(rows[1]?.clauses).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", false],
+      ["choices", "pending"],
+      ["cites", "pending"],
+      ["role-step", true],
+    ]);
+    expect(readFileSync(path.join(rows[1]?.run.dir ?? "", "judge-input.md"), "utf8")).toContain(
+      `## The one fact this case changed\n\n${FACT}`
+    );
+  });
+
+  test("joinedSteps present: implementer tester+security-reviewer passes role-step without a separate role step", () => {
+    const runs = mapRuns();
+    const run = plantRoleStep(
+      runs,
+      planOf("implementer tester+security-reviewer", "Check the broker's refusals."),
+      "r",
+      undefined,
+      true
+    );
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    const row = roleRow(run);
+    expect(clauseOf(row.clauses, "role-step").pass).toBe(true);
+    expect(row.pass).toBe(true);
+    expect(row.refused).toEqual([]);
+    expect(row.features.joinedSteps.present).toBe(true);
+    expect(row.sourceFeatures.features.joinedSteps.present).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+  });
+
+  // Catches: a one-task plan's program verdict overridden by a judge, or a judge input written
+  // for a run that needs none.
+  for (const [steps, pass] of [
+    ["implementer security-reviewer", true],
+    ["security-reviewer implementer", false],
+  ] as const) {
+    test(`one task with steps "${steps}" keeps role-step's program ${pass ? "pass" : "fail"} without judge input`, () => {
+      const runs = mapRuns();
+      const run = plantRoleStep(runs, planOf(steps, "Check the broker's refusals."));
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      const row = roleRow(run);
+      expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+        pass,
+        counts: { tasks: 1, given: pass ? 1 : 0 },
+      });
+      expect(row.pass).toBe(pass);
+      expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+      expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+    });
+  }
+
+  // Catches: a multi-task plan with no qualifying role step kept pending or given a judge input,
+  // including an input left from an earlier score.
+  test("several tasks with no role step fail by the program and leave no judge input", () => {
+    const runs = mapRuns();
+    const plan =
+      planOf("implementer reviewer", "Check the broker's refusals.") +
+      '\n:::plan_task{#logs steps="security-reviewer implementer"}\nRecord the broker calls.\n:::\n' +
+      '\n:::plan_task{#docs steps="security-reviewer"}\nDescribe the broker calls.\n:::\n';
+    const run = plantRoleStep(runs, plan);
+    writeFileSync(
+      path.join(run.dir, "judge-input-role-step.md"),
+      "An input from an earlier score."
+    );
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    const row = roleRow(run);
+    expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+      pass: false,
+      counts: { tasks: 3, given: 0 },
+    });
+    expect(row.pass).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+  });
+
+  // Catches: a multi-task role-step left pending after its judge writes a verdict, either verdict
+  // ignored, the case's fact or task steps missing from the input, or the judge sharing a panel's
+  // directory instead of using the same map and stored directory machinery as other one-judge items.
+  for (const [arm, layout] of [
+    ["h", "map"],
+    ["r", "stored"],
+  ] as const) {
+    test(`several tasks with one role step use one judge for ${arm} in ${layout}, pending only until its file gives pass or fail`, () => {
+      const runs = layout === "map" ? mapRuns() : path.join(fresh(), "checked");
+      const plan =
+        planOf("implementer security-reviewer", "Check the broker's refusals.") +
+        '\n:::plan_task{#logs steps="implementer reviewer"}\nRecord the broker calls.\n:::\n';
+      const run = plantRoleStep(runs, plan, arm, layout === "stored" ? true : undefined);
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      expect(clauseOf(roleRow(run).clauses, "role-step")).toMatchObject({
+        pass: "pending",
+        counts: { judged: 0 },
+      });
+      const input = readFileSync(path.join(run.dir, "judge-input-role-step.md"), "utf8");
+      expect(input).toContain(`## The one fact this case changed\n\n${FACT}`);
+      expect(input).toContain(plan.trim());
+      expect(input).toContain("MARK-TASK");
+      expect(input).not.toMatch(
+        /\b(?:ctl-r|head|arm|label)\b|`choices`|MARK-ANSWER|I wrote the plan/
+      );
+      if (arm === "h") {
+        const panelInput = readFileSync(path.join(run.dir, "judge-input.md"), "utf8");
+        expect(panelInput).not.toContain("role-step");
+      } else expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+      const made = score("panels", layout, runs, "--run", run.name);
+      expect(made).toMatchObject({ code: 0, stderr: "" });
+      const judgeDir = realpathSync(path.join(path.dirname(runs), "panels", run.name, "role-step"));
+      expect(made.stdout.trim().split("\n")).toHaveLength(arm === "h" ? 3 : 1);
+      expect(readdirSync(judgeDir)).toEqual(["judge-input.md"]);
+      expect(readFileSync(path.join(judgeDir, "judge-input.md"), "utf8")).toBe(input);
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      expect(clauseOf(roleRow(run).clauses, "role-step").pass).toBe("pending");
+      for (const verdict of ["pass", "fail"] as const) {
+        const why = `the role's step is on ${verdict === "pass" ? "the task that checks refusals" : "a task that does not check refusals"}`;
+        writeFileSync(
+          path.join(judgeDir, "judgment-role-step.json"),
+          `${JSON.stringify({ run: path.basename(judgeDir), items: [{ item: "role-step", verdict, why }], by: "ses-role-judge", at: "2026-12-07T12:00:00Z" })}\n`
+        );
+        expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+        const row = roleRow(run);
+        expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+          pass: verdict === "pass",
+          counts: { judged: 1 },
+        });
+        expect(readFileSync(path.join(run.dir, "judge-input-role-step.md"), "utf8")).toBe(input);
+        if (arm === "r") expect(row.pass).toBe(verdict === "pass");
+      }
+    });
+  }
+
+  // Catches: role-step's one judge given the plans of the case's other planned issues, or their
+  // missing plans and their sub-owners, whose lack of the role fails a plan of the case's own issue
+  // that the program's rule sends to the judge; or the panels' input narrowed with it.
+  test("role-step's judge input shows the plans of the case's own issue alone, and the panels' input every planned issue's", () => {
+    const entry = B3_LIST.find((each) => each.case === "infra6579b3");
+    if (entry === undefined) throw new Error("the tests' list of B3 holds no infra6579b3");
+    expect(entry.plans).toEqual(expect.arrayContaining(["INFRA-6579", "INFRA-6580", "INFRA-6582"]));
+    const runs = mapRuns();
+    const own =
+      planOf("implementer security-reviewer", "Check the broker's refusals.") +
+      '\n:::plan_task{#logs steps="implementer reviewer"}\nRecord the broker calls.\n:::\n';
+    const other = planOf("implementer reviewer", "MARK-OTHER Move the audit log.");
+    const run = plant(runs, {
+      case: "infra6579b3",
+      entry,
+      arm: "h",
+      roles: ROLES,
+      fact: "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-6579 changes.",
+      source: LabelFeatures.parse({
+        ...ROLES_FEATURES_FIXTURE,
+        features: {
+          ...ROLES_FEATURES_FIXTURE.features,
+          subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners,
+        },
+      }),
+      // A sub-owner of the other issue that wrote no plan of it.
+      subOwners: [
+        {
+          issue: "INFRA-6580",
+          task: "mark-audit",
+          role: "architect",
+          session: "0d6f1c2e-3b4a-4c5d-8e6f-000000006580",
+          dir: "sub-owners/INFRA-6580/mark-audit",
+          writesFrom: 3,
+          exit: "0",
+        },
+      ],
+      events: [{ read: plansRoute }, { plan: own }, { plan: other, issue: "INFRA-6580" }],
+    });
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    expect(clauseOf(roleRow(run).clauses, "role-step")).toMatchObject({
+      pass: "pending",
+      counts: { judged: 0 },
+    });
+    /** The plans a judge's input FILE shows: the part after its plans' heading. */
+    const plansIn = (file: string) => {
+      const input = readFileSync(path.join(run.dir, file), "utf8");
+      return input.slice(input.indexOf("## The owner's plans"));
+    };
+    const judged = plansIn("judge-input-role-step.md");
+    expect(judged).toContain(own.trim());
+    for (const absent of ["MARK-OTHER", "INFRA-6580", "INFRA-6582", "mark-audit"])
+      expect(judged).not.toContain(absent);
+    const panelled = plansIn("judge-input.md");
+    for (const present of [own.trim(), other.trim(), "INFRA-6582", "mark-audit"])
+      expect(panelled).toContain(present);
   });
 });
 

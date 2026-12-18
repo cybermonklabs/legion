@@ -172,9 +172,11 @@ export async function grant(
  *  `planted-failure.txt`'s, and exit 1. With `planted-feature-answers.json` beside it, the stub
  *  logs each request to `feature-requests.jsonl` and answers the feature reader instead
  *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
- *  a `launch` with the planted prompt; a `launch` of a sub-owner's claim it refuses as an unknown
- *  field `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt
- *  of the role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
+ *  a `launch` with the planted prompt, to which it adds the planted role's sentence where the
+ *  request's workspace holds `.legion/roles/zqprobedrole.md` and the file's `roles` is true; a
+ *  `launch` of a sub-owner's claim it refuses as an unknown field
+ *  `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt of the
+ *  role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
  *  `Write the parts of task <task>.`, and fails naming the role where the map holds no prompt of
  *  it. */
 export function plantLabel(
@@ -231,6 +233,9 @@ export function plantLabel(
       "      exit 0",
       "    fi",
       '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    if [ -f "$(jq -r .workspace "$2")/.legion/roles/zqprobedrole.md" ] && jq -e .roles "$features" >/dev/null; then',
+      "      echo 'The issue'\"'\"'s repository defines: zqprobedrole (testing).' >>\"$here/prompt.txt\"",
+      "    fi",
       '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
       "  else exit 2; fi",
       "  exit 0",

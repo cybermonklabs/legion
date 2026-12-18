@@ -260,12 +260,13 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 
 // deploymentRolesLine is the sentence every owner is told after its addressing (ownsPlan), the
 // roles a step of its plan may name beside the roles its plan defines: Legion's five, each with the
-// type of its step, and that a role file of the issue's repository defines a role of its own. It
-// restates daemon.DeploymentRolesFragment, since one program runs against each label's checkout of
-// the daemon module, and an older one declares that function with a parameter or lacks it. It is
-// that function's sentence at the commit this file is part of, which daemon-pane_test.go holds it
-// equal to. A checkout whose daemon tells another, or none, is composed with that checkout's own
-// copy of this program.
+// type of its step, and that a role file of the issue's repository defines a role of its own, for a
+// repository whose role files define none, as the rig's do. It restates
+// daemon.DeploymentRolesFragment, since one program runs against each label's checkout of the
+// daemon module, and an older one declares that function otherwise or lacks it. It is that
+// function's sentence at the commit this file is part of, which daemon-pane_test.go holds it equal
+// to. A checkout whose daemon tells another, or none, is composed with that checkout's own copy of
+// this program.
 func deploymentRolesLine() string {
 	return "The roles of this deployment, each with the type of its step: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 }

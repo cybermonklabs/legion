@@ -651,11 +651,15 @@ export const blockAttributeText = z.union([
     .transform((minutes) => String(minutes)),
 ]);
 
-/** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it. */
+/** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it, and,
+ * for a case of B3, `rolesDir`, the directory of the case's repository's role files in its checkout
+ * (deployment-roles.ts ROLES_DIR), which the label reads a role a plan names and does not define
+ * from, as the daemon reads it from GitHub. */
 export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
   version: positive,
   latestVersion: positive,
+  rolesDir: absolutePath.optional(),
   blocks: z.array(
     z.strictObject({
       id: nonEmpty,
@@ -1012,7 +1016,7 @@ export type Judgment = z.infer<typeof Judgment>;
  * the first two is ever a pass.
  * An owner-cases set that did not run and that the original source head requires has the cell
  * `set:<set>`, none of its required runs scored, `notRun` the reason it did not run, and verdict
- * `UNKNOWN`: split under `head`, the twelve and B2 under each label whose arms run their
+ * `UNKNOWN`: B3 and split under `head`, the twelve and B2 under each label whose arms run their
  * cases (owner-cases-score.ts ownerCasesCells). No other cell has `notRun`. */
 export const CellLine = z
   .strictObject({

@@ -1,7 +1,8 @@
 # The operator's model route
 
 Legion carries no provider or route knowledge. It names a model only where `legion.yaml` or an
-issue's plan names one: `models`, `roles.<name>.model` or a role block's `model`. Everything a
+issue's plan names one: `models`, a role block's `model` or the `model` of a repository's role file
+`.legion/roles/<role>.md`. Everything a
 Legion pod needs to reach a model is the operator's, delivered through `runtime.kubernetes.pod` and
 `provider_keys` (`docs/kubernetes.md`, "Operator configuration"). This directory is an example of it:
 [`pod.yml`](pod.yml) is the pieces an operator supplies, in the shape the daemon loads, and

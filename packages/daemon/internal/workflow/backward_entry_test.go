@@ -38,8 +38,8 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 			},
 		},
 		{
-			name:     "deployment role",
-			engine:   deploymentEngine,
+			name:     "role of the plan",
+			engine:   returnEngine,
 			role:     "checker",
 			phase:    phase.Step,
 			stepType: "testing",

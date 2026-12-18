@@ -125,15 +125,9 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 			at = phase.Reviewing
 		}
 	}
-	var roles []record.PlanRole
-	if stored != nil {
-		roles = stored.Roles
-	}
-	if !keepsOneReviewCommit(roles, start.Role) {
-		row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
-		if err != nil {
-			return "", err
-		}
+	row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
+	if err != nil {
+		return "", err
 	}
 	row = reviewRunRow(row, run)
 	other, err := otherReviewForRound(ctx, tx, store, *standing, at, stored, rows, row)
@@ -145,7 +139,7 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 
 // A stored run keeps its type when a later plan changes the role or type at its place.
 func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, run record.Run, other string) string {
-	if claim.IsDeploymentRole(role) {
+	if claim.IsPlanRoleName(role) {
 		if !stepTypeNamesTheRound(role, at) || plan.Type(run.Kept.Type) != plan.TypeReview {
 			return task
 		}

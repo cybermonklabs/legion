@@ -54,10 +54,8 @@ import (
 // A role outside Legion's six whose step at step is of the type review gets
 // one sentence (reviewround.CommitSentence), ` Last reviewed commit: <sha>.`, naming the commit
 // its row holds (record.PhaseRow.ReviewedHead, written by the workflow's recordStepReview for a
-// review step alone): the row of a role the plan does not define holds the commit its step's
-// newest run read
-// (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
-// and role, kept in the review history of the row's agent (recordReview). It gets that sentence
+// review step alone), its own agent's newest review on the same task and role, kept in the review
+// history of the row's agent (recordReview). It gets that sentence
 // only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
 // head, as in the step's first run of a generation. Where its row holds no commit, other is the
 // newest head another agent reviewed on that task and role (record.AnotherAgentsReview), the same
@@ -149,7 +147,7 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 		if review.LegionHead() != head || entry == 0 || session == "" {
 			return row, nil
 		}
-	} else if !claim.IsDeploymentRole(row.Role) {
+	} else if !claim.IsPlanRoleName(row.Role) {
 		return row, nil
 	}
 	matches := func(run record.Run) bool {
@@ -257,20 +255,12 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 	if !slices.ContainsFunc(rows, func(row record.PhaseRow) bool { return len(row.Reviews) == 0 && row.ReviewedHead != "" }) {
 		return nil
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	var roles []record.PlanRole
-	if stored != nil {
-		roles = stored.Roles
-	}
 	runs, err := e.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
 	for i, row := range rows {
-		if row.StepTask == "" || len(row.Reviews) != 0 || row.ReviewedHead == "" || keepsOneReviewCommit(roles, row.Role) {
+		if row.StepTask == "" || len(row.Reviews) != 0 || row.ReviewedHead == "" {
 			continue
 		}
 		prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, row.StepTask, row, runs)
@@ -287,7 +277,7 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 		rows[i] = row
 	}
 	for _, row := range rows {
-		if row.StepTask != "" || row.StepPlace != 0 || len(row.Reviews) != 0 || row.ReviewedHead == "" || keepsOneReviewCommit(roles, row.Role) {
+		if row.StepTask != "" || row.StepPlace != 0 || len(row.Reviews) != 0 || row.ReviewedHead == "" {
 			continue
 		}
 		project, err := claim.ProjectToken(issue.Project)
@@ -381,7 +371,7 @@ func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, iss
 		row.ReviewedHead != "" || row.StepTask == "" {
 		return "", nil
 	}
-	if stored == nil || keepsOneReviewCommit(stored.Roles, row.Role) {
+	if stored == nil {
 		return "", nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -419,25 +409,13 @@ func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue reco
 	return nil
 }
 
-// keepsOneReviewCommit says whether role keeps one review commit: a role nobody defines for the
-// issue, none of Legion's six and none the stored plan defines (plan.SourceOf answers SourceNone).
-// A role the stored plan defines keeps its agents' review history.
-func keepsOneReviewCommit(roles []record.PlanRole, role claim.Role) bool {
-	planned := slices.ContainsFunc(roles, func(defined record.PlanRole) bool { return defined.Role == string(role) })
-	return plan.SourceOf(string(role), planned) == plan.SourceNone
-}
-
-func (e *Engine) keepsOneCommit(w Walk, role claim.Role) bool {
-	return keepsOneReviewCommit(w.Roles, role)
-}
-
 // stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences
 // namingTheReviewRound adds to it while its issue stands in phase at: a role outside Legion's six,
 // at step, whose step of the type review is named its commit. The reviewer's
 // sentences, and the task of every other role and phase, read no type, so RoundTask reads the plan
 // in force only where this holds.
 func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
-	return at == phase.Step && claim.IsDeploymentRole(role)
+	return at == phase.Step && claim.IsPlanRoleName(role)
 }
 
 // stepTypeOf is the type stored, the plan in force of an issue's run, gives the step row runs
@@ -460,5 +438,5 @@ func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 // the queue names the others (queuedRow), and the daemon's start executor names such a start queued
 // for news alone (its newsForStart).
 func NamesTheRound(role claim.Role) bool {
-	return role == claim.RoleReviewer || claim.IsDeploymentRole(role)
+	return role == claim.RoleReviewer || claim.IsPlanRoleName(role)
 }

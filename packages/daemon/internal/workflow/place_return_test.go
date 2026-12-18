@@ -31,7 +31,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 
 	t.Run("the critic at step 4", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
 
@@ -124,7 +124,7 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
 		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
 			"checker", "implementer", "linter", "reviewer")

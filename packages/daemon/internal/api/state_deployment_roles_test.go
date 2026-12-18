@@ -478,7 +478,7 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 // claim holds no session and no capability; any other refusal fails the test.
 func registeredRoles(t *testing.T, contract int) []string {
 	t.Helper()
-	h := newHarnessIn(t, false, checkerDeployment())
+	h := newHarnessDeps(t, false)
 	var roles []string
 	for i, role := range []claim.Role{claim.RoleImplementer, "checker"} {
 		issue := fmt.Sprintf("LEGION-%d", 208+i)
@@ -521,14 +521,14 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 	}, nil)
 }
 
-// A claim of a role of the deployment registering from a plugin below deploymentRolesContract's
+// A claim of a role of the issue's plan registering from a plugin below deploymentRolesContract's
 // entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
-// refusal of a role of the deployment does not answer it. The machine records the registration,
+// refusal of a role outside Legion's six does not answer it. The machine records the registration,
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
 // stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
 	contract := entryNumber(deploymentRolesContract) - 1
-	h := newHarnessIn(t, true, checkerDeployment())
+	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
 	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
 	if stored := h.stored(token); stored.PluginContract != contract {

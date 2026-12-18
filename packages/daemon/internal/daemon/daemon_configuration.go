@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -391,8 +392,11 @@ type plan struct {
 	// (api.Options.ControllerRepository), and controllerSkills the skills of its last read, which
 	// the registration of the daemon's own controller answers (api.Options.ControllerSkills). All
 	// nil without a workflow.
-	roleFile             func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile   func(ctx context.Context) (prompts.RepositoryRole, error)
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
+	// repositoryRoles is each role an issue repository's role files define (repositoryRoles.definedRoles),
+	// which an owner's launch is told; nil without a workflow.
+	repositoryRoles      func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 	controllerSkills     func() []api.RepositorySkillFile
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from

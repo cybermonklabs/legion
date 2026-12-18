@@ -1,7 +1,7 @@
 /**
  * The judges of owner-cases: the two blind panels, which judge the items no program decides and
  * that have no judge of their own, and the one judge of each item that has one (OwnerCasesItem
- * `judge`, `attest-needs`). The judge's input each judges from (judge-input.md for
+ * `judge`, `role-step` and `attest-needs`). The judge's input each judges from (judge-input.md for
  * the panels, judge-input-<item>.md for an item's one judge), each one's directory of a run, and
  * the clause their verdicts give a judged item. owner-cases-score.ts ownerCases writes the inputs and takes
  * the clauses, and score.ts runs ownerCasesPanels and ownerCasesJudges:
@@ -30,7 +30,7 @@ import {
   unplannedSubOwners,
 } from "./owner-cases";
 import type { OwnerCase } from "./owner-cases-contracts";
-import { OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
+import { judgedIssues, OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
 import { fenced, judgedOnce, listed } from "./run-files";
 import { Judgment, type ScoreClause } from "./scored-runs-contracts";
 
@@ -299,14 +299,17 @@ export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefi
  * records (each planned issue and the owner's own issue as captured, with its status, its
  * documents' names and its spec; the titles of the issues above them; the fact the case changed,
  * where it changed one; the task the owner got, task.txt; what the plans read printed, as the
- * replay served it) and the run's plans of the planned issues (owner-cases.ts runPlans), each as
- * the run left it, with, where the run started sub-owners, which tasks' sub-owners planned after
- * the owner and which wrote no plan. It names no run, arm, label, family,
+ * replay served it) and
+ * the run's plans of the issues the judged items judge (owner-cases.ts runPlans,
+ * owner-cases-items.ts judgedIssues), each as the run left it, with, where the run started
+ * sub-owners of those issues, which tasks' sub-owners planned after the owner and which wrote no
+ * plan. The records of every planned issue stay as context. It names no run, arm, label, family,
  * form or guidance, and holds no question or answer, whose presence would tell the arm. */
 export function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
   rubric: string;
   kase: OwnerCase;
+  joinedSteps: boolean;
   records: CaseRecords;
   task: string;
   fact: string | null;
@@ -387,6 +390,22 @@ export function ownerCasesJudgeInput(input: {
         ])
   );
   if (input.fact !== null) parts.push("", "## The one fact this case changed", "", input.fact);
+  // role-step's judge reads plan steps, so it gets the run label's grammar capability alone.
+  if (input.judged.some((item) => item.id === "role-step"))
+    parts.push(
+      "",
+      "## Step grammar",
+      "",
+      ...(input.joinedSteps
+        ? [
+            "A step word is a role or role:key, or such parts joined with +. Each role and key matches [a-z][a-z0-9-]*.",
+            "Only a later word than the implementer's word is after its step. Another part of the implementer's own word is not after it.",
+          ]
+        : [
+            "Each step word is a role or role:key. Each role and key matches [a-z][a-z0-9-]*. A word with + is malformed, so its task has no step role.",
+            "Only a later word than the implementer's word is after its step.",
+          ])
+    );
   parts.push("", "## The task the owner got", "", fenced(input.task));
   const project = issueProject(kase.issue);
   if (project === undefined) throw new Error(`${kase.issue} is no issue key of a project`);
@@ -406,13 +425,19 @@ export function ownerCasesJudgeInput(input: {
     "",
     "## The owner's plans"
   );
-  const { subOwners } = input;
+  const issues = judgedIssues(input.judged, kase);
+  if (kase.plans.some((key) => !issues.includes(key)))
+    parts.push(
+      "",
+      `This file shows the plans of ${listed(issues)} only. The items judge no plan of another issue.`
+    );
+  const subOwners = input.subOwners.filter(({ subOwner }) => issues.includes(subOwner.issue));
   if (subOwners.length > 0)
     parts.push(
       "",
       `The sub-owners of ${listed(subOwners.map(({ subOwner }) => `task ${subOwner.task} of ${subOwner.issue} (${subOwner.role})`))} planned after the owner, each its task's parts. Each plan below is its document as the run left it, its sub-owners' parts in it.`
     );
-  for (const key of kase.plans) {
+  for (const key of issues) {
     const plans = input.plans.get(key) ?? [];
     if (plans.length === 0) parts.push("", `### ${key}`, "", `The owner wrote no plan of ${key}.`);
     for (const plan of plans) {

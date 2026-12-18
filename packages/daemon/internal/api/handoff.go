@@ -321,7 +321,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// step. A role of the issue's plan reports a commit and pass or fail and
 	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
-	deploymentRole := claim.IsDeploymentRole(role)
+	deploymentRole := claim.IsPlanRoleName(role)
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}

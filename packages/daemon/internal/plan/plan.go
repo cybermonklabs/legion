@@ -274,6 +274,44 @@ type Deployment struct {
 	// which name Legion's roles alone: no plan and no repository role file adds a role to them, so
 	// a step of a role Roles lacks is refused as none of Legion's.
 	DefaultSteps bool
+	// Types are the types a role a plan defines may have: Legion's five, then each the deployment
+	// adds (config.Config.StepTypes); nil is Legion's five alone (LegionTypes).
+	Types []Type
+	// HeldTypes is the type of each role the plan in force of the issue defines, by name, which a
+	// later version keeps however the deployment's types changed since (TakesType); nil holds none.
+	HeldTypes map[string]Type
+}
+
+// LegionTypes are Legion's five types of a step, in the order a refusal lists them.
+func LegionTypes() []Type {
+	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
+}
+
+// types is Types, Legion's five where it is nil.
+func (d Deployment) types() []Type {
+	if d.Types == nil {
+		return LegionTypes()
+	}
+	return d.Types
+}
+
+// TakesType says whether a role a plan defines, named name, may have typ: one of d's types, or the
+// type the plan in force gives the role of that name already (HeldTypes), so a version of an issue
+// that ran under other types keeps the roles it defined.
+func (d Deployment) TakesType(name string, typ Type) bool {
+	if held, ok := d.HeldTypes[name]; ok && held == typ {
+		return true
+	}
+	return slices.Contains(d.types(), typ)
+}
+
+// typeWords is types as a refusal lists them, comma-separated.
+func typeWords(types []Type) string {
+	words := make([]string, len(types))
+	for i, typ := range types {
+		words[i] = string(typ)
+	}
+	return strings.Join(words, ", ")
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).
@@ -300,12 +338,6 @@ func SourceOf(name string, planned bool) Source {
 		return SourcePlan
 	}
 	return SourceNone
-}
-
-// Overrides is whether name is a role the issue's plan in force defines (planned) and none of
-// Legion's: SourceOf's SourcePlan.
-func Overrides(name string, planned bool) bool {
-	return SourceOf(name, planned) == SourcePlan
 }
 
 // RoleOf is the definition a role's name takes for one issue, by SourceOf: the role the issue's
@@ -339,31 +371,22 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 	return roles
 }
 
-// Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
-// role its settings define, or, where a reader adds them (RolesOf), a role an issue's plan defines.
-// A role it does not define is one a daemon restarted without, whose step no role may start (the
-// workflow's Walk.lostAt) and whose claim no message reaches.
-func (d Deployment) Defines(role string) bool {
-	_, defined := d.Roles[role]
-	return defined
-}
-
 // CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
 // phase, where planned is the role of role's name the plan in force of the claim's issue defines
-// (nil where it defines none). The type of the role's definition decides, and the plan's role
-// decides over d's role of its name (Overrides), as RoleOf has it decide every other part of the
-// role; a name of Legion's is never the plan's. A step whose role is of type review — the
-// reviewer and any review role the issue's plan defines —
-// commits nothing in its phase, so its phase task adopts no working copy, though it works in that
-// checkout as every other role does and its turn still holds another claim's adoption. Every other
-// role that works the checkout commits in its phase: a role of any other type, of the plan or of
-// the deployment, and a role nobody defines. The project controller works no checkout and commits
-// nothing. RoleCommits is the reading of it for a claim of an issue.
+// (nil where it defines none). The type of the role's definition decides: the plan's for a name of
+// its own (SourceOf), as RoleOf has it decide every other part of the role, else d's role of the
+// name, which holds a plan's roles where a reader merged them in (RolesOf). A step whose role is of
+// type review — the reviewer and any review role the issue's plan defines — commits nothing in its
+// phase, so its phase task adopts no working copy, though it works in that checkout as every other
+// role does and its turn still holds another claim's adoption. Every other role that works the
+// checkout commits in its phase: a role of any other type, and a role nobody defines. The project
+// controller works no checkout and commits nothing. RoleCommits is the reading of it for a claim of
+// an issue.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false
 	}
-	if Overrides(string(role), planned != nil) {
+	if SourceOf(string(role), planned != nil) == SourcePlan {
 		return planned.Type != TypeReview
 	}
 	if def, ok := d.Roles[string(role)]; ok {
@@ -683,20 +706,22 @@ func MoveBackRefusal(from, to phase.Phase) string {
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read.
+// first read. Two roles the plan defines, of the type testing, stand for every role beside
+// Legion's that a plan's block or a repository's role file defines: no phase of Legion's is theirs.
 var movesBack = sync.OnceValue(func() map[string]bool {
-	roles := slices.Clone(builtinRoles)
-	for _, name := range []string{"deployment-a", "deployment-b"} {
-		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	own := []PlanRole{{Name: "own-a", Type: TypeTesting}, {Name: "own-b", Type: TypeTesting}}
+	names := make([]string, 0, len(builtinRoles)+len(own))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
 	}
-	d := Deployment{Roles: map[string]RoleDef{}}
-	for _, role := range roles {
-		d.Roles[role.Name] = role
+	for _, role := range own {
+		names = append(names, role.Name)
 	}
+	d := Deployment{Roles: BuiltinRoles()}
 	found := map[string]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+		p := Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
 			// The plan's one task is the one no task needs, so it merges, and its line ends with
 			// the retro and the merge; a task another task needs walks the same line without them.
@@ -707,12 +732,12 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 				}
 			}
 		}
-		for _, role := range roles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
+		for _, name := range names {
+			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == name }) {
 				continue
 			}
-			step := Step{Role: role.Name}
-			if role.Name == "acceptance" {
+			step := Step{Role: name}
+			if name == "acceptance" {
 				step.Key = "owner" // Supported takes acceptance with this key alone
 			}
 			choose(append(slices.Clone(steps), step))

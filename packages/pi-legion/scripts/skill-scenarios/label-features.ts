@@ -161,10 +161,15 @@ export function checkLabelPlan(
       stdout: "pipe",
       stderr: "pipe",
     });
-    if (result.exitCode !== 0)
+    if (result.exitCode !== 0) {
+      const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
+      const roles = printed.split("\n").find((line) => line.includes('unknown field "rolesDir"'));
       throw new Error(
-        `label-texts.sh plan-check exited ${result.exitCode}: ${result.stdout.toString()}${result.stderr.toString()}`
+        roles === undefined
+          ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
+          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
       );
+    }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -448,6 +453,24 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       stepRoles === undefined
         ? "the step roles were not read"
         : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
+    const roles = declared("daemon", "DeploymentRolesFragment");
+    // A case of B3 gives its roles as its checkout's role files: the label runs it where its
+    // owner's launch reads a role file of the workspace and tells the owner that role. The probe
+    // plants one, of a type every label's daemon holds, and reads the owner's prompt for it.
+    const planted = "zqprobedrole (testing)";
+    mkdirSync(path.join(scratch, ".legion", "roles"), { recursive: true });
+    file(".legion/roles/zqprobedrole.md", "---\ntype: testing\n---\n# Probed\n");
+    const offered = entry("launch", request);
+    if (offered.status !== 0)
+      throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
+    const told = readFileSync(
+      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8"))).systemPromptFile,
+      "utf8"
+    );
+    const launchable = told.includes(planted);
+    const launchEvidence = `launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt ${
+      launchable ? "names" : "does not name"
+    } ${planted}`;
     const manyTasks = plan("manyTasks");
     // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present
@@ -469,6 +492,11 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           composer,
           launch: subLaunch,
           evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}${subLaunch.evidence}`,
+        },
+        roles: {
+          present: roles.present,
+          launchable,
+          evidence: `${roles.evidence}; ${launchEvidence}`,
         },
         attestation: {
           present: attested,

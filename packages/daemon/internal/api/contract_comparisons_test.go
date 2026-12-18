@@ -215,8 +215,8 @@ var contractComparisonRows = []contractComparisonRow{
 	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
 	// before its machine records it, since the answer's role is read with an enumeration of
 	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
-	{row: "A deployment role's registration", compares: []comparisonSite{
-		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
+	{row: "A plan role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.refusedPlanRole", "pluginContract >= first"),
 	}},
 }
 

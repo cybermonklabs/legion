@@ -429,16 +429,14 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 }
 
 // stopLostRole stops s's task, whose step at lost no role may start (Walk.lostAt): its role is one
-// neither the engine's deployment nor the plan in force defines, or one the plan defines on a model
-// the deployment does not list. No definition holds the role, or the settings the engine was given
-// dropped the model, while the task still has a step of it to run. The task stops where it stands
-// as stop_task stops it (stopTask), its step ending as end says, with the reason that names the
-// step and the role, and
-// the model where the model is what was lost, and the task's owner is told once, in a task-stopped
+// the plan in force defines on a model the deployment does not list, since the settings the engine
+// was given dropped the model while the task still has a step of it to run. The task stops where
+// it stands as stop_task stops it (stopTask), its step ending as end says, with the reason that
+// names the step, the role and the model, and the task's owner is told once, in a task-stopped
 // notice that names the role. The owner's next version of the plan, or a person who lists the
-// model again and sets the root back to todo, starts the task again. s's copy
-// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
+// model again and sets the root back to todo, starts the task again. s's copy stands where a hold
+// can stand (stopRefusal answers nothing for it), so a refusal of the stop is an error, as
+// stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
@@ -453,15 +451,14 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 
 // keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of
 // the task no role may start (Walk.lostFrom from step 1, since every step of the task runs again
-// once it goes on): its role one neither the engine's deployment nor the plan in force defines, or
-// one the plan defines on a model the deployment does not list. Nothing starts, and the stop
-// stands, now for that step, which the owner's next version of the plan, or the model listed
-// again, ends. A task its owner stopped before the role was lost, which the boot
-// leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
-// where its tasks put it (putScope), held for the stop, with the observation the todo brought,
-// which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
+// once it goes on): its role one the plan in force defines on a model the deployment does not list.
+// Nothing starts, and the stop stands, now for that step, which the owner's next version of the
+// plan, or the model listed again, ends. A task its owner stopped before the model was dropped,
+// which the boot leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue
+// is written where its tasks put it (putScope), held for the stop, with the observation the todo
+// brought, which s's copy carries; the status the record keeps is written back over the todo with
+// the stop's reason, as a todo on a root held for its children has its status written back; and
+// the owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
 // movement is marked and no process is stopped: the stop that held the issue stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
@@ -481,7 +478,8 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-// lostStop names the role or model lost at the task's step, and tells its owner where it stopped.
+// lostStop names the role and the model lost at the task's step, and tells its owner where it
+// stopped.
 func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, record.Notice) {
 	why, role, _ := s.walk.lostWork(lost, d)
 	return why, record.Notice{Kind: "task-stopped", Role: claim.Role(role), Phase: s.standsAt(),
@@ -490,14 +488,12 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 
 // stopLostRoles stops, at the daemon's boot, each task of each issue of the project in the workflow
 // that still has a step to run that no role may start (Walk.lostStep), running, held or waiting: a
-// step of a role neither the engine's deployment nor the plan in force defines, or of a role the
-// plan defines on a model the deployment does not list. Each task is stopped on its own scope
-// (scopes), read again from the record once a stop of another task of its issue wrote the issue
-// (scopeAgain): an engine's deployment is set when it is built (New), so a boot is where a model
-// leaves `models` while the store still names it, or where a stored plan names a role no
-// definition holds. A task whose copy its plan already holds (planHold) has nothing to stop: a
-// todo on its root keeps it stopped
-// while one of its steps names a lost role (keepLostStop). A task whose stop cannot stand where its
+// step of a role the plan in force defines on a model the deployment does not list. Each task is
+// stopped on its own scope (scopes), read again from the record once a stop of another task of its
+// issue wrote the issue (scopeAgain): an engine's deployment is set when it is built (New), so a
+// boot is where a model leaves `models` while the store still names it. A task whose copy its plan
+// already holds (planHold) has nothing to stop: a todo on its root keeps it stopped while one of
+// its steps names a role on a dropped model (keepLostStop). A task whose stop cannot stand where its
 // copy stands now, since no hold is from that phase, is passed over with one log line: the pass
 // reads the stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a
 // person before its first step in awaiting_person and for a parent that waits in

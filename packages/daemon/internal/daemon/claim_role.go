@@ -181,9 +181,9 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 	if backendFor != nil {
 		backend = backendFor(role)
 	}
-	var d stepplan.Deployment
-	resolved := claimRole{commits: d.CommitsInPhase(role, planned)}
-	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, d)
+	legion := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+	resolved := claimRole{commits: legion.CommitsInPhase(role, planned)}
+	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, legion)
 	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt
 	} else {

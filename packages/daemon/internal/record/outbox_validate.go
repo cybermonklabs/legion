@@ -557,7 +557,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
 				// open run (MergeForwardWorker), must be a role the issue's plan defines, the only
 				// kind of role that runs as step.
-				if !claim.IsDeploymentRole(value.Role) {
+				if !claim.IsPlanRoleName(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
 			} else if !roleRunsAs(value.Role, value.Phase) {

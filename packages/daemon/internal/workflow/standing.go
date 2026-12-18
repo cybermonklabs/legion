@@ -983,7 +983,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 			continue
 		}
 		row, _ := record.StepRowOf(rows, role, w.Task, j)
-		if claim.IsDeploymentRole(role) {
+		if claim.IsPlanRoleName(role) {
 			if row.Verdict != "" {
 				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
 			}

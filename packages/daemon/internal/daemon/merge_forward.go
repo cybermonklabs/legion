@@ -35,10 +35,7 @@ import (
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
-// leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
-// this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
-// row to a role neither defines, one a restart since it was queued dropped among them, is no
-// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
+// leftMergeForwardAt and withdrawalLeft list each case). Role-message rows
 // run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
 // the worker to wait for a head that already came.
 // What follows - a claim that failed or retired, the design gate, the wake and the publish - is
@@ -76,7 +73,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	var left string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload)
+		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, row.Issue, payload)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)

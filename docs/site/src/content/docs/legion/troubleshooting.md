@@ -2519,10 +2519,6 @@ the reviewer, where the merge follows its technical review, or, at `step`, the r
 issue's plan whose step runs, is told to stop writing the workspace and not to complete its phase at
 the old head, and is then told the new head, and `workflow: the merge forward landed` names both
 heads.
-At `step`, a role that neither Legion nor the issue's plan in force defines, such as one an earlier release's settings defined, is told neither, since its task stays stopped until a version of the plan defines the role.
-A hold or a landed queued for such a role is not sent either: the daemon logs `outbox merge-forward
-message finished undelivered: the workflow no longer delivers it` with `why` naming `neither Legion
-nor the issue's plan defines the role <role>`, and the role's released claim is not woken.
 A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
 only on a run from before the retro moved beside the merge), that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once

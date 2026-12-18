@@ -4962,8 +4962,8 @@ func (p podPlanRoles) err() error {
 func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []claim.Role) podPlanRoles {
 	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}}
 	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
-	// deployment is the deployment's roles (config.Config.Deployment), built at the first role this
-	// reading judges, and once for the reading.
+	// deployment is Legion's roles as the settings give them (config.Config.Deployment), built at
+	// the first role this reading judges, and once for the reading.
 	var deployment *stepplan.Deployment
 	read := func(role claim.Role, otherSlot bool) {
 		if _, asked := plans.planned[role]; asked || plans.unread[role] {

@@ -214,8 +214,12 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
 	// role of Legion's, or one the plan itself defines, a role of its repository's among them, is a
-	// role a step names.
-	refusals := plan.Refusals(given, s.deployment)
+	// role a step names, with the types of the roles the plan in force defines (judgedAgainst).
+	judged, ok := s.judgedAgainst(w, r, req.Issue, generation)
+	if !ok {
+		return
+	}
+	refusals := plan.Refusals(given, judged)
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
@@ -239,14 +243,14 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 
 // withRepositoryRoles is given with each role its issue's repository defines added to the roles
 // the plan defines: the daemon's answer (Options.RepositoryRoles) for each name a step of given
-// names, once, in the order the steps name them, that neither Legion (plan.IsLegionName), the
-// deployment nor the plan defines. The fact records such a role as one of the plan's, so every
-// later reader of the plan in force — a launch's prompt, model and App, the harness, a pod's slots —
-// takes it as a role the plan defines, judged as one by plan.Refusals here. The definition is the
-// file as this read found it: a later change of the file reaches the issue only with a later
-// version of the plan. A file that defines no role refuses the plan with the daemon's reason for
-// it, and a read that fails is answered 502 REPOSITORY_READ_FAILED; neither records anything. A
-// server given no reader, or a plan with no such name, reads none.
+// names, once, in the order the steps name them, that neither Legion (plan.IsLegionName) nor the
+// plan defines. The fact records such a role as one of the plan's, so every later reader of the
+// plan in force — a launch's prompt, model and App, the harness, a pod's slots — takes it as a role
+// the plan defines, judged as one by plan.Refusals here. A name the plan in force defines already
+// keeps that definition, so a change of the file after the first version that names it reaches no
+// later version. A file that defines no role refuses the plan with the daemon's reason for it, and
+// a read that fails is answered 502 REPOSITORY_READ_FAILED; neither records anything. A server
+// given no reader, or a plan with no such name, reads none.
 func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan) (plan.Plan, bool) {
 	if s.repositoryRoles == nil {
 		return given, true
@@ -258,7 +262,7 @@ func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, iss
 	var names []string
 	for _, task := range given.Tasks {
 		for _, step := range task.Steps {
-			if defined[step.Role] || plan.IsLegionName(step.Role) || s.deployment.Defines(step.Role) {
+			if defined[step.Role] || plan.IsLegionName(step.Role) {
 				continue
 			}
 			defined[step.Role] = true
@@ -281,6 +285,36 @@ func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, iss
 	}
 	given.Roles = append(given.Roles, roles...)
 	return given, true
+}
+
+// judgedAgainst is the deployment a version of issue's plan at generation is judged against: the
+// server's (Options.Deployment), with the type of each role the plan in force there defines
+// (plan.Deployment.HeldTypes), which a later version keeps though the deployment's types changed
+// since. A read of the record that fails is answered 500 RECORD_UNAVAILABLE, recording nothing.
+func (s *server) judgedAgainst(w http.ResponseWriter, r *http.Request, issue string, generation uint64) (plan.Deployment, bool) {
+	if s.pool == nil || s.records == nil {
+		return s.deployment, true
+	}
+	held, err := store.ReadOnly(r.Context(), s.pool, "read the roles of the plan in force of "+issue,
+		func(ctx context.Context, tx pgx.Tx) (map[string]plan.Type, error) {
+			stored, err := s.records.Plan(ctx, tx, issue, generation)
+			if err != nil || stored == nil {
+				return nil, err
+			}
+			types := make(map[string]plan.Type, len(stored.Roles))
+			for _, role := range record.PlanRoles(stored.Roles) {
+				types[role.Name] = role.Type
+			}
+			return types, nil
+		})
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
+		return plan.Deployment{}, false
+	}
+	judged := s.deployment
+	judged.HeldTypes = held
+	return judged, true
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact

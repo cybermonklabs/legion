@@ -1652,7 +1652,7 @@ test("feature records are strict and required in saved owner cases and scored ro
     expect(RunRow.safeParse(without(OWNER_CASES_ROW, field)).success).toBe(false);
   }
   // Applicability is derived from sourceFeatures alone: no saved record carries a copy of it.
-  const sets = { split: { required: false, outcome: "not run", reason: "attestation absent" } };
+  const sets = { b3: { required: false, outcome: "not run", reason: "roles absent" } };
   expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
   expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
   const features = RUN_FEATURES_FIXTURE.features;
@@ -1674,6 +1674,7 @@ test("feature records are strict and required in saved owner cases and scored ro
     without(features, "joinedSteps"),
     { ...features, joinedSteps: { present: "false", evidence: "not a boolean" } },
     { ...features, joinedSteps: { present: false, evidence: "" } },
+    { ...features, roles: without(features.roles, "launchable") },
     { ...features, subOwners: without(features.subOwners, "composer") },
     { ...features, attestation: without(features.attestation, "sentences") },
     // A record saved before attestation's step roles and steps, or one with no answer of the
@@ -1704,6 +1705,41 @@ test("feature records are strict and required in saved owner cases and scored ro
       }).success
     ).toBe(false);
   }
+});
+
+// Catches: a case.json of a case of B3 whose roles or fact are missing, which role-step could not
+// score, or a case.json of another set that names a role, which its owner's launch never took.
+test("a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role", () => {
+  const roles = [{ name: "security-reviewer", type: "review", prompt: "Check each refusal." }];
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra1476b3",
+    issue: "INFRA-1476",
+    kind: "child",
+    set: "b3",
+    arm: "r",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: "The deployment defines security-reviewer, of the type review.",
+    roles,
+  };
+  expect(parsing({ b3: [OwnerCasesRun, record] })).toEqual(["b3"]);
+  expect(
+    parsing({
+      "b3 without roles": [OwnerCasesRun, without(record, "roles")],
+      "b3 without its fact": [OwnerCasesRun, { ...record, fact: null }],
+      "b3 with an unknown field of a role": [
+        OwnerCasesRun,
+        { ...record, roles: [{ ...roles[0], promptFile: "/r.md" }] },
+      ],
+      "twelve with roles": [OwnerCasesRun, { ...record, id: "infra5690", set: "twelve" }],
+    })
+  ).toEqual([]);
 });
 
 // Catches: a case.json of a case of split that does not name the issues its fact turned into

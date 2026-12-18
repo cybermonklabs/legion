@@ -71,14 +71,14 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 
 // leavesAPhase says whether role works a step of a task's line and so can leave one: Legion's own
 // roles of a step (the planner, the implementer, the tester, the reviewer) and the merger, and a
-// role the issue's plan defines (claim.IsDeploymentRole). The architect accepts with sign_off and
+// role the issue's plan defines (claim.IsPlanRoleName). The architect accepts with sign_off and
 // completes nothing, and a name that is no role works nothing.
 func leavesAPhase(role claim.Role) bool {
 	switch role {
 	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger:
 		return true
 	}
-	return claim.IsDeploymentRole(role)
+	return claim.IsPlanRoleName(role)
 }
 
 // reportedRun resolves the completion's own run before consulting the claim's newer work.
@@ -186,13 +186,6 @@ func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		return nil
 	}
 	holdsTask := run.Entry.Task != ""
-	if e.keepsOneCommit(s.walk, fact.Role) {
-		if fact.Commit == "" || !holdsTask || fact.Entry != run.Entry.Entry {
-			return nil
-		}
-		row.ReviewedHead = fact.Commit
-		return e.store.PutPhase(ctx, tx, *row)
-	}
 	if why := stepCommitStays(fact, run.Entry.Entry, holdsTask); why != "" {
 		e.logOnCommit(ctx, stepCommitStaysLog+why, "issue", fact.Issue, "role", fact.Role, "task", run.Ref.Task().String(),
 			"step", run.Ref.Position(), "commit", fact.Commit, "completion_entry", fact.Entry, "entry", run.Entry.Entry)
@@ -452,7 +445,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	found := e.reviewRound(s.roundAt(), row, pulls)
-	if row.ReviewedHead != "" && len(row.Reviews) == 0 && !e.keepsOneCommit(s.walk, fact.Role) {
+	if row.ReviewedHead != "" && len(row.Reviews) == 0 {
 		prepared, err := reviewHistoryRow(ctx, tx, e.store, *issue, s.walk.Task, row, []record.Run{entry})
 		if err != nil {
 			return intake.Result{}, err

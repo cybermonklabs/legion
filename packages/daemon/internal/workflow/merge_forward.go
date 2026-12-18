@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -86,7 +85,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
 	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, worker: askedBy}}
-	if worker, held := e.mergeForwardWorker(issue, runs, s.walk.Task, at, record.MergeForwardHold, w.deployment(e.cfg.Deployment)); held && !own && worker != asker {
+	if worker, held := e.mergeForwardWorker(issue, runs, s.walk.Task, at, record.MergeForwardHold); held && !own && worker != asker {
 		to, err := mergeForwardAskedWorker(s, worker, runs)
 		if err != nil {
 			return err
@@ -420,7 +419,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 		return fmt.Errorf("hold the sent worker of task %s of %s: the plan holds no such task", task, issue.Key)
 	}
 	at := held.standsAt()
-	if worker, reaches := e.mergeForwardWorker(issue, runs, task, at, record.MergeForwardHold, held.walk.deployment(e.cfg.Deployment)); !reaches || worker != role {
+	if worker, reaches := e.mergeForwardWorker(issue, runs, task, at, record.MergeForwardHold); !reaches || worker != role {
 		return nil
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, held)
@@ -729,7 +728,7 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.P
 		return mergeHold{}, nil
 	}
 	worker, held := heldWorker(s.issue, runs, pr, at)
-	if !held || lostRole(worker, s.walk.deployment(e.cfg.Deployment)) {
+	if !held {
 		return mergeHold{}, nil
 	}
 	to, err := mergeForwardAskedWorker(s, worker, runs)
@@ -990,7 +989,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if err != nil {
 		return err
 	}
-	worker, told := e.mergeForwardWorker(issue, runs, pr.Task, at, record.MergeForwardLanded, s.walk.deployment(e.cfg.Deployment))
+	worker, told := e.mergeForwardWorker(issue, runs, pr.Task, at, record.MergeForwardLanded)
 	if told && record.MergeForwardOwedAt(*asked, issue, runs, pr.Task, at) {
 		pushed, err := pushedMerge(s, runs, at, worker)
 		if err != nil {
@@ -1049,46 +1048,9 @@ func pushedMerge(s TaskScope, runs []record.Run, at phase.Phase, worker claim.Ro
 }
 
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
-// message of step reaches on this task's open runs, unless neither the deployment nor its plan
-// defines the role. A delivery to a removed role would wake a claim whose launch cannot succeed.
-func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task string, at phase.Phase, step record.MergeForwardStep, d plan.Deployment) (claim.Role, bool) {
-	worker, reaches := record.MergeForwardWorker(step, issue, runs, task, at)
-	if !reaches || lostRole(worker, d) {
-		return "", false
-	}
-	return worker, true
-}
-
-// lostRole says whether role, a role outside Legion's six (claim.IsDeploymentRole), is one
-// deployment does not define: one no definition holds, whose task is stopped (stopLostRole) and
-// whose claim no message of a merge forward reaches. Legion's own roles are never lost. A caller
-// that reads a role of an issue's plan passes the deployment with the plan's roles
-// (Walk.deployment, deploymentOf, deploymentOfPlan), since a role the plan in force defines is no
-// lost role.
-func lostRole(role claim.Role, deployment plan.Deployment) bool {
-	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
-}
-
-// deploymentOf is d as issue reads it at its generation: d's roles and each role the plan of that
-// generation defines (planDeployment over record.Store.PlanRoleDefinitions, the roles' names, types
-// and models alone), so a role of the plan in force is no role the deployment lost (lostRole), as
-// a walk of the issue reads it (Walk.deployment). A generation whose plan defines no role is d.
-func deploymentOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, d plan.Deployment) (plan.Deployment, error) {
-	roles, err := store.PlanRoleDefinitions(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return d, err
-	}
-	return planDeployment(roles, d), nil
-}
-
-// deploymentOfPlan is d as the issue whose plan stored is reads it: d's roles and each role stored
-// defines (planDeployment), d for a run with no plan rows (stored nil). It is deploymentOf for a
-// caller that read the plan already.
-func deploymentOfPlan(stored *record.StoredPlan, d plan.Deployment) plan.Deployment {
-	if stored == nil {
-		return d
-	}
-	return planDeployment(record.PlanRoles(stored.Roles), d)
+// message of step reaches on this task's open runs.
+func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task string, at phase.Phase, step record.MergeForwardStep) (claim.Role, bool) {
+	return record.MergeForwardWorker(step, issue, runs, task, at)
 }
 
 // MergeForwardAt reads in tx what a merge-forward message msg (record.MergeForwardMessage) of issue
@@ -1097,12 +1059,7 @@ func deploymentOfPlan(stored *record.StoredPlan, d plan.Deployment) plan.Deploym
 // longer holds, where its task stands on the plan of the issue's generation (withdrawnAtOf). It
 // returns the issue and that pull request, with why a message of msg's step to its role about the
 // merge forward asked of its head is no longer to be delivered (leftMergeForwardAt), "" while it is.
-// deployment is the roles of a step the running engine holds (Engine.Deployment), which the
-// daemon's outbox takes from that engine, so a row a daemon wrote before a restart is judged by the
-// deployment of the daemon that runs now, and the roles the plan of the issue's generation defines
-// are read beside them where deployment alone loses the role (deploymentOf), or from the plan the
-// withdrawal's read holds (deploymentOfPlan). An issue the record does not hold is a nil issue, no
-// pull request and no reason.
+// An issue the record does not hold is a nil issue, no pull request and no reason.
 // The daemon's executor is its one caller: it reads the rule in one transaction at each attempt of
 // a row, just before it delivers (the daemon's mergeForwardMessage), so the executor judges each
 // queued row by this rule, and no row outlives the state it was written for. The workflow calls
@@ -1113,7 +1070,7 @@ func deploymentOfPlan(stored *record.StoredPlan, d plan.Deployment) plan.Deploym
 // executor. The pull request is its row alone (record.Store.PullRequestRowByNumber; for a row that
 // names no number, TaskPullRequestRows' row whose ask names msg's head, else MergePullRequestRow):
 // the executor names its repository and writes nothing of it.
-func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
+func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, nil, "", err
@@ -1133,7 +1090,6 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		if err != nil {
 			return nil, nil, "", err
 		}
-		deployment = deploymentOfPlan(stored, deployment)
 		s, err := pullRequestScopeIn(*issue, stored, *pr)
 		if err != nil {
 			return nil, nil, "", err
@@ -1146,12 +1102,8 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 				return nil, nil, "", err
 			}
 		}
-	} else if lostRole(msg.Role, deployment) {
-		if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
-			return nil, nil, "", err
-		}
 	}
-	return issue, pr, leftMergeForwardAt(*issue, at, lingers, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn), nil
+	return issue, pr, leftMergeForwardAt(*issue, at, lingers, pr, msg.Role, msg.Step, msg.Head, withdrawn), nil
 }
 
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as
@@ -1231,16 +1183,12 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // leftMergeForwardAt says why a merge-forward message of step to role about the merge forward
 // asked of head is no longer to be delivered, or "" while it is: the issue is in the workflow, its
-// tree does not linger (lingers, record.TreeLingers), role is no lost role (lostRole: one outside
-// Legion's six that the plan in force of the issue, which MergeForwardAt reads beside it, does not
-// define), and the pull request the record holds for it (pr,
-// nil for none) is open; then a withdrawal is judged by its own rules (withdrawalLeft, which reads
-// withdrawn, where the task of pr stands), and every other step goes while pr holds a merge forward
-// of head (record.PullRequest.MergeForward) that, for an ask or a hold, has not landed. In each
-// other state the message would tell its role of work nobody wants any more. The roles of a tree
-// that lingers are suspended. A lost role is one no definition holds when the row is delivered:
-// mergeForwardWorker writes no row to it, the boot stopped its task (stopLostRoles), and a delivery
-// would wake its released claim, whose launch then fails for want of the role. The workflow drops
+// tree does not linger (lingers, record.TreeLingers), and the pull request the record holds for it
+// (pr, nil for none) is open; then a withdrawal is judged by its own rules (withdrawalLeft, which
+// reads withdrawn, where the task of pr stands), and every other step goes while pr holds a merge
+// forward of head (record.PullRequest.MergeForward) that, for an ask or a hold, has not landed. In
+// each other state the message would tell its role of work nobody wants any more. The roles of a
+// tree that lingers are suspended. The workflow drops
 // the ask on a move into the task's implementation step or awaiting_children and when the issue
 // leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends
@@ -1262,15 +1210,13 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // still stand. The landed is the landing's own message, and it still goes after it while its role
 // applies; so does a queued review (record.MergeForwardReview), which nothing writes, since a
 // merger task composed with it waits for that review's approval.
-func leftMergeForwardAt(issue record.Issue, at phase.Phase, lingers bool, pr *record.PullRequest, deployment plan.Deployment, role claim.Role, step record.MergeForwardStep, head string,
+func leftMergeForwardAt(issue record.Issue, at phase.Phase, lingers bool, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, head string,
 	withdrawn withdrawnAt) string {
 	switch {
 	case !record.InWorkflow(issue):
 		return fmt.Sprintf("the issue has left the workflow, at status %s in %s", issue.Status, issue.Phase)
 	case lingers:
 		return "the issue's tree lingers or has closed"
-	case lostRole(role, deployment):
-		return fmt.Sprintf("neither Legion nor the issue's plan defines the role %s", role)
 	case pr == nil:
 		return "the record holds no pull request for the issue"
 	case pr.State != record.PullRequestOpen:

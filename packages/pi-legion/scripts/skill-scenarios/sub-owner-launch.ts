@@ -23,9 +23,9 @@ const SubOwnerClaim = z.strictObject({
 
 /** The launch request of a task's sub-owner: the owner's launch request (the same project, state
  * directory, workspace, daemon, Envoy, NATS, boot token, gh, PATH, repository, instructions,
- * notices and plan guidance of an arm that gives it) with the sub-owner's
- * claim, and `plan`, the version of the issue's plan the label's own `register_plan` route took,
- * as the plan check reads it (PlanRequest), whose block of the claim's task names an `owner`. */
+ * notices and plan guidance of an arm that gives it) with the sub-owner's claim, and `plan`, the
+ * version of the issue's plan the label's own `register_plan` route took, as the plan check reads
+ * it (PlanRequest), whose block of the claim's task names an `owner`. */
 export const SubOwnerLaunchRequest = LaunchRequest.extend({
   claim: SubOwnerClaim,
   plan: PlanRequest,

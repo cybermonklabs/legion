@@ -22,12 +22,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -1616,9 +1618,11 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 }
 
-// Every architect, a tree's root and a child's, is told in its addressing the roles a step of its
-// plan may name beside the roles its plan defines (DeploymentRolesFragment), right before the
-// models a role of its plan can name (ModelsFragment). No other launch is told them.
+// Every architect, a tree's root and a child's, is told in its addressing each of Legion's roles a
+// step of its plan may name, `<name> (<type>)` in the order of the line (BuiltinRolesInOrder),
+// before the models a role of its plan can name (ModelsFragment). No other launch is told them.
+// That an owner is told its repository's roles is
+// TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository's.
 func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1639,14 +1643,29 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	told := " " + DeploymentRolesFragment() + " " + ModelsFragment(nil)
+	entries := []string{}
+	for _, role := range stepplan.BuiltinRolesInOrder() {
+		entries = append(entries, role.Name+" ("+string(role.Type)+")")
+	}
 	for _, owner := range []struct{ name, issue string }{{"the root architect", "S1-1"}, {"a sub-architect", "S1-2"}} {
-		if got := addressing(owner.issue, claim.RoleArchitect); !strings.Contains(got, told) {
-			t.Errorf("%s's addressing = %q, want it to hold %q", owner.name, got, told)
+		got := addressing(owner.issue, claim.RoleArchitect)
+		at := 0
+		for _, entry := range entries {
+			found := strings.Index(got[at:], entry)
+			if found < 0 {
+				t.Fatalf("%s's addressing = %q, want %q after the roles before it", owner.name, got, entry)
+			}
+			at += found + len(entry)
+		}
+		if models := strings.Index(got, ModelsFragment(nil)); models < at {
+			t.Errorf("%s's addressing = %q, want the models a role of its plan can name after its roles", owner.name, got)
 		}
 	}
-	if tester := addressing("S1-2", claim.RoleTester); strings.Contains(tester, DeploymentRolesFragment()) {
-		t.Errorf("a tester's addressing = %q, want no sentence of the deployment's roles", tester)
+	tester := addressing("S1-2", claim.RoleTester)
+	for _, entry := range entries {
+		if strings.Contains(tester, entry) {
+			t.Errorf("a tester's addressing = %q, want no role a step may name, found %q", tester, entry)
+		}
 	}
 }
 

@@ -679,7 +679,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := withDeployment(stepEngine(nil))
+	engine := stepEngine(nil)
 	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
 	root := stepRoot(t, pool, phase.Step)

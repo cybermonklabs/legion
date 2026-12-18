@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -200,7 +199,6 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 // and writes no claim and launches nothing. "acceptance" is a role of a step in the deployment's
 // table (plan.BuiltinRoles) and no claim's. The control is one of Legion's six, which launches.
 func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role
@@ -213,7 +211,7 @@ func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
 		{"the control: Legion's tester", claim.RoleTester, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarnessIn(t, true, deployment)
+			h := newHarnessDeps(t, true)
 			body := spawnBody()
 			body.Role = tc.role
 			noDraw := func(context.Context, pgx.Tx) error { return nil }

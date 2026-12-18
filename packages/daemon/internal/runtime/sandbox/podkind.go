@@ -271,7 +271,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		l.agentRoles[agent] = agents[agent]
 	}
 	// l's own slot, only where its launch's role names an App on the issue: a claim of a role that
-	// neither the deployment nor the issue's plan defines builds no slot of its own, so its mint
+	// neither Legion nor the issue's plan defines builds no slot of its own, so its mint
 	// does not fail the pod its other roles keep, and its launch waits for a launcher the pod lacks.
 	// A read of the plan that fails keeps the slot: the build's mint of it fails the launch, which
 	// is retried, rather than leave the launch waiting for a launcher.

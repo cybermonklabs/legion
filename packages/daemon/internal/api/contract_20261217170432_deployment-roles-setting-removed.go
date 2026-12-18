@@ -6,10 +6,10 @@ package api
 // loader refuses a legion.yaml that still sets `roles`, naming what replaced it. The key was
 // absent already for every deployment that defined no role of its own, so a reader of any
 // contract reads its absence as it always has, and no band restores it. The same release tells
-// an owner's launch no role of the deployment in its addressing (daemon.DeploymentRolesFragment
-// lists Legion's five alone), and every launch's role identities (runtime.RoleIdentitiesVariable)
-// name Legion's six alone. No pod made by an earlier daemon breaks under this one, so
-// DaemonAPIFloor does not move.
+// an owner's launch Legion's five roles of a step and each role its repository's role files
+// define in its addressing (daemon.DeploymentRolesFragment), and no role of the deployment, and
+// every launch's role identities (runtime.RoleIdentitiesVariable) name Legion's six alone. No pod
+// made by an earlier daemon breaks under this one, so DaemonAPIFloor does not move.
 //
 // The answers that named a role of the deployment change their words, and none changes its code
 // or status. `POST /legion/v1/operator/claims` refuses every role but Legion's six with `role "X"
@@ -34,7 +34,14 @@ package api
 // is wrong, a read of the file that fails is `502 REPOSITORY_READ_FAILED`, and the reason for a
 // step whose role nobody defines reads `step <n> of task <id> names the role <role>, which neither
 // Legion, the plan nor the repository's .legion/roles defines.`, where it read `… which neither the
-// deployment nor the plan defines.`.
+// deployment nor the plan defines.`. A version that names again a role the plan in force defines
+// keeps that definition rather than read the file again. A role of a plan, by a block or a file,
+// whose type is none of the deployment's types is a `409 PLAN_REFUSED` reason `the plan defines
+// the role <role> with the type <type>, which is none of this deployment's types (<types>).`,
+// unless the plan in force gives the role that type already; a role file that is not UTF-8 text
+// with no NUL byte is a reason naming the file. A project's `default_steps` naming a role none of
+// Legion's is refused at load with `… which is none of the roles of Legion's a project's default
+// steps may name (planner, implementer, tester, reviewer, acceptance).`.
 const deploymentRolesSettingRemovedContract = 20261217170432
 
 func init() {

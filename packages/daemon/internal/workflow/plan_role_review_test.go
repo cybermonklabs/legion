@@ -18,13 +18,13 @@ import (
 )
 
 // A step of the type review whose role the owner's plan defines gets the commit its run before
-// read, as a reviewer and a role of the deployment's do: the plan defines
-// critic, of the type review, and task a is `implementer critic`; the critic's first task names no
-// commit, it fails at X, the implementer pushes Y, and the critic's second task names X. The
-// deployment defines no critic, so the type that keeps the commit is the one the plan's role block
-// gives the step. The two controls stay in the suite: with the commit the critic's phases row holds
-// cleared between the rounds, the second task names none, so the commit comes from that row alone;
-// and with the role of the type testing no commit is kept, so the commit follows the role's type.
+// read, as a reviewer does: the plan defines critic, of the type review, and task a is
+// `implementer critic`; the critic's first task names no commit, it fails at X, the implementer
+// pushes Y, and the critic's second task names X. The type that keeps the commit is the one the
+// plan's role block gives the step. The two controls stay in the suite: with the commit and the
+// review history the critic's phases row holds cleared between the rounds, the second task names
+// none, so the commit comes from that row alone; and with the role of the type testing no commit is
+// kept, so the commit follows the role's type.
 func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,9 +40,6 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
-				t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
-			}
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
@@ -96,10 +93,8 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 // agent's earlier head where it stands, so the step's next task still names it: the
 // critic, a role of the plan of the type review, fails at X on its first entry, the implementer
 // pushes Y, and the critic completes its second entry at a commit not spelled as a head (Y's short
-// form), at entry 0, or with the entry's task taken off its row. The controls stay in the suite: a
-// head of the entry that stands moves the commit to Y and logs nothing, and a role of the
-// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing and
-// logs nothing.
+// form), at entry 0, or with the entry's task taken off its row. The control stays in the suite: a
+// head of the entry that stands moves the commit to Y and logs nothing.
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
 	// stays begins the line a role of the plan's review step logs where its completion moves no
@@ -108,9 +103,8 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
-		name       string
-		deployment bool
-		commit     string
+		name   string
+		commit string
 		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
 		zero bool
 		// taskless takes the entry's task off the critic's row before its second completion.
@@ -128,31 +122,17 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, want: stepCommitX,
 			why: func(int64) string { return "the step's row holds no entry's task" }},
 		{name: "the control: a head of the entry that stands", commit: stepCommitY, want: stepCommitY},
-		{name: "the control: a role of the deployment, a completion of entry 0", deployment: true, commit: stepCommitY, zero: true, want: stepCommitX},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			var logs bytes.Buffer
 			engine := returnEngine()
-			if tc.deployment {
-				engine = deploymentEngine()
-			}
 			engine.log = slog.New(slog.NewTextHandler(&logs, nil))
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
-			if tc.deployment {
-				seedStepsPlan(t, pool, key, gen, "implementer", "critic")
-				if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 2", key); err != nil {
-					t.Fatalf("store the type of the critic: %v", err)
-				}
-			} else {
-				given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
-				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
-				mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
-			}
-			if got := engine.keepsOneCommit(walkOf(t, pool, engine, key), "critic"); got != tc.deployment {
-				t.Fatalf("the critic keeps one commit = %t, want %t: it is a role of the deployment only where the case says so", got, tc.deployment)
-			}
+			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+			given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+			mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)

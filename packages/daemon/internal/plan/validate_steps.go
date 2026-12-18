@@ -124,7 +124,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			if readsPullRequest[step.Role] {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
 					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of the issue's plan that reports pass or fail needs none.",
 						at, t.ID, word, word)
 				})
 			}

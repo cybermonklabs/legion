@@ -77,7 +77,7 @@ type Supervisor interface {
 // unknown one it is. A claim of a role the issue's plan defines that registers from a plugin below
 // deploymentRolesContract's entry, where no relaunch can move it onto a plugin that reads the
 // claim's role in the answer, is refused before its machine records anything
-// (refusedDeploymentRole).
+// (refusedPlanRole).
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
@@ -119,8 +119,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
 	// state's band leaves out a stranded claim of a role the issue's plan defines. So a plugin that
 	// cannot read such a role is refused here, before the machine is asked, so that a refused
-	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
-	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
+	// registration stores no capability and enrolls nothing (refusedPlanRole).
+	if s.refusedPlanRole(w, r, m.Claim(), launch, req.PluginContract) {
 		return
 	}
 	secret := rand.Text()
@@ -228,7 +228,7 @@ func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
 	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
 }
 
-// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
+// refusedPlanRole answers the registration of c, the claim of launch, from a plugin of
 // contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
 // read c's role in the answer and no relaunch can move the process onto a plugin that can. A
 // plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
@@ -241,7 +241,7 @@ func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
 // `worker_backends` names Legion's roles alone, so its launch always installs a plugin. The
 // plugin's own declaration is read, not its header: a plugin states the same number in the header
 // from shapedAnswersContract on, and one below that states none.
-func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
+func (s *server) refusedPlanRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
 	first := entryNumber(deploymentRolesContract)
 	if floorRole(c.Role) || pluginContract >= first || s.pluginRelaunchable {

@@ -26,7 +26,7 @@ import type { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesSet } from "./owner-cases";
 import { OWNER_CASES_SETS } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
-import { ownerCasesCells } from "./owner-cases-score";
+import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { PlanRequest, RunRow } from "./scored-runs-contracts";
 import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
@@ -107,22 +107,23 @@ const planGo = (roles: readonly string[]) =>
 
 /** A built label whose planted entry takes every feature probe when `on` and refuses each with its
  * capability's reason otherwise (with `only`, it takes that probe alone, and the needs probe beside
- * manyTasks), whose non-test Go declares ComposeSubOwner when `declaration`, which defaults to
- * `on`. Its plan package declares `stepRoles` as builtinRoles (planGo, or `plan`
- * as written where given; no plan package where `stepRoles` is null), and a test file declares
- * another builtinRoles. Its plan-check refuses an implementation task that no step attests
- * (UNATTESTED_PLAN) as unattested (UNATTESTED) when `on`, whatever `only` is, and takes it
- * otherwise; its composed owner prompts name attestation (OWNER_SENTENCE) when `sentence`, which
- * defaults to `on`. Its plan-check takes the attestation probe (attestPlan) of each role of
- * `attests` and refuses every other role's but the implementer's as unattested, whichever `on` is:
- * only a head whose plan-check refuses UNATTESTED_PLAN has those probes sent. Its launch refuses a
- * sub-owner's claim as a field it does not know unless `subOwners` maps roles to prompts; then it
- * composes the sub-owner of each role the map names with that prompt, and its plan-check takes the
- * plan of a task that names such a role as its owner (subOwnerPlan) and refuses that of each other
- * step role. */
+ * manyTasks), whose non-test Go declares DeploymentRolesFragment and ComposeSubOwner when
+ * `declaration`, and whose owner's launch names a role file of its workspace when `roles`; both default to `on`. Its
+ * plan package declares `stepRoles` as builtinRoles (planGo, or `plan` as written where given; no
+ * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
+ * plan-check refuses an implementation task that no step attests (UNATTESTED_PLAN) as unattested
+ * (UNATTESTED) when `on`, whatever `only` is, and takes it otherwise; its composed owner prompts
+ * name attestation (OWNER_SENTENCE) when `sentence`, which defaults to `on`. Its plan-check takes
+ * the attestation probe (attestPlan) of each role of `attests` and refuses every other role's but
+ * the implementer's as unattested, whichever `on` is: only a head whose plan-check refuses
+ * UNATTESTED_PLAN has those probes sent. Its launch refuses a sub-owner's claim as a field it does
+ * not know unless `subOwners` maps roles to prompts; then it composes the sub-owner of each role
+ * the map names with that prompt, and its plan-check takes the plan of a task that names such a
+ * role as its owner (subOwnerPlan) and refuses that of each other step role. */
 function planted({
   on,
   declaration = on,
+  roles = on,
   only,
   stepRoles = PLAN_ROLES,
   plan,
@@ -132,6 +133,7 @@ function planted({
 }: {
   on: boolean;
   declaration?: boolean;
+  roles?: boolean;
   only?: keyof typeof FEATURE_PLANS;
   stepRoles?: readonly string[] | null;
   plan?: string;
@@ -157,16 +159,20 @@ function planted({
     if (got.exitCode !== 0) throw new Error(got.stderr.toString());
     return got.stdout.toString().trim();
   };
-  const prompts = path.join(label, "packages/daemon/internal/prompts");
-  mkdirSync(prompts, { recursive: true });
-  writeFileSync(
-    path.join(prompts, "features.go"),
-    `package prompts\ntype Composer struct{}\n// func ComposeSubOwner() {}\nvar text = \`func ComposeSubOwner() {}\`\n${declaration ? "func (*Composer) ComposeSubOwner() {}" : ""}\n`
-  );
-  writeFileSync(
-    path.join(prompts, "ignored_test.go"),
-    "package prompts\nfunc ComposeSubOwner() {}\n"
-  );
+  for (const pkg of ["daemon", "prompts"]) {
+    const dir = path.join(label, "packages/daemon/internal", pkg);
+    mkdirSync(dir, { recursive: true });
+    const name = pkg === "daemon" ? "DeploymentRolesFragment" : "ComposeSubOwner";
+    const signature =
+      pkg === "prompts"
+        ? "func (*Composer) ComposeSubOwner() {}"
+        : "func DeploymentRolesFragment() {}";
+    writeFileSync(
+      path.join(dir, "features.go"),
+      `package ${pkg}\ntype Composer struct{}\n// func ${name}() {}\nvar text = \`func ${name}() {}\`\n${declaration ? signature : ""}\n`
+    );
+    writeFileSync(path.join(dir, "ignored_test.go"), `package ${pkg}\nfunc ${name}() {}\n`);
+  }
   if (stepRoles !== null) {
     const dir = path.join(label, "packages/daemon/internal/plan");
     mkdirSync(dir, { recursive: true });
@@ -213,6 +219,7 @@ function planted({
       prompt: sentence
         ? "The owner must attest each implementation task.\nKeep the plan."
         : "Keep the plan.",
+      roles,
       subOwners,
     })
   );
@@ -259,13 +266,14 @@ for (const feature of [
   "joinedSteps",
   "manyTasks",
   "subOwners",
+  "roles",
   "attestation",
 ] as const) {
   test(`feature ${feature} reads the planted answer, not a cause name`, () => {
     for (const on of [true, false]) {
       const fixture = planted({
         on,
-        only: feature === "attestation" ? undefined : feature,
+        only: feature === "roles" || feature === "attestation" ? undefined : feature,
       });
       const record = readLabelFeatures(fixture.label, fixture.env);
       expect(record.features[feature].present).toBe(on);
@@ -293,6 +301,12 @@ for (const feature of [
         expect(seen).toContainEqual(FEATURE_PLANS.subOwners);
         expect(record.features.subOwners.plan.present).toBe(on);
         expect(record.features.subOwners.composer.present).toBe(on);
+      }
+      if (feature === "roles") {
+        expect(record.features.roles.launchable).toBe(on);
+        expect(record.features.roles.evidence).toContain(
+          `its prompt ${on ? "names" : "does not name"} zqprobedrole (testing)`
+        );
       }
       if (feature === "attestation")
         expect(record.features.attestation.sentences).toEqual(
@@ -672,21 +686,21 @@ test("features are cached by commit and tree digest, including an untracked sour
     requests
   );
   writeFileSync(
-    path.join(fixture.label, "packages/daemon/internal/prompts/extra.go"),
-    "package prompts\nfunc (*Composer) ComposeSubOwner() {}\n"
+    path.join(fixture.label, "packages/daemon/internal/daemon/extra.go"),
+    "package daemon\nfunc DeploymentRolesFragment() {}\n"
   );
   expect(labelTree(fixture.label, fixture.env)).toContain("-");
   const changed = keptLabelFeatures(fixture.label, cache, fixture.env);
   expect(changed).not.toBe(first);
-  expect(JSON.parse(readFileSync(changed, "utf8")).features.subOwners.composer.present).toBe(true);
+  expect(JSON.parse(readFileSync(changed, "utf8")).features.roles.present).toBe(true);
   expect(readdirSync(cache).length).toBe(2);
   appendFileSync(
-    path.join(fixture.label, "packages/daemon/internal/prompts/features.go"),
+    path.join(fixture.label, "packages/daemon/internal/daemon/features.go"),
     "// changed\n"
   );
   writeFileSync(
-    path.join(fixture.label, "packages/daemon/internal/prompts/third.go"),
-    "package prompts\n"
+    path.join(fixture.label, "packages/daemon/internal/daemon/third.go"),
+    "package daemon\n"
   );
   const commit = path.basename(first, ".json");
   writeFileSync(
@@ -721,10 +735,10 @@ test("a tree that changes between the cache's key and the features read writes n
   const cache = fresh("cache");
   const stand = fresh("tree-moves");
   const reads = path.join(stand, "reads");
-  const moved = path.join(fixture.label, "packages/daemon/internal/prompts/moved.go");
+  const moved = path.join(fixture.label, "packages/daemon/internal/daemon/moved.go");
   writeFileSync(
     path.join(stand, "git"),
-    `#!/bin/sh\nfor word in "$@"; do\n  if [ "$word" = rev-parse ]; then\n    n=$(($(cat '${reads}' 2>/dev/null || echo 0) + 1))\n    echo "$n" >'${reads}'\n    if [ "$n" = 2 ]; then printf 'package prompts\\n' >'${moved}'; fi\n  fi\ndone\nexec '${realGit}' "$@"\n`,
+    `#!/bin/sh\nfor word in "$@"; do\n  if [ "$word" = rev-parse ]; then\n    n=$(($(cat '${reads}' 2>/dev/null || echo 0) + 1))\n    echo "$n" >'${reads}'\n    if [ "$n" = 2 ]; then printf 'package daemon\\n' >'${moved}'; fi\n  fi\ndone\nexec '${realGit}' "$@"\n`,
     { mode: 0o755 }
   );
   const clean = labelTree(fixture.label, fixture.env);
@@ -778,7 +792,7 @@ test("scored rows that disagree on the source head's record are refused", () => 
   const label = readLabelFeatures(fixture.label, fixture.env);
   const other = {
     ...label,
-    features: { ...label.features, stepAgents: { ...label.features.stepAgents, present: true } },
+    features: { ...label.features, roles: { ...label.features.roles, present: true } },
   };
   const runs = scoredFeatureRun(label, label);
   expect(ownerCasesCells(runs).some((cell) => cell.cell.startsWith("set:"))).toBe(false);
@@ -786,6 +800,34 @@ test("scored rows that disagree on the source head's record are refused", () => 
   expect(() => ownerCasesCells(runs)).toThrow(
     "scored rows disagree on the original source head's feature record"
   );
+});
+
+// Only arm h takes runs of B3 (owner-cases.ts ARMS), so only its line names the set: the lines of
+// n, d and e, which take none of its runs, name nothing of it.
+test("a B3 set with roles present whose launch tells no role file is not run and its cell is UNKNOWN", () => {
+  const fixture = planted({ on: false, declaration: true, roles: false });
+  const label = readLabelFeatures(fixture.label, fixture.env);
+  const reason = "roles present, but the owner's launch tells it no role of its workspace's role files";
+  expect(ownerCasesSet(label.features, "b3")).toMatchObject({
+    required: true,
+    outcome: "not run",
+    reason,
+  });
+  const runs = scoredFeatureRun(label, label);
+  expect(ownerCasesCells(runs).find((cell) => cell.cell === "set:b3")).toMatchObject({
+    verdict: "UNKNOWN",
+    count: 20,
+    scored: 0,
+    notRun: expect.stringContaining(reason),
+  });
+  const lines = ownerCasesArmLines(runs);
+  expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
+  expect(lines[0]).toContain(
+    "set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
+  );
+  expect(
+    lines.slice(1).filter((line) => line.includes("set b3") || line.includes("set split"))
+  ).toEqual([]);
 });
 
 // The source head takes every probe but a task's owner, so it holds no sub-owner and runs its sets;
@@ -802,12 +844,17 @@ test("a control's removed enabling sentences do not disable the source head's se
   expect(source.features.subOwners.present).toBe(false);
   expect(ownerCasesSet(control.features, "split").outcome).toBe("not run");
   expect(ownerCasesSet(source.features, "split")).toMatchObject({ required: true, outcome: "run" });
+  expect(ownerCasesSet(source.features, "b3")).toMatchObject({ required: true, outcome: "run" });
   expect(ownerCasesSet(source.features, "twelve")).toMatchObject({
     required: true,
     outcome: "run",
   });
   const runs = scoredFeatureRun(control, source, "e");
   const cells = ownerCasesCells(runs);
+  expect(cells.find((cell) => cell.cell === "set:b3")).toMatchObject({
+    verdict: "UNKNOWN",
+    count: 20,
+  });
   expect(cells.find((cell) => cell.cell === "set:split")).toMatchObject({
     verdict: "UNKNOWN",
     count: 24,
@@ -832,6 +879,7 @@ test("a control's removed enabling sentences do not disable the source head's se
     ["set:twelve", "ctl-e", "UNKNOWN"],
     ["set:b2", "head", "UNKNOWN"],
     ["set:b2", "ctl-e", "UNKNOWN"],
+    ["set:b3", "head", "UNKNOWN"],
     ["set:split", "head", "UNKNOWN"],
   ]);
   expect(unrun.every((cell) => cell.notRun?.startsWith("sub-owners present"))).toBe(true);
@@ -908,12 +956,16 @@ test("a head that takes chained tasks but limits independent ones records the ta
 // The second planted head's owner prompt names attestation, and the plan-check of each takes an
 // implementation task that no step attests, so neither holds attestation: split is neither run nor
 // required, for the plan-check's reason.
-test("absent attestation adds no required split cell", () => {
+test("absent roles and attestation add no required B3 or split cell", () => {
   for (const sentence of [false, true]) {
     const fixture = planted({ on: false, sentence });
     const label = readLabelFeatures(fixture.label, fixture.env);
     const cells = ownerCasesCells(scoredFeatureRun(label, label));
-    expect(cells.some((cell) => cell.cell === "set:split")).toBe(false);
+    expect(cells.some((cell) => cell.cell === "set:b3" || cell.cell === "set:split")).toBe(false);
+    expect(ownerCasesSet(label.features, "b3")).toMatchObject({
+      required: false,
+      outcome: "not run",
+    });
     expect(ownerCasesSet(label.features, "split")).toEqual({
       required: false,
       outcome: "not run",

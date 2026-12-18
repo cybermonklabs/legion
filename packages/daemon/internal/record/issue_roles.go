@@ -20,7 +20,7 @@ import (
 func IssueRoles(rows []PhaseRow) []claim.Role {
 	roles := append([]claim.Role{}, claim.Roles...)
 	for _, row := range rows {
-		if claim.IsDeploymentRole(row.Role) && !slices.Contains(roles, row.Role) {
+		if claim.IsPlanRoleName(row.Role) && !slices.Contains(roles, row.Role) {
 			roles = append(roles, row.Role)
 		}
 	}

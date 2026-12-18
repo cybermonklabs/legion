@@ -3,7 +3,7 @@
 // starts its own stand-in and reads what it answered and what it wrote to its log.
 import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LegionErrorResponse } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -450,6 +450,7 @@ async function withPlanCheck(
     readonly documentStatus?: number;
     readonly versionAnswer?: () => Record<string, unknown>;
     readonly versionHeaders?: Record<string, string>;
+    readonly roles?: string;
   },
   body: (context: {
     readonly registerPlan: (version: number) => Promise<Response>;
@@ -460,6 +461,7 @@ async function withPlanCheck(
   }) => Promise<void>
 ): Promise<void> {
   const dir = freshDir();
+  const { roles, ...stubOptions } = dispatchOptions;
   const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
   const artifactId = randomUUID();
   const markdown = ":::plan_task{#a}\nThe task.\n:::\n";
@@ -470,11 +472,19 @@ async function withPlanCheck(
     version: 2,
     markdown,
     blocks: [{ id: "a", type: "plan_task", from: 0, to: markdown.length - 1, attributes: [] }],
-    ...dispatchOptions,
+    ...stubOptions,
   });
   const tokenFile = path.join(dir, "dispatch-token");
   writeFileSync(tokenFile, `${fixtureSecret("dsp")}\n`, { mode: 0o600 });
-  const flags = [...plannedIssue(dir), "--label", label, "--dispatch", dispatch.url, tokenFile];
+  const flags = [
+    ...plannedIssue(dir),
+    "--label",
+    label,
+    ...(roles === undefined ? [] : ["--roles", roles]),
+    "--dispatch",
+    dispatch.url,
+    tokenFile,
+  ];
   try {
     await withStandin(
       dir,
@@ -720,5 +730,44 @@ test("register_plan answers 500 for a label answer whose status no response carr
       expect(refusal.error).toContain(`status ${status}`);
     }
     expect(planStatuses(standin)).toEqual([500, 500]);
+  });
+});
+
+// Catches: a B3 owner's register_plan judged without the case's role files, or a refusal of the
+// field by an older label read as a plan refusal.
+test("register_plan sends the case's role files, and an unknown rolesDir field is a check failure", async () => {
+  const rolesDir = path.join(freshDir(), ".legion", "roles");
+  await withPlanCheck({ roles: rolesDir }, async ({ registerPlan, standin, entryDir }) => {
+    writeFileSync(
+      path.join(entryDir, "planted-answer.json"),
+      JSON.stringify({ status: 200, body: '{"taken":true}' })
+    );
+    expect((await registerPlan(2)).status).toBe(200);
+    expect(
+      PlanRequest.parse(JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8")))
+        .rolesDir
+    ).toBe(rolesDir);
+    rmSync(path.join(entryDir, "planted-answer.json"));
+    writeFileSync(
+      path.join(entryDir, "planted-failure.txt"),
+      'rig_plan_test.go:36: the plan request: json: unknown field "rolesDir"\nFAIL\n'
+    );
+    const refused = await registerPlan(2);
+    expect(refused.status).toBe(500);
+    expect(LegionErrorResponse.parse(await refused.json())).toMatchObject({
+      code: "PLAN_CHECK_FAILED",
+      error: expect.stringContaining('unknown field "rolesDir"'),
+    });
+    expect(planStatuses(standin)).toEqual([200, 500]);
+  });
+  await withPlanCheck({}, async ({ registerPlan, entryDir }) => {
+    writeFileSync(
+      path.join(entryDir, "planted-answer.json"),
+      JSON.stringify({ status: 200, body: '{"taken":true}' })
+    );
+    expect((await registerPlan(2)).status).toBe(200);
+    expect(
+      JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8"))
+    ).not.toHaveProperty("rolesDir");
   });
 });

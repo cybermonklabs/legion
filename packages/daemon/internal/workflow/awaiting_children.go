@@ -820,7 +820,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     task's walk at the place the return moved it to (Walk.endingRole), gets a task of its own that
 //     carries the Handoff line of the implementer's last handoff and names the held start and its
 //     reason (returnTask).
-//   - A return onto a step whose role the engine's deployment no longer defines (Walk.lostAt)
+//   - A return onto a step whose role's model the engine's deployment no longer lists (Walk.lostAt)
 //     starts no role: the task moves to that step as the return moves it (goBack). The return
 //     then writes the issue once, as for every return, where its tasks put it with that task at
 //     step, and writes the status of that phase once. After that write, the task stops at step
@@ -929,7 +929,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
-	// A return onto a step whose role the deployment no longer defines stops the owner there only
+	// A return onto a step whose role's model the deployment no longer lists stops the owner there only
 	// now, after the one write of the issue, on its scope read again (scopeAgain), so the status
 	// above is written once.
 	if c.stopped {
@@ -1050,7 +1050,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	if err := e.moveTask(ctx, tx, &back, to, place, record.TaskRunning); err != nil {
 		return err
 	}
-	// A return onto the step of a role the deployment no longer defines starts no role: the task
+	// A return onto the step of a role whose model the deployment no longer lists starts no role: the task
 	// stays at that step, where the return moved it, and c is marked stopped there. The task is not
 	// stopped here: a stop writes the issue, and a later task can still hold its start. The return
 	// writes the issue once, then stops the task (ReturnFromChildren).

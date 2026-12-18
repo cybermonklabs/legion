@@ -61,7 +61,7 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 		return given, run.Entry.GivenPull, nil
 	}
 	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
+		!(claim.IsPlanRoleName(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
 		return run.Entry.Task, record.PullRequestSnapshot{}, nil
 	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
@@ -182,7 +182,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
+	case claim.IsPlanRoleName(handoff.Role):
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}

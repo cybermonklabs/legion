@@ -83,13 +83,12 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// Deployment is the roles a step may name, each with its type, its model and its harness, as
-	// the deployment this engine is given defines them, with the models it lists: a stored step
-	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
-	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
-	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
-	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
+	// Deployment is Legion's roles a step may name, each with its type, its model and its harness,
+	// with the models the deployment lists: a stored step takes the type plan.RolesOf gives its
+	// role, the plan's own role's before Legion's (planSteps), and a task with a step of a role of
+	// the plan on a model it does not list stops (Walk.lostAt). A Config that sets no roles takes
+	// Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings' deployment
+	// (config.Config.Deployment): Legion's own roles with their harnesses and the listed models.
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -327,12 +326,6 @@ func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.
 // PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
-
-// Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
-// own where its Config set none): the deployment the engine judges a lost role by (lostRole). The
-// daemon's outbox takes it from the running engine to judge each queued merge-forward message
-// (MergeForwardAt), whichever daemon wrote the row.
-func (e *Engine) Deployment() plan.Deployment { return e.cfg.Deployment }
 
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.

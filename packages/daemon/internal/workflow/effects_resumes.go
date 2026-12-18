@@ -161,11 +161,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 				}
 			}
 			row := phaseRowIn(rows, s.issue, s.walk, role)
-			if !e.keepsOneCommit(s.walk, role) {
-				row, err = reviewHistoryRow(ctx, tx, e.store, s.issue, s.walk.Task, row, []record.Run{run})
-				if err != nil {
-					return err
-				}
+			row, err = reviewHistoryRow(ctx, tx, e.store, s.issue, s.walk.Task, row, []record.Run{run})
+			if err != nil {
+				return err
 			}
 			row = reviewRunRow(row, run)
 			other, err := otherReviewForRound(ctx, tx, e.store, s.issue, at, s.plan, rows, row)

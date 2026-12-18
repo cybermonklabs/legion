@@ -98,7 +98,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
 	// register_plan reads the roles an issue's repository defines through the workflow's reader of
-	// role files; a daemon with no workflow records no issue's repository and reads none.
+	// role files, after the daemon's one read of a plan's role, which pins a role the plan in force
+	// defines already; a daemon with no workflow records no issue's repository and reads none.
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
@@ -121,7 +122,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
 		workingCopyArg = workflow.engine.WorkingCopyArg
-		repositoryRoles = workflow.repositoryRoleDefinitions(cfg.StepTypes())
+		repositoryRoles = workflow.repositoryRoleDefinitions(planRoleOf(st))
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.

@@ -127,7 +127,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
 		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
 	})
@@ -246,7 +246,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	waiting := waitsOnItsChild(t, pool, engine, "implementer", "checker")
 	if waiting.ChildrenWait.Start != phase.Step {
 		t.Fatalf("%s holds the start of %s, want step", waiting.Key, waiting.ChildrenWait.Start)
@@ -271,7 +271,7 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -306,7 +306,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "linter")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

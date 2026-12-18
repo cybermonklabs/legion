@@ -560,19 +560,13 @@ const UNREADABLE: readonly {
   readonly text?: string;
   readonly args: (file: string) => string[];
 }[] = [
+  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
   {
     what: "an --issues file of malformed JSON",
     option: "--issues",
     text: "[{",
     args: (file) => ["--issues", file],
   },
-  {
-    what: "an --issues file whose issue names no tree, phase or status",
-    option: "--issues",
-    text: JSON.stringify([{ key: "RIG-7" }]),
-    args: (file) => ["--issues", file],
-  },
-  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
   { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },
   {
     what: "a missing --dispatch token file",
@@ -600,6 +594,23 @@ for (const row of UNREADABLE)
     expect(result.stderr).toContain(file);
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
+
+// Catches: a directory of role files the label's plan-check could not read from the run's own
+// directory, named by a relative path, taken by the stand-in.
+test("a --roles directory named by a relative path is refused with exit 2 before the stand-in listens", () => {
+  const dir = freshDir();
+  const result = refused(dir, [
+    PROJECT,
+    worldIssueKey(7),
+    "architect",
+    ...REPO,
+    "implementing",
+    "--roles",
+    ".legion/roles",
+  ]);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("--roles .legion/roles");
+});
 
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,

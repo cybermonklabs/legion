@@ -202,6 +202,13 @@ type specs struct {
 	// the launch. Both nil for a daemon with no workflow, whose launches read none.
 	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
+	// repositoryRoles is each role the role files of repo at branch define
+	// (repositoryRoles.definedRoles), which an owner's launch is told (ownersRepositoryRoles); nil
+	// for a daemon with no workflow and in a test whose specs literal leaves it out, whose owners
+	// are told none. types are the types a role of a plan may have (config.Config.StepTypes), nil
+	// for Legion's five.
+	repositoryRoles func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
+	types           []stepplan.Type
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
@@ -428,9 +435,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
 	// own roles name the listed models the next sentence gives; both stand before the tree
 	// architect's design-gate line, and the production check line ends every architect's
-	// addressing.
+	// addressing. The roles' sentence is one line, which the skill scenarios' arm r takes out.
 	if OwnsPlan(c) {
-		addressing += " " + DeploymentRolesFragment() + " " + ModelsFragment(s.models)
+		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch)) + " " + ModelsFragment(s.models)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
@@ -566,7 +573,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 				return nil, false, err
 			}
 		}
-		return pr, pr != nil || !claim.IsDeploymentRole(role), nil
+		return pr, pr != nil || !claim.IsPlanRoleName(role), nil
 	}
 	if run.Role != role {
 		return nil, false, nil
@@ -577,7 +584,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	// A custom review before implementation can finish before any pull request exists. Once
 	// its task advances, its idle launch can follow that task's subsequently opened pull request.
 	// Later review runs retain their own binding, including an ended run that named none.
-	if pr == nil && run.Mark == record.RunEnded && claim.IsDeploymentRole(role) && run.Ref.Kind() == record.PlaceStep {
+	if pr == nil && run.Mark == record.RunEnded && claim.IsPlanRoleName(role) && run.Ref.Kind() == record.PlaceStep {
 		before, err := w.precedesItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
 		if err != nil {
 			return nil, false, err
@@ -588,7 +595,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 			}
 		}
 	}
-	reviews = pr != nil || !claim.IsDeploymentRole(role)
+	reviews = pr != nil || !claim.IsPlanRoleName(role)
 	if !reviews && run.Ref.Kind() == record.PlaceStep {
 		reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
 	}
@@ -1290,19 +1297,55 @@ func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
+// ownersRepositoryRoles is each role the role files of an owner's repository define, at the
+// default branch its launch reads, that a step of the owner's plan may name: of a type a role of a
+// plan may have (types) and of no model or a model the deployment lists (models), as register_plan
+// judges them (plan.Validate). A launch that works no repository is told none, and so is one whose
+// read fails with no listing held, logged once naming its claim: register_plan reads each file a
+// plan names again, so an owner told fewer roles can still name one.
+func (s specs) ownersRepositoryRoles(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) []stepplan.PlanRole {
+	if s.repositoryRoles == nil || repo.IsZero() {
+		return nil
+	}
+	roles, err := s.repositoryRoles(ctx, repo, branch)
+	if err != nil {
+		s.logger().Warn("legion launch tells an owner no role of its repository's role files, which it cannot read",
+			"claim", c.Token, "repo", repo.String(), "branch", branch, "err", err)
+		return nil
+	}
+	judged := stepplan.Deployment{Types: s.types, Models: s.models}
+	return slices.DeleteFunc(roles, func(role stepplan.PlanRole) bool {
+		return !judged.TakesType(role.Name, role.Type) || role.Model != "" && !judged.Lists(role.Model)
+	})
+}
+
 // DeploymentRolesFragment is the sentence an owner is told after its addressing (OwnsPlan): the roles
 // a step of its plan may name beside the roles its plan defines, each with the type of its step —
-// Legion's five in the order of the line (BuiltinRolesInOrder), `<name> (<type>)` — and that a role
-// file of the issue's repository defines a role of its own (api.Options.RepositoryRoles). It is
-// exported for the rigs under packages/pi-legion, which restate it, as AddressingFragment is.
-func DeploymentRolesFragment() string {
+// Legion's five in the order of the line (BuiltinRolesInOrder), `<name> (<type>)` — that a role
+// file of the issue's repository defines a role of its own (api.Options.RepositoryRoles), and each
+// role those files define now (repository, ownersRepositoryRoles) in the same form, followed by
+// ` with the model <model>` where the file names one. It is exported for the rigs under
+// packages/pi-legion, which restate it, as AddressingFragment is.
+func DeploymentRolesFragment(repository []stepplan.PlanRole) string {
 	builtin := stepplan.BuiltinRolesInOrder()
 	entries := make([]string, 0, len(builtin))
 	for _, role := range builtin {
 		entries = append(entries, fmt.Sprintf("%s (%s)", role.Name, role.Type))
 	}
-	return "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") +
+	told := "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") +
 		"; and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
+	if len(repository) == 0 {
+		return told
+	}
+	defined := make([]string, 0, len(repository))
+	for _, role := range repository {
+		entry := fmt.Sprintf("%s (%s)", role.Name, role.Type)
+		if role.Model != "" {
+			entry += " with the model " + role.Model
+		}
+		defined = append(defined, entry)
+	}
+	return told + " The issue's repository defines: " + strings.Join(defined, ", ") + "."
 }
 
 // ModelsFragment is the sentence an owner is told after the roles of its deployment

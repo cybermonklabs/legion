@@ -734,9 +734,6 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 			t.Run(fmt.Sprintf("stale-tester=%t/tester-first=%t", staleTester, testerFirst), func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := returnEngine()
-				deployment := deploymentRoles()
-				deployment.Roles["builder"] = plan.RoleDef{Name: "builder", Type: plan.TypeImplementation}
-				engine.cfg.Deployment = deployment
 				root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 					Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 				seedIssue(t, pool, root)
@@ -928,9 +925,6 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 			Role: "critic", PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"})
 		seedJoinedReviewerHistory(t, pool, key, generation, "a", 4)
 	})
-	if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
-		t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
-	}
 	pr := joinPullRequest(root.Key, headOne)
 
 	reviewerAgent, criticAgent := plan.Agent{Task: "a", Place: 4}.ID(), plan.Agent{Task: "a", Place: 5}.ID()

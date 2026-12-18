@@ -460,7 +460,7 @@ func (r *idleWakeRig) address() string {
 }
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
-// implementer, and each role outside Legion's six (claim.IsDeploymentRole), which only a test that
+// implementer, and each role outside Legion's six (claim.IsPlanRoleName), which only a test that
 // records it in the issue's plan gives a claim — and records where each launcher writes its
 // generations so the role process can be handed its boot token. Every issue of the rig has its
 // implementer's claim; the root architect has a claim only where a subtest starts it (the wakes of
@@ -476,7 +476,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) || claim.IsDeploymentRole(claim.Role(role)) {
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) || claim.IsPlanRoleName(claim.Role(role)) {
 			wanted[role] = token
 		}
 	}

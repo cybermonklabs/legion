@@ -180,7 +180,7 @@ const (
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
 // worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsPlanRoleName(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)

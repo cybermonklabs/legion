@@ -48,8 +48,9 @@ func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, d plan.Deployment, k
 	var left string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, d, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardWithdrawn,
+		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardWithdrawn,
 			Head: conflictHead, Repo: "sjawhar/legion", PullRequest: 42})
+
 		return err
 	})
 	return left
@@ -550,7 +551,7 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 			issue := storedIssue(t, pool, "LEGION-208")
 			pr := recordedPR(t, pool, issue.Key)
 			pr.HeadSHA = forwardHead
-			engine := withDeployment(readsAfter(7 * time.Minute))
+			engine := readsAfter(7 * time.Minute)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				s, err := firstScope(ctx, tx, engine, issue)
 				if err != nil {

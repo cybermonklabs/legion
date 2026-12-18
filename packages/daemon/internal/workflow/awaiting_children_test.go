@@ -835,8 +835,8 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 // A retried start of a task's step is held by an open Dispatch child unless the entry of that
 // step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
 // whatever entry the role of an earlier step at the same phase stands on. The issue's one task
-// runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
-// linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
+// runs `checker linter`, two steps of roles the plan defines (planRolesOf) at the one phase step,
+// and is held at the linter's step 2 for a failed claim under an
 // open child. The architect's retry starts the linter's step again. Where the checker's ended run
 // stands on an entry a move out of retro raised and the linter's on none, the child holds the
 // start: the issue waits in awaiting_children holding step, and no linter is started. Where the
@@ -862,7 +862,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})

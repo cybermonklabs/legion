@@ -37,7 +37,7 @@
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
 //     directory of the one judge of each item of the run that has one (ownerCasesJudges,
-//     `attest-needs`, only where its input exists): `judge <item>: <directory>`. Each is
+//     `role-step` and `attest-needs`, only where their input exists): `judge <item>: <directory>`. Each is
 //     a directory of a random name that holds a copy of the run's judge-input.md alone, or of its
 //     judge-input-<item>.md as judge-input.md, under
 //     <work>/panels for the map's runs (`map`, <runs dir> <work>/maps/runs) and under
@@ -55,9 +55,9 @@
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,
 //     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners and
-//     its label launches none) or split where its case list holds no case, and that it
+//     its label launches none) or one of B3 and split whose case list holds no case, and that it
 //     requires, a `set:<set>` cell, none of its required runs scored, with the reason it did not
-//     run as `notRun` and verdict UNKNOWN: for split under `head`, of its 24 required
+//     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
 //     counts name, or, with no counts, every one. That head's record is the one
 //     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
@@ -94,9 +94,9 @@
 //     the line of an arm whose cells count runs of split, `set split: ` and the pool its cases were
 //     drawn from (owner-cases.ts SPLIT_POOL). An arm
 //     left with no run case once the run cases of each set that did not run are taken out has no
-//     line: `a` where split does not run, and every arm where the source
+//     line: `r` where B3 does not run, `a` where split does not run, and every arm where the source
 //     head holds sub-owners and its label launches none. The
-//     line of an arm left with run cases that takes runs of a set that did not run, `h` for
+//     line of an arm left with run cases that takes runs of a set that did not run, `h` for B3 and
 //     split, then ends with `; set <set>: not run: <reason>` for each such set, as that same source
 //     head decides it (`cells`), followed by `; verdict UNKNOWN` for a set that head requires; a
 //     set the unlaunched sub-owners leave unrun shows in its `set:<set>` cells alone.

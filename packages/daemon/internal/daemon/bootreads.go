@@ -446,7 +446,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// roleOverlay is one Oh My Pi settings overlay one of Legion's roles names in its
 // PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
 // (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
 // which <reader>: <why>`).

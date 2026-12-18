@@ -104,11 +104,12 @@ run_owner_cases() {
 # cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
 # which owner-cases-run.ts starts inside the case's replay, with the replay's values in
 # SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT and _SESSION_ID, the file of the
-# case's catch-up record in SKILL_SCENARIOS_REPLAY_CATCH_UP (owner-cases-run.ts catchUpFile) and
-# the act its planning part ends at in SKILL_SCENARIOS_REPLAY_PART_END (owner-cases-run.ts
-# PartAct). Its run directory is the one the map names NAME. With SKILL_SCENARIOS_REPLAY_SUB_OWNER,
-# the file of a sub-owner (owner-cases-run.ts subOwnerSessions: its issue, its task and the plan
-# the label took),
+# case's catch-up record in SKILL_SCENARIOS_REPLAY_CATCH_UP (owner-cases-run.ts catchUpFile), the
+# act its planning part ends at in SKILL_SCENARIOS_REPLAY_PART_END (owner-cases-run.ts PartAct),
+# and for a case of B3 the directory of its repository's role files in its checkout in
+# SKILL_SCENARIOS_REPLAY_ROLES, which its daemon stand-in gives the label's plan-check. Its run
+# directory is the one the map names NAME. With SKILL_SCENARIOS_REPLAY_SUB_OWNER, the file of a
+# sub-owner (owner-cases-run.ts subOwnerSessions: its issue, its task and the plan the label took),
 # it is that sub-owner's session, after the owner's, in the same replay under a session of its
 # own, its run directory the run's sub-owners/<issue>/<task>, and it takes the catch-up record and
 # no act. With SKILL_SCENARIOS_REPLAY_QUESTION, the run's questions.txt, it is the owner's question
@@ -216,7 +217,9 @@ owner_cases_git() {
 #     the owner's world answer's one notice, which the label's launch publishes on the owner's role
 #     topic and nothing else, the case's checkout as the workspace, its owner's texts the label's
 #     own (owner_cases_texts), the replay's gh, first on the pane's PATH, for an arm given the
-#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
+#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile; a case
+#     of B3's roles are its checkout's role files, which the label's launch reads from the
+#     workspace;
 #   - task.txt, the record of the task as given: that publish as the owner receives it, its
 #     message, a blank line and the catch-up notice's payload (owner_cases_task);
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
@@ -244,7 +247,7 @@ owner_cases_git() {
 # holds, a backlog child in no phase of the owner's tree; the sub-owner's issue stands at the phase
 # planning and in_progress, as Legion holds an issue while a task stands at its parts; the launch
 # is the sub-owner's (owner_cases_launch), of its claim (texts/claim.json) and no notice, with the
-# arm's guidance as the owner's; LEGION_ISSUE is that issue; the owner's texts are
+# arm's guidance and roles as the owner's; LEGION_ISSUE is that issue; the owner's texts are
 # already in the checkout; and its one turn is the label's own start of the sub-owner, the launch
 # answer's `task`. An answer with no task is a rig error, named by the answer's file and its
 # fields. It is asked no question.
@@ -292,6 +295,7 @@ owner_cases_session() {
   # owner_cases_launch writes: the launch request names the stand-in's URL, so the stand-in starts
   # first and reads the file when the pane registers, after the launch.
   [ "$task" = - ] || claim=(--agent-file "$R/texts/agent")
+  [ -z "${SKILL_SCENARIOS_REPLAY_ROLES:-}" ] || claim+=(--roles "$SKILL_SCENARIOS_REPLAY_ROLES")
   if [ -n "$sub" ]; then
     claimed=planning
     jq -e --argjson plans "$(jq -c .plans <<<"$entry")" --arg owner "$owner" --arg issue "$issue" '
@@ -414,17 +418,18 @@ owner_cases_task() {
 
 # owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
 # the owner's launch as rig.sh's owner_launch does with the same arguments. For a sub-owner's
-# session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, it adds the sub-owner's task to
-# the claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
+# session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, it adds the sub-owner's task to the
+# claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
 # composer reads it, the request owner-only as owner_launch keeps it, since it can name the batch's
 # NATS URL; jq reads the request on its stdin, never from argv. A sub-owner's answer names the
 # agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
 # stand-in's --agent-file (owner_cases_session), and an answer that names none is a rig error, named
-# by the answer's file and its fields.
+# by the answer's file and its fields. A case of B3's roles reach the owner through its checkout's
+# role files, which the label's launch reads from the workspace, so no session adds them here.
 # owner_launch takes no sub-owner, so its lines from launch_request to the pane's
-# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds the sub-owner put into
-# its pipe and the sub-owner's read of its agent put after the label's launch, and a change to one
-# body is made in both.
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds it put into its
+# pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
+# is made in both.
 owner_cases_launch() {
   local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
   if [ -z "$sub" ]; then
@@ -436,8 +441,10 @@ owner_cases_launch() {
     jq --slurpfile sub "$sub" '.claim += {task: $sub[0].task} | . + {plan: $sub[0].plan}' |
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
-  jq -er '.agent | strings | select(. != "")' "$R/texts/launch-answer.json" >"$R/texts/agent" ||
-    fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
+  if [ -n "$sub" ]; then
+    jq -er '.agent | strings | select(. != "")' "$R/texts/launch-answer.json" >"$R/texts/agent" ||
+      fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
+  fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
     echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"

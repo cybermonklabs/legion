@@ -6,20 +6,26 @@ body: |-
     and names what replaces it, so the daemon does not boot and `legion config check` exits 1:
     remove the key before you upgrade. `worker_backends`, `role_config_files`,
     `worker_stall_backstop_hours` and a hook's `roles` take Legion's roles alone, `legion config
-    check` prints no `roles.<name>` line, and `role_types` stays. A task whose step names a role
-    that only the settings defined stops at boot, and its owner is told; a version of its plan
-    with a `plan_role` block for that role starts it again. A completion's `VERDICT_ROLE_FORBIDDEN`
-    refusal reads `only a tester or a role of the issue's plan reports a verdict`.
+    check` prints no `roles.<name>` line, and `role_types` stays. A completion's
+    `VERDICT_ROLE_FORBIDDEN` refusal reads `only a tester or a role of the issue's plan reports a
+    verdict`.
     A repository's role file for a name none of Legion's defines a role of its own, whose front
     matter names its `type` (one of Legion's five or one `role_types` adds) and may name its
     `model`, and whose text is its prompt: `register_plan` reads it from the issue's repository at
     its default branch's head for a step whose role neither Legion nor the plan defines, records it
     with that version of the plan, refuses a file that defines no role with `409 PLAN_REFUSED`
     naming the file, and answers a read GitHub fails `502 REPOSITORY_READ_FAILED` naming the file,
-    never from a copy kept from an earlier read; a step whose role nobody defines is refused as
-    `… which neither Legion, the plan nor the repository's .legion/roles defines.`, and a
+    never from a copy kept from an earlier read; a later version that names again a role the plan
+    in force defines keeps that definition, so the first version that names a role of a file pins
+    it. A role of a plan, by a block or a file, whose type is none of the deployment's types is
+    refused, unless the plan in force gives the role that type already; a role file that is not
+    UTF-8 text with no NUL byte is refused naming it. A step whose role nobody defines is refused
+    as `… which neither Legion, the plan nor the repository's .legion/roles defines.`, and a
     project's `default_steps` that names such a role as `… which is none of the roles of Legion's a
     project's default steps may name (planner, implementer, tester, reviewer, acceptance).`
+    An owner's launch names Legion's five step roles, says a role file of the issue's repository
+    defines a role of its own, and lists each role the repository's files define at its default
+    branch's head whose type and model a plan may name, with its type and any model its file names.
     `GET /legion/v1/state` serves `settings` with no `roles` key (daemon API contract entry
     20261217170432).
 time: 2026-12-17T17:29:46Z

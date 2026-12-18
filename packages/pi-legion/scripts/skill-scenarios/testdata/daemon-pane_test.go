@@ -25,7 +25,7 @@ import (
 // the daemon's own. The rig's check is the key table's default, and this checkout's daemon has the
 // key, so the rig tells every architect the sentence.
 func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
-	if got, want := deploymentRolesLine(), daemon.DeploymentRolesFragment(); got != want {
+	if got, want := deploymentRolesLine(), daemon.DeploymentRolesFragment(nil); got != want {
 		t.Errorf("deploymentRolesLine() = %q, want the daemon's %q", got, want)
 	}
 
@@ -129,7 +129,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	const defaultBranch = "trunk"
 	models := daemon.ModelsFragment(nil)
 	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
-	roles := daemon.DeploymentRolesFragment()
+	roles := daemon.DeploymentRolesFragment(nil)
 	for _, launch := range []struct {
 		role claim.Role
 		root bool

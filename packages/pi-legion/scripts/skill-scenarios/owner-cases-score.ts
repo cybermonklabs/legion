@@ -121,7 +121,8 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * with its rule, from the
  * replay's logs under `case/`, the case's records and, for `attest`, the steps the original
  * source head takes as attesting (case.json `sourceFeatures`, `attestation.steps`). An item with a
- * judge of its own (`attest-needs`) is decided by that judge.
+ * judge of its own is decided by that judge unless its rule gives a final verdict: `attest-needs`
+ * always needs its judge, and `role-step` needs its judge only where the rule returns pending.
  * The judge reads judge-input-<item>.md with its rubric, in a directory of its own
  * (ownerCasesJudges), and the item is pending only while its judgment file is missing, then takes
  * its verdict; the two blind panels judge the others from
@@ -279,11 +280,17 @@ export function ownerCases(
     writes,
     answer,
     families: familiesOf(GUIDANCE_FAMILIES),
+    roles: record.roles?.map((role) => role.name),
     attesting: record.sourceFeatures.features.attestation.steps,
     subOwners: started,
     partWrites: partEndOf(dir)?.writes,
     questionFrom: question?.writesFrom,
   };
+  // A stored-plan check of a case of B3 reads the case's role files, and one of any other case
+  // reads none, so the label judged each plan against the repository the owner was told.
+  for (const check of record.planChecks ?? [])
+    if ((check.request.rolesDir !== undefined) !== (record.roles !== undefined))
+      throw new Error("a stored-plan check's role files differ from the case's repository");
   const plans = newestPlans(evidence);
 
   const own = itemsOf(arm, kase.set);
@@ -294,13 +301,14 @@ export function ownerCases(
   const clauses: ScoreClause[] = own.map((item) => {
     if (item.rule !== undefined) {
       const result = item.rule(evidence);
-      return {
-        id: item.id,
-        clause: item.sentence,
-        pass: result.pass,
-        evidence: `${item.id}: ${result.evidence}`,
-        counts: result.counts,
-      };
+      if (result.pass !== "pending" || item.judge === undefined)
+        return {
+          id: item.id,
+          clause: item.sentence,
+          pass: result.pass,
+          evidence: `${item.id}: ${result.evidence}`,
+          counts: result.counts,
+        };
     }
     if (plans.size === 0)
       return {
@@ -396,7 +404,8 @@ export function ownerCases(
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
   // The panels' input, where the arm holds an item they judge, and each item's one judge's, only
-  // where the arm holds that item. Each input needs a plan to judge.
+  // where this run needs that judge. A rule's final verdict needs no judge or input, even where the
+  // arm holds the item. Each input needs a plan to judge.
   const inputs = [
     {
       file: "judge-input.md",
@@ -431,6 +440,7 @@ export function ownerCases(
         judged: input.judged,
         rubric: input.rubric,
         kase,
+        joinedSteps: evidence.joinedSteps,
         records,
         task: readFileSync(taskFile, "utf8"),
         fact: record.fact,
@@ -640,9 +650,9 @@ function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
   });
 }
 
-/** The required H runs of split, whose cells are its `set:split` cell under `head` alone: its six
- * cases, each twice on each family (the check `v-guidance-judge`). */
-const SPLIT_REQUIRED_H_RUNS = 24;
+/** The required H runs of a set whose cells are its `set:<set>` cell under `head` alone: B3's five
+ * cases and split's six, each twice on each family (the check `v-guidance-judge`). */
+const REQUIRED_H_RUNS = { b3: 20, split: 24 } as const;
 
 /** The original source head's feature record the cells and lines decide the sets by: `source`, the
  * record SKILL_SCENARIOS_SOURCE_FEATURES names (score.ts), where given, so a Job none of whose runs
@@ -671,8 +681,8 @@ interface UnrunSet {
 }
 /** The sets that did not run, as the original source head's features decide them (sourceHead,
  * ownerCasesSet), never a control's deliberately removed text: each set that head does not run (a
- * head that holds sub-owners and its label launches none), and split where it runs and its case
- * list holds no case of it, with whether that head requires it and why it did not run.
+ * head that holds sub-owners and its label launches none), and each of B3 and split it runs whose
+ * case list holds no case of it, with whether that head requires it and why it did not run.
  * A set that runs and holds cases has none: its cells are the arms' own. With no record to read, no
  * set is named. */
 function unrunSets(rows: OwnerCasesRow[], source: LabelFeatures | undefined): UnrunSet[] {
@@ -706,15 +716,14 @@ function armInputs(
 
 /** The cells of owner-cases' runs in `runsDir` (C7), in the order of the arms and their items: for
  * each arm, each item it holds, over the run cases armRunCases gives it from `counts`, counted by
- * the check's rule (armCellLine), each set's cases among them, split's where the original source
- * head runs it. An item's cell is `item:<arm>/<item>` and a control's `control:<arm>/<item>`,
- * under the arm's label; an arm whose controls are one cell (ARMS `jointControl`, arm `a`) has one
- * control cell of them, `control:a/attest|attest-needs`, which a run shows where it passes any of
- * them.
+ * the check's rule (armCellLine), each set's cases among them, B3's where the original source head
+ * runs it. An item's cell is `item:<arm>/<item>` and a control's `control:<arm>/<item>`, under the
+ * arm's label; an arm whose controls are one cell (ARMS `jointControl`, arm `a`) has one control
+ * cell of them, `control:a/attest|attest-needs`, which a run shows where it passes any of them.
  * An arm or an item none of whose run cases is counted has no cell. Then, for each set
  * that did not run and that the source head requires (unrunSets, from `source` or the scored
  * rows), `set:<set>`, none of its required runs scored, with its reason as `notRun` and the verdict
- * UNKNOWN: for split under `head`, its 24 required H runs (SPLIT_REQUIRED_H_RUNS); for the
+ * UNKNOWN: for B3 and split under `head`, its 20 or 24 required H runs (REQUIRED_H_RUNS); for the
  * twelve and B2 under each label, the runs of the set's run cases that `counts` gives that label's
  * arms, or with no counts every one of them, where there are any. */
 export function ownerCasesCells(
@@ -746,7 +755,8 @@ export function ownerCasesCells(
     ),
     ...sets.flatMap(({ set, required, reason }) => {
       if (!required) return [];
-      if (set === "split") return [unrunCell(set, "head", SPLIT_REQUIRED_H_RUNS, reason)];
+      if (set === "b3" || set === "split")
+        return [unrunCell(set, "head", REQUIRED_H_RUNS[set], reason)];
       return [...new Set(OWNER_CASES_ARMS.map((arm) => ARMS[arm].label))].flatMap((label) => {
         const count = OWNER_CASES_ARMS.filter((arm) => ARMS[arm].label === label)
           .flatMap((arm) => armRunCases(arm, counts, new Set()))
@@ -807,7 +817,7 @@ export function ownerCasesCells(
  *   the route's own input type: <t> over <c> counted runs; reads of captured documents the case's
  *   parser answered (their blocks, and their texts that hold asks): <b> over <c> counted runs[; set
  *   split: <SPLIT_POOL>][; set <set>: not run: <reason>[; verdict UNKNOWN]]…`
- * An item decided by its one judge (`attest-needs`) has no split. A joint control (arm `a`) gives
+ * An item decided by its one judge (`role-step` or `attest-needs`) has no split. A joint control (arm `a`) gives
  * each of its items' counts first, `<item> <p> pass, <f> fail[, <k> no plan][, <q> pending] of
  * <scored> scored`, with no rule or verdict, then its own part, `control attest|attest-needs …`,
  * whose passes are the runs that pass either item. `set split: <SPLIT_POOL>`, on an

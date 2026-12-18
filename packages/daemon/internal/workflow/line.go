@@ -905,25 +905,18 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 }
 
 // lostWork says whether the step of w's task at place is lost to d, and why, in the words the
-// task's stop gives (lostStop), with the role the stop's notice names: a step whose role nobody
-// defines for the issue (lostRole over d and the roles the plan in force defines,
-// Walk.deployment), a role the deployment lost, whose step no role may start (stopLostRole); or a
-// step whose role the plan in force defines (plan.RoleOf) with a model d does not list
-// (plan.Deployment.Lists), a model the deployment no longer lists. Legion's own roles are in every
-// deployment (config.Config.Deployment, and New's default), and a role of the plan is kept with
-// the version that defines it, so only a role outside Legion's six that the plan in force does not
-// define can be lost. register_plan
-// judged a plan role's model against the models listed then, and the role, carried into each
-// later generation (record.Store.CarryPlan), keeps it while the settings change under it.
+// task's stop gives (lostStop), with the role the stop's notice names: a step whose role the plan
+// in force defines (plan.RoleOf) with a model d does not list (plan.Deployment.Lists), a model the
+// deployment no longer lists. register_plan judged a plan role's model against the models listed
+// then, and the role, carried into each later generation (record.Store.CarryPlan), keeps it while
+// the settings change under it. A role of the plan is kept with the version that defines it, and
+// Legion's own roles are in every deployment, so no step loses its role.
 func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role string, lost bool) {
 	step, ok := record.StepAt(w.Steps, place)
 	if !w.Stored || !ok {
 		return "", "", false
 	}
 	planned := w.planRole(step.Role)
-	if planned == nil && lostRole(claim.Role(step.Role), d) {
-		return fmt.Sprintf("step %d names the role %s, which neither Legion nor the issue's plan defines", place.Position, step.Role), step.Role, true
-	}
 	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
 		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
 			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
@@ -943,8 +936,8 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 }
 
 // deployment is d as w's issue reads it: the roles d defines and each role the plan in force of
-// the issue defines (planDeployment), so a step of a role of the plan is no step of a role the
-// deployment lost, and a message to its role reaches it (lostRole).
+// the issue defines (planDeployment), so a step of a role of the plan reads that role's type, as
+// the merge forward's fence reads whether the role reviews a recorded head.
 func (w Walk) deployment(d plan.Deployment) plan.Deployment {
 	return planDeployment(record.PlanRoles(w.Roles), d)
 }

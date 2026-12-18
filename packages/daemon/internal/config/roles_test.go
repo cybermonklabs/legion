@@ -65,15 +65,23 @@ func TestRoleTypesAreReadAndRefused(t *testing.T) {
 }
 
 // The deployment a plan is judged against holds Legion's own roles (plan.BuiltinRoles) and no other
-// role: a role an issue's plan defines is added by the reader of that plan (plan.RolesOf).
+// role: a role an issue's plan defines is added by the reader of that plan (plan.RolesOf). The
+// types a role of a plan may have are Legion's five, then each `role_types` adds.
 func TestTheDeploymentHoldsLegionsOwnRoles(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := plan.Deployment{Roles: plan.BuiltinRoles(), GHDirBesideFiles: true}
+	want := plan.Deployment{Roles: plan.BuiltinRoles(), Types: plan.LegionTypes(), GHDirBesideFiles: true}
 	if got := cfg.Deployment(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Deployment() = %+v, want Legion's own roles %+v", got, want)
+	}
+	added, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv)
+	if err != nil {
+		t.Fatalf("Load with role_types: %v", err)
+	}
+	if got, want := added.Deployment().Types, append(plan.LegionTypes(), "security"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Deployment().Types with role_types [security] = %v, want %v", got, want)
 	}
 }
 
