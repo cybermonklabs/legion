@@ -439,26 +439,26 @@ test("accept (1)(2) natural: the priority page's first row, status strip and Ope
     requests: load.traffic.byRoute(),
     total: load.traffic.total(),
   });
-  expect(
+  expect.soft(
     facts.rowTops,
     "(1) the first row's top in each frame from its first until the page is quiet"
   ).toHaveLength(1);
-  expect(
+  expect.soft(
     facts.titlesAtFirstRow,
     "(1) the references' titles the description drew in the first frame of the first row"
   ).toBe(PRODUCTION_TITLES);
-  expect(
+  expect.soft(
     facts.stripHeights,
     "(2) the status strip's height in each frame from the first row's first until the page is quiet"
   ).toHaveLength(1);
-  expect(facts.stripHeights[0], "(2) the strip stands in the first row's first frame").not.toBe(
+  expect.soft(facts.stripHeights[0], "(2) the strip stands in the first row's first frame").not.toBe(
     null
   );
-  expect(
+  expect.soft(
     facts.linksBoxes,
     "(2) the Open in line's top and height in each frame from the first row's first until the page is quiet"
   ).toHaveLength(1);
-  expect(citedReads, "(3) the page's reads of the records the description cites").toEqual([]);
+  expect.soft(citedReads, "(3) the page's reads of the records the description cites").toEqual([]);
 });
 
 // (1) and (2) in the worst order: the editor's library and the work's whole read held until the
@@ -486,29 +486,29 @@ test("accept (1)(2) held: the priority page's first row, status strip and Open i
     "library",
     "whole",
   ]);
-  expect(facts.loadingRestSeen, "the waiting strip was drawn while the whole read was held").toBe(
+  expect.soft(facts.loadingRestSeen, "the waiting strip was drawn while the whole read was held").toBe(
     true
   );
-  expect(
+  expect.soft(
     facts.rowTops,
     "(1) the first row's top in each frame from its first until the page is quiet"
   ).toHaveLength(1);
-  expect(
+  expect.soft(
     facts.titlesAtFirstRow,
     "(1) the references' titles the description drew in the first frame of the first row"
   ).toBe(PRODUCTION_TITLES);
-  expect(
+  expect.soft(
     facts.stripHeights,
     "(2) the status strip's height in each frame from the first row's first until the page is quiet"
   ).toHaveLength(1);
-  expect(facts.stripHeights[0], "(2) the strip stands in the first row's first frame").not.toBe(
+  expect.soft(facts.stripHeights[0], "(2) the strip stands in the first row's first frame").not.toBe(
     null
   );
-  expect(
+  expect.soft(
     facts.linksBoxes,
     "(2) the Open in line's top and height in each frame from the first row's first until the page is quiet"
   ).toHaveLength(1);
-  expect(citedReads, "(3) the page's reads of the records the description cites").toEqual([]);
+  expect.soft(citedReads, "(3) the page's reads of the records the description cites").toEqual([]);
 });
 
 /** Opens priority `open`'s row of the priorities table under load and reads, from the first frame
@@ -684,6 +684,7 @@ test("accept (4a): a priority with no description moves nothing on its page or i
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OPS", name: "Ops" });
   const empty = await createPriority({ description: "", owner: "alice", title: "Nothing written" });
   const next = await createPriority({
     description: "The priority under the empty one.",
@@ -729,6 +730,7 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "PRIV", name: "Private" });
+  await createProject({ key: "OPS", name: "Ops" });
   const cited = await createIssue({ project: "CORE", title: "The order of the priorities" });
   const gone = await createComment(cited.key, { body: "This note is deleted." });
   await deleteComment(gone.id);
@@ -834,4 +836,92 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
     pageFacts(alice.load.probe).rowTops,
     "(4) alice's first row's top until the page is quiet"
   ).toHaveLength(1);
+});
+
+// (4c) A cited comment deleted, and a cited issue renamed, while the page is open: the editor draws
+// the comment as deleted and names the issue by its new title, with no reload, as it does for every
+// other text whose references it reads itself.
+test("accept (4c): a cited comment deleted and a cited issue renamed while the page is open are redrawn with no reload @phone", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OPS", name: "Ops" });
+  const cited = await createIssue({ project: "CORE", title: "The order of the priorities" });
+  const comment = await createComment(cited.key, { body: "The order moved below sales." });
+  const priority = await createPriority({
+    description: `The order is dispatch://${cited.key}, moved by the note dispatch://${cited.key}/comment/${comment.id} on 2026-11-21.`,
+    owner: "alice",
+    title: "Cites a comment",
+  });
+  await addWork(priority.id, 3);
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page
+    .getByTestId("main-content")
+    .getByRole("textbox", { exact: true, name: "Description" });
+  const commentTitle = editor.locator(
+    `.dispatch-reference[data-dispatch-href="dispatch://${cited.key}/comment/${comment.id}"]`
+  );
+  const issueTitle = editor.locator(`.dispatch-reference[data-dispatch-href="dispatch://${cited.key}"]`);
+  await expect(commentTitle).toContainText("comment by");
+  await expect(commentTitle).not.toContainText("deleted");
+  await expect(issueTitle).toHaveAttribute("aria-label", /The order of the priorities/);
+  const before = { comment: await commentTitle.textContent(), issue: await issueTitle.getAttribute("aria-label") };
+  await deleteComment(comment.id);
+  await patchIssue(cited.key, { title: "The order, renamed" });
+  await expect
+    .soft(commentTitle, "(4c) the deleted comment's title, with no reload")
+    .toContainText("deleted");
+  await expect
+    .soft(issueTitle, "(4c) the renamed issue's title, with no reload")
+    .toHaveAttribute("aria-label", /The order, renamed/);
+  evidence(testInfo, "live", {
+    after: { comment: await commentTitle.textContent(), issue: await issueTitle.getAttribute("aria-label") },
+    before,
+  });
+});
+
+// (3) and (1) on the priorities table's first load: the closed rows' excerpts read no record their
+// descriptions cite, the read of the priorities answering their titles, and the row under one stays
+// where it was first drawn.
+test("accept (3) table load: the priorities table's closed rows read no cited record and move nothing @phone", async ({
+  page,
+}, testInfo) => {
+  const cited = await seedCited();
+  const first = await createPriority({
+    description: productionDescription(cited),
+    owner: "alice",
+    title: "Cites six",
+  });
+  const second = await createPriority({
+    description: "The priority under the one that cites six.",
+    owner: "alice",
+    title: "The next priority",
+  });
+  await addWork(first.id, 3);
+  const rowOf = (id: string) => `tr:has(a[data-priority-link][href$="/priorities/${id}"])`;
+  await page.addInitScript(installProbe, {
+    row: rowOf(second.id),
+    scope: rowOf(first.id),
+  } satisfies ProbeConfig);
+  const traffic = watchApiRequests(page);
+  const cpu = await underLoad(page);
+  try {
+    await page.goto("/priorities");
+    await expect(
+      page.getByRole("region", { name: "Priorities" }).getByRole("button", { name: "Open #1 Cites six" })
+    ).toBeVisible({ timeout: 120_000 });
+    await expectLoadSettled(traffic);
+  } finally {
+    await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => undefined);
+    await cpu.detach().catch(() => undefined);
+  }
+  const probe = await readProbe(page);
+  const frames = fromFirst(probe.frames, (frame) => frame.row !== null);
+  const citedReads = traffic.requests.filter((request) => CITED_READ.test(request.path));
+  const nextRowTops = changes(frames.map((frame) => frame.row));
+  evidence(testInfo, "table-load", { citedReads, frames, nextRowTops, requests: traffic.byRoute() });
+  expect.soft(citedReads, "(3) the priorities page's reads of the records its descriptions cite").toEqual([]);
+  expect
+    .soft(nextRowTops, "(1) the second row's top in each frame from its first until the page is quiet")
+    .toHaveLength(1);
 });
