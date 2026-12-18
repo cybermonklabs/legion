@@ -2439,6 +2439,7 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 // with Fatalf, since every later row is read against it: on a server whose document socket takes
 // the sign-in cookie alone, the run stops there, at that server's plain-text 401 "unauthorized".
 func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
+	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
 	const document = "socket-notes.md"
 	var created struct {
