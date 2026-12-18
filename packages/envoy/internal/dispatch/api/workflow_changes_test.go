@@ -1,0 +1,150 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func init() {
+	readRowDrives["GET /api/v2/workflow-changes"] = rowDrive{
+		target:    "/api/v2/workflow-changes?day=2026-12-07",
+		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
+	}
+}
+
+// workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
+type workflowChangeRead struct {
+	Node      string    `json:"node"`
+	Kind      string    `json:"kind"`
+	Issue     string    `json:"issue"`
+	ChangedAt time.Time `json:"changed_at"`
+}
+
+// retimeWrites moves the writes of workflow node kind/id, oldest first, to the times given: each
+// write's tuples share the time its handler stamped, which a test cannot choose.
+func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ...time.Time) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select distinct at from workflow_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written []time.Time
+	for rows.Next() {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		written = append(written, at)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != len(times) {
+		t.Fatalf("%s %s holds %d writes, want %d", kind, id, len(written), len(times))
+	}
+	for i, at := range written {
+		seedExec(t, database, "retime a workflow write", `update workflow_tuples set at = $4 where from_kind = $1 and from_id = $2 and at = $3`, kind, id, at, times[i])
+	}
+}
+
+// GET /api/v2/workflow-changes answers each write of an issue's plan, and each write of a run of
+// an acceptance step, whose time falls in the UTC day, oldest first: the node, plan or acceptance,
+// its issue and the write's time. A run of another role is no change, and a write of an issue the
+// caller does not see is left out. A read that lists every step, one that groups a node's writes
+// into one, or one that leaves out the day's bounds or the project's visibility fails here.
+func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice", "bob")
+	issue := createTestIssue(t, handler, "WF", "A planned issue")
+	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
+	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+
+	plan, privatePlan := uuid.NewString(), uuid.NewString()
+	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
+		putPlanRecordOK(t, handler, write.issue, write.id, map[string]any{
+			"actor": daemonSessionOf(write.project), "generation": 1, "source": "default",
+			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
+		})
+	}
+	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
+	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
+	putStepOK(t, handler, issue, acceptance, map[string]any{
+		"actor": daemonSessionOf("WF"), "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": at(15),
+	})
+
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	retimeWrites(t, database, "plan", plan, day.Add(9*time.Hour))
+	retimeWrites(t, database, "step", implementer, day.Add(9*time.Hour+30*time.Minute))
+	retimeWrites(t, database, "step", acceptance, day.Add(10*time.Hour), day.Add(24*time.Hour))
+	retimeWrites(t, database, "plan", privatePlan, day.Add(24*time.Hour-time.Microsecond))
+
+	read := func(login, query string) ([]workflowChangeRead, []byte) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+query, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s's read of %s = %d %s", login, query, response.Code, response.Body.String())
+		}
+		var raw map[string][]map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode %s: %v", response.Body.String(), err)
+		}
+		if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"changes"}) {
+			t.Fatalf("the answer's members are %v, want changes alone: %s", keys, response.Body.String())
+		}
+		for _, member := range raw["changes"] {
+			if keys := slices.Sorted(maps.Keys(member)); !slices.Equal(keys, []string{"changed_at", "issue", "kind", "node"}) {
+				t.Fatalf("a change's members are %v, want changed_at, issue, kind and node: %s", keys, response.Body.String())
+			}
+		}
+		var body struct {
+			Changes []workflowChangeRead `json:"changes"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", response.Body.String(), err)
+		}
+		return body.Changes, response.Body.Bytes()
+	}
+	same := func(got, want []workflowChangeRead) bool {
+		return slices.EqualFunc(got, want, func(a, b workflowChangeRead) bool {
+			return a.Node == b.Node && a.Kind == b.Kind && a.Issue == b.Issue && a.ChangedAt.Equal(b.ChangedAt)
+		})
+	}
+	planWrite := workflowChangeRead{Node: plan, Kind: "plan", Issue: issue, ChangedAt: day.Add(9 * time.Hour)}
+	acceptanceStart := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
+	privateWrite := workflowChangeRead{Node: privatePlan, Kind: "plan", Issue: hidden, ChangedAt: day.Add(24*time.Hour - time.Microsecond)}
+	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
+
+	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart, privateWrite}) {
+		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the plan, the acceptance run's start and the private plan, in time order",
+			got)
+	}
+	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
+		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
+	}
+	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
+		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)
+	}
+	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
+		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
+	}
+	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?day=2026-12-07", nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	for _, tc := range []struct{ query, code string }{
+		{"", "INVALID_QUERY"},
+		{"day=bad", "INVALID_QUERY"},
+		{"day=2026-12-32", "INVALID_QUERY"},
+		{"day=2026-12-07&issue=WF-1", "QUERY_KEY_UNKNOWN"},
+	} {
+		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+}

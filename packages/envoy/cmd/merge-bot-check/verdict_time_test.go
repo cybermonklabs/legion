@@ -32,6 +32,8 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-other-app", 1, "#12 changed to free"},
 		{"fork-push-missing", 1, "no journal row for github push of #14"},
 		{"missing-changes-requested", 1, "no journal row for github changes_requested of #14"},
+		{"missing-workflow-result", 1, "no journal row for dispatch result of #12"},
+		{"workflow-result-on-github-clock", 1, "dispatch result row of #12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,6 +97,8 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 			write(map[string]any{"writes": fixture["label_writes"]})
 		case path == "/api/v2/design-gate-changes":
 			write(map[string]any{"changes": fixture["design_gate_changes"]})
+		case path == "/api/v2/workflow-changes":
+			write(map[string]any{"changes": fixture["workflow_changes"]})
 		case path == "/api/v2/merge-bot/staging":
 			if query.Get("by") == "ended" {
 				byEnded.Add(1)
@@ -220,6 +224,9 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			}
 			if byEnded.Load() == 0 || len(recorded["stagings_ended"].([]any)) != 1 {
 				t.Errorf("the stagings by end day were not read: %d reads, %v", byEnded.Load(), recorded["stagings_ended"])
+			}
+			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 1 {
+				t.Errorf("the workflow changes were not recorded: %v", recorded["workflow_changes"])
 			}
 			pull := recorded["issue_pulls"].(map[string]any)
 			if _, ok := pull["ACME-99"]; !ok || pull["ACME-12"] == nil {
