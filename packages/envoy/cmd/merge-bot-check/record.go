@@ -386,3 +386,126 @@ type goalRecord struct {
 	Stagings     []stagingRead  `json:"stagings"`
 	Landed       []landedRecord `json:"landed"`
 }
+
+// windowApp is the App GitHub names for a token's check run.
+type windowApp struct {
+	ID   int64  `json:"id"`
+	Slug string `json:"slug"`
+}
+
+// windowAgent is what GitHub answered the agent's token: the author it names for the first pull
+// request the token opened, and its answer to the token's check-run post.
+type windowAgent struct {
+	Login        string `json:"login"`
+	Type         string `json:"type"`
+	CheckStatus  int    `json:"check_status"`
+	CheckMessage string `json:"check_message,omitempty"`
+}
+
+// windowPull is a pull request as the run read it: its head, and its merge with the merge commit's
+// parents once it merged.
+type windowPull struct {
+	Number         int        `json:"number"`
+	Head           string     `json:"head"`
+	Branch         string     `json:"branch,omitempty"`
+	MergedAt       *time.Time `json:"merged_at"`
+	MergedBy       string     `json:"merged_by,omitempty"`
+	MergeCommitSHA string     `json:"merge_commit_sha,omitempty"`
+	MergeParents   []string   `json:"merge_parents,omitempty"`
+}
+
+// windowPost is one merge-bot check the bot posted: when it sent it, and GitHub's answer.
+type windowPost struct {
+	Number   int       `json:"number"`
+	PostedAt time.Time `json:"posted_at"`
+	Check    checkRun  `json:"check"`
+}
+
+// windowMerge is one PUT .../pulls/<n>/merge the agent made, squash with sha pinned: merge-bot's
+// check runs at sha just before it, GitHub's answer, and the pull request after it.
+type windowMerge struct {
+	Number int    `json:"number"`
+	SHA    string `json:"sha"`
+	// Checks are every merge-bot check run at SHA, read just before the call; nil means unread.
+	Checks     []checkRun `json:"checks"`
+	CalledAt   time.Time  `json:"called_at"`
+	AnsweredAt time.Time  `json:"answered_at"`
+	HTTPStatus int        `json:"http_status"`
+	Merged     bool       `json:"merged"`
+	MergeSHA   string     `json:"merge_sha,omitempty"`
+	Message    string     `json:"message,omitempty"`
+	// After is the pull request read after the call; nil means unread.
+	After *windowPull `json:"after"`
+}
+
+// windowAsync is the bot's PUT .../pulls/<n>/merge-async, squash with sha pinned: GitHub's answer,
+// and each read of the request's result.
+type windowAsync struct {
+	Number      int               `json:"number"`
+	SHA         string            `json:"sha"`
+	MergeMethod string            `json:"merge_method"`
+	CalledAt    time.Time         `json:"called_at"`
+	AnsweredAt  time.Time         `json:"answered_at"`
+	HTTPStatus  int               `json:"http_status"`
+	Status      string            `json:"status"`
+	UUID        string            `json:"uuid,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	Reads       []windowAsyncRead `json:"reads"`
+}
+
+type windowAsyncRead struct {
+	At      time.Time `json:"at"`
+	Status  string    `json:"status"`
+	Message string    `json:"message,omitempty"`
+	SHA     string    `json:"sha,omitempty"`
+}
+
+// windowCase is one plain pull request's case: main before it (read just before the bot's post where
+// the case posts), the bot's posts and the agent's merge calls in order, and main after it.
+type windowCase struct {
+	Pull       windowPull   `json:"pull"`
+	MainBefore string       `json:"main_before"`
+	Posts      []windowPost `json:"posts"`
+	// NewHead is the head the author pushed after the bot's success (new-head alone).
+	NewHead   string        `json:"new_head,omitempty"`
+	Merges    []windowMerge `json:"merges"`
+	MainAfter string        `json:"main_after"`
+}
+
+// windowStack is the stack's case: its two layers as opened, main read before the bot's posts, the
+// bot's posts in order, its merge-async call on the upper layer, the agent's merge of the lower
+// layer, and what stands after the bot's rule for GitHub's outcome.
+type windowStack struct {
+	Number     int          `json:"number"`
+	Lower      windowPull   `json:"lower"`
+	Upper      windowPull   `json:"upper"`
+	MainBefore string       `json:"main_before"`
+	Posts      []windowPost `json:"posts"`
+	MergeAsync *windowAsync `json:"merge_async"`
+	LowerMerge *windowMerge `json:"lower_merge"`
+	// UpperAfter is the upper layer read once the call ended; nil means unread.
+	UpperAfter *windowPull `json:"upper_after"`
+	// LowerChecks and UpperChecks are every merge-bot check run at each layer's head, read after the
+	// bot's rule; nil means unread.
+	LowerChecks []checkRun `json:"lower_checks"`
+	UpperChecks []checkRun `json:"upper_checks"`
+	MainAfter   string     `json:"main_after"`
+}
+
+type successWindowRecord struct {
+	Repo string `json:"repo"`
+	// Fault names the fault the live run planted, empty for the measurement itself.
+	Fault   string  `json:"fault,omitempty"`
+	Ruleset ruleset `json:"ruleset"`
+	// BotApp is the App GitHub named for the bot's identity check run; nil means unread.
+	BotApp     *windowApp   `json:"bot_app"`
+	Agent      *windowAgent `json:"agent"`
+	NoSuccess  *windowCase  `json:"no_success"`
+	PlainLimit *windowCase  `json:"plain_limit"`
+	Stack      *windowStack `json:"stack"`
+	AfterStop  *windowCase  `json:"after_stop"`
+	NewHead    *windowCase  `json:"new_head"`
+	// Sweep is the failures the run posted on exit, where its success still stood on a head that did
+	// not merge.
+	Sweep []windowPost `json:"sweep"`
+}

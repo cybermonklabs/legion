@@ -21,6 +21,7 @@ go_library(
         "scratch_repository.go",
         "staging.go",
         "success_window.go",
+        "success_window_check.go",
         "untouched.go",
         "writer.go",
     ],
