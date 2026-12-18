@@ -32,7 +32,7 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pool := s.deps.Store.Pool
-	artifact, err := s.loadArtifact(r.Context(), pool, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

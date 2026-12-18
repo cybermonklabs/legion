@@ -1,4 +1,4 @@
-/** These rows read real code colours, the keyboard focus and clipboard text, document-room
+/** These rows read real code colours, the caret, keyboard focus and clipboard text, document-room
  * updates, indexed search hits and streamed agent turns. A stub cannot prove these
  * browser/process effects.
  * @stack real the document room's updates, the search index's hits and the agent stream's
@@ -24,7 +24,9 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
+import { searchable } from "./search";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
 import { asUser } from "./users";
 
 /** What `watchPlainWrites` counted on the page. */
@@ -49,21 +51,20 @@ const markdown = [
   "```mermaid\ngraph TD\n  Start --> Finish\n```",
 ].join("\n\n");
 
+/** The number of distinct computed foreground colours in the code's token spans. */
+function tokenColourCount(code: Locator): Promise<number> {
+  return code
+    .locator(".proof-code-token")
+    .evaluateAll((spans) => new Set(spans.map((span) => getComputedStyle(span).color)).size);
+}
+
 async function checkCode(page: Page, scope: Locator): Promise<void> {
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     for (const [language, text] of samples) {
       const code = scope.locator(`pre[data-language="${language}"] > code`);
       await expect
-        .poll(
-          () =>
-            code
-              .locator(".proof-code-token")
-              .evaluateAll(
-                (spans) => new Set(spans.map((span) => getComputedStyle(span).color)).size
-              ),
-          `${language} in ${scheme}`
-        )
+        .poll(() => tokenColourCount(code), `${language} in ${scheme}`)
         .toBeGreaterThan(1);
       expect(await code.textContent()).toBe(text);
     }
@@ -88,6 +89,7 @@ async function checkCode(page: Page, scope: Locator): Promise<void> {
         ? 'pre:not([data-language]) > code, pre[data-language=""] > code'
         : `pre[data-language="${language}"] > code`;
     const code = scope.locator(selector);
+    await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
     await code.evaluate((element) => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       const selection = window.getSelection();
@@ -174,6 +176,57 @@ for (const surface of ["document", "version", "comment", "ask", "message", "agen
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(samples[0][1]);
   });
 }
+
+// SLOW(>=2s): opens a version and copies a code selection before the editor reads its move.
+test("copy in a version uses a selection the editor has not read yet", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Copy code", spec: markdown });
+  await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+  const version = page.getByRole("region", { name: "Document version 1" });
+  const first = version.locator('pre[data-language="lean"] > code');
+  const second = version.locator('pre[data-language="c"] > code');
+  await expect(first).toHaveText(samples[0][1]);
+  await expect(second).toHaveText(samples[1][1]);
+  await keepDocumentView(page, version.locator(".ProseMirror"));
+  await first.evaluate((element) => {
+    const selection = window.getSelection();
+    if (selection === null) throw new Error("the browser has no selection");
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expect.poll(async () => (await readCarets(first)).proseMirror).toBe(samples[0][1].length);
+  await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
+  await holdSelectionReads(page);
+  try {
+    const result = await second.evaluate((element) => {
+      const selection = window.getSelection();
+      const view = window.__unreadCaretView;
+      if (selection === null || view === undefined) throw new Error("missing selection or editor");
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const selected = selection.toString();
+      const editorHead = view.state.selection.head - view.posAtDOM(element, 0);
+      const copied = document.execCommand("copy");
+      return { selected, editorHead, copied, selectionAfter: selection.toString() };
+    });
+    expect(result.selected).toBe(samples[1][1]);
+    expect(result.editorHead).not.toBe(samples[1][1].length);
+    expect(result.copied).toBe(true);
+    expect(result.selectionAfter).toBe(samples[1][1]);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(samples[1][1]);
+  } finally {
+    await endSelectionHold(page);
+  }
+});
 
 // SLOW(>=2s): two document readers synchronize a typed edit and its saved version.
 test("typing highlighted code saves only the edit and sends it to another reader", async ({
@@ -264,6 +317,8 @@ test("a search hit keeps the matched word marked inside highlighted code", async
   const comment = await createComment(issue.key, {
     body: "Look here:\n\n```python\nzebrawombat = 42  # value\n```",
   });
+  // The palette finds the comment by its word, so it is searchable before the palette searches.
+  await searchable("zebrawombat", "comment", comment.id);
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
@@ -355,6 +410,124 @@ async function holdHighlighterWorker(context: BrowserContext): Promise<() => voi
     await route.continue();
   });
   return releaseWorker;
+}
+
+// SLOW(>=2s): opens a version and releases held code colours over a reader's new selection.
+test("code colours keep a version's unread selection and its copied text", async ({
+  page,
+  context,
+}) => {
+  const releaseWorker = await holdHighlighterWorker(context);
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      title: "Select code while colours arrive",
+      spec: `\`\`\`lean\n${samples[0][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\`\n`,
+    });
+    await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+    const version = page.getByRole("region", { name: "Document version 1" });
+    const first = version.locator('pre[data-language="lean"] > code');
+    const second = version.locator('pre[data-language="c"] > code');
+    await expect(first).toHaveText(samples[0][1]);
+    await expect(second).toHaveText(samples[1][1]);
+    await expect(second.locator(".proof-code-token")).toHaveCount(0);
+    await keepDocumentView(page, version.locator(".ProseMirror"));
+    await first.evaluate((element) => {
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("the browser has no selection");
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await expect.poll(async () => (await readCarets(first)).proseMirror).toBe(samples[0][1].length);
+    await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
+    await holdSelectionReads(page);
+    try {
+      const before = await second.evaluate((element) => {
+        const selection = window.getSelection();
+        const view = window.__unreadCaretView;
+        if (selection === null || view === undefined)
+          throw new Error("missing selection or editor");
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return {
+          selected: selection.toString(),
+          editorHead: view.state.selection.head - view.posAtDOM(element, 0),
+        };
+      });
+      expect(before.selected).toBe(samples[1][1]);
+      expect(before.editorHead).not.toBe(samples[1][1].length);
+      releaseWorker();
+      await expect(second.locator(".proof-code-token").first()).toBeAttached();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(samples[1][1]);
+      await page.keyboard.press("Control+c");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(samples[1][1]);
+    } finally {
+      await endSelectionHold(page);
+    }
+  } finally {
+    releaseWorker();
+  }
+});
+
+for (const [key, offset] of [
+  ["End", 10],
+  ["ArrowRight", 1],
+  ["ArrowDown", 11],
+] as const) {
+  // SLOW(>=2s): opens an editor, releases held colours before selectionchange and reads the saved edit.
+  test(`code colours arriving before selectionchange keep the key's caret move (${key})`, async ({
+    page,
+    context,
+  }) => {
+    const releaseWorker = await holdHighlighterWorker(context);
+    try {
+      const text = "abcdef = 1\nghij = 2";
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({
+        project: "CORE",
+        title: "Caret in code",
+        spec: `Intro words.\n\n\`\`\`python\n${text}\n\`\`\`\n`,
+      });
+      await openSpec(page, issue.key, "abcdef = 1");
+      const block = documentEditor(page).locator('pre[data-language="python"]');
+      const code = block.locator("code");
+      await expect(code).toHaveText(text);
+      await expect(code.locator(".proof-code-token")).toHaveCount(0);
+      await placeCaret(page, "before", "abcdef", block);
+      await keepDocumentView(page);
+      await holdSelectionReads(page);
+      await page.keyboard.press(key);
+      // The key has finished; the held selectionchange and worker keep this window open.
+      const moved = await readCarets(code);
+      expect(moved.browser, "the browser moved the caret").toBe(offset);
+      expect(moved.proseMirror, "ProseMirror has not read the move").toBe(0);
+      releaseWorker();
+      await expect(code.locator(".proof-code-token").first()).toBeAttached();
+      await expect.poll(() => tokenColourCount(code)).toBeGreaterThan(1);
+      await endSelectionHold(page);
+      await page.keyboard.type("X");
+      let stored = "";
+      await expect
+        .poll(async () => {
+          stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+          return stored.includes("X");
+        })
+        .toBe(true);
+      const storedCode = stored.split("```python\n")[1]?.split("\n```")[0];
+      expect(storedCode, "the character lands where the key moved the caret").toBe(
+        `${text.slice(0, offset)}X${text.slice(offset)}`
+      );
+    } finally {
+      releaseWorker();
+    }
+  });
 }
 
 // SLOW(>=2s): a document opened from a search, its colours held back until the term is marked.

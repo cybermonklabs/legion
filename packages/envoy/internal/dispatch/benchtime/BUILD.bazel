@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "benchtime",
+    srcs = [
+        "benchtime.go",
+        "buffers.go",
+        "subjects.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/benchtime",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/answerswindow",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/explaintest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "benchtime_test",
+    srcs = ["benchtime_test.go"],
+    embed = [":benchtime"],
+)

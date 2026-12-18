@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -675,7 +675,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		t.Fatalf("the request's placement places %d paragraphs and leaves %d unplaced, want at least one of each", placedCount, unplacedCount)
 	}
 
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(references...), true)).Targets
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(references...), true)).Targets
 	if len(read) != len(texts) {
 		t.Fatalf("the read answered %d members, want one for each of the %d paragraphs", len(read), len(texts))
 	}

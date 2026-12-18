@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "risk": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "risk",
+    "checks",
+    "reason"
+  ],
+  "type": "object"
+}

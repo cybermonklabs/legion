@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   type BlockSpans,
   carriedBlocks,
+  editBlocks,
   mapSpans,
   spansFromBlocks,
   type TextEditRange,
@@ -254,6 +255,9 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
   ).toBeUndefined();
 });
 
+// Save sends the edit trimmed, as the build before this one does, so each carried start moves
+// back by the whitespace before the first block: that build makes a save this page kept again
+// from its record, trimmed, with the ids the record keeps.
 test("the carried starts move back by the whitespace the save trims", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
@@ -318,4 +322,46 @@ test("an emoji before a block counts as two UTF-16 units", () => {
   expect(
     carriedBlocks({ held: [], live: [{ end: 3, id: "b1", start: 1 }] }, "😀ab", "😀ab")
   ).toEqual([{ from: 0, id: "b1" }]);
+});
+
+// A save carries the block ids at the revision its If-Match names, which the server reads them
+// at. Ids the editor followed from one read of the comment's body are carried only by a save held
+// to that read's ETag: one held to another read - the comment read again once another save moved
+// it - carries none, and the server keeps each block's id by its text.
+test("a save carries the ids followed from the read its If-Match names, and none from another read", () => {
+  const followed = {
+    etag: '"4"',
+    spans: spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
+    value: twoBlocks,
+  };
+  expect({
+    anotherRead: editBlocks('"5"', followed, twoBlocks),
+    noneFollowed: editBlocks('"4"', undefined, twoBlocks),
+    thatRead: editBlocks('"4"', followed, twoBlocks),
+  }).toEqual({
+    anotherRead: undefined,
+    noneFollowed: undefined,
+    thatRead: [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ],
+  });
+});
+
+// Save sends the edit trimmed, as the build before this one does, so the ids it carries start
+// where their blocks' words start in the trimmed text: the indented code and the blank line the
+// reader put before them lose the whitespace that opens them, and the starts move back by it.
+test("a save carries ids at offsets into the edit trimmed, the whitespace before its words left out", () => {
+  const pasted = edit(
+    spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
+    twoBlocks,
+    { end: 0, start: 0 },
+    "\n    code\n1) b  \n\n",
+    "insertFromPaste"
+  );
+  expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value.trim())).toEqual([
+    { from: 13, id: "b1" },
+    { from: 20, id: "b2" },
+  ]);
 });

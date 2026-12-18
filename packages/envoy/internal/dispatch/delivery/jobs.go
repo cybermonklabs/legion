@@ -111,10 +111,9 @@ func (j *JobIntake) Run(ctx context.Context) {
 
 // jobConsumerConfig is the durable's policy: deliveryConsumerConfig's shape with this consumer's
 // name and filter, starting at new messages, since a job event older than the process says nothing
-// the run's end event and the reconcile do not. A take-over creates it at the stream's next
-// sequence when it does not exist, and otherwise right after its ack floor (takeOver,
-// takeOverStart). Its FilterSubject, AckWait and MaxAckPending keep their values for the reason
-// deliveryConsumerConfig gives, so it takes none of the intake's tuning.
+// the run's end event and the reconcile do not. takeOver decides where a take-over starts it, and
+// whether it keeps it. Its FilterSubject, AckWait and MaxAckPending keep their values for the
+// reason deliveryConsumerConfig gives, so it takes none of the intake's tuning.
 func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchJobDurable,
@@ -245,11 +244,18 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 
 // read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
 // only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile.
+// never marks the run complete because another consumer recorded its end meanwhile. A job event
+// names no attempt, so the listing is written as of the attempt the run's row names as it begins:
+// a listing that lands after a write of another attempt stores nothing (UpsertRunJobs).
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
+		return
+	}
+	attempt, err := StoredRunAttempt(ctx, j.pool, key.repo, key.runID)
+	if err != nil {
+		j.tuning.log.Error("dispatch delivery: read the attempt of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
 	}
 	fetched, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
@@ -258,7 +264,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs)); err != nil {
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

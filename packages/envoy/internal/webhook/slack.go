@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -52,7 +51,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), waits.slackAnswer)
+		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
 		defer cancel()
 		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
 		defer release()

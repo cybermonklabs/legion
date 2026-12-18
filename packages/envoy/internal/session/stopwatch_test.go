@@ -9,13 +9,15 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openWatchedRegistry opens a session registry on conn whose KV watcher has finished its initial
-// scan.
+// scan. conn is a fixture's (bustest.Fixture), so the registry creates the session bucket it finds
+// missing.
 func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 	t.Helper()
 	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
@@ -54,7 +56,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	registry := openWatchedRegistry(t, conn)
+	registry := openWatchedRegistry(t, bustest.Fixture(conn))
 
 	hold.HoldWriteLock(t, conn)
 	reading := make(chan struct{})
@@ -78,7 +80,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 func TestStopWatchIsFinal(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
+	conn := bustest.Connect(t, uri)
 	registry := openWatchedRegistry(t, conn)
 
 	var logs lockedWriter

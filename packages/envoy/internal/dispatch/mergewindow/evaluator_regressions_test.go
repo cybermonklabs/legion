@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +15,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
+	t.Parallel()
+	x := newPair(t)
+	h := x.h
+	h.Pass()
+	first := x.w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
+	h.GitHub.SetRunApp(first.ID, 2)
+	h.GitHub.RefuseWritesWithBody(http.MethodPatch, http.StatusForbidden, 1,
+		"{\"message\":\"Invalid app_id `2` - check run can only be modified by the GitHub App that created it.\"}")
+	var logged logtest.Buffer
+	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+	h.Issue("ACME-1", "ACME", 3, "M")
+	h.Pass()
+	for line := range strings.Lines(logged.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["msg"] == "dispatch: merge window: forget a run owned by another App" &&
+			record["repository"] == mergewindowtest.Repo && record["head"] == x.p &&
+			record["check_run"] == float64(first.ID) && record["run_app_id"] == float64(2) {
+			return
+		}
+	}
+	t.Fatalf("no foreign-run repair log with repository, head, run and App id:\n%s", logged.String())
+}
 
 // A pass-state read failure keeps the snapshot's give-way deadline, so recovery before the
 // bound lets the next pass post the give-way there. Negative control: replacing that deadline
@@ -60,6 +88,12 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
+	load := h.Evaluator.Load
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+		return s, err
+	}
 	h.Pass()
 	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}

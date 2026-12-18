@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -46,9 +47,9 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 				pool := migratedPool(t)
 				openTree(t, pool)
 				parent := "LEGION-208"
-				seedIssue(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
+				seedAt(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
 					Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", DefaultBranch: "main", Phase: phase.Implementing,
-					Generation: 1, Status: "in_progress", Rank: "V"})
+					Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 				if recorded {
 					seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 42,
 						Branch: "legion/LEGION-209", HeadSHA: "own-head", State: record.PullRequestOpen, Failing: []string{}, Generation: 1})
@@ -95,8 +96,11 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	if partner, paired := renames.Partner("sjawhar/legion"); paired {
 		heard = append(heard, partner)
 	}
-	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default()}
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
+	// It publishes no Dispatch event, so a read-back fails t (dispatchtest.NoStoredEventsReader).
+	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

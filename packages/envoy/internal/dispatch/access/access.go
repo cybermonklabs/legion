@@ -13,12 +13,12 @@
 // is open when it is not a restricted member: it reads every row that belongs to no project, as
 // every caller did before.
 //
-// One home. The rule is written once in SQL (store.PersonSeesProjectSQL, which the store's own
-// writes of a member kind read too, and VisibleProjectsSQL) and once in Go over a person already
+// One home. The rule is written once in SQL (accessrule.PersonSeesProjectSQL, which
+// accessrule.RecordReachedProjects reads too, and VisibleProjectsSQL) and once in Go over a person already
 // resolved (CredentialCovers, Credential.Sees), and a test holds the two equal over every
 // combination. The outside sign-in's question, whether some project names an email directly, is
 // listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this
-// package hands a statement, store.PersonSeesProjectSQL among them, starts with Marker and its own
+// package hands a statement, accessrule.PersonSeesProjectSQL among them, starts with Marker and its own
 // name, so a statement that binds one says so wherever its text is read.
 package access
 
@@ -27,11 +27,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
@@ -40,12 +40,6 @@ import (
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
 var ErrUnresolvedActor = errors.New("access: the actor carries no credential to resolve; resolve the request's caller (optionalActor)")
-
-// Querier is what this package reads through: a pool or a transaction.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Marker opens every SQL fragment this package writes; the fragment's own name and ` */` follow.
 const Marker = "/* project access: "
@@ -59,7 +53,7 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
 // an agent credential rather than a browser, and $4 its list of projects (null or empty for none).
 //
-// A project passes when the person sees it (store.PersonSeesProjectSQL; a credential of no person
+// A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
 // browser is covered everywhere; a restricted member's credential that lists projects, for those
 // alone; and every other credential for each public project and each private one it lists.
@@ -69,10 +63,14 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // broker token in every state, and for a broker token while some project is private or its person
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
-func VisibleProjectsSQL() string {
-	return fragment("VisibleProjectsSQL", `
+//
+// It names projects by its schema, public.projects, so a statement bound at a cut still reads
+// present projects. Resolve's other access tables have no shadows. It is a variable, not a
+// function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
+// Resolve sends it.
+var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 		with deployment as (
-			select exists (select 1 from projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
@@ -89,7 +87,7 @@ func VisibleProjectsSQL() string {
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or `+store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p")+`)
+				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not $3::boolean)
 					or case when viewer.restricted and viewer.listed
 						then p.key = any($4::text[])
@@ -99,9 +97,8 @@ func VisibleProjectsSQL() string {
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
-		left join projects p on true
-		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
-}
+		left join public.projects p on true
+		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -174,6 +171,12 @@ func ProjectClause(projectExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
 }
 
+// EveryProjectClause passes when the viewer sees every present project. The uncorrelated
+// subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
+func EveryProjectClause(viewerParam string) string {
+	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
+}
+
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is
 // private and the viewer does not see it: the projects whose ownership of a repository is to hide it
 // from the viewer, in a read a later slice adds. It probes the projects primary key once per row: its
@@ -207,7 +210,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 			where %[5]s
 			offset 0))`,
 		loginExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
-		store.PersonSeesProjectSQL("("+loginExpr+")", "(select person_kind.member_kind from people person_kind where person_kind.email = ("+loginExpr+"))", "seen")))
+		accessrule.PersonSeesProjectSQL("("+loginExpr+")", "(select person_kind.member_kind from people person_kind where person_kind.email = ("+loginExpr+"))", "seen")))
 }
 
 // SessionClause passes a session, by id, when it is the viewer's own; to any other viewer, never
@@ -274,8 +277,8 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //     viewer of a deployment that holds no private project (R9).
 //   - Every other viewer is relayed no session that acted in or reached a project it does not
 //     see: a session_projects pair, or a session_reached_projects pair, which a change that took
-//     the project from a person the session is tied to wrote (store.RecordReachedProjects: an
-//     access change, or a write of the person's member kind; a switch to private writes the same
+//     the project from a person the session is tied to wrote (accessrule.RecordReachedProjects: an
+//     access change; a switch to private writes the same
 //     pairs through its trigger, projectMadePrivateFunctionBody), since the transcript keeps what
 //     the session read while its person saw the project, and the rules below judge the session's
 //     people by what they see now.
@@ -304,7 +307,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //     read while the project was public. Where it lists none (the listener sent no list, as every
 //     listener does until it learns each session's projects), the session's people bound what its
 //     credential could read: a proved write must have tied it to somebody (session_owners), and
-//     every private project each person tied to it sees (store.PersonSeesProjectSQL) must be one
+//     every private project each person tied to it sees (accessrule.PersonSeesProjectSQL) must be one
 //     the viewer sees, which holds a full member's credential that sees fewer private projects
 //     than its person off that person's own sessions. So a session only people on no private
 //     project proved is watched as before, one a private project's person proved only by a viewer
@@ -335,12 +338,13 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
-// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it:
+// over accessrule.PersonSeesProjectSQLIn, and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
 // TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it, so a change of either rule here ships with a migration that replaces the
-// function. The function runs under its caller's search_path and sets none, which would save and
-// restore the setting on every call, so every table it reads is named by its schema, as
-// session_clause_visible names its tables.
+// function. The function sets no search_path, which would save and restore the setting on every
+// call; its names bind once, when the migration creates it, under the runner's search_path, and
+// every table it reads is named by its schema besides, as session_clause_visible names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).
@@ -369,7 +373,7 @@ func sessionContentFunctionBody() string {
 				left join public.people viewer_person on viewer_person.email = %[1]s
 				where not (($2->'sees') ? seen.key) and %[2]s
 				offset 0)`,
-		ViewerPerson("$2"), store.PersonSeesProjectSQLIn("public.", ViewerPerson("$2"), "viewer_person.member_kind", "seen"))
+		ViewerPerson("$2"), accessrule.PersonSeesProjectSQLIn("public.", ViewerPerson("$2"), "viewer_person.member_kind", "seen"))
 	return fmt.Sprintf(`select coalesce(not exists (
 				select 1 from public.session_projects unseen
 				where unseen.session_id = $1 and not (($2->'sees') ? unseen.project_key)
@@ -397,7 +401,7 @@ func sessionContentFunctionBody() string {
 						offset 0))
 				or (not %[1]s and %[4]s and %[5]s)
 			end, false)`,
-		open, held, store.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
+		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
 // roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
@@ -522,7 +526,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
-func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	if actor.Credential == nil {
 		return model.Viewer{}, ErrUnresolvedActor
 	}
@@ -545,7 +549,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 		viewer.Session = actor.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, broker, agent, listed).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
@@ -554,6 +558,17 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+// ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
+// session on both or on neither, and an act for a person on both or on neither.
+func ResolvesAlike(a, b model.Actor) bool {
+	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
+		return false
+	}
+	return a.Credential == nil ||
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one
@@ -569,7 +584,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 // agent of a person on it, nor keep, at a rebuild, an edge resolved while the project was public.
 // A reader still sees a reference only through its own visibility. An author that records no
 // person sees what a credential naming nobody sees: the public projects.
-func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model.Viewer, error) {
+func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) (model.Viewer, error) {
 	login := ""
 	switch {
 	case recorded.Kind == "user":
@@ -586,7 +601,7 @@ func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model
 		viewer.Session = recorded.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, false, false, []string(nil)).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}

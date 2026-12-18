@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch recovers a Define's side question that a process left unsent.
+  The definition's row records the question as owed in the transaction that commits it
+  (migration `20261208152428_definition_question_owed`).
+  Within the question's 60-second wait, the delivery sweep resends it under the definition's
+  key, so the listener drops repeat frames.
+  A successful send settlement clears the owed mark and keeps the writer and question.
+  The first delivery sweep pass after the wait clears a question still owed with no answer,
+  and the definition then reads `none`.
+  A question whose send was settled keeps its writer and question and reads `unanswered`
+  after the wait when no answer arrived.
+time: 2026-12-08T15:24:28Z
+custom:
+    Issue: define-side-question-recovery

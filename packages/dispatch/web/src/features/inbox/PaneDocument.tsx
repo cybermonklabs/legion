@@ -8,17 +8,19 @@
  * placement problem, and the same pane.
  */
 
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -27,14 +29,8 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/**
- * How long the column waits after the last change of the selected question before it opens
- * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
- * holding `j` down a list of thirty questions opens one room, not thirty.
- */
-export const DOCUMENT_SETTLE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -60,7 +56,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * before any heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];
@@ -84,8 +80,9 @@ function sectionBarOf(
     return undefined;
   }
   const contentTop = content.getBoundingClientRect().top;
-  const top = heading.getBoundingClientRect().top - contentTop;
-  const blockRect = block.getBoundingClientRect();
+  // A heading or block a fold hides is measured at its fold, where the reader sees it.
+  const top = foldAnchor(heading).getBoundingClientRect().top - contentTop;
+  const blockRect = foldAnchor(block).getBoundingClientRect();
   return { height: blockRect.top - contentTop - top + blockRect.height, top };
 }
 
@@ -111,7 +108,8 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
-    const rect = span.getBoundingClientRect();
+    // A mark a fold hides is brought into view at its fold.
+    const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
@@ -142,7 +140,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -165,6 +166,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has
@@ -193,7 +195,9 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          {/* `data-inbox-pane-content` is how the question card's answer keeper finds this box
+              (`PANE_CONTENT_SELECTOR`, `answer-place.ts`). */}
+          <div className="pl-3" data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>
@@ -391,7 +395,6 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -487,6 +490,7 @@ function noVersionChange(): void {}
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  */
 export function DocumentPane({
+  after,
   anchoredThread,
   artifactId,
   blockId,
@@ -499,6 +503,9 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   /** The thread drawn under its own block, for a comment thread anchored in the document; a
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
@@ -564,6 +571,7 @@ export function DocumentPane({
       sectionBar={document.sectionBar}
     >
       {body()}
+      {after}
     </PaneFrame>
   );
 }

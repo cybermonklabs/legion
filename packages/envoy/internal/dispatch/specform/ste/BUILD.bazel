@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ste",
+    srcs = ["ste.go"],
+    embedsrcs = ["rules.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specform/ste",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "ste_test",
+    srcs = [
+        "nofences_test.go",
+        "parity_test.go",
+        "ste_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":ste"],
+)

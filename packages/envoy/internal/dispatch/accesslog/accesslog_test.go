@@ -102,9 +102,9 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
-// next to each other.
+// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
+// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
+// and bytes stay next to each other.
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +116,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
@@ -419,6 +419,145 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "search_") {
 		t.Fatalf("access-log line %q carries a search field", got)
+	}
+}
+
+// The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
+// not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
+// inbox_gated and inbox_quoted, in that order, after every field the line writes today (the
+// timings, the optional fields its request carries, and a write's 201 fields). A count set to 0 is
+// written as 0, and a setter called again replaces what it set before. The request of a session,
+// of a personal token and of a broker token, a refused or failed request, one whose handler
+// panicked after it answered 200, and one its client closed (499) name none of the five, though
+// each handler set every one.
+func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
+	const route = "/api/v1/asks/{id}"
+	const build = "/assets/index-inbox.js"
+	every := func(ctx context.Context) {
+		NoteInboxDismissed(ctx, 0)
+		NoteInboxState(ctx, InboxStateUnread)
+		NoteInboxPage(ctx, InboxPageFirst)
+		NoteInboxGated(ctx, 0)
+		NoteInboxQuoted(ctx, 0)
+	}
+	// optional notes every field a read's line may carry beside the timings.
+	optional := func(ctx context.Context) {
+		NoteDirectSend(ctx, "message-1", "envelope-1")
+		NoteSearch(ctx, "0123456789abcdef", "keyword")
+		NoteSearchFallback(ctx, "keyword-degraded")
+		NoteCut(ctx, CutFromAsOf)
+	}
+	for _, row := range []struct {
+		name           string
+		kind           string
+		status         int
+		note           func(context.Context)
+		panics, closed bool
+		// before are fields the line carries ahead of the Inbox fields, and want is the run of
+		// Inbox fields the line ends with; an empty want is none of the five.
+		before []string
+		want   string
+	}{
+		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
+			note: func(ctx context.Context) { optional(ctx); every(ctx) },
+			before: []string{" roster_wait_ms=0 ", " message_id=message-1 ", " envoy_envelope_id=envelope-1 ",
+				" search_key=0123456789abcdef ", " search_shape=keyword ", " search_fallback=keyword-degraded ",
+				" cut=as_of ", " web_build=" + build + " ", " request_id="},
+			want: " inbox_dismissed=0 inbox_state=unread inbox_page=first inbox_gated=0 inbox_quoted=0"},
+		{name: "a person's 201, the dismissed count alone", kind: KindUser, status: http.StatusCreated,
+			note: func(ctx context.Context) {
+				NoteFilePickerUpload(ctx, "artifact-1", 2)
+				NoteDirectMessage(ctx, "message-2", true)
+				NoteInboxDismissed(ctx, 3)
+			},
+			before: []string{" roster_wait_ms=0 ", " web_build=" + build + " ", " request_id=",
+				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
+				" dispatch_message_id=message-2 message_source=" + contracts.DispatchLiveViewMessageSource + " "},
+			want: " inbox_dismissed=3"},
+		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
+			note: func(ctx context.Context) {
+				NoteInboxState(ctx, InboxStateInbox)
+				NoteInboxPage(ctx, InboxPageNext)
+			},
+			before: []string{" roster_wait_ms=0 "},
+			want:   " inbox_state=inbox inbox_page=next"},
+		{name: "a person's 200, each setter called twice", kind: KindUser, status: http.StatusOK,
+			note: func(ctx context.Context) {
+				NoteInboxDismissed(ctx, 4)
+				NoteInboxState(ctx, InboxStateInbox)
+				NoteInboxPage(ctx, InboxPageFirst)
+				NoteInboxGated(ctx, 5)
+				NoteInboxQuoted(ctx, 6)
+				NoteInboxDismissed(ctx, 2)
+				NoteInboxState(ctx, InboxStateDismissed)
+				NoteInboxPage(ctx, InboxPageNext)
+				NoteInboxGated(ctx, 1)
+				NoteInboxQuoted(ctx, 0)
+			},
+			want: " inbox_dismissed=2 inbox_state=dismissed inbox_page=next inbox_gated=1 inbox_quoted=0"},
+		{name: "a person's 200, nothing set", kind: KindUser, status: http.StatusOK, note: func(context.Context) {}},
+		{name: "a session's 200", kind: KindSession, status: http.StatusOK, note: every},
+		{name: "a personal token's 200", kind: KindToken, status: http.StatusOK, note: every},
+		{name: "a broker token's 200", kind: KindBrokerToken, status: http.StatusOK, note: every},
+		{name: "a person's 400", kind: KindUser, status: http.StatusBadRequest, note: every},
+		{name: "a person's 404", kind: KindUser, status: http.StatusNotFound, note: every},
+		{name: "a person's 500", kind: KindUser, status: http.StatusInternalServerError, note: every},
+		{name: "a person's handler that panics after it answered 200", kind: KindUser, status: http.StatusOK, note: every, panics: true},
+		{name: "a person's request its client closed", kind: KindUser, status: http.StatusOK, note: every, closed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			ctx := context.Background()
+			if row.closed {
+				closed, closeClient := context.WithCancel(ctx)
+				closeClient()
+				ctx = closed
+			}
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
+			request.Header.Set(contracts.DispatchTimingHeader, "1")
+			request.Header.Set(contracts.DispatchWebBuildHeader, build)
+			handler := HandlerFunc(route, func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), row.kind, "fixture")
+				row.note(r.Context())
+				if row.closed && !MarkClosedByClient(w) {
+					t.Error("MarkClosedByClient = false for a request its client closed")
+				}
+				w.WriteHeader(row.status)
+				if row.panics {
+					panic(http.ErrAbortHandler)
+				}
+			})
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil && (!row.panics || recovered != http.ErrAbortHandler) {
+						t.Fatalf("unexpected panic: %v", recovered)
+					}
+				}()
+				handler.ServeHTTP(httptest.NewRecorder(), request)
+			}()
+			got := line(t, logged)
+			status := row.status
+			if row.closed {
+				status = StatusClientClosed
+			}
+			carries(t, got, fmt.Sprintf(" status=%d ", status))
+			if row.panics {
+				carries(t, got, " aborted=true")
+			}
+			carries(t, got, row.before...)
+			for _, name := range []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"} {
+				want := 0
+				if strings.Contains(row.want, " "+name+"=") {
+					want = 1
+				}
+				if count := strings.Count(got, " "+name+"="); count != want {
+					t.Errorf("access-log line %q names %s %d times, want %d", got, name, count, want)
+				}
+			}
+			if row.want != "" && !strings.HasSuffix(got, row.want) {
+				t.Errorf("access-log line %q does not end with the Inbox fields %q", got, row.want)
+			}
+		})
 	}
 }
 
@@ -727,9 +866,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
@@ -752,6 +891,29 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 					t.Errorf("access-log line %q carries %q", got, absent)
 				}
 			}
+		})
+	}
+}
+
+// Route metadata follows the same recorder through normal, keyed and websocket contexts.
+func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
+	t.Parallel()
+	if got := RouteOf(context.Background()); got != "" {
+		t.Fatalf("a bare context names route %q", got)
+	}
+	for _, pattern := range []string{"/api/v1/issues/{key}/comments", "/ws/doc/{room}", "/ws/live"} {
+		t.Run(pattern, func(t *testing.T) {
+			handler := Handler(pattern, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				for _, ctx := range []context.Context{r.Context(), context.WithoutCancel(r.Context())} {
+					if got := RouteOf(ctx); got != pattern {
+						t.Errorf("RouteOf = %q, want the registered pattern %q", got, pattern)
+					}
+				}
+				if got := RouteOf(Detached(r.Context())); got != "" {
+					t.Errorf("a context with its recorder masked names route %q", got)
+				}
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
 		})
 	}
 }
