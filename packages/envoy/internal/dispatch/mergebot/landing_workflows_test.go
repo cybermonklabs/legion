@@ -32,13 +32,10 @@ func (c landingChanges) Changes(ctx context.Context, repo string, n int, head st
 	return c.landingGitHub.Changes(ctx, repo, n, head)
 }
 
-// restartReading is r's bot as a new process builds it, reading the members' change lists through
-// changes.
+// restartReading makes r's bot read the members' change lists through changes, keeping every
+// other part of the bot as the rig built it (its stacks among them).
 func restartReading(r *stagingRig, changes landingChanges) {
-	b := r.b
-	r.b = &mergebot.Bot{Modes: b.Modes, GroupSizes: b.GroupSizes, Store: b.Store, GitHub: b.GitHub, Stagings: b.Stagings,
-		StagingGitHub: changes, Results: b.Results, Log: b.Log, Now: b.Now, Builder: b.Builder, Tokens: b.Tokens,
-		Teller: b.Teller, Flaky: b.Flaky, Writes: b.Writes, WindowLease: b.WindowLease, Intervals: b.Intervals}
+	r.b.StagingGitHub = changes
 }
 
 // A unit whose member changes a file under .github/workflows/ merges with the workflows profile,
