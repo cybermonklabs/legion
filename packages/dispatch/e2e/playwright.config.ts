@@ -477,7 +477,7 @@ export default defineConfig({
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
-  testMatch: /.*\.e2e\.ts/,
+  testMatch: /\.e2e\.ts$/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
   // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
   // Playwright configuration").

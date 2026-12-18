@@ -15,6 +15,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
+import { withoutRepositoryVariables } from "../tools/census/base";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -31,29 +32,15 @@ beforeAll(async () => {
   if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
 });
 
-/** The variables that point git at another store, work tree or index, as `bazel/change-base.sh`
- *  and the census's own `e2e/tools/census/base.ts` drop them. */
-const repositoryVariables = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-]);
-
 /** The spec files this package's index tracks, as `git ls-files 'e2e/*.e2e.ts'` names them, read
- *  with `inherited` less the variables of `repositoryVariables`, so the working directory alone
- *  names the repository and its index. */
-async function trackedSpecs(inherited: Readonly<Record<string, string | undefined>>) {
-  const env = Object.fromEntries(
-    Object.entries(inherited).filter(([name]) => !repositoryVariables.has(name))
-  );
+ *  with the census's own environment filter, so the working directory alone names the repository
+ *  and its index. */
+async function trackedSpecs() {
   const listed = await runBounded({
     argv: [git, "ls-files", "e2e/*.e2e.ts"],
     bound: "short",
     cwd: dispatchPackage,
-    env,
+    env: withoutRepositoryVariables(process.env),
     from: import.meta.url,
   });
   expect(listed.code, `${listed.named} exited ${listed.code}:\n${listed.stderr}`).toBe(0);
@@ -143,7 +130,7 @@ test("a file of e2e that is no spec is no item and stands in no listing line", (
 test.skipIf(withoutGit)(
   "the rule's listing over this tree is the spec files git tracks, and it finds no item",
   async () => {
-    const tracked = await trackedSpecs(process.env);
+    const tracked = await trackedSpecs();
     expect(tracked.length).toBeGreaterThan(0);
 
     const read = await Promise.all(
@@ -158,19 +145,6 @@ test.skipIf(withoutGit)(
     expect(specChoices.find(read)).toEqual([]);
   },
   rowLimit("short")
-);
-
-test.skipIf(withoutGit)(
-  "a GIT_INDEX_FILE naming another index does not change which spec files the listing reads",
-  async () => {
-    // A path with no file is an empty index to git: with the variable kept, the listing would
-    // name no spec, and the row above would read none of this tree's.
-    const otherIndex = join(gitDirectory, "another-index");
-    const tracked = await trackedSpecs(process.env);
-    expect(tracked.length).toBeGreaterThan(0);
-    expect(await trackedSpecs({ ...process.env, GIT_INDEX_FILE: otherIndex })).toEqual(tracked);
-  },
-  rowLimit("short", "short")
 );
 
 test("the rule's committed baseline is empty, so no spec of this tree is allowed an item", () => {

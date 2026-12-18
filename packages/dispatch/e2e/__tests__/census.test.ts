@@ -7,111 +7,36 @@
  *  listings.
  */
 
-import { beforeAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { gitBinary } from "@legion/test-fixtures/version-control-tools";
+import { expect, test } from "bun:test";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 import { compareRule, updateRuleBaseline } from "../tools/census/items";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowLimit } from "./bounded-subprocess";
+import {
+  baselineFile,
+  censusCommand,
+  cleanSpec,
+  cleanText,
+  noDeclaration,
+  plantedSpec,
+  type Repo,
+  writeFiles,
+} from "./census-command";
 
-const censusScript = fileURLToPath(new URL("../tools/census/census.ts", import.meta.url));
-const scratch = temporaryDirectories("census-command");
-// The git binary `git` on PATH runs, never a wrapper (docs/testing/bun-tests.md), linked as `git`
-// into a directory of this file's own: the rows run it by that path, and the directory goes first
-// on the census's PATH, so the census's own `git` is that binary too.
-const withoutGit = skipWithout("git");
-const gitDirectory = temporaryDirectory("census-command-git");
-const git = join(gitDirectory, "git");
-beforeAll(async () => {
-  if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
-});
-const bun = process.execPath;
+const { scratch, withoutGit, started, commit, census } = censusCommand("census-command");
 
-const baselineFile = "packages/dispatch/e2e/census-baselines/spec-choices.txt";
-const cleanSpec = "packages/dispatch/e2e/clean.e2e.ts";
-const plantedSpec = "packages/dispatch/e2e/planted.e2e.ts";
-const cleanText =
-  "/** A spec of the scratch tree.\n *  @stack real the server decides what the row reads */\nexport const clean = true;\n";
-const noDeclaration = "export const planted = true;\n";
 const noBehaviour = "/** A spec of the scratch tree.\n *  @stack real */\nexport const p = true;\n";
-
 const noDeclarationItem = `${plantedSpec}: Start the file with a /** JSDoc comment at the first byte.`;
 const noBehaviourItem = `${plantedSpec}: The @stack real tag has no text; name the server behaviour its rows need.`;
-
-/** The environment of every child a row starts: a home of the row's own with no git configuration
- *  in it, no Bun transpiler cache written into that home, an identity for `git commit`, and this
- *  process's `PATH` behind git's own directory. */
-function rowEnvironment(): Record<string, string> {
-  return {
-    ...versionControlEnvironment(scratch("home")),
-    ...bunCacheOff,
-    GIT_AUTHOR_NAME: "Census Test",
-    GIT_AUTHOR_EMAIL: "census-test@example.invalid",
-    GIT_COMMITTER_NAME: "Census Test",
-    GIT_COMMITTER_EMAIL: "census-test@example.invalid",
-    PATH: [dirname(git), process.env.PATH ?? ""].join(delimiter),
-  };
-}
-
-function writeFiles(root: string, files: Readonly<Record<string, string>>): void {
-  for (const [path, text] of Object.entries(files)) {
-    const full = join(root, path);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, text, "utf8");
-  }
-}
-
-type Repo = { readonly root: string; readonly env: Record<string, string> };
-
-/** One bounded git command in `repo`, whose output the caller reads; a non-zero exit fails the
- *  row, naming the child. */
-async function inRepo(repo: Repo, args: readonly string[]): Promise<string> {
-  const { code, named, stderr, stdout } = await runBounded({
-    argv: [git, ...args],
-    bound: "short",
-    cwd: repo.root,
-    env: repo.env,
-    from: import.meta.url,
-  });
-  expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
-  return stdout.trim();
-}
 
 /** A git repository of the row's own holding `files`, committed, and the commit's sha. */
 async function committed(
   files: Readonly<Record<string, string>>
 ): Promise<{ readonly repo: Repo; readonly base: string }> {
-  const repo: Repo = { root: scratch("repo"), env: rowEnvironment() };
-  writeFiles(repo.root, files);
-  await inRepo(repo, ["init", "-q", "-b", "main"]);
-  await inRepo(repo, ["add", "-A"]);
-  await inRepo(repo, ["commit", "-q", "-m", "the scratch tree"]);
-  return { repo, base: await inRepo(repo, ["rev-parse", "HEAD"]) };
-}
-
-/** The census over `repo`, run from its `packages/dispatch` as a person runs `census:tests`. */
-async function census(
-  repo: Repo,
-  args: readonly string[]
-): Promise<{ readonly code: number; readonly out: string }> {
-  const { code, stderr, stdout } = await runBounded({
-    argv: [bun, censusScript, ...args],
-    bound: "short",
-    cwd: join(repo.root, "packages", "dispatch"),
-    env: repo.env,
-    from: import.meta.url,
-  });
-  return { code, out: `${stdout}${stderr}` };
+  const repo = await started(files);
+  return { repo, base: await commit(repo, {}) };
 }
 
 function baselineLines(repo: Repo): string[] {
@@ -237,7 +162,7 @@ test.skipIf(withoutGit)(
 );
 
 test.skipIf(withoutGit)(
-  "a baseline line the head adds for an item the base's baseline already holds is no error",
+  "a baseline line the base already holds is no error",
   async () => {
     const line = `${noDeclarationItem.replace(": ", "\t")}\n`;
     const { repo, base } = await committed({
@@ -253,7 +178,7 @@ test.skipIf(withoutGit)(
 );
 
 test.skipIf(withoutGit)(
-  "a tree the rule refuses stays refused after its spec is removed from the tree",
+  "a spec file deleted from the working tree is not read",
   async () => {
     const { repo, base } = await committed({
       [cleanSpec]: cleanText,
@@ -371,6 +296,56 @@ test("a first baseline may preserve an item that the base already holds", () => 
   });
   expect(comparison.errors).toEqual([]);
 });
+
+test.skipIf(withoutGit)(
+  "a code file named like a spec that is no *.e2e.ts is refused, naming the name to use",
+  async () => {
+    const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    writeFiles(repo.root, { "packages/dispatch/e2e/x.e2e.tsx": noDeclaration });
+    const { code, out } = await census(repo, ["--base", base]);
+    expect(out).toContain(
+      "spec-choices: new item: packages/dispatch/e2e/x.e2e.tsx: Name a browser spec `<name>.e2e.ts`"
+    );
+    expect(code).toBe(1);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "a run that cannot read its base prints each spec's choice first, then names --base",
+  async () => {
+    const { repo } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    // No origin: the merge base with origin/main cannot be read.
+    const { code, out } = await census(repo, []);
+    expect(out).toContain(`${cleanSpec}: @stack real the server decides what the row reads`);
+    expect(out).toContain("name the base with --base <rev> or CENSUS_BASE=<rev>");
+    expect(out.indexOf(`${cleanSpec}: @stack`)).toBeLessThan(out.indexOf("--base <rev>"));
+    expect(code).toBe(1);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "the census reads its own checkout under GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE naming another",
+  async () => {
+    const { repo, base } = await committed({
+      [cleanSpec]: cleanText,
+      [plantedSpec]: noDeclaration,
+      [baselineFile]: "",
+    });
+    // A decoy whose tree is clean: read in place of the checkout, it would pass.
+    const decoy = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    const { code, out } = await census(repo, ["--base", base], {
+      ...repo.env,
+      GIT_DIR: join(decoy.repo.root, ".git"),
+      GIT_WORK_TREE: decoy.repo.root,
+      GIT_INDEX_FILE: join(scratch("index"), "index"),
+    });
+    expect(out).toContain(`spec-choices: new item: ${noDeclarationItem}`);
+    expect(code).toBe(1);
+  },
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
+);
 
 test("an item cannot insert a tab or a line break into the baseline format", () => {
   for (const item of [

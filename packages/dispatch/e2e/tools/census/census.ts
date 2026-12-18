@@ -110,7 +110,8 @@ function printAndCheckListing(rule: Rule, files: readonly CensusFile[], where = 
   if (listing === undefined) return true;
   for (const reading of listing) console.log(`  ${reading.file}: ${reading.reading}`);
   if (listing.length > 0) return true;
-  console.error(`UNKNOWN: ${rule.id} read no file ${where}, so its listing says nothing`);
+  const at = where === "" ? "" : ` ${where}`;
+  console.error(`UNKNOWN: ${rule.id} read no file${at}, so its listing says nothing`);
   return false;
 }
 
@@ -150,6 +151,19 @@ function runCheck(
   const working = readWorkingTreePopulations(repoRoot, needed);
   if (!printAndCheckPopulations(working, needed)) return 1;
 
+  // Each rule's listing and items come first, from the working tree alone, so a run that cannot
+  // reach its base (no network, a commit origin does not hold) still shows each spec's choice
+  // before it fails on the base.
+  let unknown = false;
+  const read = rules.map((rule) => {
+    const files = filesForRule(working, rule.reads);
+    const items = rule.find(files);
+    console.log(`${rule.id}: ${rule.summary} (${items.length} items)`);
+    if (!printAndCheckListing(rule, files)) unknown = true;
+    for (const item of items) console.log(`  item: ${item.file}: ${item.content}`);
+    return { rule, items };
+  });
+
   const base = resolveBase(repoRoot, { cliBase });
   const head = resolveHead(repoRoot, { cliHead });
   console.log(`base: ${base.sha} (${base.label})`);
@@ -179,14 +193,7 @@ function runCheck(
   };
 
   let errorCount = 0;
-  let unknown = false;
-  for (const rule of rules) {
-    const files = filesForRule(working, rule.reads);
-    const items = rule.find(files);
-    console.log(`${rule.id}: ${rule.summary} (${items.length} items)`);
-    if (!printAndCheckListing(rule, files)) unknown = true;
-    for (const item of items) console.log(`  item: ${item.file}: ${item.content}`);
-
+  for (const { rule, items } of read) {
     const rel = baselineRelPath(rule.id);
     const treeBaselineText = readOptionalDiskFile(repoRoot, rel);
     const comparison = compareRule({

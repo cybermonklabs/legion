@@ -21,10 +21,9 @@ import { stubProjectNames, stubSpecs } from "../configurations";
 import { sourceFiles } from "../source-files";
 
 type StackChoice = "real" | "stub";
-type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
+export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
-/** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. The
- *  census's `spec-choices` rule reads each spec file with this, as `stackDeclarations` does. */
+/** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. */
 export function stackDeclaration(
   file: string,
   source: string

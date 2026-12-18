@@ -24,13 +24,20 @@ const repositoryVariables = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ]);
 
-function gitEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
-  const merged: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env ?? process.env)) {
-    if (value !== undefined && !repositoryVariables.has(key)) merged[key] = value;
+/** `env` less each variable of `repositoryVariables` and each name with no value, so the working
+ *  directory alone names the repository git reads. */
+export function withoutRepositoryVariables(
+  env: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !repositoryVariables.has(key)) kept[key] = value;
   }
-  merged.GIT_TERMINAL_PROMPT = "0";
-  return merged;
+  return kept;
+}
+
+function gitEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
+  return { ...withoutRepositoryVariables(env ?? process.env), GIT_TERMINAL_PROMPT: "0" };
 }
 
 /** Runs git in `cwd` with the census's environment, its output as bytes. */
@@ -112,7 +119,7 @@ function originUrl(repoRoot: string, env?: NodeJS.ProcessEnv): string {
  *  but in a checkout that is already a partial clone (the lint job's daemon API contract step
  *  fetches its base with `--filter=blob:none`) git applies that clone's filter, and `git archive`
  *  then fetches the blobs it reads in one batch. */
-export function ensureCommit(
+function ensureCommit(
   repoRoot: string,
   rev: string,
   options?: {
@@ -143,7 +150,7 @@ export function ensureCommit(
  *  In a shallow checkout, fetches main and `targetHeadSha` treeless (`--filter=tree:0`) into a
  *  temporary bare repository so the checkout never becomes a partial clone, then ensures the
  *  resulting merge-base commit is fetched into `repoRoot` with its tree and blobs in one request. */
-export function mergeBaseWithMain(
+function mergeBaseWithMain(
   repoRoot: string,
   targetHeadSha: string,
   env?: NodeJS.ProcessEnv
@@ -250,6 +257,24 @@ type ResolvedBase = {
   readonly label: string;
 };
 
+/** `mergeBaseWithMain`, whose failure also says how to name the base: a shallow clone of a commit
+ *  origin does not hold (a local commit, a merge ref) answers "not our ref", and a box with no
+ *  network cannot fetch `main` at all, and in both a person who knows the base can name it. */
+function mergeBaseWithMainOrName(
+  repoRoot: string,
+  targetHeadSha: string,
+  env: NodeJS.ProcessEnv
+): string {
+  try {
+    return mergeBaseWithMain(repoRoot, targetHeadSha, env);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${reason}\nThe census compares with the merge base of ${targetHeadSha} and origin/main, which it could not read; name the base with --base <rev> or CENSUS_BASE=<rev>.`
+    );
+  }
+}
+
 /** Resolve the comparison base commit according to `--base`, `CENSUS_BASE`, or the event rule. */
 export function resolveBase(
   repoRoot: string,
@@ -265,7 +290,7 @@ export function resolveBase(
   const eventName = env.GITHUB_EVENT_NAME ?? "";
   if (eventName === "pull_request") {
     const prHead = readPullRequestHeadSha(env.GITHUB_EVENT_PATH);
-    const sha = mergeBaseWithMain(repoRoot, prHead, env);
+    const sha = mergeBaseWithMainOrName(repoRoot, prHead, env);
     return { sha, label: `merge-base(${prHead}, origin/main)` };
   }
 
@@ -275,7 +300,7 @@ export function resolveBase(
     "resolve HEAD",
     env
   );
-  const sha = mergeBaseWithMain(repoRoot, headSha, env);
+  const sha = mergeBaseWithMainOrName(repoRoot, headSha, env);
   return { sha, label: "merge-base(HEAD, origin/main)" };
 }
 

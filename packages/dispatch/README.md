@@ -355,14 +355,18 @@ A person runs these tools by hand:
 working tree. Each rule prints what it read and the items it found. A read that found no file
 prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
 own reading with no line, and the same two over the base's tree where a first baseline is held to
-it.
+it. Each rule prints its listing and items before the census reads the base, so a run that
+cannot reach the base (no network, or a commit origin does not hold) still shows every spec's
+choice, then fails naming `--base <rev>` and `CENSUS_BASE`.
 
 The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
 its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
 (`e2e/stub/stack-declaration.ts` is the one reader of that tag, and `e2e/stub/README.md` says what
 a declaration holds). A spec file with no declaration, a `@stack real` or `@stack stub` with no
 text, two tags, a choice that is neither, or a choice the file's name refuses, is an item, and the
-command names the file and what to write.
+command names the file and what to write. So is a code file whose name holds `.e2e.` and does
+not end `.e2e.ts`: `e2e/playwright.config.ts` runs only that ending (`testMatch: /\.e2e\.ts$/`),
+so such a file would be a spec nobody runs.
 
 A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
 as the item's file and its content separated by one tab. An empty file allows no item, and a blank
