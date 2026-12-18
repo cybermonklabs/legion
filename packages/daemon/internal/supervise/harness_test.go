@@ -294,7 +294,10 @@ type memStore struct {
 	mu         sync.Mutex
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
-	puts       []Claim
+	// confirmed is the last write of each claim's delivery that held a confirmation, kept after the
+	// delivery's retirement so a test can read what that confirmation credited (lastConfirmed).
+	confirmed map[claim.Token]Delivery
+	puts      []Claim
 	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
@@ -309,6 +312,7 @@ func newMemStore() *memStore {
 	return &memStore{
 		claims:     map[claim.Token]Claim{},
 		deliveries: map[claim.Token]Delivery{},
+		confirmed:  map[claim.Token]Delivery{},
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
 	}
@@ -536,6 +540,9 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
 	}
 	s.deliveries[token] = d
+	if !d.ConfirmedAt.IsZero() {
+		s.confirmed[token] = d
+	}
 	s.writes = append(s.writes, "put "+d.ID)
 	return nil
 }
@@ -567,7 +574,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	switch {
 	// The real store tells the two refusals of a delete that removed no row apart, because its
 	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write that rotated the id and
+	// already made, and a delivery stored under another id is a write of another delivery that
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
@@ -753,6 +760,15 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, ok := s.deliveries[token]
+	return d, ok
+}
+
+// lastConfirmed is the last write of token's delivery that held a confirmation, kept after the
+// delivery's retirement, and false where no such write was made.
+func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.confirmed[token]
 	return d, ok
 }
 
@@ -1197,13 +1213,16 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is every prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), read under the machine's lock, since a send's goroutine may be handling
-// its acknowledgement.
+// outstanding is the prompt of the pending task the machine waits on a result for
+// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
+// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	return h.m.outstanding.ids()
+	if o := h.m.outstanding; o != nil {
+		return []string{o.id}
+	}
+	return nil
 }
 
 func (h *harness) must(ev Event) {
@@ -1430,12 +1449,12 @@ func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }

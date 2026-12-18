@@ -342,11 +342,10 @@ func (e *ownWriteUnsettled) Unwrap() error { return e.err }
 // it, held has landed before the fence or never lands, and the caller's next read of the issue is
 // past the reading. The fence is a message, no status write, and it changes no row: held's row
 // stands with its asker, for its write's event to take or for the issue's event log to settle
-// (intake.SettleOwnWrites). A writer still in flight is left to its answer, and a held row that
-// names no issue names nothing to fence. A fence that cannot be posted is logged, and the next call
-// at that reading posts it again.
+// (intake.SettleOwnWrites). A writer still in flight is left to its answer. A fence that cannot be
+// posted is logged, and the next call at that reading posts it again.
 func (s *server) fenceHeldWrite(ctx context.Context, held record.OwnWriteAsker, named []any) {
-	if held.Issue == "" || s.ownWrites().Active(held.Operation) {
+	if s.ownWrites().Active(held.Operation) {
 		return
 	}
 	named = append(named, "held", held.Status, "requester", cmp.Or(held.Person, string(held.Requester)), "operation", held.Operation)
