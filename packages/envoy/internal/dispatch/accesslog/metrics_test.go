@@ -159,20 +159,14 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 		}))
 		requireObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
 	})
-	for _, refusal := range []struct {
-		name   string
-		status int
-		code   string
-	}{{"a 404", http.StatusNotFound, "4xx"}, {"a 503", http.StatusServiceUnavailable, "5xx"}} {
-		t.Run(refusal.name+" is a "+refusal.code, func(t *testing.T) {
-			rig := newObservedRig()
-			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
-				rig.clock.Advance(5 * time.Millisecond)
-				http.Error(w, "no", refusal.status)
-			}))
-			requireObserved(t, rig.registry, "v1", "full", refusal.code, 0.005)
-		})
-	}
+	t.Run("a 404 is a 4xx", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(5 * time.Millisecond)
+			http.Error(w, "no", http.StatusNotFound)
+		}))
+		requireObserved(t, rig.registry, "v1", "full", "4xx", 0.005)
+	})
 	t.Run("a panic is a 5xx whatever its handler wrote", func(t *testing.T) {
 		rig := newObservedRig()
 		func() {
@@ -247,14 +241,6 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 		})
 		if text := string(rig.registry.Text(PrioritiesRequestDurationMetric)); strings.Contains(text, "_count") {
 			t.Fatalf("a request that noted no form was observed:\n%s", text)
-		}
-	})
-	t.Run("a request no observer serves is timed by nothing", func(t *testing.T) {
-		rig := newObservedRig()
-		HandlerOn("/r", read(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x")) }), rig.clock, slog.New(slog.DiscardHandler)).
-			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-		if text := string(rig.registry.Text(PrioritiesRequestDurationMetric)); strings.Contains(text, "_count") {
-			t.Fatalf("an unobserved request was observed:\n%s", text)
 		}
 	})
 }

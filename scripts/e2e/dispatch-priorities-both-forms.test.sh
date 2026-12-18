@@ -10,13 +10,19 @@
 #
 #   reading: the 200 reads of the full form, out of order, beside 20 warm reads and 5 reads of
 #     another run, give p50 and p90 at ranks ceil(0.5 n) and ceil(0.9 n), the 100th and 180th of
-#     2, 4, ... 400; the database's time is that of the two statements called once a read, and a
-#     statement called fewer times is neither counted nor printed.
+#     2, 4, ... 400; the database's time is that of the two statements called exactly once a read;
+#     a statement called more often, as the boot's reconciliation of task counts is beside the
+#     reads, is printed as beside them and not counted, and one called fewer times is neither.
 #   reading: the summary's 200 reads of the same log give its own p50 and p90.
 #   reading: a log holding 199 reads of the form fails, naming the form, the plan and the count.
 #   reading: a request line of another commit fails, naming that commit and the line, though it is
 #     a warm read; so does a line with no commit, and a line of an unstamped build (commit="").
-#   reading: rows of pg_stat_statements with no statement called once a read fail.
+#   reading: rows of pg_stat_statements with no statement called exactly once a read fail, though
+#     one is called more often.
+#   series: /metrics whose api=v1 code=2xx count of each form is the 210 reads sent passes,
+#     naming each count.
+#   series: /metrics with no priorities series, as a server whose routes no Observer times serves
+#     it, fails, naming each form's count of 0; so does one count of 209, and a count of a 5xx.
 #   read: three logs on one machine kind pass where each median p90 is at most 200 ms, though a
 #     mean or a most would not (199 of 360, 199 and 100; 200 of 1,180, 200 and 120, the bound
 #     itself), one log being --reading's own lines with a time before each.
@@ -73,12 +79,17 @@ write_log() {
 }
 
 # The rows of pg_stat_statements the script's psql prints (calls, total execution ms, total planning
-# ms, text): the read's two statements, called once a read, and a heartbeat called 37 times.
+# ms, text): the read's two statements, called once a read, the boot's reconciliation of task
+# counts, called 232 times beside the reads, and a heartbeat called 37 times.
+reconcile='with batch(key, version, done, total) as ( select * from unnest($1::text[], $2::int[], $3::int[], $4::int[]) ) update issues i set tasks_done = batch.done'
 printf '%s\t%s\t%s\t%s\n' \
   200 1500.000 0.000 'select jsonb_build_object($1::text, m.priority_id) from priority_members m where m.priority_id = any($1)' \
   200 100.000 20.000 'select n.id, n.attributes from priority_nodes n where n.kind = $1 and n.state = $2' \
+  232 2400.000 0.000 "$reconcile" \
   37 50.000 0.000 'update server_processes set heartbeat_at = now() where instance = $1::uuid' >"$tmp/statements.tsv"
-printf '%s\t%s\t%s\t%s\n' 37 50.000 0.000 'update server_processes set heartbeat_at = now() where instance = $1::uuid' >"$tmp/background.tsv"
+printf '%s\t%s\t%s\t%s\n' \
+  232 2400.000 0.000 "$reconcile" \
+  37 50.000 0.000 'update server_processes set heartbeat_at = now() where instance = $1::uuid' >"$tmp/background.tsv"
 
 out=''
 err=''
@@ -102,11 +113,12 @@ write_log "$tmp/server.log"
 
 run_script --reading full generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/statements.tsv"
 want='c-both-forms: reading: form=full plan=generic p50=200 p90=360 db=8.10 machine=c4d-standard-16'
+beside="c-both-forms: beside: form=full plan=generic calls=232 mean_ms=10.345 plan_ms=0.000 query=$reconcile"
 if [ "$code" -eq 0 ] && has "$out" "$want" && [ "$(grep -c '^c-both-forms: statement: form=full plan=generic calls=200 ' <<<"$out")" = 2 ] &&
-  ! holds "$out" server_processes; then
-  pass "the full form's reading takes its 200 reads, no warm read and no other run, at ranks 100 and 180, and the statements called once a read"
+  has "$out" "$beside" && [ "$(grep -c '^c-both-forms: beside:' <<<"$out")" = 1 ] && ! holds "$out" server_processes; then
+  pass "the full form's reading takes its 200 reads, no warm read and no other run, at ranks 100 and 180, counts the statements called once a read, and prints the one called 232 times as beside them"
 else
-  fail 'the full form'"'"'s reading: exit %s, want 0 and the line %s with two statement lines and no heartbeat; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+  fail 'the full form'"'"'s reading: exit %s, want 0 and the line %s with two statement lines, the one beside line %s and no heartbeat; got:\n%s\n%s' "$code" "$want" "$beside" "$out" "$err"
 fi
 
 run_script --reading summary generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/statements.tsv"
@@ -158,11 +170,65 @@ else
 fi
 
 run_script --reading full generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/background.tsv"
-want="FAIL reading form=full plan=generic: pg_stat_statements holds no statement this database ran at least 200 times while the form was read, so the database's time of a read is not read"
+want="FAIL reading form=full plan=generic: pg_stat_statements holds no statement this database ran exactly 200 times while the form was read, so the database's time of a read is not read"
 if [ "$code" -eq 1 ] && has "$err" "$want"; then
-  pass "rows of pg_stat_statements with no statement called once a read fail"
+  pass "rows of pg_stat_statements with no statement called exactly once a read fail, though one is called 232 times"
 else
-  fail 'no statement called once a read: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+  fail 'no statement called exactly once a read: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+fi
+
+# ---- the series on /metrics ------------------------------------------------------------------
+
+# metrics FILE LINE... writes a server's /metrics text: a series of another name, the priorities
+# series' help and type, each LINE, and a bucket that a count reader must not read as a count.
+metrics() {
+  local file=$1
+  shift
+  {
+    echo '# TYPE envoy_dispatch_db_pool_acquire_seconds histogram'
+    echo 'envoy_dispatch_db_pool_acquire_seconds_count{pool="shared"} 4200'
+    echo '# HELP envoy_dispatch_priorities_request_duration_seconds The server'"'"'s time for each priorities read.'
+    echo '# TYPE envoy_dispatch_priorities_request_duration_seconds histogram'
+    echo 'envoy_dispatch_priorities_request_duration_seconds_bucket{api="v1",form="full",code="2xx",le="0.3"} 210'
+    printf '%s\n' "$@"
+  } >"$file"
+}
+count() { printf 'envoy_dispatch_priorities_request_duration_seconds_count{api="%s",form="%s",code="%s"} %s\n' "$@"; }
+
+metrics "$tmp/metrics-sent.txt" "$(count v1 full 2xx 210)" "$(count v1 summary 2xx 210)"
+run_script --series generic "$tmp/metrics-sent.txt"
+if [ "$code" -eq 0 ] && has "$out" 'c-both-forms: series: plan=generic api=v1 form=full code=2xx count=210' &&
+  has "$out" 'c-both-forms: series: plan=generic api=v1 form=summary code=2xx count=210'; then
+  pass "/metrics counting the 210 reads of each form passes, naming each count"
+else
+  fail '/metrics of the reads sent: exit %s, want 0 and a series line of 210 for each form; got:\n%s\n%s' "$code" "$out" "$err"
+fi
+
+metrics "$tmp/metrics-none.txt"
+run_script --series generic "$tmp/metrics-none.txt"
+want='FAIL series plan=generic: /metrics counts 0 reads of api=v1 form=summary code=2xx in envoy_dispatch_priorities_request_duration_seconds, want the 210 this plan sent'
+if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c '^FAIL series plan=generic: /metrics counts 0 reads' <<<"$err")" = 2 ]; then
+  pass "/metrics with no priorities series fails, naming each form's count of 0"
+else
+  fail '/metrics with no priorities series: exit %s, want 1 and two lines such as %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+fi
+
+metrics "$tmp/metrics-short.txt" "$(count v1 full 2xx 209)" "$(count v1 summary 2xx 210)"
+run_script --series custom "$tmp/metrics-short.txt"
+want='FAIL series plan=custom: /metrics counts 209 reads of api=v1 form=full code=2xx in envoy_dispatch_priorities_request_duration_seconds, want the 210 this plan sent'
+if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c '^FAIL series' <<<"$err")" = 1 ]; then
+  pass "/metrics counting 209 reads of the full form fails, naming that count alone"
+else
+  fail '/metrics counting 209 reads: exit %s, want 1 and the one line %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+fi
+
+metrics "$tmp/metrics-5xx.txt" "$(count v1 full 2xx 210)" "$(count v1 summary 2xx 210)" "$(count v1 summary 5xx 1)"
+run_script --series generic "$tmp/metrics-5xx.txt"
+want='FAIL series plan=generic: /metrics counts 1 reads of api=v1 form=summary code=5xx, which this plan sent none of'
+if [ "$code" -eq 1 ] && has "$err" "$want"; then
+  pass "/metrics counting a 5xx read fails, naming its api, form and code"
+else
+  fail '/metrics counting a 5xx: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
 # ---- the verdict over three Jobs' logs -------------------------------------------------------
