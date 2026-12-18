@@ -233,7 +233,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: [
@@ -255,6 +255,7 @@ const parallelProjects = [
       /on a phone the reading view answers a decision block/,
       /on a phone Skip to the answer slides the strip away/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
+      /a ready choice pressed (?:as Safari presses it|the Safari way)/,
     ],
     use: { ...devices["iPhone 13"] },
   },

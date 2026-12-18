@@ -531,13 +531,18 @@ Rewrite and Define work only where the deployment gives them a model ([Running D
 In a document's decision block the box stands under the block's header, above the question the document holds.
 Type how to rewrite the question, such as "shorter, and keep the term lease mirror", and press `Enter`; `Shift+Enter` adds a line.
 Or press one of the ready choices: **Shorter**, **Plainer** or **More detail**.
-The box closes and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
-`Escape`, or a press outside the box, closes it with nothing sent, and the box keeps what you typed for its next opening.
+The box closes, the focus goes back to the card's menu that holds Rewrite, and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
+`Escape` closes it with nothing sent and gives the focus back to that menu; a press outside the box closes it too.
+The box keeps what you typed for its next opening.
 Instructions hold at most 2,000 characters; past 1,800 the box shows the count.
+If another rewrite of the question already runs, the box stays open with your instructions and says **A rewrite is running**; press `Enter` again when it ends.
 
-Instructions change nothing that a rewrite keeps: each option's label, the number and order of the options, a first line of 12 words or fewer, each `Ref:` line, each picture and each link.
+Instructions change the words, the length, the order, the language and the emphasis of the question.
+They add no fact that the issue's record does not hold.
+They change nothing that a rewrite keeps: each option's label, the number and order of the options, a first line of 12 words or fewer, each `Ref:` line, each picture and each link.
 When the rewrite breaks one of these, the badge reads **Rewrite failed**, its tooltip names the rule and what the rewrite changed, and a press on the badge, or `Shift+R`, opens the box again with your instructions selected.
-When the rewrite keeps the question as the rule says instead, the badge reads **Rewritten**, and its tooltip names the rule first.
+When the rewrite keeps the question as a rule says instead, the badge reads **Rewritten**, and its tooltip names the rule first.
+On a screen narrower than 1,280 pixels, such as a phone, the rule stands on a line under the badge.
 `r` still rewrites with no instructions.
 
 ### Define
