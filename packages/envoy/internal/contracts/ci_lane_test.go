@@ -10,3 +10,13 @@ func TestTheCISubjectKeepsEachNameOneToken(t *testing.T) {
 		t.Errorf("subject = %q, want %q", got, want)
 	}
 }
+
+// IsCILaneEvent takes the two events the CI lane carries and no other.
+func TestTheCILaneCarriesWorkflowJobAndWorkflowRunAlone(t *testing.T) {
+	t.Parallel()
+	for event, want := range map[string]bool{"workflow_job": true, "workflow_run": true, "check_run": false, "check_suite": false, "status": false, "": false} {
+		if got := IsCILaneEvent(event); got != want {
+			t.Errorf("IsCILaneEvent(%q) = %t, want %t", event, got, want)
+		}
+	}
+}
