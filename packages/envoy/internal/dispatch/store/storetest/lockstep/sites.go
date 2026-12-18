@@ -134,4 +134,11 @@ var storeWriteCallSites = map[string]string{
 	// recorded the version (the sites of QueueCaused above), driven inside the tick and the
 	// settlement that run it.
 	"refs/blocks.go#Queue": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	// The approved spec of each spec source of a project (the work-units plan's D3): a spec_node for
+	// each statement, check, component and interface, every fact of it a value at the sentinel. Its
+	// writer, an approval of a change request (Apply), takes the lock of its repository's approved
+	// spec first (specstore.Lock), before it reads the spec it writes against, and then writes every
+	// node in one node write in ascending (kind, id). specstore's
+	// TestAnApprovalOfAChangeRequestTakesTheStoreLockOrder holds it to those steps.
+	"specstore/apply.go#Apply": "specstore#TestAnApprovalOfAChangeRequestTakesTheStoreLockOrder",
 }

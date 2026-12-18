@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -119,14 +120,15 @@ const movedParents = "block_parent_moved"
 //     #b-r-reading);
 //   - the lenses child's interaction and its frames, a lens and its finding blocks, a lens
 //     kind, a constraint and a risk (#b-r-interaction, #b-r-lens, #b-r-lens-catalogue,
-//     #b-r-constraint-risk), every one of them assumed.
+//     #b-r-constraint-risk), every one of them assumed;
+//   - and the approved spec's nodes an approval of a change request writes (specApprovalKinds).
 //
 // Every node of an issue, a document, an ask, a message, a comment and a block states its project
 // or its parties beside its visibility and state, written by the create that makes it: each of
 // those kinds' terms counts that tuple, and none has a second term for its node, which its own
 // term counts already.
 func storeKinds() []StoreKind {
-	return []StoreKind{{
+	return slices.Concat([]StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
 		count:  `(select count(*) from sized_comments)`,
@@ -449,7 +451,7 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 11 a day, one pre-mortem's risks a day as the one this tree holds has eleven, since" +
 			" production writes no risk before the lenses child ships: its node, its visibility and state, its part_of" +
 			" its lens and one prevented_by",
-	}}
+	}}, specApprovalKinds())
 }
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
@@ -472,8 +474,10 @@ func reachesANode(topic string) string {
 // written inside it, and each issue message's thread root, found up in_reply_to as
 // user_threads_message finds it; the thread of each comment, issue message and answer written
 // inside it, with its writer as user_threads_record names one; the ask events inside it; the
-// people a comment first names, the roles an event first addresses, and the components an
-// import inside it wrote.
+// people a comment first names, the roles an event first addresses, the components an import
+// inside it wrote, the blocks of the change request each person's approval inside it of an issue's
+// spec or Verification document covers, and the checks of each statement such an approval brings
+// back to an earlier text.
 //
 // A comment's facts are read off its row as their writers read them: its author as commentAuthor
 // does (graphstore.AuthorOf), a document it is anchored to or owned by only where the document's
@@ -485,6 +489,27 @@ func reachesANode(topic string) string {
 //
 // The people are the ones the census holds to a node (commentWriterPeople), each with the time
 // the first comment naming them was written.
+//
+// An approval's blocks are the blocks of the approved document that hold a node of the approved
+// spec: the requirement and component blocks of the spec (specDocument) and the check blocks of
+// the Verification document (verificationDocument), told apart by the opening line of the text the
+// block index recorded of each. They are the blocks whose text the index recorded at a version past
+// the one the document's approval before it named, up to the approved one: each with whether the
+// latest version up to that earlier one held it (null where none held the block), whether the
+// approved version holds it, and whether the two hold it with other texts. The approval before it
+// is the person's approval of the same document, of whatever version, that committed last before
+// it, in the order docs.ReviewOrder reads a document's reviews (the order their events committed,
+// since created_at is a transaction's start and id is random), and version 0 where there is none;
+// the order is spelled out with its table named because docs imports this package. An approval is
+// a review a person wrote (docs.ReviewKindPerson), and artifact_reviews and its kind are tables of
+// releases before this branch.
+//
+// A restore is a requirement block an approval writes whose text (specText) a spec's block of its
+// id held at a version written before the approval, outside the versions the approval covers,
+// while the latest such version held another text: an earlier text of the statement brought back.
+// Its checks are the check blocks any Verification document holds, at any version, whose opening
+// line names the statement, each once for each approval: a check the restore may bring back as a
+// version or remove (specstore's planChanges), which spec_version and spec_removal each count.
 var sizingWritesWith = `
 	with recursive sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -566,7 +591,72 @@ var sizingWritesWith = `
 		from components c
 		join architecture_snapshots s on s.id = c.snapshot_id
 		where s.imported_at > ` + sizingWindow + `
+	),
+	sized_spec_blocks as (
+		select r.id as approval, r.artifact_id, r.created_at as approved_at, previous.version as base,
+		       t.block_id, t.text, earlier.held, t.text is not null as holds,
+		       t.text is distinct from earlier.text as moved
+		from artifact_reviews r
+		join artifacts d on d.id = r.artifact_id
+		cross join lateral (
+			select coalesce((
+				select artifact_reviews.version from artifact_reviews
+				where artifact_reviews.artifact_id = r.artifact_id and artifact_reviews.state = 'approved'
+				  and artifact_reviews.kind = 'person' and artifact_reviews.id <> r.id
+				  and case
+				    when r.event_seq is not null and artifact_reviews.event_seq is not null
+				      then artifact_reviews.event_seq < r.event_seq
+				    when r.event_seq is not null then true
+				    when artifact_reviews.event_seq is not null then false
+				    else (artifact_reviews.created_at, artifact_reviews.id) < (r.created_at, r.id)
+				  end
+				order by artifact_reviews.event_seq desc nulls last, artifact_reviews.created_at desc,
+				         artifact_reviews.id desc
+				limit 1
+			), 0) as version
+		) previous
+		cross join lateral (
+			select distinct on (c.block_id) c.block_id, c.text
+			from document_block_texts c
+			where c.artifact_id = r.artifact_id and c.version > previous.version and c.version <= r.version
+			order by c.block_id, c.version desc
+		) t
+		left join lateral (
+			select p.text is not null as held, p.text from document_block_texts p
+			where p.artifact_id = r.artifact_id and p.block_id = t.block_id and p.version <= previous.version
+			order by p.version desc limit 1
+		) earlier on true
+		where r.state = 'approved' and r.kind = 'person' and r.created_at > ` + sizingWindow + `
+		  and ((` + specDocument("d") + ` and coalesce(t.text, earlier.text) ~ '^:{3,}(requirement|component)\{')
+		    or (` + verificationDocument("d") + ` and coalesce(t.text, earlier.text) ~ '^:{3,}check\{'))
+	),
+	sized_spec_restores as (
+		select b.approval, b.block_id
+		from sized_spec_blocks b
+		join document_block_texts o on o.block_id = b.block_id
+		join artifacts od on od.id = o.artifact_id
+		join artifact_versions ov on ov.artifact_id = o.artifact_id and ov.number = o.version
+		where b.holds and b.moved and b.text ~ '^:{3,}requirement\{' and ` + specDocument("od") + `
+		  and ov.created_at < b.approved_at and not (o.artifact_id = b.artifact_id and o.version > b.base)
+		group by b.approval, b.block_id, b.text
+		having bool_or(` + specText("o.text") + ` = ` + specText("b.text") + `)
+		   and (array_agg(` + specText("o.text") + ` order by ov.created_at desc, o.version desc))[1]
+		       is distinct from ` + specText("b.text") + `
+	),
+	sized_restored_checks as (
+		select distinct s.approval, k.block_id
+		from sized_spec_restores s
+		join document_block_texts k on substring(k.text from '^:{3,}check\{[^}]*\sstatement="([^"]*)"') = s.block_id
+		join artifacts kd on kd.id = k.artifact_id
+		where ` + verificationDocument("kd") + `
 	)`
+
+// specText is the text of the spec block expr without the attributes a change request writes
+// beside a node's fields - the version it was written against (base) and whether it asks for the
+// node's removal (removes) - so a block that brings back an earlier text reads as that text.
+func specText(expr string) string {
+	return `regexp_replace(` + expr + `, ' (base|removes)="[^"]*"', '', 'g')`
+}
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
@@ -602,4 +692,71 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind.NodeRowsADay = kind.RowsADay * float64(kind.Nodes)
 	}
 	return kinds, nil
+}
+
+// movedWithSpecs is the change that holds the approved spec of each spec source of a project in
+// the store. It is no child of the parent change, and its writes land in the same two tables, so
+// the sizing sums them beside the children's.
+const movedWithSpecs = "spec-store"
+
+// specApprovalKinds are the terms of what an approval of a change request (specstore.Apply)
+// writes into the approved spec, each counted over the requirement and component blocks of each
+// issue's spec and the check blocks of each Verification document a person approved
+// (sized_spec_blocks), and over the checks of each statement such an approval brings back to an
+// earlier text (sized_restored_checks).
+func specApprovalKinds() []StoreKind {
+	return []StoreKind{{
+		// Counted off specstore's writesOf, which an approval of a change request writes each node
+		// of the approved spec through: the node specstore's specNode makes, project-visible, live
+		// and in its project, which graphstore.Write states as those three tuples on the node's
+		// first write and a later write restates, moving nothing.
+		Name: "spec_node", MovedBy: movedWithSpecs, Nodes: 1, Tuples: 3,
+		Driver: "artifact_reviews.created_at of a person's approval of an issue's spec or Verification document, each" +
+			" requirement or component block of the spec and check block of the Verification document the approved" +
+			" version holds and no version up to the one the document's approval before it named held: the node of" +
+			" the statement, component or check an approval writes it as, and its visibility, state and project," +
+			" which over-states an approval of an issue whose repository no project names a spec source, every" +
+			" approval until an administrator names one",
+		count: `(select count(*) from sized_spec_blocks where holds and held is null)`,
+	}, {
+		// Counted off the one value tuple writesOf appends of each node it writes: the
+		// specstore.AttributeVersion value, the node's fields as the act holds them with the
+		// version's number, its time and the act's provenance.
+		Name: "spec_version", MovedBy: movedWithSpecs, Tuples: 1,
+		Driver: "artifact_reviews.created_at of a person's approval of an issue's spec or Verification document, each" +
+			" block spec_node reads whose text the approved version holds and the version the document's approval" +
+			" before it named held otherwise or not at all, and each check of a statement whose earlier text the" +
+			" approval brings back: the version value an approval appends to the node it adds or changes, or to a" +
+			" check it brings back, which over-states as spec_node does, and over-states a restore's checks, each" +
+			" counted here and in spec_removal though the restore writes one of the two of it or neither",
+		count: `((select count(*) from sized_spec_blocks where holds and moved) + (select count(*) from sized_restored_checks))`,
+	}, {
+		// Counted off the value tuple writesOf appends of a node a change request removes: the
+		// specstore.AttributeRemoved value, which names the version it retires.
+		Name: "spec_removal", MovedBy: movedWithSpecs, Tuples: 1,
+		Driver: "artifact_reviews.created_at of a person's approval of an issue's spec or Verification document, each" +
+			" block spec_node reads that the version the document's approval before it named held and the approved" +
+			" version dropped, the one way a release before this one took a node out of an issue's spec, and each" +
+			" check of a statement whose earlier text the approval brings back: the removed value an approval" +
+			" appends to a node its change request removes, or to a check the restore removes, which over-states as" +
+			" spec_node does, over-states a block dropped with no removal meant, since this release removes a node" +
+			" only where its block asks for it (removes), and over-states a restore's checks as spec_version does",
+		count: `((select count(*) from sized_spec_blocks where not holds and held) + (select count(*) from sized_restored_checks))`,
+	}}
+}
+
+// specDocument is true of the artifacts row aliased artifact while it is an issue's spec as api's
+// isSpecDocument reads one: its primary document.
+func specDocument(artifact string) string {
+	return `(` + artifact + `.issue_key is not null and ` + artifact + `.is_primary)`
+}
+
+// verificationDocument is true of the artifacts row aliased artifact while it is an issue's
+// Verification document: an issue's markdown document that plays the role as api's documentPlays
+// reads one, the document whose role names it, or, on a row that names no role, the one of the
+// role's slug (model.RoleDocumentSlugs).
+func verificationDocument(artifact string) string {
+	return `(` + artifact + `.kind = 'doc' and ` + artifact + `.issue_key is not null and (` + artifact + `.role = '` +
+		model.ArtifactRoleVerification + `' or (` + artifact + `.role is null and ` + artifact + `.slug = '` +
+		model.RoleDocumentSlugs[model.ArtifactRoleVerification] + `')))`
 }

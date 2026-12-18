@@ -679,6 +679,13 @@ var indexPasses = map[string]string{
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":    "the version's render",
 	"refs/refs.go#queueStamp":               "the event that recorded the write",
+	// The approved spec of each spec source (the work-units plan's D3), whose nodes have no
+	// projection row. An approval of a change request writes each node the request adds, changes or
+	// removes from the versions its approval names, and each check a restored text of a statement
+	// brings back, reading the approved spec under the repository's lock to judge the request
+	// against it, to find those checks and to number each version. It reads no side of a projection
+	// to mend the other.
+	"specstore/apply.go#Apply": "the change request the approval covers, and the approved spec it reads under the repository's lock",
 }
 
 // projectedWrite matches one statement of a Go source file that writes a projected table or the

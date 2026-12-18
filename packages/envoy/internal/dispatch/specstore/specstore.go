@@ -9,7 +9,8 @@
 // version's YAML document with specgraph's Print at the read, so a change of the file form
 // reprints every version, and it is the one reader of the approved spec. The store holds no
 // mark that a statement is partly checked (specgraph.ApprovedNode's PartlyChecked), so a reader
-// of it sees each statement as fully decided by its checks.
+// of it sees each statement as fully decided by its checks. Apply writes a person's approval of
+// a change request.
 package specstore
 
 import (

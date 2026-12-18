@@ -320,6 +320,10 @@ func renderedTexts(t *testing.T, markdown string) map[string]string {
 // Beside it is a second document of CORE-1, the archive: the same three versions, each written
 // before the window opened and none indexed yet, so that a test can run the block index itself
 // over them (indexTheArchive) without the window counting what the index writes.
+//
+// And beside those are the issue's primary document and its Verification document by role, whose
+// versions predate the window and which people approved and reviewed on either side of it
+// (seedApprovedSpec).
 func seedSizedHistory(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -479,6 +483,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		}
 	}
 	seedSizedRelations(t, database, document, comment, message)
+	seedApprovedSpec(t, database, document)
 }
 
 // seedSizedRelations writes, beside the history seedSizedHistory writes, one row for each further
@@ -565,6 +570,115 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		if _, err := database.Pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
 		}
+	}
+}
+
+// The versions seedApprovedSpec writes of the window document's issue's primary document and of
+// its Verification document. The spec's first version holds three requirements; its second
+// rewords one; its third keeps one, brings back the first text of the one the second reworded,
+// drops one and adds one, beside a component it adds and a check, which no change request reads
+// out of a spec. The Verification document holds a check of the requirement the third version
+// brings back and a check of the one it keeps, beside a requirement, which no change request reads
+// out of a Verification document. They are blocks of an issue's documents, so each is the markdown
+// directive a person writes, which the block index records as it stands.
+const (
+	approvedSpecFirst = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
+		":::requirement{#r-reworded}\nReworded twice.\n:::\n\n" +
+		":::requirement{#r-dropped}\nDropped later.\n:::\n"
+	approvedSpecSecond = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
+		":::requirement{#r-reworded}\nReworded once.\n:::\n\n" +
+		":::requirement{#r-dropped}\nDropped later.\n:::\n"
+	approvedSpecThird = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
+		":::requirement{#r-reworded}\nReworded twice.\n:::\n\n" +
+		":::requirement{#r-added}\nAdded later.\n:::\n\n" +
+		":::component{#k-added}\nA component added later.\n:::\n\n" +
+		":::check{#c-in-the-spec}\nA check the spec holds.\n:::\n"
+	approvedChecks = ":::check{#c-sent statement=\"r-reworded\"}\nThe bill is sent.\n:::\n\n" +
+		":::check{#c-kept statement=\"r-kept\"}\nThe bill is kept.\n:::\n\n" +
+		":::requirement{#r-in-the-checks}\nA requirement the Verification document holds.\n:::\n"
+)
+
+// seedApprovedSpec writes, as a build before the store writes them, the primary document and the
+// Verification document of the issue that holds the window's document, each created and written
+// before the window opened, with each version's blocks as the block index recorded them
+// (document_block_texts), and the reviews people wrote of them: alice approved the spec's second
+// version before the window opened and its third inside it, and the Verification document's one
+// version inside it; inside it too, bob asked for changes to the spec's third version and a plan
+// review approved it, neither of which is a person's approval. Every version predates the window,
+// so no term that counts a version or its blocks counts these. Their slugs are their own, so
+// neither plays a part by its slug: the spec is the issue's primary document and the Verification
+// document is the one its role names.
+func seedApprovedSpec(t *testing.T, database *store.Store, window string) {
+	t.Helper()
+	ctx := context.Background()
+	documents := map[string]string{}
+	for _, document := range []struct {
+		slug, role string
+		primary    bool
+		versions   []string
+	}{
+		{slug: "approved-spec-md", primary: true, versions: []string{approvedSpecFirst, approvedSpecSecond, approvedSpecThird}},
+		{slug: "approved-checks-md", role: model.ArtifactRoleVerification, versions: []string{approvedChecks}},
+	} {
+		var artifactID string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at)
+			select w.issue_key, w.project_key, $2, $2, 'doc', $3, nullif($4, ''), '{"kind":"user","id":"alice"}',
+			       now() - interval '40 days'
+			from artifacts w where w.id = $1::uuid
+			returning id::text
+		`, window, document.slug, document.primary, document.role).Scan(&artifactID); err != nil {
+			t.Fatalf("create the document %s: %v", document.slug, err)
+		}
+		documents[document.slug] = artifactID
+		// The block index records each block a version writes, drops or changes the text of, at
+		// that version, and every block of the document's first.
+		held := map[string]string{}
+		for index, markdown := range document.versions {
+			number := index + 1
+			rendered, _ := renderedBlocks(t, markdown)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+				values ($1, $2, $3, '[{"kind":"user","id":"alice"}]', now() - make_interval(days => $4))
+			`, artifactID, number, rendered, 36-3*index); err != nil {
+				t.Fatalf("write version %d of %s: %v", number, document.slug, err)
+			}
+			texts := renderedTexts(t, markdown)
+			written := map[string]*string{}
+			for block, text := range texts {
+				if earlier, wrote := held[block]; !wrote || earlier != text {
+					written[block] = new(text)
+				}
+			}
+			for block := range held {
+				if _, kept := texts[block]; !kept {
+					written[block] = nil
+				}
+			}
+			for _, block := range slices.Sorted(maps.Keys(written)) {
+				if _, err := database.Pool.Exec(ctx, `
+					insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+				`, artifactID, block, number, written[block]); err != nil {
+					t.Fatalf("record block %s of %s at version %d: %v", block, document.slug, number, err)
+				}
+			}
+			held = texts
+			if _, err := database.Pool.Exec(ctx, `
+				insert into document_indexed_versions (artifact_id, version) values ($1::uuid, $2)
+			`, artifactID, number); err != nil {
+				t.Fatalf("record version %d of %s indexed: %v", number, document.slug, err)
+			}
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_reviews (artifact_id, version, state, actor, reason, kind, created_at) values
+			($1::uuid, 2, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now() - interval '32 days'),
+			($1::uuid, 3, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now()),
+			($1::uuid, 3, 'changes_requested', '{"kind":"user","id":"bob"}', 'Not yet.', 'person', now()),
+			($1::uuid, 3, 'approved', '{"kind":"user","id":"alice"}', null, 'plan_review', now()),
+			($2::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now())
+	`, documents["approved-spec-md"], documents["approved-checks-md"]); err != nil {
+		t.Fatalf("write the reviews of the spec and the Verification document: %v", err)
 	}
 }
 
@@ -849,9 +963,10 @@ func seededDrives(database *store.Store) []StoreDrive {
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
-// (graphstoreDrives), the seed (seedRunDrives), and the drives of the sites whose packages import
-// this one, which this package's external test registers (ImportedDrives). It holds them to
-// driving every site the register of the store's writers lists (requireEveryListedSiteDriven).
+// (graphstoreDrives), the seed (seedRunDrives), the approved spec's writer (specApprovalDrives), and
+// the drives of the sites whose packages import this one, which this package's external test
+// registers (ImportedDrives). It holds them to driving every site the register of the store's
+// writers lists (requireEveryListedSiteDriven).
 // Each drive is the writer itself and not a copy of what it writes. It answers how many tuples of
 // each kind each drive appended, read off graph_tuples by the sequences the drive's tuples took,
 // and the terms each drive says count each kind it appends; and it logs, for every listed site,
@@ -859,7 +974,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), seedRunDrives(t), specApprovalDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1067,9 +1182,11 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 // the blocks child moves; a comment with each fact its write states, its mention's delivery and the
 // bus's and a fallback copy's delivery of it; the read marks that comment and a message move, a
 // clear, a dismissal and a snooze; a message with a reply and a delivery; the events of an ask;
-// and a row of each further table a term counts (seedSizedRelations). Every term is printed with
-// the tuples a write this test states for it and its writes inside the window or the writes it is
-// assumed at, none of them zero, and the rows a day of graph_tuples is exactly their sum.
+// and a row of each further table a term counts (seedSizedRelations); and a person's approvals of
+// an issue's spec and Verification document that add, reword and drop their blocks
+// (seedApprovedSpec). Every term is printed with the tuples a write this test states for it and its
+// writes inside the window or the writes it is assumed at, none of them zero, and the rows a day of
+// graph_tuples is exactly their sum.
 func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	database := storetest.Open(t)
 	seedSizedHistory(t, database)
@@ -1110,6 +1227,16 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
+		// alice's approval inside the window of the third version of the issue's spec adds r-added
+		// and k-added and rewords r-reworded, beside a check, which no change request reads out of a
+		// spec, and drops r-dropped, against the second version her approval before the window
+		// named; r-reworded's text is the one the first version held, so the restore may bring back
+		// or remove c-sent, the check of it the Verification document holds, which spec_version and
+		// spec_removal each count once more. Her approval of the Verification document's one
+		// version adds c-sent and c-kept, beside a requirement, which no change request reads out of
+		// it; bob's request for changes and the plan review are no person's approval
+		// (seedApprovedSpec).
+		"spec_node": {tuples: 3, writes: 4}, "spec_version": {tuples: 1, writes: 6}, "spec_removal": {tuples: 1, writes: 2},
 		// The comment is alice's first, the delivery records ses_sized and the published copy
 		// ses_copy, and the message.created event is the first to address the role sizer, which
 		// takes a page with it.
