@@ -185,6 +185,24 @@
       "head": "h12b",
       "kind": "result",
       "source": "dispatch",
+      "source_id": "0193b2c4-0000-7000-8000-00000000a012",
+      "event_at": "2026-12-07T15:30:00.261Z",
+      "decided_at": "2026-12-07T15:30:02Z",
+      "verdict": "held",
+      "changed": false,
+      "mergeable": "MERGEABLE",
+      "holders": [
+        {
+          "number": 7,
+          "head": "h7"
+        }
+      ]
+    },
+    {
+      "number": 12,
+      "head": "h12b",
+      "kind": "result",
+      "source": "dispatch",
       "source_id": "7002",
       "event_at": "2026-12-07T16:00:00Z",
       "decided_at": "2026-12-07T16:00:03Z",
@@ -534,6 +552,14 @@
         }
       ],
       "check_runs": []
+    }
+  ],
+  "workflow_changes": [
+    {
+      "node": "0193b2c4-0000-7000-8000-00000000a012",
+      "kind": "acceptance",
+      "issue": "ACME-12",
+      "changed_at": "2026-12-07T15:30:00.25Z"
     }
   ]
 }
