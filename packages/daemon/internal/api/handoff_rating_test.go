@@ -806,12 +806,6 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 400+i)
 			seedIssueAt(t, h, key, row.at)
-			if row.at == phase.Implementing {
-				// The task's pull request stands open at the completion's commit, so the rating is
-				// what the workflow judges, not a completion no pull request lets move
-				// (HANDOFF_NO_PULL_REQUEST, LEGION 2026-12-17 23:07Z, case (i)).
-				seedPullRequest(t, h, key, headSHA)
-			}
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
 			// row at any other is put there as a stale claim, which is served in its turn

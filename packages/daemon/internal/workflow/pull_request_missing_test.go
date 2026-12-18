@@ -98,11 +98,8 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 
 // An implementer's completion the workflow holds for a pull request at its own commit is told to
 // the architect as a missing pull request is (pull-request-missing) when the pull request it waits
-// on stands at another head: one recorded there before the completion, by its opened, then moved by
-// a push, and one the record held there when a completion the route applied with GitHub unread
-// arrived. A completion before any pull request is recorded is no pull request's to let move, so it
-// is refused HANDOFF_NO_PULL_REQUEST and records nothing (LEGION's decision of 2026-12-17 23:07Z,
-// case (i)): the worker completes again once the pull request opens.
+// on stands at another head: one recorded there after the completion, by its opened or by a push,
+// and one the record held there when a completion the route applied with GitHub unread arrived.
 // The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
 // the pull request's head holds the completion's commit, the implementer stands on that head and
 // completes there; where the commit is newer, it carries the pull request with an empty commit,
@@ -134,7 +131,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		seedPhase(t, pool, implementer)
 		return pool
 	}
-	t.Run("a pull request recorded at another head before the completion", func(t *testing.T) {
+	t.Run("a pull request recorded at another head after the completion", func(t *testing.T) {
 		t.Parallel()
 		implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
@@ -142,27 +139,15 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		synchronized := func(before, head string, after time.Duration) intake.Fact {
 			return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: before, HeadSHA: head, UpdatedAt: opened.Add(after)}
 		}
-		complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
-			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1}
-		// The completion before any pull request is refused and records nothing.
-		if result := applyFacts(t, pool, engine)(t.Name()+randomSuffix(t), complete); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
-			t.Fatalf("the completion before any pull request: refusal = %+v, want HANDOFF_NO_PULL_REQUEST", result.Refusal)
-		}
+		// The completion before any pull request is held for one at its commit.
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
 		assertPhase(t, pool, phase.Implementing)
 		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushed, UpdatedAt: opened})
-		if reasons := told(t, pool); len(reasons) != 0 {
-			t.Fatalf("after #42 opened at %s with no completion held the architect was told pull-request-missing %q, want nothing", pushed, reasons)
-		}
-		// The completion sent again, which the route applies with GitHub unread, is held for the pull
-		// request at its commit, and told. (Where the route read GitHub, its read decides and the
-		// completion moves the issue on.)
-		unread := complete
-		unread.GitHubUnread = true
-		applyRefusingNothing(t, pool, engine, unread)
 		assertPhase(t, pool, phase.Implementing)
 		reasons := told(t, pool)
 		if len(reasons) != 1 {
-			t.Fatalf("after the completion at %s on #42 open at %s the architect was told pull-request-missing %d times, want once: %q", handoff, pushed, len(reasons), reasons)
+			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %q", pushed, len(reasons), reasons)
 		}
 		namesBoth(t, reasons[0], pushed)
 
