@@ -949,5 +949,11 @@
     "label": "v264p-live-typing",
     "entry": "e2e/live-box-typing.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264q-live-typing-main",
+    "entry": "e2e/live-box-typing.e2e.ts",
+    "dist": "dist-main",
+    "titles": null
   }
 ]

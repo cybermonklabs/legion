@@ -537,5 +537,10 @@
     "label": "v264-agents-mode",
     "entry": "e2e/agents.e2e.ts::a mode no selected agent advertises leaves Send dead",
     "titles": null
+  },
+  {
+    "label": "v264-agent-live-box",
+    "entry": "e2e/agent-live-box.e2e.ts",
+    "titles": null
   }
 ]
