@@ -44,7 +44,8 @@ def recordedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   (decode (α := Event) b).map fun e =>
     ((step s e).1, ⟨(Wire.put (e.kind == EventReport && recorded s e.report) []).toArray⟩)
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. S3's `Approval`, `Review` and
+`ForwardAnswer` get theirs with their Go types, in LEGION's lane (s3-for-go.md). -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with

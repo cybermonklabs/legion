@@ -52,11 +52,16 @@ func PutLimits(w *leancodec.Writer, l daemon.Limits) {
 	w.Int64(int64(l.Start))
 	w.Int64(int64(l.WorkStart))
 	w.Int64(int64(l.WorkDeliver))
+	// S3's workReviewWait (INFRA-6532): the Lean Limits carries R7's review-round row first; the Go table gains it in
+	// LEGION's lane, model first (s3-for-go.md). Until then the codec writes a zero and reads it past.
+	w.Int64(0)
 }
 
 func GetLimits(r *leancodec.Reader) daemon.Limits {
-	return daemon.Limits{Runner: core.Time(r.Int64()), Turn: core.Time(r.Int64()), Start: core.Time(r.Int64()),
+	l := daemon.Limits{Runner: core.Time(r.Int64()), Turn: core.Time(r.Int64()), Start: core.Time(r.Int64()),
 		WorkStart: core.Time(r.Int64()), WorkDeliver: core.Time(r.Int64())}
+	r.Int64() // S3's workReviewWait
+	return l
 }
 
 func MarkLimits(p int64, l daemon.Limits) daemon.Limits {

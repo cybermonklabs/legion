@@ -103,10 +103,12 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
       | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx⟩
       | (exfalso; simp_all)
 
-/-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
-waiting for its attestation, so its settle keeps MergerOwed, which the planted answer clears. -/
+/-- `broken`'s answer meets no `StaysAttest` with clause 28's notices (the round, `roundOf`): every stepping the clause
+admits keeps `s1`'s MergerOwed and has no task waiting for its attestation, so its settle keeps MergerOwed, which the
+planted answer clears. -/
 theorem stays_refuted :
-    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) [] := by
+    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2)
+      (roundOf s1 200 stillB) := by
   rintro ⟨pre, hS, ⟨L, ev, hpre⟩, -, -, -, -, -, -⟩
   have hT : pre.s.tasks = s1.tasks := by
     rw [hpre]

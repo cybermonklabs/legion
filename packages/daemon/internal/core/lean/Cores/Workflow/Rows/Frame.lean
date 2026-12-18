@@ -323,6 +323,35 @@ theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
 
+/-- S3: telling the merger writes no task. -/
+theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' split
+  all_goals rfl
+
+/-- S3: the rerun of a stale step keeps every task as it stood. -/
+theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti why).s.tasks = st.s.tasks := by
+  unfold oweRerun
+  dsimp only
+  split
+  · rfl
+  · split <;> rfl
+
+/-- S3: what follows an entry writes no task. -/
+theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    (afterEntry st t step).s.tasks = st.s.tasks := by
+  unfold afterEntry
+  split
+  · rw [tellMerger_tasks, oweRerun_tasks]
+  · rfl
+
+/-- S3: what follows an entry at a step that is no merge changes nothing. -/
+theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
+    afterEntry st t step = st := by
+  have h' : (step.phase == Merging) = false := by simpa using h
+  simp only [afterEntry, h', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
 theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
@@ -399,6 +428,6 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        exact this
+        rw [afterEntry_tasks]; exact this
 
 end Workflow.Rows

@@ -65,7 +65,7 @@ theorem refutes :
     dsimp only at hs
     unfold StartFrom at hF
     dsimp only at hF
-    have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+    have hout := (hF.2.2.2.1 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
     rw [hout] at hs
     exact absurd hs (by decide +kernel)
   · unfold StartPass at h
@@ -77,7 +77,7 @@ theorem refutes :
     dsimp only at hs
     unfold StartFrom at hF
     dsimp only at hF
-    have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+    have hout := (hF.2.2.2.1 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
     rw [hout] at hs
     exact absurd hs (by decide +kernel)
 

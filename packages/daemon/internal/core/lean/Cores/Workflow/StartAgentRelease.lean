@@ -91,10 +91,11 @@ theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
   · rw [holdsStart_retro rfl hr] at hh
     simp at hh
 
-/-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
+/-- A held start's ready entry at a merge the issue may take with no stale step owed again (`takesMergeNow`, LEGION
+2026-12-18 16:27Z): the task verifies, and no occupant is put in. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = true) :
+    (ht : (step.phase == Merging && takesMergeNow st.s t) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks =
         st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } ∧
       (enterReady st t step claim mb c reason default true failed).s.owed =
@@ -111,7 +112,7 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 /-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
 theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (ht : (step.phase == Merging && takesMergeNow st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
@@ -128,7 +129,7 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 `startedAgents` states. -/
 theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (ht : (step.phase == Merging && takesMergeNow st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = false) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
@@ -167,18 +168,19 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
   · rw [ite_eq_left hk] at h
     exact absurd h (by decide)
 
-/-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
+/-- What a release reads of the held start `i` it starts, where that start is no stale step's at the merge (S3): its
+task is at a place of the list, the start's claim is the step's, and no other occupant, not held by its children,
+shares the agent the start runs as. -/
 theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
-    (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
+    (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) (hrr : rerunWaits t w.place = false) :
     (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
       ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
         agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
   have hf := invalidAgentWait_found hv
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   rw [ht] at hid
-  have hat : t.«at» = w.place := by rw [← ht]; exact invalidAgentWait_at hv
+  have hat : t.«at» = w.place := by rw [← ht]; exact invalidAgentWait_at hv (by rw [ht]; exact hrr)
   obtain ⟨hst, -, hcl, -⟩ := invalidAgentWait_wants hv
   rw [ht] at hst hcl
   refine ⟨hlt, by rw [hat]; exact hcl, ?_⟩
@@ -196,36 +198,6 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, (sameAgent_iff _ _).2 hm⟩).elim
 
 /-! ## Occupants put in by task, without a forget -/
-
-/-- The running agents a release leaves: the input's, or the input's with one occupant of `x` put in. -/
-def PutAgents (L R : List AgentOccupant) (x : String) : Prop :=
-  R = L ∨ ∃ v : AgentOccupant, v.task = x ∧ R = put L v byTask
-
-theorem PutAgents.find? {L R : List AgentOccupant} {x : String} (h : PutAgents L R x)
-    {p : AgentOccupant → Bool} (hp : ∀ y, y.task = x → p y = false) : R.find? p = L.find? p := by
-  rcases h with rfl | ⟨v, hv, rfl⟩
-  · rfl
-  · exact find?_put (hp v hv) (fun y hy => hp y (hy.trans hv))
-
-theorem PutAgents.mem {L R : List AgentOccupant} {x : String} (h : PutAgents L R x) {a : AgentOccupant}
-    (ha : a ∈ R) (hax : a.task ≠ x) : a ∈ L := by
-  rcases h with rfl | ⟨v, hv, rfl⟩
-  · exact ha
-  · rcases mem_put ha with h | rfl
-    · exact h
-    · exact absurd hv hax
-
-theorem PutAgents.keep {L R : List AgentOccupant} {x : String} (h : PutAgents L R x) {a : AgentOccupant}
-    (ha : a ∈ L) (hax : a.task ≠ x) : a ∈ R := by
-  rcases h with rfl | ⟨v, hv, rfl⟩
-  · exact ha
-  · exact mem_put_of_ne ha (by rw [hv]; exact hax)
-
-theorem PutAgents.sorted {L R : List AgentOccupant} {x : String} (h : PutAgents L R x)
-    (hl : L.Pairwise (fun a b => a.task < b.task)) : R.Pairwise (fun a b => a.task < b.task) := by
-  rcases h with rfl | ⟨v, -, rfl⟩
-  · exact hl
-  · exact put_pairwise_task hl v
 
 theorem frame_agent {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
     (hR : PutAgents B.runningAgents S.runningAgents x) {u : Task} (hux : u.id ≠ x) : agentOf S u = agentOf B u := by
@@ -359,7 +331,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       o.task = t.id := fun o h => by
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     exact h.1.1.trans h2id
-  by_cases htk : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s) = true
+  by_cases htk : ((stepAt t t.«at»).1.phase == Merging && takesMergeNow H.s t2) = true
   · -- the merge is taken: the task verifies, and no occupant is put in
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_take_fields H t2 _ claim mb c reason failed htk
     generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
@@ -370,7 +342,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
         (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
     exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
       (fun h => verifying_ne_running h.1.1))
-  have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s) = false := by simpa using htk
+  have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeNow H.s t2) = false := by simpa using htk
   by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && H.s.pullRequest.state == PullRequestMerged &&
       H.s.pullRequest.mergedIntoIssueBase) = true
   · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
@@ -518,6 +490,27 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
   rw [hget]
   exact ready_keeps hB hti ht hHt hHk h2id h2at h2line h2or hclaim hfree
 
+/-- S3 (LEGION 2026-12-17 23:31Z, point 3): the release of a stale step's held start, keyed to that step's own place
+while its task stands at its merge, enters that place on the task as it stood there and keeps every task. The merge
+reserves no agent, so the occupant the entry puts in and the start it owes, of that task, change no live start. -/
+theorem release_rerun {st : Stepping} {w : AgentWaiter} {ti : Nat} {t : Task} {step : LineStep} {claim : String}
+    {mb : Bool} {c : Handoff} {reason : String} {failed : FailedInput}
+    (h : AgentInv st.s) (hti : ti < st.s.tasks.length) (ht : st.s.tasks.getD ti default = t)
+    (hrr : rerunWaits t w.place = true) :
+    AgentInv { enterReady st { t with «at» := w.place } step claim mb c reason default true failed with
+      s.tasks := st.s.tasks }.s := by
+  refine keeps_of_puts (B := st.s) (x := t.id) rfl ?_ ?_ ?_ ?_ ?_ h
+  · exact (enterReady_puts _ _ _ _ _ _ _ _ _ _).1
+  · exact (enterReady_puts _ _ _ _ _ _ _ _ _ _).2.1
+  · exact (enterReady_puts _ _ _ _ _ _ _ _ _ _).2.2.1
+  · exact (enterReady_puts _ _ _ _ _ _ _ _ _ _).2.2.2
+  intro u hu hux hr
+  have hu' : u = t := by rw [← ht]; exact same_task h.2.2 hti hu (by rw [ht]; exact hux)
+  subst hu'
+  unfold rerunWaits at hrr
+  simp only [Bool.and_eq_true, beq_iff_eq] at hrr
+  exact hr.2.2.2.2.1 hrr.1.2
+
 /-- A pull request event keeps the invariant wherever a move of the implementing task keeps it: it changes only the
 pull request and the time of the move, tells the owner, or moves the task on (`moveOn`). -/
 theorem pullRequest_keeps_of
@@ -578,14 +571,21 @@ local macro "release_pass" : tactic => `(tactic| (
     obtain ⟨⟨⟨⟨-, -⟩, h3⟩, -⟩, h5⟩ := hc
     have h3' : invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by simpa using h3
     have h5' : agentWaitReady b.1.s b.2 = true := by simpa using h5
-    obtain ⟨hlt, hcl, hfree⟩ := ready_facts hb.1.1 rfl rfl h3' h5'
     split
-    · rename_i hh
+    · -- a stale step's held start starts at its own place, and its task stays at its merge (S3)
+      rename_i hrr
       dsimp only [Id.run, ForInStep.value]
-      exact release_hold hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hh
-    · rename_i hh
-      dsimp only [Id.run, ForInStep.value]
-      exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree (by simpa using hh)))
+      exact release_rerun (StartAgentMove.Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ hb)
+        (C5Frames.taskIndex_found (invalidAgentWait_found h3')).1 rfl (by simpa using hrr)
+    · rename_i hrr
+      obtain ⟨hlt, hcl, hfree⟩ := ready_facts hb.1.1 rfl rfl h3' h5' (by simpa using hrr)
+      split
+      · rename_i hh
+        dsimp only [Id.run, ForInStep.value]
+        exact release_hold hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hh
+      · rename_i hh
+        dsimp only [Id.run, ForInStep.value]
+        exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree (by simpa using hh)))
 
 /-- A delivered owed start is closed: the invariant holds after it. -/
 theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
@@ -626,11 +626,281 @@ theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (
     AgentInv (pullRequestEvent s at_ p).1 :=
   pullRequest_keeps_of moveOn_keeps s at_ p h
 
+/-! ## S3's pull request event: the review, the comparison's answer, the change, and the round after them -/
+
+open StartAgentMove
+
+namespace StartAgentRelease
+
+/-- The approval's comparison withdrawn writes the approval and a moot only. -/
+theorem fixed_mootComparison (st : Stepping) (by_ : Core.Withdrawal) : Fixed st.s (mootComparison st by_).s := by
+  unfold mootComparison
+  dsimp only
+  split
+  · exact Fixed.refl _
+  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem fixed_startApproval (st : Stepping) (d : ReviewDecision) (rv : Review) :
+    Fixed st.s (startApproval st d rv).s := by
+  unfold startApproval
+  dsimp only
+  split
+  · exact (fixed_mootComparison st _).trans ⟨rfl, rfl, rfl, rfl, rfl⟩
+  · split
+    · exact (fixed_mootComparison st _).trans ⟨rfl, rfl, rfl, rfl, rfl⟩
+    · exact Fixed.refl _
+
+/-- A loop whose every pass writes none of the fields `Fixed` reads keeps them. -/
+theorem fixed_loop {α : Type} (st X : Stepping) (hX : Fixed st.s X.s) (l : List α)
+    (f : α → Stepping × Nat → Id (ForInStep (Stepping × Nat)))
+    (hf : ∀ a ∈ l, ∀ b : Stepping × Nat, Fixed st.s b.1.s → Fixed st.s (Id.run (f a b)).value.1.s) :
+    Fixed st.s (Id.run (forIn l (X, 0) f)).1.s :=
+  forIn_inv (fun b : Stepping × Nat => Fixed st.s b.1.s) hX hf
+
+/-- A review's decision written on the round's pull requests writes rows and linked pull requests only. -/
+theorem fixed_decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (own : Bool) (li : Nat)
+    (linked : Bool) (entry : Run) : Fixed st.s (decideEach st t rv d own li linked entry).s := by
+  unfold decideEach
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals
+    refine fixed_loop _ _ ⟨rfl, rfl, rfl, rfl, rfl⟩ _ _ fun _ _ b hb => ?_
+    dsimp only [Id.run]
+    split
+    · exact hb
+    · exact hb
+
+/-! The invariant walked through a function's body by the head of the state it names (`stale_walk`'s way): a choice,
+a record write that keeps the fields `AgentInv` reads, an emit, a comparison withdrawn, an approval started, a decision
+written, a loop whose passes write such records, or a lemma of the step. -/
+
+theorem inv_ite {c : Prop} [Decidable c] {a b : Id Stepping} (ha : AgentInv (Stepping.s a))
+    (hb : AgentInv (Stepping.s b)) : AgentInv (Stepping.s (@ite (Id Stepping) c _ a b)) := by
+  split
+  · exact ha
+  · exact hb
+
+theorem inv_ite' {c : Prop} [Decidable c] {a b : Stepping} (ha : AgentInv a.s) (hb : AgentInv b.s) :
+    AgentInv (if c then a else b).s := by
+  split
+  · exact ha
+  · exact hb
+
+/-- A write of a stepping that keeps the tasks, the owed starts, the architect and the running agents. -/
+theorem inv_upd {q : Stepping} {issue tree owner : String} {generation : Int64}
+    {lingers mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
+    {told : List Told} {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time}
+    {runs : List Run} {rows : List Row} {applied : List Applied} {lastEffect : Core.EffectID}
+    {planRoles : List String} {outOfWorkflow : Bool} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {openRuns : List OpenRun}
+    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time} (h : AgentInv q.s) :
+    AgentInv (Stepping.s ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+      pullRequest, implementer, movedAt, q.s.tasks, runs, rows, applied, q.s.owed, lastEffect, planRoles,
+      outOfWorkflow, q.s.ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked,
+      closeHeld, entries, agentWaiters, q.s.runningAgentsKnown, q.s.runningAgents, openRuns, treeWaits,
+      mergeCannotLand⟩, effects, at'⟩) :=
+  h
+
+theorem inv_mootComparison {q : Stepping} {by_ : Core.Withdrawal} (h : AgentInv q.s) :
+    AgentInv (mootComparison q by_).s :=
+  (fixed_mootComparison q by_).keeps h
+
+theorem inv_startApproval {q : Stepping} {d : ReviewDecision} {rv : Review} (h : AgentInv q.s) :
+    AgentInv (startApproval q d rv).s :=
+  (fixed_startApproval q d rv).keeps h
+
+theorem inv_decideEach {q : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
+    {linked : Bool} {entry : Run} (h : AgentInv q.s) : AgentInv (decideEach q t rv d own li linked entry).s :=
+  (fixed_decideEach q t rv d own li linked entry).keeps h
+
+theorem inv_loop {α : Type} {X : Stepping} {l : List α} {f : α → Stepping × Nat → Id (ForInStep (Stepping × Nat))}
+    (hX : AgentInv X.s) (hf : ∀ a ∈ l, ∀ b : Stepping × Nat, AgentInv b.1.s → AgentInv (Id.run (f a b)).value.1.s) :
+    AgentInv (Id.run (forIn l (X, 0) f)).1.s :=
+  forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) hX hf
+
+set_option hygiene false in
+/-- One step of the invariant walk (names resolved where it runs, so it reaches the lemmas after it), or a pass of a
+loop, or the length a return reads, which a task write keeps. -/
+macro "inv_walk" base:term "," len:term : tactic => `(tactic| repeat' (first
+  | with_reducible exact $base
+  | with_reducible apply inv_ite
+  | with_reducible apply inv_ite'
+  | with_reducible apply tellMerger_keeps
+  | with_reducible apply oweRerun_keeps
+  | with_reducible apply endApproval_keeps
+  | with_reducible apply approvalOnHead_keeps
+  | with_reducible apply clearReruns_keeps
+  | with_reducible apply inv_startApproval
+  | with_reducible apply inv_decideEach
+  | with_reducible apply inv_mootComparison
+  | with_reducible apply keeps_emit
+  | (with_reducible refine returnWork_keeps _ _ _ _ _ _ _ ?_ ?_)
+  | (with_reducible refine inv_loop ?_ ?_)
+  | (intro _ _ b hb
+     dsimp only [Id.run]
+     split
+     · dsimp only [ForInStep.value]
+       first | exact hb | exact inv_upd hb
+     · dsimp only [ForInStep.value]
+       first | exact hb | exact inv_upd hb)
+  | with_reducible apply inv_upd
+  | (simp only [clearReruns, putTask, List.length_set]
+     rw [(fixed_startApproval _ _ _).1]
+     first | exact $len | (split <;> exact $len))))
+
+end StartAgentRelease
+
+open StartAgentRelease
+
+/-- An approval's end keeps the invariant: its comparison is withdrawn, its stale steps join the task's reruns (the task
+is alike), the first runs again where none ran (`oweRerun_keeps`), and the merger is told. -/
+theorem endApproval_keeps (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (h : AgentInv st.s) :
+    AgentInv (endApproval st ti why stale).s := by
+  have hm := (fixed_mootComparison st Core.NoLongerWanted).keeps h
+  unfold endApproval
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine tellMerger_keeps _ _ ?_
+    split
+    · refine oweRerun_keeps _ _ _ ?_
+      exact keeps_alikeAll (X := (mootComparison st Core.NoLongerWanted).s) rfl rfl rfl (fun _ ho => ho)
+        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hm
+    · exact keeps_alikeAll (X := (mootComparison st Core.NoLongerWanted).s) rfl rfl rfl (fun _ ho => ho)
+        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hm
+
+theorem forwardOn_keeps (st : Stepping) (ti : Nat) (f : ForwardAnswer) (h : AgentInv st.s) :
+    AgentInv (forwardOn st ti f).s := by
+  unfold forwardOn
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact tellMerger_keeps _ _ (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
+    | exact endApproval_keeps _ _ _ _ (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
+
+theorem approvalOnHead_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (approvalOnHead st ti).s := by
+  unfold approvalOnHead
+  dsimp only [Id.run, pure, bind]
+  inv_walk h, (Nat.zero_lt_one)
+
+theorem changeOn_keeps (st : Stepping) (ti : Nat) (p : PullRequestEvent) (h : AgentInv st.s) :
+    AgentInv (changeOn st ti p).s := by
+  unfold changeOn
+  dsimp only [Id.run, pure, bind]
+  inv_walk h, (Nat.zero_lt_one)
+
+/-- `Fixed X Y` for a `Y` written from `X` by records and choices (the review's `consume`): each field read through
+the choices (`apply_ite`), which choose between equal fields. -/
+macro "fixed_fields" : tactic => `(tactic| (
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
+    simp only [apply_ite Stepping.s, apply_ite State.tasks, apply_ite State.runningAgentsKnown,
+      apply_ite State.ownArchitect, apply_ite State.runningAgents, apply_ite State.owed, Rows.ite_id_s_tasks,
+      fixed_ite_known, fixed_ite_arch, fixed_ite_agents, fixed_ite_owed, ite_self]))
+
+set_option maxHeartbeats 4000000 in
+/-- A review event keeps the invariant: a dismissal takes back decisions and may end the approval; a review of an
+earlier run decides nothing; a request for changes after the round, at the merge, ends the approval, leaves the
+merge's reruns and returns the task (`returnWork_keeps`); else the decision is written and the approval starts. The
+choices are split first (`inv_ite`, as `C5.reviewOn_ids` splits them); each leaf is a record of the input, a loop of
+such records, a decision written, an approval started, an approval ended or a return. -/
+theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (reviewOn st ti rv).s := by
+  have hF : ∀ X : Stepping, Fixed st.s X.s → AgentInv X.s := fun X hX => hX.keeps h
+  unfold reviewOn
+  dsimp only [Id.run, pure, bind]
+  repeat' (first | with_reducible apply inv_ite | with_reducible apply inv_ite')
+  all_goals first
+    | with_reducible exact h
+    | (with_reducible refine endApproval_keeps _ _ _ _ ?_
+       refine hF _ (fixed_loop _ _ ?_ _ _ fun _ _ b hb => ?_)
+       · fixed_fields
+       · dsimp only [Id.run]
+         split
+         · exact hb
+         · exact hb)
+    | (with_reducible refine returnWork_keeps _ _ _ _ _ _ _ ?_ ?_
+       · simp only [clearReruns, putTask, List.length_set]
+         rw [(fixed_startApproval _ _ _).1]
+         first
+           | exact hti
+           | (simp only [apply_ite Stepping.s, apply_ite State.tasks, ite_self]; exact hti)
+       · refine clearReruns_keeps _ _ (hF _ (Fixed.trans ?_ (fixed_startApproval _ _ _)))
+         fixed_fields)
+    | (with_reducible refine (fixed_startApproval _ _ _).keeps ?_
+       refine hF _ (Fixed.trans ?_ (fixed_decideEach _ _ _ _ _ _ _ _))
+       fixed_fields)
+    | (with_reducible refine (fixed_decideEach _ _ _ _ _ _ _ _).keeps ?_
+       refine hF _ ?_
+       fixed_fields)
+    | (refine hF _ (fixed_loop _ _ ?_ _ _ fun _ _ b hb => ?_)
+       · fixed_fields
+       · dsimp only [Id.run]
+         split
+         · exact hb
+         · exact hb)
+    | (refine hF _ ?_
+       fixed_fields)
+
+/-- The round after a pull request event keeps the invariant: a deferred technical read ended (rows), the round
+settled (`settleRound_keeps`), then its read of GitHub's merge state. -/
+theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < st.s.tasks.length)
+    (h : AgentInv st.s) : AgentInv (roundAfter st ti by_).s := by
+  unfold roundAfter
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact (fixed_waitOnGitHub _ _).keeps h
+    | exact (fixed_waitOnGitHub _ _).keeps (settleRound_keeps _ _ _ _ _ _ _ _ hti h)
+    | exact (fixed_waitOnGitHub _ _).keeps (settleRound_keeps _ _ _ _ _ _ _ _ hti
+        (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
+
+/-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review, the
+comparison's answer or the change, then the round after it. -/
+theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
+    AgentInv (roundEvent s at_ p).1 := by
+  unfold roundEvent
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  split
+  · exact h
+  rename_i hfound
+  have hf : (taskIndex s.tasks p.task).2 = true := by
+    cases hb : (taskIndex s.tasks p.task).2
+    · rw [hb] at hfound
+      exact (hfound rfl).elim
+    · rfl
+  have hti := (C5Frames.taskIndex_found hf).1
+  have h0 : AgentInv ({ s, effects := [], «at» := at_ } : Stepping).s := h
+  have hlen : ∀ X : Stepping, X.s.tasks.map (·.id) = s.tasks.map (·.id) →
+      (taskIndex s.tasks p.task).1 < X.s.tasks.length := fun X hX => by
+    have := congrArg List.length hX
+    simp only [List.length_map] at this
+    rw [this]
+    exact hti
+  split
+  · exact pullRequest_keeps s at_ p h
+  · split
+    · exact roundAfter_keeps _ _ _ (hlen _ (reviewOn_ids _ _ _ h.2.2 hti)) (reviewOn_keeps _ _ _ hti h0)
+    · split
+      · exact roundAfter_keeps _ _ _ (hlen _ (forwardOn_ids _ _ _)) (forwardOn_keeps _ _ _ h0)
+      · exact roundAfter_keeps _ _ _ (hlen _ (changeOn_ids _ _ _)) (changeOn_keeps _ _ _ h0)
+
+/-- Go's `Step` at a `pull_request` event keeps the invariant: the implementing gate's own event, or S3's widened one. -/
+theorem pullRequestStep_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
+    AgentInv (pullRequestStep s at_ p).1 := by
+  unfold pullRequestStep
+  split
+  · exact pullRequest_keeps s at_ p h
+  · exact roundEvent_keeps s at_ p h
+
 /-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivered_keeps
 /-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agentAvailable_keeps
 /-- info: 'Workflow.pullRequest_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequest_keeps
+/-- info: 'Workflow.pullRequestStep_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pullRequestStep_keeps
 
 end Workflow

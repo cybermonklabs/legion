@@ -53,9 +53,15 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it. -/
+/-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place while its task
+stands at its merge, as the copy tests it. -/
+abbrev rerun (s : State) (r : Report) : Bool :=
+  stands s r == Merging && (task s r).state == TaskRunning && place s r != (task s r).«at» &&
+    (task s r).reruns.head? == some (place s r) && (entryOf s r).2 && (entry s r).given
+
+/-- `current` (doc.go rule 9), as the copy tests it; since S3 also a rerun's report at its own place. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s.tasks StepPhase r.role)
+  reported s r == stands s r && (stands s r != StepPhase || runsAt s.tasks StepPhase r.role) || rerun s r
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
@@ -644,10 +650,11 @@ def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
                             rows := putRow s.rows row, movedAt := t }, effects := [], «at» := t }
     (runMatch s r) Core.Advanced
 
-/-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/
+/-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. Since S3 the comparison's read (`read_forward`)
+is a trigger too: it opens an obligation (Q4). -/
 def Quiet (f : Effect) : Prop :=
   f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-    f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent
+    f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent ∧ f.kind ≠ EffectReadForward
 
 /-- What rule 17 does with a taken report, before the attestations settle. -/
 inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
@@ -662,8 +669,12 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (moveOn st ti c n w)
   | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
       (w : StepRecord) : Reach s t r st → Reach s t r (returnWork st ti rt c reason n w)
-  | settleRound {st : Stepping} (ti : Nat) (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row before at' c n w)
+  | settleRound {st : Stepping} (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row by_ at' c n w)
+  | rerunPassed {st : Stepping} (ti : Nat) (place : Int64) (w : StepRecord) : Reach s t r st →
+      Reach s t r (rerunPassed st ti place w)
+  | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
+  | waitOnGitHub {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (waitOnGitHub st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
@@ -702,23 +713,23 @@ theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
   k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry &&
-    k != EffectAwaitAgent
+    k != EffectAwaitAgent && k != EffectReadForward
 
 theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by
   simp only [quietKind, Bool.and_eq_true, bne_iff_ne] at h
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+  exact ⟨h.1.1.1.1.1.1, h.1.1.1.1.1.2, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
 /-- `Quiet` of an effect whose kind is a literal, by the kinds' spellings. -/
 theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := Iff.rfl
+      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent ∧ f.kind ≠ EffectReadForward := Iff.rfl
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
-      k ≠ EffectAwaitAgent) : Quiet f := by
+      k ≠ EffectAwaitAgent ∧ k ≠ EffectReadForward) : Quiet f := by
   subst h
   exact hk
 
@@ -745,6 +756,9 @@ elab "reach_step" : tactic => do
     | some ``Workflow.moveOn => `(tactic| apply Reach.moveOn)
     | some ``Workflow.returnWork => `(tactic| apply Reach.returnWork)
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
+    | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
+    | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
+    | some ``Workflow.waitOnGitHub => `(tactic| apply Reach.waitOnGitHub)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)

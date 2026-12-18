@@ -64,7 +64,7 @@ theorem refutes : ¬ StartPointRule silentPoint := by
   dsimp only at he
   unfold StartFrom at hF
   dsimp only at hF
-  have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+  have hout := (hF.2.2.2.1 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
   rw [← he] at hout
   simp at hout
 

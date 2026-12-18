@@ -42,7 +42,7 @@ def inputTail (st : Stepping) (id : String) (input : Task) (why : FailedInput) (
 theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      inputTail st id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } why
+      inputTail st id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] } why
         carried := by
   unfold returnInput inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind]
@@ -175,7 +175,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   intro out X
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
-  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
   have hout : out = inputTail st id X1 why carried := heq
   have hs : stepAt X1 X1.«at» = stepAt X place := rfl
   obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec st id X1 why carried k hkk hk hid hid

@@ -157,28 +157,49 @@ theorem mutant_appends :
 theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
   ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
 
-/-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
+/-- The auditor's report enters only its own task `b`: not task `a` at its merge place, where `a` runs no stale step
+again there (`C5Frames.RerunEntry`). -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
-    (place : Int64 := 1) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
-  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+    (place : Int64) (hre : ¬ C5Frames.RerunEntry s "a" place) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | h⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact hb h.symm
   · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
+  · exact hre h
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
+/-- Task `a` of the audit states runs no stale step again at any place: it has no reruns and no step before its merge,
+on a plan that attests or not. -/
+theorem audit_no_rerun (s : State) (hs : s.tasks = auditState.tasks) (place : Int64) :
+    ¬ C5Frames.RerunEntry s "a" place := by
+  rintro ⟨t, ht, hid, hp⟩
+  rw [hs] at ht
+  have hnone : ∀ t ∈ auditState.tasks, t.id = "a" → t.reruns = [] ∧
+      stalePlaces { auditState with attests := true } t true = [] ∧
+      stalePlaces { auditState with attests := false } t true = [] := by decide
+  obtain ⟨h1, h2, h3⟩ := hnone t ht hid
+  have h4 : stalePlaces s t true = [] := by
+    rw [C5Frames.stalePlaces_congr (x := s) (y := { auditState with attests := s.attests }) rfl hs]
+    cases s.attests
+    · exact h3
+    · exact h2
+  rw [h1, h4] at hp
+  rcases hp with hp | hp <;> exact List.not_mem_nil hp
+
 /-- A step moot of `auditOwed`'s entry that the mutant appends is no `MootOK`: the event enters no task `a`. -/
 theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : st.owed = [auditOwed])
     (ha : st.attests = false) (hb : (Case.task st auditEvent.report).id ≠ "a")
+    (hre : ∀ place, ¬ C5Frames.RerunEntry st "a" place)
     (hep : f.moot.episode = auditOwed.effect) (hby : f.moot.by_ = Core.EntrySuperseded)
     (hkind : f.moot.kind = ObligationStep) (hd : C5Frames.DistinctTasks st)
     (hown : ∀ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ auditOwed.effect)
     (hnone : ∀ g ∈ effs, ¬ (((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = "a" ∧
       g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a")) :
     ¬ MootOK st auditEvent effs f := by
-  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · have hoe : o.effect = auditOwed.effect := (congrArg Core.Moot.episode hm).symm.trans hep
     have ho' : o = auditOwed := by
       rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
@@ -187,10 +208,11 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     subst ho'
     rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
-    · exact not_entered st ha hb _ (hen hd)
-    · exact not_entered st ha hb _ (hen hd)
-    · exact not_entered st ha hb _ (hen hd)
+    · exact not_entered st ha hb _ (hre _) (hen hd)
+    · exact not_entered st ha hb _ (hre _) (hen hd)
+    · exact not_entered st ha hb _ (hre _) (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
+  · rw [hkind] at hk; exact absurd hk (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
 
 /-- The mutant that moots task `a`'s merger entry after the pull request merged into the issue base,
@@ -199,8 +221,8 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hf : auditMoot ∈ (step auditState auditEvent).2 := by rw [mutant_appends]; simp
   obtain ⟨-, hok⟩ := h auditState auditEvent auditMoot hf (by decide)
-  refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
-    (by decide) hok
+  refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) (audit_no_rerun _ rfl) rfl rfl rfl ?_
+    (by decide) (by decide) hok
   unfold C5Frames.DistinctTasks
   decide
 
@@ -209,8 +231,8 @@ theorem refutes_take : ¬ MootOnlyAtWithdrawal stepWithTake := by
   intro h
   have hf : auditMootTake ∈ (stepWithTake auditStateTake auditEvent).2 := by rw [take_mutant_appends]; simp
   obtain ⟨-, hok⟩ := h auditStateTake auditEvent auditMootTake hf (by decide)
-  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
-    (by decide) hok
+  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) (audit_no_rerun _ rfl) rfl rfl
+    rfl ?_ (by decide) (by decide) hok
   unfold C5Frames.DistinctTasks
   decide
 

@@ -712,7 +712,7 @@ theorem untaken_keeps (l : Limits) (t : Table) (e : TableEvent) (h : ¬ TableTak
 theorem r7Outcome_opened {k : String} {o : Outcome} (h : R7Outcome k o) : OpenedKind k := by
   unfold R7Outcome at h
   unfold OpenedKind
-  rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> simp
+  rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> simp
 
 theorem r7Outcome_valid {k : String} {o : Outcome} (h : R7Outcome k o) : validOutcome k o = true :=
   (validOutcome_iff_r7 k o).mpr h

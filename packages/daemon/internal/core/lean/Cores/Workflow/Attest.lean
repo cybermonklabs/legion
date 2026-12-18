@@ -876,6 +876,10 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+/-- Go's `rejoinAttester`: a task whose inputs moved joins again from its first attesting place. The join is a return
+out of wherever it stood, so a task that stood at its merge leaves its owed reruns behind (`reruns := []`), as every
+other return out of the merge does (Q2; LEGION 2026-12-18 16:54Z: "the rejoin out of the merge clears the reruns ...
+its steps all run again in order from the first attesting place"). -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -885,7 +889,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+                joinAttempt := t.joinAttempt + 1, reruns := [] }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := (emit st { (default : Effect) with
     kind := EffectJoin

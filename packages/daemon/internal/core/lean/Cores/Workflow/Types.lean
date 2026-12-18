@@ -120,7 +120,11 @@ structure StuckTold where
   hold : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ReviewDecision` (`review.go`). -/
+/-- `workflow.ReviewDecision` (`review.go`). The fields after `told` are S3's (INFRA-6532): the core writes a decision
+from the review event that gave it (LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606),
+so it names that review (`review`), the entry of the review run it was given in (`entry`) and the base it was given on
+(`base`). `stuck` is the told mark of every stuck cause but the merge state's, one `<cause>@<head>` word each (N2,
+INFRA-3570 spec v109, R27: "Legion tells the owner once for each head and cause"). -/
 structure ReviewDecision where
   state : String
   head : String
@@ -131,8 +135,35 @@ structure ReviewDecision where
   toldHead : String
   toldState : String
   told : List StuckTold
+  review : Int64 := 0
+  entry : Int64 := 0
+  base : String := ""
+  stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Approval` (S3): the one record of the approval of a task's own pull request (INFRA-3570 R13, design rows
+12 and 13; LEGION's Q1-Q9). It starts where a review that decides a round approves the task's own pull request
+(`head`, `base`, `review`, `approver`: the claim of the step's agent or a person's login, `person`, `entry`). `state`
+is "" while it stands, `pending` while the comparison of a forward merge has no answer, and `ended`; `at` is the head
+it stands or waits at, the approved head or the end of a carry chain (Q7), and `why` why it ended. `asked` is the
+episode of the open comparison (Q4). `told` is the merger's mark, `<status>@<head>` (A8). -/
+structure Approval where
+  head : String
+  base : String
+  review : Int64
+  approver : String
+  person : Bool
+  entry : Int64
+  state : String
+  «at» : String
+  why : String
+  asked : Int64
+  told : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
+the round consumed, by GitHub's order (`seenAt`, then `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
+one run, the later one decides"), and the own pull request's approval (`Approval`). -/
 structure PullRequest where
   state : String
   head : String
@@ -157,6 +188,10 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
+  base : String := ""
+  seenAt : Core.Time := 0
+  seenId : Int64 := 0
+  approval : Approval := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/
@@ -226,6 +261,10 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- S3: the places of the task's steps whose pass went stale with its approval, in line order, each to run again in
+  place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
+  before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
+  reruns : List Int64 := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -240,6 +279,9 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  /-- S3: when the run's entry was raised, runner time; 0 where the record holds none. A person's review submitted
+  more than ten seconds before it is of an earlier run (INFRA-3570 spec v109, R27, "A review of an earlier run"). -/
+  raisedAt : Core.Time := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -353,7 +395,10 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.OpenRun` (`settle.go`). -/
+/-- `workflow.OpenRun` (`settle.go`). `retroOpen` marks a run beside the merge, which no settle ends while its task
+waits at its merge: the retro's, and since S3 the run of a step whose pass went stale there and that runs again in place
+(LEGION, 2026-12-17 23:31Z, point 1: "a rerun at the merge is marked beside the merge, like the retro"). The loader
+sets it. -/
 structure OpenRun where
   generation : Int64
   task : String
@@ -484,11 +529,53 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Review` (S3): one review event of a pull request, as the engine decodes it and decides nothing of it
+(LEGION's Q5): the pull request, GitHub's review id, its state (`approved`, `changes_requested`, `commented` or
+`dismissed`), the head it was given at (the head the daemon posted it at for the review App, GitHub's `commit_id` for a
+person), the base, its author, whether that author has write access, whether the review App wrote it, the claim and
+entry the daemon's submission record names (none for a person's), GitHub's submission time and its body. -/
+structure Review where
+  repo : String
+  number : Int64
+  id : Int64
+  state : String
+  head : String
+  base : String
+  author : String
+  canWrite : Bool
+  byApp : Bool
+  claim : String
+  entry : Int64
+  submitted : Core.Time
+  body : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.ForwardAnswer` (S3): the comparison of a forward merge (INFRA-3570 R13, design row 12), asked from the
+approved head `from` to `head` on `base`. An ask carries no answer; an answer says whether a read answered (`read`),
+whether every commit the base lacks is a forward merge (`carries`), and who wrote each of those commits, an agent's
+claim from its trailer or a person's login (`authors`; LEGION's Q1 and N7). -/
+structure ForwardAnswer where
+  repo : String
+  number : Int64
+  «from» : String
+  head : String
+  base : String
+  read : Bool
+  carries : Bool
+  authors : List String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.PullRequestEvent`. S3 widens it to "a pull request of task T changed as the round reads it": `cause`
+names the fact ("" for the implementing gate's own event, as before; `review` and `forward` carry `review` and
+`forward`; any other word is a change of the pull request the event carries, which names the notice it causes). -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   own : Bool
   tells : Bool
+  cause : String := ""
+  review : Review := default
+  forward : ForwardAnswer := default
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -578,6 +665,9 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
+/-- S3: the core asks the comparison of a forward merge (`forward`, an ask: `read` false), and opens its obligation
+(LEGION's Q4: R7's row-3 limit, a row of its own). -/
+def EffectReadForward : EffectKind := "read_forward"
 
 structure PullRequestKey where
   repo : String
@@ -691,6 +781,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  forward : ForwardAnswer := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
