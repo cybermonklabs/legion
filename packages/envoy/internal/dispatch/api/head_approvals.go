@@ -303,9 +303,7 @@ func (s *server) listHeadApprovals(w http.ResponseWriter, r *http.Request) {
 		answer.HeadApprovals = append(answer.HeadApprovals, approval)
 	}
 	for _, review := range reviews {
-		answer.Reviews = append(answer.Reviews, reviewApproval{ReviewID: review.ReviewID, Reviewer: review.Reviewer, ReviewerType: review.ReviewerType,
-			State: review.State, CommitSHA: review.CommitSHA, HeadFromEvent: review.HeadFromEvent, WriteAccess: review.WriteAccess,
-			SubmittedAt: review.SubmittedAt})
+		answer.Reviews = append(answer.Reviews, reviewApproval(review))
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

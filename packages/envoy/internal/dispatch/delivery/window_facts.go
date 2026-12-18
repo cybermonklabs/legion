@@ -583,6 +583,11 @@ func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (
 	return tag.RowsAffected() > 0, err
 }
 
+// laterOpinion is the SQL test, in writeWindowReview's upsert, that the opinion it brings
+// (excluded) comes after the one the row holds, in writeWindowReview's order.
+const laterOpinion = `(excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
+	> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`
+
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by
 // submission time, then review id, then a dismissal above the review it dismisses: GitHub may
 // deliver two reviews, or a review and its dismissal, in either order. Both writers store through
@@ -615,14 +620,9 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writ
 		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at,
 			reviewer_type = coalesce(excluded.reviewer_type, pull_request_reviews.reviewer_type),
 			head_from_event = excluded.head_from_event,
-			write_access = case when (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
-				then excluded.write_access else pull_request_reviews.write_access end,
-			write_access_read = case when (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
-				then excluded.write_access_read else pull_request_reviews.write_access_read end
-		where (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
+			write_access = case when `+laterOpinion+` then excluded.write_access else pull_request_reviews.write_access end,
+			write_access_read = case when `+laterOpinion+` then excluded.write_access_read else pull_request_reviews.write_access_read end
+		where `+laterOpinion+`
 			or excluded.head_from_event and not pull_request_reviews.head_from_event
 				and (excluded.submitted_at, excluded.review_id, excluded.state)
 					= (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state)`,

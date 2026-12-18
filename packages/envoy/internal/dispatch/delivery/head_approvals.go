@@ -187,7 +187,6 @@ func (a *Attributor) ReadHeadAuthors(ctx context.Context, client *githubapp.Clie
 	if err != nil {
 		return HeadAuthors{}, fmt.Errorf("fetch the commits of %s PR #%d: %w", repoFull, number, err)
 	}
-	// Each commit's Omp-Session trailers, by the intake's rule (sessionTrailers), then the body's.
 	sessions := distinct.New()
 	for _, commit := range commits {
 		for _, match := range ompSessionTrailer.FindAllStringSubmatch(commit.Message, -1) {
