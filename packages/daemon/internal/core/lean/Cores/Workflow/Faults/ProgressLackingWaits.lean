@@ -125,7 +125,7 @@ theorem not_finishedAttesterUncovered {s : State}
     (h : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, Close.OpenAttesting s t → u.id ≠ t.id →
       u.line.any (fun step => step.attests) = true → attesterCovered s u = false → Finished u = false) :
     ¬ Close.FinishedAttesterUncovered s := by
-  rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf⟩
+  rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf, -⟩
   have := h t ht.1 u hu ht hne ha hc
   rw [hf] at this
   exact absurd this (by decide)
