@@ -15,10 +15,10 @@ import (
 var _ mergebot.LandStore = (*Store)(nil)
 
 // IntendMerge journals the merge of number at head, a member of a staging that passed, is in
-// flight and whose landing has not failed, and answers its row: the open row of that merge where
-// one is open.
-func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head string) (int64, error) {
-	if repo == "" || staging == uuid.Nil || number <= 0 || head == "" {
+// flight and whose landing has not failed, with main, the commit main stood at when the bot read
+// it, and answers its row: the open row of that merge where one is open.
+func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head, main string) (int64, error) {
+	if repo == "" || staging == uuid.Nil || number <= 0 || head == "" || main == "" {
 		return 0, errors.New("invalid merge intent")
 	}
 	var id int64
@@ -28,10 +28,10 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		and s.discarded_at is null and s.landing_failure=''
 		and exists (select 1 from jsonb_array_elements(s.members) m where (m->>'number')::int=$3 and m->>'head'=$4)
 		for update)
-		insert into merge_bot_merges(repo,staging,number,head)
-		select $1,$2,$3,$4 from authority
-		on conflict (repo,staging,number,head) where confirmed_at is null and revoked_at is null do update set head=excluded.head
-		returning id`, repo, staging, number, head).Scan(&id)
+		insert into merge_bot_merges(repo,staging,number,head,main_sha)
+		select $1,$2,$3,$4,$5 from authority
+		on conflict (repo,staging,number,head) where confirmed_at is null and revoked_at is null do update set main_sha=excluded.main_sha
+		returning id`, repo, staging, number, head, main).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errors.New("merge does not name a member of a passed staging whose landing is in flight")
 	}
@@ -84,7 +84,7 @@ func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	return nil
 }
 
-const mergeColumns = `id,staging,number,head,intended_at,confirmed_at,revoked_at,commit_sha,stack_request,stack_top,failure`
+const mergeColumns = `id,staging,number,head,intended_at,confirmed_at,revoked_at,commit_sha,main_sha,stack_request,stack_top,failure`
 
 func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
@@ -93,7 +93,7 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeAction, error) {
 		var a mergebot.MergeAction
 		var confirmed, revoked *time.Time
-		err := row.Scan(&a.ID, &a.Staging, &a.Number, &a.Head, &a.IntendedAt, &confirmed, &revoked, &a.Commit, &a.Request, &a.Top, &a.Failure)
+		err := row.Scan(&a.ID, &a.Staging, &a.Number, &a.Head, &a.IntendedAt, &confirmed, &revoked, &a.Commit, &a.Main, &a.Request, &a.Top, &a.Failure)
 		if confirmed != nil {
 			a.ConfirmedAt = *confirmed
 		}

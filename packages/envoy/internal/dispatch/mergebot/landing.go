@@ -97,26 +97,27 @@ func (l *landing) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mainAt := l.s.BaseSHA
-	for _, unit := range StagingUnits(l.s.Members) {
+	mainAt, first := l.s.BaseSHA, true
+	for i, unit := range StagingUnits(l.s.Members) {
 		done, commit, err := l.landed(ctx, merges, unit, mainAt, seen.snapshot.DefaultBranch)
 		if err != nil || done == unitStopped {
 			return err
 		}
 		if done == unitLanded {
-			mainAt = commit
+			mainAt, first = commit, false
 			continue
 		}
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):], mainAt)
+		rest := l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):]
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, rest, mainAt, first && i == 0)
 		if err != nil || !landedNow {
 			return err
 		}
-		mainAt = commit
+		mainAt, first = commit, false
 	}
-	return l.finish(ctx, mainAt)
+	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
 }
 
 const drainReason = "drain: the merge bot merges nothing new"
@@ -130,10 +131,12 @@ const (
 )
 
 // landed is whether unit already merged, as the bot's own merge: each layer merged at its tested
-// head, each squash commit on the one before it and the first on mainAt, and main at the top
-// layer's commit, which it answers. A merge whose answer the bot lost is such a merge, and so is
-// one the journal does not hold. The journal confirms each layer's merge. A unit whose layers did
-// not merge that way ends the landing (unitStopped): another merge reached main.
+// head, in stack order, each squash commit on the one before it and the first on the commit the
+// bot read before its post (MergeAction.Main), or on mainAt where it posted none. It answers the
+// top layer's commit, from which the landing goes on: the next read of main must be that commit
+// (mergeUnit, finish). A merge whose answer the bot lost is such a merge, and so is one GitHub's
+// auto-merge made on the bot's post. The journal confirms each layer's merge. A unit whose layers
+// did not merge that way ends the landing (unitStopped): another merge reached main.
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt, branch string) (unitState, string, error) {
 	confirmed := 0
 	for _, m := range unit {
@@ -163,7 +166,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if merged == 0 {
 		return unitOpen, "", nil
 	}
-	own, reason, err := l.ownMerge(ctx, unit, pulls, mainAt, branch)
+	own, reason, err := l.ownMerge(ctx, merges, unit, pulls, mainAt)
 	if err != nil {
 		return unitOpen, "", err
 	}
@@ -175,7 +178,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 	}
 	for i, m := range unit {
-		id, err := l.journalled(ctx, merges, m)
+		id, err := l.journalled(ctx, merges, m, mainAt)
 		if err != nil {
 			return unitOpen, "", err
 		}
@@ -187,22 +190,21 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 }
 
 // ownMerge is whether pulls, unit's pull requests as just read, merged as the bot would have:
-// every layer at its tested head, main at the top layer's commit, and each commit on the one
-// before it, the first on mainAt. reason says what is not so.
-func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, mainAt, branch string) (bool, string, error) {
+// every layer at its tested head, and each squash commit on the one before it, the first on the
+// commit the bot read before its post. reason says what is not so.
+func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Member, pulls []PullRequestState, mainAt string) (bool, string, error) {
 	for i, m := range unit {
 		if !pulls[i].Merged || pulls[i].Head != m.Head || pulls[i].MergeCommit == "" {
 			return false, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), nil
 		}
 	}
-	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
-	if err != nil {
-		return false, "", err
-	}
-	if top := pulls[len(pulls)-1].MergeCommit; head != top {
-		return false, fmt.Sprintf("main moved past #%d's merge: it is at %s, not %s", unit[len(unit)-1].Number, head, top), nil
-	}
 	parent := mainAt
+	for i := len(merges) - 1; i >= 0; i-- {
+		if a := merges[i]; a.Number == unit[0].Number && a.Head == unit[0].Head && a.Main != "" {
+			parent = a.Main
+			break
+		}
+	}
 	for i, m := range unit {
 		commit, err := l.reads.Commit(ctx, l.s.Repo, pulls[i].MergeCommit)
 		if err != nil {
@@ -216,21 +218,24 @@ func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullReque
 	return true, "", nil
 }
 
-// journalled is the id of the open journal row of m's merge, journalling one where none is open.
-func (l *landing) journalled(ctx context.Context, merges []MergeAction, m Member) (int64, error) {
+// journalled is the id of the open journal row of m's merge, journalling one on main at mainAt
+// where none is open.
+func (l *landing) journalled(ctx context.Context, merges []MergeAction, m Member, mainAt string) (int64, error) {
 	if i := slices.IndexFunc(merges, func(a MergeAction) bool {
 		return a.Number == m.Number && a.Head == m.Head && a.ConfirmedAt.IsZero() && a.Failure == ""
 	}); i >= 0 {
 		return merges[i].ID, nil
 	}
-	return l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, m.Number, m.Head)
+	return l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, m.Number, m.Head, mainAt)
 }
 
 // mergeUnit merges unit, none of whose pull requests merged, on main at mainAt. rest is every
 // member not merged yet, unit first: each must still be ready, so no merge lands a part of the
-// tested group whose rest cannot follow. It answers whether the unit landed in this step, and
-// main's commit after it. A stack merge GitHub has not run yet lands at a later step.
-func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string) (bool, string, error) {
+// tested group whose rest cannot follow. Main must be mainAt, the commit the landing's last merge
+// made; before the group's first merge (first), main may instead be any commit that holds the tree
+// the staging was built on. It answers whether the unit landed in this step, and main's commit
+// after it. A stack merge GitHub has not run yet lands at a later step.
+func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
@@ -266,11 +271,18 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		return false, "", err
 	}
 	if head != mainAt {
-		return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
+		same, err := l.sameTree(ctx, head, mainAt, first)
+		if err != nil {
+			return false, "", err
+		}
+		if !same {
+			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
+		}
+		mainAt = head
 	}
 	ids := make([]int64, len(unit))
 	for i, m := range unit {
-		if ids[i], err = l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, m.Number, m.Head); err != nil {
+		if ids[i], err = l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, m.Number, m.Head, mainAt); err != nil {
 			return false, "", l.revokeAfter(ctx, ids[:i], err)
 		}
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(ids[i], m.Head, true, "")); err != nil {
@@ -290,6 +302,23 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		return false, "", err
 	}
 	return true, commit, nil
+}
+
+// sameTree is whether main at head may stand for the staging's base, mainAt, before the group's
+// first merge: head holds the same tree. A later merge needs main at mainAt itself.
+func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool) (bool, error) {
+	if !first {
+		return false, nil
+	}
+	now, err := l.reads.Commit(ctx, l.s.Repo, head)
+	if err != nil {
+		return false, err
+	}
+	base, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
+	if err != nil {
+		return false, err
+	}
+	return now.Tree == base.Tree, nil
 }
 
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as ids, and reads
@@ -455,16 +484,24 @@ func mergeBotPost(id int64, head string, success bool, reason string) githubapp.
 	return post
 }
 
-// finish ends a landing whose every unit merged: main's tree after the last merge, at mainAt,
-// must be the tree the staging tested, and the staging lands.
-func (l *landing) finish(ctx context.Context, mainAt string) error {
-	commit, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
+// finish ends a landing whose every unit merged. Main must stand at mainAt, the commit of the
+// group's last merge, whether the bot made it or found it made; its tree must be the tree the
+// staging tested (merge-queue-spike, arm c); and the staging lands.
+func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
+	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
+	if err != nil {
+		return err
+	}
+	if head != mainAt {
+		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, mainAt))
+	}
+	commit, err := l.reads.Commit(ctx, l.s.Repo, head)
 	if err != nil {
 		return err
 	}
 	if commit.Tree != l.s.Tree {
 		reason := fmt.Sprintf("main's tree after the last merge is %s, not the tested tree %s", commit.Tree, l.s.Tree)
-		l.b.log().Error("dispatch: merge bot: main holds a tree no staging tested", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
+		l.b.log().Error("dispatch: merge bot: main holds a tree no staging tested", "repo", l.s.Repo, "staging", l.s.ID, "commit", head, "reason", reason)
 		return l.fail(ctx, reason)
 	}
 	_, err = l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)

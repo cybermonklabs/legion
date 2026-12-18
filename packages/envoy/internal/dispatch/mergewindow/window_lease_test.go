@@ -28,7 +28,7 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 	evaluator := &mergewindow.Evaluator{}
 	gate, ok := any(evaluator).(interface {
 		WindowPass(context.Context, duty.Leases, func(context.Context)) bool
-		QueuePass(context.Context, duty.Leases, func(context.Context) error) (bool, error)
+		LandingPass(context.Context, duty.Leases, func(context.Context) error) (bool, error)
 	})
 	if !ok {
 		t.Fatal("window and queue passes cannot share the reservation")
@@ -43,7 +43,7 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 		close(release)
 		t.Fatal("window lease barrier not reached")
 	}
-	queueRan, err := gate.QueuePass(t.Context(), leases, func(context.Context) error { t.Error("queue ran during window pass"); return nil })
+	queueRan, err := gate.LandingPass(t.Context(), leases, func(context.Context) error { t.Error("landing ran during window pass"); return nil })
 	if err != nil || queueRan || leases.calls.Load() != 1 {
 		close(release)
 		t.Fatalf("concurrent queue pass acquired the shared reservation: ran=%t err=%v acquisitions=%d", queueRan, err, leases.calls.Load())
@@ -57,7 +57,7 @@ func TestWindowAndBotShareOneLeaseReservation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("window lease was not released")
 	}
-	queueRan, err = gate.QueuePass(t.Context(), leases, func(ctx context.Context) error {
+	queueRan, err = gate.LandingPass(t.Context(), leases, func(ctx context.Context) error {
 		deadline, ok := ctx.Deadline()
 		if !ok || time.Until(deadline) > time.Minute {
 			t.Error("queue pass has no one-minute bound")
