@@ -117,7 +117,7 @@ func TestSuccessWindowStandIn(t *testing.T) {
 			t.Errorf("the agent's token was not shown to lack checks write: %v", s.log)
 		}
 		call, lower, resolved := logIndex(s.log, "merge-async #4 squash by bot"), logIndex(s.log, "merge #3 "), logIndex(s.log, "merge-async #4 resolves")
-		if call < 0 || !(call < lower && lower < resolved) {
+		if call < 0 || call >= lower || lower >= resolved {
 			t.Errorf("the agent's merge of the lower layer did not come between the bot's merge-async call and its result: %v", s.log)
 		}
 		for _, n := range []int{windowPlainLimitPull, windowLowerPull, windowUpperPull} {
