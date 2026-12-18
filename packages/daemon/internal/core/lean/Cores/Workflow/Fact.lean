@@ -218,8 +218,15 @@ def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
 not `runs`, `openRuns`, `owed`, `agentWaiters`, `runningAgents`), so the next event reads the state the core left with
 these writes. Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`), read for this statement in
-`local-notes/go-writes.md`. The first list is the starts the write leaves the fact to give the core (task and place);
-the second the starts it gives. -/
+`local-notes/go-writes.md`, and at 1f57adef where a constructor says so. The first list is the starts the write leaves
+the fact to give the core (task and place); the second the starts it gives.
+
+**Known incomplete.** The audit of every engine write at daemon-cutover 1f57adef (INFRA-6532,
+`local-notes/engine-writes-1f57.md` in the coordinator's session folder, 2026-12-18) found writes no constructor here
+admits (its rows G1-G31: the move time, the close hold, the engine's attestations, told marks, the waits it sets, join
+attempts, a ready task's start waiting for its join, sign-off rows, re-plans, new runs, tree clears, ...) and
+constructors to widen (W1-W5). Until they are added, a guarantee read through `EngineWrite` covers the writes listed
+here only. -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
   `PullHeadRules.lean`, `workflow/attestation.go:507-560` `attestationJoined`): the outbox reads GitHub
