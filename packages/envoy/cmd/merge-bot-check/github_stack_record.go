@@ -9,11 +9,10 @@ import (
 const (
 	caseNoMergeMethod  = "no-merge-method"
 	caseLowerUnchecked = "lower-layer-unchecked"
-	caseMergeQueue     = "merge-queue-action"
 	caseMovedHead      = "moved-head"
 )
 
-var negativeCases = []string{caseNoMergeMethod, caseLowerUnchecked, caseMergeQueue, caseMovedHead}
+var negativeCases = []string{caseNoMergeMethod, caseLowerUnchecked, caseMovedHead}
 
 // pullRequestStack is the stack object GitHub adds to a pull request in a stack. Position counts
 // from 1 at the layer based on the trunk.
@@ -75,7 +74,6 @@ type mergeAsyncCall struct {
 	Number         int       `json:"number"`
 	SHA            string    `json:"sha"`
 	MergeMethod    string    `json:"merge_method"`
-	MergeAction    string    `json:"merge_action,omitempty"`
 	CalledAt       time.Time `json:"called_at"`
 	AnsweredAt     time.Time `json:"answered_at"`
 	HTTPStatus     int       `json:"http_status"`

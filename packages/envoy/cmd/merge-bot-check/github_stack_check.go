@@ -281,7 +281,7 @@ func checkGroupWrites(out *result, writes []writeRequest, g *stackGroup, top sta
 // status speaks to the stack. A call with no time, an answer GitHub did not judge, or a request
 // with no final result is UNKNOWN.
 func callJudged(out *result, what string, call *mergeAsyncCall, judged bool) bool {
-	out.summary = append(out.summary, fmt.Sprintf("%s: merge-async on #%d at %s (merge_method %q, merge_action %q) answered HTTP %d %s, result %s %s", what, call.Number, call.SHA, call.MergeMethod, call.MergeAction, call.HTTPStatus, call.Status, call.Result, call.ResultMessage))
+	out.summary = append(out.summary, fmt.Sprintf("%s: merge-async on #%d at %s (merge_method %q) answered HTTP %d %s, result %s %s", what, call.Number, call.SHA, call.MergeMethod, call.HTTPStatus, call.Status, call.Result, call.ResultMessage))
 	switch {
 	case call.CalledAt.IsZero() || call.AnsweredAt.IsZero():
 		out.unread("%s: merge-async on #%d records no call or answer time", what, call.Number)
@@ -361,8 +361,8 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	if call.Number != top.Number || call.SHA != top.Head {
 		out.fail("the group's merge-async named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
 	}
-	if call.MergeMethod != "squash" || call.MergeAction != "" || call.accepted() && call.AnsweredMethod != "squash" {
-		out.fail("the group's merge-async asked merge_method %q and merge_action %q, and GitHub answered %q; the route asks squash and no action", call.MergeMethod, call.MergeAction, call.AnsweredMethod)
+	if call.MergeMethod != "squash" || call.accepted() && call.AnsweredMethod != "squash" {
+		out.fail("the group's merge-async asked merge_method %q, and GitHub answered %q; the route asks squash", call.MergeMethod, call.AnsweredMethod)
 	}
 	if !callJudged(out, "the group", call, call.judged()) {
 		return
@@ -547,12 +547,9 @@ func negativeSetup(n *negativeCase, bot string) string {
 	if n.Name != caseLowerUnchecked {
 		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
 	}
-	method, action := "squash", ""
-	switch n.Name {
-	case caseNoMergeMethod:
+	method := "squash"
+	if n.Name == caseNoMergeMethod {
 		method = ""
-	case caseMergeQueue:
-		action = "merge_queue"
 	}
 	switch {
 	case call.Number != top.Number || call.SHA != top.Head:
@@ -573,8 +570,8 @@ func negativeSetup(n *negativeCase, bot string) string {
 		return lowerPost
 	case topPost != "":
 		return topPost
-	case call.MergeMethod != method || call.MergeAction != action:
-		return fmt.Sprintf("the call asked merge_method %q and merge_action %q", call.MergeMethod, call.MergeAction)
+	case call.MergeMethod != method:
+		return fmt.Sprintf("the call asked merge_method %q", call.MergeMethod)
 	}
 	return ""
 }

@@ -178,7 +178,7 @@ func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options,
 		g.Posts = append(g.Posts, post)
 	}
 	top := g.Stack[len(g.Stack)-1]
-	if g.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, "squash", ""); err != nil {
+	if g.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, "squash"); err != nil {
 		return err
 	}
 	if err := c.awaitMergeAsync(ctx, repo, g.MergeAsync); err != nil {
@@ -249,14 +249,11 @@ func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, pr
 		}
 		n.Posts = append(n.Posts, post)
 	}
-	method, action := "squash", ""
-	switch n.Name {
-	case caseNoMergeMethod:
+	method := "squash"
+	if n.Name == caseNoMergeMethod {
 		method = ""
-	case caseMergeQueue:
-		action = "merge_queue"
 	}
-	if n.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, method, action); err != nil {
+	if n.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, method); err != nil {
 		return err
 	}
 	if err := c.awaitMergeAsync(ctx, repo, n.MergeAsync); err != nil {
@@ -571,16 +568,13 @@ func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, 
 	}
 }
 
-// mergeAsync asks GitHub to merge the stack up to number at sha, with method and action where they
-// are set, and records GitHub's answer, a refusal included.
-func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha, method, action string) (*mergeAsyncCall, error) {
-	call := &mergeAsyncCall{Number: number, SHA: sha, MergeMethod: method, MergeAction: action}
+// mergeAsync asks GitHub to merge the stack up to number at sha, with method where it is set, and
+// records GitHub's answer, a refusal included.
+func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha, method string) (*mergeAsyncCall, error) {
+	call := &mergeAsyncCall{Number: number, SHA: sha, MergeMethod: method}
 	body := map[string]string{"sha": sha}
 	if method != "" {
 		body["merge_method"] = method
-	}
-	if action != "" {
-		body["merge_action"] = action
 	}
 	call.CalledAt = time.Now().UTC()
 	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", repo, number), c.githubToken, body)

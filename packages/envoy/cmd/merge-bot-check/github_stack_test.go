@@ -503,7 +503,7 @@ func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
 	}
 	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-author-token"} {
 		if strings.Contains(text[flags:], flag) {
-			t.Errorf("help offers %s, which Verification v47's c-github-stack and the tokens' rule do not allow: %s", flag, text)
+			t.Errorf("help offers %s, which Verification v48's c-github-stack and the tokens' rule do not allow: %s", flag, text)
 		}
 	}
 	// The author's and the approver's tokens are read from the environment, never from a flag, so
