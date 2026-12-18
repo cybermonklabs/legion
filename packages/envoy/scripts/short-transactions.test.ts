@@ -9,7 +9,7 @@
 // does not hold, and a target the run did not drive fail whatever else the run shows.
 // R1, R2 and R3 are the requirements of dispatch://LINUX-2878/spec, as short-transactions.ts
 // names them: R1's groups, R2's 5 s bound and R3's long-transaction log.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -324,6 +324,12 @@ import {
   writerName,
   writerReach,
 } from "./short-transactions";
+
+// Each analysis (analyze, analyzeCold) runs the script as a bun process of its own, which loads and
+// transpiles the whole script, 1.9 MB, before it reads its run, so a test's time is mostly those
+// starts, and a busy node stretches them: in whole-file runs there, tests of several analyses passed
+// bun's 5 s default and a test of one took 18 s.
+setDefaultTimeout(30_000);
 
 test("the production path table covers every driven moved-wait site", () => {
   expect(productionPathTableProblems()).toEqual([]);
