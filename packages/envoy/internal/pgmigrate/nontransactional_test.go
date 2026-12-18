@@ -242,6 +242,33 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	return conn
 }
 
+// goUntilCleanup runs f on a goroutine of its own under a context that t's cleanup cancels, and
+// returns where f's result comes. The cleanup then waits for f to return. Cleanups run
+// last-registered first, so a connection that f uses and that the test opened before this call
+// (connect, whose cleanup closes it) is closed only once f is done with it, however the test ends:
+// a test that fails while f still runs would otherwise close the connection under it, which pgx
+// does not allow and the race detector reports. f must end when its context ends: where f waits
+// for something an earlier-registered cleanup releases, the two cleanups deadlock, so register
+// that one after this call. The cleanup's wait for f has no bound of its own, and takes no
+// testwait wait as the package's other cleanups do: a testwait wait asks once and fails after a
+// test has given up, and the cleanups behind this one would then close f's connection while f is
+// still returning from its cancel, which is the race this helper removes.
+func goUntilCleanup[T any](t testing.TB, ctx context.Context, f func(context.Context) T) <-chan T {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan T, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		result <- f(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-finished
+	})
+	return result
+}
+
 // A concurrent build clears each timeout the server supports, then restores it. PostgreSQL 16 has
 // no transaction_timeout; 17 and later do, and must still have that setting cleared and restored.
 func TestConcurrentBuildRestoresTimeoutsSupportedByServer(t *testing.T) {
@@ -531,9 +558,8 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 	// errs holds each attempt's error. The retry's goroutine appends to it, and this one reads it
 	// once the armed pause, or the retry's return, says that attempt is done.
 	var errs []error
-	done := make(chan error, 1)
-	go func() {
-		done <- Locking{Clock: fake}.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return Locking{Clock: fake}.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 			locking := Locking{Clock: fake}
 			if len(errs) == 0 {
 				locking.Timeout, locking.IndexBuildTimeout = 300*time.Millisecond, 300*time.Millisecond
@@ -542,7 +568,7 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 			errs = append(errs, err)
 			return err
 		})
-	}()
+	})
 	awaitRetryPause(t, fake, done, "RetryLockTimeouts' pause after the first attempt", start.Add(LockTimeoutRetryPause))
 	if len(errs) != 1 {
 		t.Fatalf("attempts before the pause = %d, want 1", len(errs))
@@ -1169,8 +1195,7 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 				t.Fatal(err)
 			}
 			holderPID, dropPID := holder.PgConn().PID(), conn.PgConn().PID()
-			dropped := make(chan error, 1)
-			go func() { dropped <- row.drop(ctx, conn) }()
+			dropped := goUntilCleanup(t, ctx, func(ctx context.Context) error { return row.drop(ctx, conn) })
 			testwait.Until(t, "the drop to wait behind the holder's read of things", func() (struct{}, bool) {
 				select {
 				case err := <-dropped:
@@ -1186,11 +1211,10 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 
 			reader := connect(t, ctx, url)
 			readerPID := reader.PgConn().PID()
-			read := make(chan error, 1)
-			go func() {
+			read := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 				_, err := reader.Exec(ctx, "select count(*) from things")
-				read <- err
-			}()
+				return err
+			})
 			ended := testwait.Until(t, "the third session's read of things to end or to wait on a lock", func() (bool, bool) {
 				select {
 				case err := <-read:
