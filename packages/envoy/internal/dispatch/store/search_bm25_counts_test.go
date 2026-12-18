@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -62,18 +63,59 @@ func TestSearchItemBM25CountsFollowWorkerUpdates(t *testing.T) {
 // A writer that holds no search items lock and changes a long text while the fill waits on that
 // item's row leaves the counts of the text it committed, not of the text the fill first read. The
 // writer's transaction changes the text and holds; the fill's batch reads the old text and waits
-// on the row; the writer commits; the fill's write must then count the committed text. A fill that
-// counted the text in the same statement that waits for the row kept the old text's counts under
-// the current stamp (PostgreSQL re-checks the newest row version for the lock but not the counts a
-// function of the row already computed), which no later fill repairs.
+// on the row; the writer commits; the fill's write must then count the committed text.
+//
+// Control: the fill's write as it stood at 6aeef5e5, which counted the text in the same statement
+// that waits for the row (bm25CountsCountedWhereItLocks), keeps the old text's counts under the
+// current stamp (PostgreSQL re-checks the newest row version for the lock but not the counts a
+// function of the row already computed), which no later fill repairs, and fails the same check.
 func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	requireCommitted := func(tb testing.TB, name string, lexemes []string, current bool) {
+		tb.Helper()
+		if !current || !slices.Contains(lexemes, "harbor") || slices.Contains(lexemes, "orchard") {
+			tb.Errorf("%s: the counts hold %v (stamp current %v), want the committed text's: harbor and no orchard", name, lexemes, current)
+		}
+	}
 	db := openMigratedTestStore(t, latestVersion)
+	lexemes, current := countsAfterAWriterCommitsDuringTheBatch(t, db, func(ctx context.Context) error {
+		_, err := db.fillBM25CountsBatch(ctx, 1)
+		return err
+	})
+	requireCommitted(t, "the fill", lexemes, current)
+	control := openMigratedTestStore(t, latestVersion)
+	lexemes, current = countsAfterAWriterCommitsDuringTheBatch(t, control, func(ctx context.Context) error {
+		_, err := control.Pool.Exec(ctx, bm25CountsCountedWhereItLocks, []string{"comment"}, []string{"a"})
+		return err
+	})
+	explaintest.RequireControlFails(t, "a fill that counts in the statement that waits for the row", "the control",
+		"a fill that counts the committed text from one that keeps the text it read first", nil,
+		func(tb testing.TB) { requireCommitted(tb, "the control", lexemes, current) })
+}
+
+// bm25CountsCountedWhereItLocks is bm25CountsFillWriteQuery as it stood at 6aeef5e5: it takes the
+// rows FOR SHARE in the statement that counts their text.
+const bm25CountsCountedWhereItLocks = `
+	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 cross join lateral search_items_bm25_terms_of(s.text) t
+	 where octet_length(s.text) > search_items_bm25_min_bytes()
+	   for share of s
+	on conflict (kind, id) do update
+	   set lexemes = excluded.lexemes, counts = excluded.counts, length = excluded.length, stamp = excluded.stamp`
+
+// countsAfterAWriterCommitsDuringTheBatch writes comment 'a' long, with no counts and the fill
+// restarted, has a writer change its text and hold, runs batch until it waits on the writer's row,
+// commits the writer, and answers the comment's stored lexemes once batch returns and whether their
+// stamp is current.
+func countsAfterAWriterCommitsDuringTheBatch(t *testing.T, db *Store, batch func(context.Context) error) ([]string, bool) {
+	t.Helper()
+	ctx := context.Background()
 	insertBM25Comment(t, db, "a", "orchard "+strings.Repeat("padding ", 520))
 	seedSearchItemsExec(t, db, "counts the fill must write", `delete from search_items_bm25_terms`)
 	restartBM25CountsFill(t, db, false)
-
 	writer, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -87,28 +129,25 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 		t.Fatal(err)
 	}
 	filled := make(chan error, 1)
-	go func() {
-		_, err := db.fillBM25CountsBatch(ctx, 1)
-		filled <- err
-	}()
-	testwait.Until(t, "the fill's batch to wait on the writer's row", func() (bool, bool) {
+	go func() { filled <- batch(ctx) }()
+	testwait.Until(t, "the batch to wait on the writer's row", func() (bool, bool) {
 		select {
 		case err := <-filled:
-			t.Fatalf("the fill's batch ended (%v) before it waited on the writer's row", err)
+			t.Fatalf("the batch ended (%v) before it waited on the writer's row", err)
 		default:
 		}
 		var waiting bool
 		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`, writerPID).Scan(&waiting); err != nil {
-			t.Fatalf("read whether the fill's batch waits on the writer's row: %v", err)
+			t.Fatalf("read whether the batch waits on the writer's row: %v", err)
 		}
 		return waiting, waiting
 	})
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	if err := testwait.Receive(t, "the fill's batch to commit", filled); err != nil {
-		t.Fatalf("the fill's batch: %v", err)
+	if err := testwait.Receive(t, "the batch to commit", filled); err != nil {
+		t.Fatalf("the batch: %v", err)
 	}
 	var lexemes []string
 	var current bool
@@ -116,9 +155,7 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 		from search_items_bm25_terms where kind = 'comment' and id = 'a'`).Scan(&lexemes, &current); err != nil {
 		t.Fatal(err)
 	}
-	if !current || !slices.Contains(lexemes, "harbor") || slices.Contains(lexemes, "orchard") {
-		t.Errorf("the counts after the fill hold %v (stamp current %v), want the committed text's: harbor and no orchard", lexemes, current)
-	}
+	return lexemes, current
 }
 
 // A committed batch advances its cursor with its counts; an interrupted pass resumes after it.
@@ -549,21 +586,29 @@ func TestBM25CountsFollowCountsUnawareWriter(t *testing.T) {
 
 // Threshold decisions use bytes and follow text transitions, and the fill clears the counts of a
 // text at or below the threshold. The insert trigger reads the threshold where the write function
-// and the fill do (search_items_bm25_min_bytes): lowered, an insert past it has counts. The inserts
-// at 4,096 bytes under 4,096 are the control, holding none.
+// and the fill do (search_items_bm25_min_bytes): lowered, an insert past it has counts.
+//
+// Control: the insert trigger as it stood at 428aa5e7, with a fixed WHEN of 4,096 bytes, gives an
+// insert of 2,048 bytes under the lowered threshold no counts, and fails the same check.
 func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
-	check := func(id string, bytes int, wantCounts bool) {
-		t.Helper()
+	checkIn := func(tb testing.TB, id string, bytes int, wantCounts bool) {
+		tb.Helper()
 		var size int
 		var stored bool
 		err := db.Pool.QueryRow(ctx, `select octet_length(s.text),
 			exists (select from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id))
 			from search_items s where s.kind = 'comment' and s.id = $1`, id).Scan(&size, &stored)
 		if err != nil || size != bytes || stored != wantCounts {
-			t.Fatalf("%s: bytes=%d counts=%v error=%v; want bytes=%d counts=%v", id, size, stored, err, bytes, wantCounts)
+			tb.Errorf("%s: bytes=%d counts=%v error=%v; want bytes=%d counts=%v", id, size, stored, err, bytes, wantCounts)
+		}
+	}
+	check := func(id string, bytes int, wantCounts bool) {
+		t.Helper()
+		if checkIn(t, id, bytes, wantCounts); t.Failed() {
+			t.FailNow()
 		}
 	}
 	insertBM25Comment(t, db, "ascii-short", strings.Repeat("x", 4096))
@@ -602,6 +647,14 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 		language sql immutable parallel safe as $$ select 1024 $$`)
 	insertBM25Comment(t, db, "ascii-lowered", strings.Repeat("x", 2048))
 	check("ascii-lowered", 2048, true)
+	seedSearchItemsExec(t, db, "the insert trigger with a fixed threshold", `drop trigger search_items_bm25_terms_insert on search_items;
+		create trigger search_items_bm25_terms_insert after insert on search_items
+		  for each row when (octet_length(new.text) > 4096)
+		  execute function search_items_bm25_terms_write()`)
+	insertBM25Comment(t, db, "ascii-fixed", strings.Repeat("x", 2048))
+	explaintest.RequireControlFails(t, "an insert trigger with a fixed threshold of 4,096 bytes", "the control",
+		"a trigger that reads the threshold from one that keeps its own", nil,
+		func(tb testing.TB) { checkIn(tb, "ascii-fixed", 2048, true) })
 }
 
 // The counts of a text past 262,144 bytes are taken over the chunks pg_textsearch 1.5.1 cuts it into
