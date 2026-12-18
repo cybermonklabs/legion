@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  createContext,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import { Chip } from "../../components/Chip";
 import { useTooltips } from "../../components/tooltips";
@@ -25,6 +33,12 @@ import { REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 export const INSTRUCTIONS_MAX = 2_000;
 /** Past this many characters the box shows its count. */
 const COUNT_SHOWN_FROM = 1_800;
+
+/** Where a decision block draws the box: an element at the end of the block's header, so the box
+ *  stands above the question the document holds, as it stands above the card's own question on
+ *  every other surface. Set by `AskBlockCard` alone, around the card it mounts into the block's
+ *  footer; null everywhere else. */
+export const BlockInstructionsSlot = createContext<HTMLElement | null>(null);
 
 /** The box's colours inside `NoTooltips`, each the page's: its frame on the question's tint, its
  *  field on the paper, its quiet words, and its refusal in the page's failed red. */
