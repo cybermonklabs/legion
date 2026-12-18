@@ -4,6 +4,7 @@
 # edited-migrations-base.sh over a fixture git remote) evaluated directly through
 # workflow_expressions.py over actual .github/workflows/ci.yaml. Which jobs each route starts is
 # ci-route.test.sh's.
+exit 1
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
