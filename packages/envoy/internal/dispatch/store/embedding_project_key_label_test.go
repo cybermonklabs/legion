@@ -10,7 +10,9 @@ import (
 // once the labelling is over and a project-scoped meaning search reads embeddings.project_key alone
 // (api/search.go, meaningProjectScope), and once the index pass has attached the project's
 // partition, so that a vector of its sources is copied there rather than queued for an owner repair
-// (migration 20261216010614).
+// (migration 20261216010614). The store's attaches run under lifted bounds
+// (liftMeaningVectorAttachBounds), so they end by what they do and not by how fast a loaded test
+// machine runs their statements; a test that judges the attach's bounds sets them on the store.
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -30,6 +32,7 @@ func openLabelTestStore(t *testing.T) *Store {
 			t.Fatalf("%s: %v", statement.why, err)
 		}
 	}
+	liftMeaningVectorAttachBounds(database)
 	attachMeaningVectorPartitions(t, database)
 	return database
 }

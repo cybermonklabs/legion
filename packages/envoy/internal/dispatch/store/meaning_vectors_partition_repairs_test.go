@@ -51,9 +51,7 @@ func requireOrderedCopies(t *testing.T, ctx context.Context, db *Store, want int
 // commits, are lost. The fill order's control is the fill that copies before it queues (control
 // cF), whose queue statement then sees the partition and queues neither.
 func TestEveryVectorWrittenAroundAnAttachEndsInMeaningVectorsOnceTheRepairRuns(t *testing.T) {
-	// Not parallel: it lifts the attach's bounds (liftMeaningVectorAttachBounds) while its gate
-	// holds the attach; its subtests run in parallel with one another.
-	liftMeaningVectorAttachBounds(t)
+	t.Parallel()
 	for _, order := range []string{"before", "across", "during", "after", "fill"} {
 		for _, control := range []bool{false, true} {
 			if control && (order == "after" || order == "fill") {
@@ -192,10 +190,9 @@ func TestEveryVectorWrittenAroundAnAttachEndsInMeaningVectorsOnceTheRepairRuns(t
 // cZ), which the session default's timer, still running from the begin, leaves to commit after
 // 4.6 s.
 func TestAMeaningVectorPartitionAttachEndsAtItsTransactionBound(t *testing.T) {
-	// Not parallel: it sets the attach's bounds (setMeaningVectorAttachBounds) and reads the
-	// attach's line through the default logger (logtest.SetDefault).
-	setMeaningVectorAttachBounds(t, meaningVectorsAttachStepBound, 3*time.Second, meaningVectorsAttachTransactionBound)
+	// Not parallel: it reads the attach's line through the default logger (logtest.SetDefault).
 	db := openLabelTestStore(t)
+	setMeaningVectorAttachBounds(db, meaningVectorsAttachStepBound, 3*time.Second, meaningVectorsAttachTransactionBound)
 	ctx := testwait.Context(t)
 	for _, sql := range []string{
 		`insert into projects (key,name,default_assignee) values ('MVTXN','Transaction','alice@example.test')`,
