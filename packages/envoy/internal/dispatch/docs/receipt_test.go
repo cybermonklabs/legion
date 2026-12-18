@@ -219,6 +219,30 @@ func (w *answerWatch) requireClosedWithNoReceipt(t *testing.T, who string, code 
 	}
 }
 
+// requireClosedWithNoAnswer waits for the socket to end, and fails the test unless the server
+// closed it with code having sent it no SyncStatus at all, 0 or 1: the hold keeps every SyncStatus
+// of an instance whose store failed for good, and the close drops it. A frame whose bytes park is
+// answered 0 (INFRA-9179 R1, R2), so a hold that let that answer go after the failure shows here,
+// where a check for a 1 alone would pass.
+func (w *answerWatch) requireClosedWithNoAnswer(t *testing.T, who string, code int) {
+	t.Helper()
+	within(t, fmt.Sprintf("the server to close %s", who), func() (string, bool) {
+		ended := w.end()
+		return fmt.Sprintf("%v", ended), ended != nil
+	})
+	if statuses := w.statuses(); len(statuses) > 0 {
+		flags := make([]uint64, len(statuses))
+		for index, event := range statuses {
+			flags[index] = event.status
+		}
+		t.Fatalf("no SyncStatus arrives: %s received the SyncStatus flags %v for an edit whose store failed", who, flags)
+	}
+	var closed *gws.CloseError
+	if ended := w.end(); !errors.As(ended, &closed) || closed.Code != code {
+		t.Fatalf("its socket is closed with %d: %s ended with %v", code, who, ended)
+	}
+}
+
 // parkedOnlyEdit is an edit of client that waits for one the room never received - the client's
 // first insert into the text "t", which it leaves out - so the room's apply parks all of it and
 // integrates nothing. text is what it inserts.
@@ -712,8 +736,10 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 
 	// A frame that only parks, whose append fails: the hold keeps its SyncStatus back, and the
 	// room's close, with 4412, drops it unsent. With ygo answering at once, ygo offers that
-	// SyncStatus as 1 as soon as the room applied the frame, so the hold alone keeps the 1 back.
+	// SyncStatus as soon as the room applied the frame, so the hold alone keeps it back.
 	// The appender waits until the hold holds that SyncStatus, so the failure comes after the offer.
+	// The frame is answered 0 (INFRA-9179 R1, R2), so the row wants no SyncStatus of either value:
+	// a hold that let the held answer go after the failure would send a 0, never a 1.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame that only parks, whose append fails, gets no 1 and its socket is closed with 4412, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -726,7 +752,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			rig.awaitHeldVerdict(t)
 			// One setting lets the appender go and keeps its append failing.
 			rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
-			answers.requireClosedWithNoReceipt(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
+			answers.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 			rig.requireDroppedByClose(t)
 			rig.requireNotStored(t, receiptParked, "after their append failed")
 		})
@@ -754,6 +780,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireStored(t, receiptParked, "no SyncStatus before both parts are stored: the frame was answered")
 	})
 
+	// The frame is answered 0 (INFRA-9179 R1, R2), so the row wants no SyncStatus of either value
+	// after its parked append fails, as the row above does.
 	t.Run("a frame that integrates and parks, whose parked append fails, gets no 1 and its socket is closed with 4412", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
@@ -769,7 +797,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		// One setting lets the appender go and fails its append: the room's next append, its
 		// paragraph's being stored already.
 		rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
-		answers.requireClosedWithNoReceipt(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
+		answers.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 		rig.requireDroppedByClose(t)
 		rig.requireNotStored(t, receiptParked, "after their append failed")
 	})
@@ -817,7 +845,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 
 	// After the room's store fails, ygo answers each later frame of the room 0, and a resend of
 	// the dropped edit is one; the hold keeps every SyncStatus of the failed instance back, and the
-	// room's close is what the page learns of it.
+	// room's close is what the page learns of it: neither socket gets a SyncStatus of either value.
 	t.Run("after a failed store a resend gets no 1 and its socket is closed with 4412", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
@@ -834,8 +862,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			return fmt.Sprintf("%v", failure), failure != nil
 		})
 		sendQuietly(resender, rig.artifactID, edit)
-		resent.requireClosedWithNoReceipt(t, "the resending socket", contracts.DocumentAdmissionRevokedCloseCode)
-		written.requireClosedWithNoReceipt(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
+		resent.requireClosedWithNoAnswer(t, "the resending socket", contracts.DocumentAdmissionRevokedCloseCode)
+		written.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 	})
 
 	// A read-only socket's Update is answered 0, and that 0 waits on the room's unstored edit as any
