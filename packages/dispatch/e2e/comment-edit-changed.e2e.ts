@@ -31,7 +31,7 @@ const OTHER = "The plan as alice changed it from another session.";
 const EDIT = "The plan as the open editor would have it.";
 
 // SLOW(>=2s): seeds an issue and a comment, opens the page, waits for a refused save and the read
-// after it, holds half a second in which a refused Save must send nothing, then saves again.
+// after it, then saves again.
 test("newer body: a save over a comment another session changed since the editor read it is refused and leaves that body stored, which the editor shows read only with the edit beside it, refusing Save until Use my edit", async ({
   page,
   playwright,
@@ -144,10 +144,9 @@ test("newer body: a save over a comment another session changed since the editor
   await save.click({ force: true });
   await field.press("Control+Enter");
   // Neither the forced press nor Ctrl+Enter may send while the edit waits, and a save that never
-  // goes out marks nothing to wait on: this window is the check. A save would leave in the task of
-  // the gesture that made it, so 500 ms of real time is many frames past where it would show.
-  await page.waitForTimeout(500);
-  expect(writes, "a refused Save sent nothing").toHaveLength(1);
+  // goes out marks nothing to wait on. A save would leave in the task of the gesture that made it,
+  // before the save Use my edit allows below: the writes read after that save's answer (at the
+  // foot of this row) hold one save between the refused one and it, if either press sent one.
   expect((await getComment(comment.id)).comment.body).toBe(OTHER);
 
   // Use my edit lifts the refusal: the edit is back in the field, and Save is a new save held to
@@ -165,7 +164,12 @@ test("newer body: a save over a comment another session changed since the editor
   expect(newer.headers().etag).not.toBe(etag);
   await expect(field).toHaveCount(0);
   expect((await getComment(comment.id)).comment.body).toBe(EDIT);
-  expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
+  // The refused save and the one Use my edit allowed, and nothing between them: the presses Save
+  // refused sent nothing.
+  expect(
+    writes.map(({ method, path }) => ({ method, path })),
+    "a refused Save sent nothing"
+  ).toEqual([
     { method: "PUT", path: bodyPath },
     { method: "PUT", path: bodyPath },
   ]);
