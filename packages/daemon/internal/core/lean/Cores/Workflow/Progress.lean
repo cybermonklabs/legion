@@ -415,7 +415,7 @@ a later transaction) and before any report of its worker; so a delivery, and a r
 task owed to it open. The completion route takes a tester's report, and a plan role's, only with the verdict pass or
 fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
-  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ IdsRoom s ∧
+  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ (e.kind = EventAwaitAgent → IdsRoom s) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
