@@ -378,6 +378,9 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
 		return failed(err)
 	}
+	if _, err := store.TryWrite(ctx, tx, removeArtifactRow, artifact.ID); err != nil {
+		return failed(fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+	}
 	// The document's node, stated gone before its row goes; its state tuple waits for the event.
 	var goneNode graphstore.Uncaused
 	if fits {
@@ -406,9 +409,6 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 		}); err != nil {
 			return failed(fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
 		}
-	}
-	if _, err := store.TryWrite(ctx, tx, removeArtifactRow, artifact.ID); err != nil {
-		return failed(fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 	}
 	// Every lens on the document is stale from the delete on, since the row it recorded no longer
 	// stands at the address; each goes gone with all that stands under it, by the person who removed
