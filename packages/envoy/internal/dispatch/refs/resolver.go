@@ -145,8 +145,10 @@ func writerOf(raw []byte) (model.Actor, error) {
 // message, a document, a block, an excerpt, the full rebuild (RebuildAll) and the
 // re-index of old text (ReindexOwed) all store the same edges for the same text. Each mention
 // keeps its byte offset, so a caller that places mentions in blocks passes the result through
-// unchanged. A document's markdown leaves out what an ask block's opener holds of the ask's own
-// answer (DocumentIndexed).
+// unchanged. It answers what an index holds (text.Indexed): a bare key or a `#id` written in code
+// is shown rather than written, so no index holds it, while an address written there is held. A
+// document's markdown also leaves out what an ask block's opener holds of the ask's own answer
+// (DocumentIndexed).
 //
 // A lookup that fails is not a mention that fails: the reader answers "nothing resolved" for
 // that kind, and the text is indexed as it is written, the way a mention of a target that does
@@ -163,9 +165,9 @@ func (r *Reader) Mentions(body string) []text.Located {
 		located = text.ExtractAt(body, r.origins)
 	}
 	if r.kind == "artifact" {
-		return DocumentIndexed(body, located)
+		located = DocumentIndexed(body, located)
 	}
-	return located
+	return text.Indexed(located)
 }
 
 // DocumentIndexed is the mentions of a document's markdown that its index holds: located, less
