@@ -126,15 +126,30 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		exists = false
 	}
 	steps.Begin("workspace-registration")
+	adopted := false
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
 			return Workspace{}, err
 		}
 	} else {
-		// createWorkspace marks the workspace (checkoutMarkerFile) as soon as its `jj workspace
-		// add` has registered it with no file, so a provision stopped anywhere from there to the
-		// checkout's end leaves it marked.
-		if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
+		// A volume made from a warm fill's snapshot holds the warm workspace, every file of the
+		// default branch written: it becomes the issue's, and only the files the issue's start
+		// changes are written (adoptWarmWorkspace), in place of an added workspace and a checkout
+		// of every file.
+		warm, base, ok, err := warmWorkspace(ctx, run, request.StateDir, workspace)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if ok {
+			steps.Begin("warm-adoption")
+			if err := adoptWarmWorkspace(ctx, run, workspace, warm, base, request.checkoutBound(), request.Log); err != nil {
+				return Workspace{}, err
+			}
+			adopted = true
+		} else if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
+			// createWorkspace marks the workspace (checkoutMarkerFile) as soon as its `jj
+			// workspace add` has registered it with no file, so a provision stopped anywhere from
+			// there to the checkout's end leaves it marked.
 			return Workspace{}, err
 		}
 	}
@@ -199,9 +214,17 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 			return Workspace{}, err
 		}
 	}
-	if checkout {
+	if checkout && !adopted {
 		steps.Begin("checkout")
 		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+			return Workspace{}, err
+		}
+	}
+	// A warm fill's workspace is stamped last, once its checkout ended, so a volume holds a warm
+	// workspace an issue may adopt only once every file of it is written (warmWorkspace).
+	if request.Issue == WarmIssue {
+		steps.Begin("warm-stamp")
+		if err := StampWarmWorkspace(ctx, run, workspace); err != nil {
 			return Workspace{}, err
 		}
 	}

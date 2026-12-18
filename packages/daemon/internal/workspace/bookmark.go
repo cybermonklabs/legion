@@ -77,79 +77,38 @@ var (
 //     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
 //     copy names no default branch (ProvisionTask), and with no row is refused by name.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
-	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
-	remote := workspace.Bookmark + "@origin"
-	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
+	revision, fromBase, err := workspaceStart(ctx, run, workspace, log)
 	if err != nil {
 		return err
 	}
-	local, origin := rows.local, rows.origin
-	var revision string
-	var setAside []string
-	switch {
-	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
-			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
-				return err
-			}
-		}
-		if len(setAside) == 0 {
-			return conflictRefusal(workspace, local, origin)
-		}
-		// Set aside once the default branch resolves, below.
-	case local.present:
-		revision = local.added[0]
-	case origin.conflict:
-		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
-			remote, origin.sides(), workspace.Dir)
-	case origin.present && origin.tracked:
-		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
-			"Restore it: %s. "+
-			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
-			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
-			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
-			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
-		if !workspace.TaskCopy {
-			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
-				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
-		}
-		return errors.New(refusal)
-	case origin.present:
-		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
-			return err
-		}
-		revision = origin.added[0]
-		tracked, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
-		if err != nil {
-			return err
-		}
-		if now := tracked.local; !now.present || now.conflict || now.added[0] != revision {
-			return fmt.Errorf("Bookmark %s moved from %s to %s while it was being tracked; workspace %s was not created. Provision again: the next provisioning starts at origin's branch as it is then",
-				remote, revision, listed(now.added), workspace.Dir)
-		}
+	if err := addWorkspace(ctx, run, workspace, revision); err != nil {
+		return err
 	}
-	fromBase := revision == ""
-	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
-	// at the task's branch, which GitHub has from the task's start, and nowhere else.
-	if fromBase && workspace.TaskCopy {
-		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
-			workspace.Bookmark, cloneDir, workspace.Dir)
+	// The checkout marker goes on the workspace first, the moment the add has made it and before
+	// any of its files is written: a provisioning that fails or stops anywhere after this, up to
+	// its checkout's end, leaves the workspace marked, so the next one removes it and adds it again
+	// from nothing (Provision, checkoutMarkerFile, resetUnfinishedWorkspace).
+	if err := writeCheckoutMarker(workspace.Dir); err != nil {
+		return err
 	}
-	if fromBase {
-		if revision, err = baseCommit(ctx, run, workspace); err != nil {
-			return err
-		}
-		// After the default branch resolves, so the one line naming the set-aside commits is never
-		// a start that did not happen.
-		if len(setAside) > 0 {
-			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "delete", exactName(workspace.Bookmark)); err != nil {
-				return err
-			}
-			log(fmt.Sprintf("Bookmark %s was moved after its last push onto commits nobody described (%s), and GitHub deleted its branch: workspace %s starts at %s. Those commits stay visible in the shared clone %s (git.abandon-unreachable-commits is false), recoverable by id",
-				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
-		}
+	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
+	// leaves the workspace marked, and the workspace the next one adds again records its own
+	// creation (Created).
+	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
+		return err
 	}
+	if !fromBase {
+		return nil
+	}
+	_, err = RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"})
+	return err
+}
+
+// addWorkspace registers workspace in its clone at revision with no file (`jj workspace add
+// --sparse-patterns empty`), for createWorkspace and adoptWarmWorkspace.
+func addWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string) error {
+	cloneDir := workspace.Clone
+	workspaceName := filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
@@ -182,37 +141,99 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	if err != nil {
 		return runFailure(add, result, err)
 	}
-	forgotten := result.ExitCode != 0
-	if forgotten {
-		if !registeredWorkspace.MatchString(result.Stderr) {
-			return commandFailure(add, result)
-		}
-		// The add failed before creating a git worktree, and the stale entry went above.
-		if _, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "forget", workspaceName); err != nil {
-			return err
-		}
-		if _, err := RunChecked(ctx, run, add, nil, cloneDir); err != nil {
-			return err
-		}
-	}
-	// The checkout marker goes on the workspace first, the moment the add has made it and before
-	// any of its files is written: a provisioning that fails or stops anywhere after this, up to
-	// its checkout's end, leaves the workspace marked, so the next one removes it and adds it again
-	// from nothing (Provision, checkoutMarkerFile, resetUnfinishedWorkspace).
-	if err := writeCheckoutMarker(workspace.Dir); err != nil {
-		return err
-	}
-	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
-	// leaves the workspace marked, and the workspace the next one adds again records its own
-	// creation (Created).
-	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
-		return err
-	}
-	if !fromBase {
+	if result.ExitCode == 0 {
 		return nil
 	}
-	_, err = RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"})
+	if !registeredWorkspace.MatchString(result.Stderr) {
+		return commandFailure(add, result)
+	}
+	// The add failed before creating a git worktree, and the stale entry went above.
+	if _, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "forget", workspaceName); err != nil {
+		return err
+	}
+	_, err = RunChecked(ctx, run, add, nil, cloneDir)
 	return err
+}
+
+// workspaceStart is the commit a new workspace of workspace's bookmark starts at, by the rules
+// createWorkspace's comment gives, and whether that is the default branch (fromBase): the bookmark
+// is then set on the workspace's working-copy commit once the workspace is there. It deletes a
+// local bookmark it set aside only once the default branch resolved. createWorkspace and
+// adoptWarmWorkspace both start a workspace here, so an adopted workspace starts where an added one
+// would.
+func workspaceStart(ctx context.Context, run Runner, workspace Workspace, log func(string)) (revision string, fromBase bool, err error) {
+	cloneDir := workspace.Clone
+	remote := workspace.Bookmark + "@origin"
+	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
+	if err != nil {
+		return "", false, err
+	}
+	local, origin := rows.local, rows.origin
+	var setAside []string
+	switch {
+	case local.conflict:
+		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
+			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
+				return "", false, err
+			}
+		}
+		if len(setAside) == 0 {
+			return "", false, conflictRefusal(workspace, local, origin)
+		}
+		// Set aside once the default branch resolves, below.
+	case local.present:
+		revision = local.added[0]
+	case origin.conflict:
+		return "", false, fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
+			remote, origin.sides(), workspace.Dir)
+	case origin.present && origin.tracked:
+		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
+			"Restore it: %s. "+
+			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
+			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
+			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
+			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
+		if !workspace.TaskCopy {
+			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+		}
+		return "", false, errors.New(refusal)
+	case origin.present:
+		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
+			return "", false, err
+		}
+		revision = origin.added[0]
+		tracked, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
+		if err != nil {
+			return "", false, err
+		}
+		if now := tracked.local; !now.present || now.conflict || now.added[0] != revision {
+			return "", false, fmt.Errorf("Bookmark %s moved from %s to %s while it was being tracked; workspace %s was not created. Provision again: the next provisioning starts at origin's branch as it is then",
+				remote, revision, listed(now.added), workspace.Dir)
+		}
+	}
+	fromBase = revision == ""
+	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
+	// at the task's branch, which GitHub has from the task's start, and nowhere else.
+	if fromBase && workspace.TaskCopy {
+		return "", false, fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+			workspace.Bookmark, cloneDir, workspace.Dir)
+	}
+	if fromBase {
+		if revision, err = baseCommit(ctx, run, workspace); err != nil {
+			return "", false, err
+		}
+		// After the default branch resolves, so the one line naming the set-aside commits is never
+		// a start that did not happen.
+		if len(setAside) > 0 {
+			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "delete", exactName(workspace.Bookmark)); err != nil {
+				return "", false, err
+			}
+			log(fmt.Sprintf("Bookmark %s was moved after its last push onto commits nobody described (%s), and GitHub deleted its branch: workspace %s starts at %s. Those commits stay visible in the shared clone %s (git.abandon-unreachable-commits is false), recoverable by id",
+				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
+		}
+	}
+	return revision, fromBase, nil
 }
 
 // undescribedMove is what the local bookmark's move added beyond what it removed

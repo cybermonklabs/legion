@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -34,52 +32,15 @@ import (
 const checkoutMarkerFile = "legion-checkout"
 
 func writeCheckoutMarker(dir string) error {
-	jj, err := openJJ(dir, nil)
-	if err != nil {
-		return fmt.Errorf("write checkout marker of workspace %s: %w", dir, err)
-	}
-	defer jj.Close()
-	file, err := rolefile.OpenRegular(int(jj.Fd()), checkoutMarkerFile, filepath.Join(jj.Name(), checkoutMarkerFile), unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC, 0o644)
-	if err != nil {
-		return fmt.Errorf("write checkout marker of workspace %s: %w", dir, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("write checkout marker of workspace %s: %w", dir, err)
-	}
-	return nil
+	return writeMarker(dir, checkoutMarkerFile, "checkout marker")
 }
 
 func HasCheckoutMarker(dir string) (bool, error) {
-	jj, err := openJJ(dir, nil)
-	if err != nil {
-		return false, fmt.Errorf("read checkout marker of workspace %s: %w", dir, err)
-	}
-	defer jj.Close()
-	file, err := rolefile.OpenRegular(int(jj.Fd()), checkoutMarkerFile, filepath.Join(jj.Name(), checkoutMarkerFile), unix.O_RDONLY, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read checkout marker of workspace %s: %w", dir, err)
-	}
-	file.Close()
-	return true, nil
+	return hasMarker(dir, checkoutMarkerFile, "checkout marker")
 }
 
 func removeCheckoutMarker(dir string) error {
-	jj, err := openJJ(dir, nil)
-	if err != nil {
-		return fmt.Errorf("remove checkout marker of workspace %s: %w", dir, err)
-	}
-	defer jj.Close()
-	if err := rolefile.Unlinkat(int(jj.Fd()), checkoutMarkerFile, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("remove checkout marker of workspace %s: %w", dir, &fs.PathError{
-			Op:   "unlinkat",
-			Path: filepath.Join(jj.Name(), checkoutMarkerFile),
-			Err:  err,
-		})
-	}
-	return nil
+	return removeMarker(dir, checkoutMarkerFile, "checkout marker")
 }
 
 // resetUnfinishedWorkspace takes away the workspace Provision or ProvisionTask found marked
@@ -150,17 +111,30 @@ func resetUnfinishedWorkspace(ctx context.Context, run Runner, workspace Workspa
 
 // prepareCheckoutMarker inspects an existing workspace's checkout state for Provision, under the
 // store lock, and for ProvisionTask, under the clone's lock: a whole workspace (CheckedOut) has
-// any leftover marker removed; an unfinished workspace carrying checkoutMarkerFile is reset via
-// resetUnfinishedWorkspace so the caller re-creates it from nothing and later deletes its aside
-// directory. It returns whether the workspace still needs a checkout, whether it was reset
-// (so it no longer exists at its path and its aside directory awaits deletion), and any error.
-// steps, when not nil, records the "checkout-check" and "workspace-reset" steps (StepsOf).
+// any leftover marker removed; an unfinished workspace carrying checkoutMarkerFile, and a
+// workspace carrying adoptMarkerFile, whole or not (an adoption of the warm workspace cut short,
+// adoptWarmWorkspace), is reset via resetUnfinishedWorkspace so the caller re-creates it from
+// nothing and later deletes its aside directory. It returns whether the workspace still needs a
+// checkout, whether it was reset (so it no longer exists at its path and its aside directory
+// awaits deletion), and any error. steps, when not nil, records the "checkout-check" and
+// "workspace-reset" steps (StepsOf).
 func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace, exists bool, steps Steps) (needCheckout, reset bool, err error) {
 	if !exists {
 		return true, false, nil
 	}
 	steps = StepsOf(steps)
 	steps.Begin("checkout-check")
+	adopting, err := hasMarker(workspace.Dir, adoptMarkerFile, "adoption marker")
+	if err != nil {
+		return false, false, err
+	}
+	if adopting {
+		steps.Begin("workspace-reset")
+		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
+			return false, false, err
+		}
+		return true, true, nil
+	}
 	whole, err := CheckedOut(ctx, run, workspace)
 	if err != nil {
 		return false, false, err
