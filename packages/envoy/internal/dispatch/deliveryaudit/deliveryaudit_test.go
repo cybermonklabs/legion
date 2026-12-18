@@ -131,6 +131,9 @@ func newRig(t *testing.T) *rig {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-mention":
+			// CONTROL ONLY, never merged: answer s-mention's lookup later than a comment's lookup
+			// bound (250 ms), as a loaded runner does.
+			time.Sleep(400 * time.Millisecond)
 			_, _ = w.Write([]byte(mentioned))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-heard":
 			_, _ = w.Write([]byte(heard))
