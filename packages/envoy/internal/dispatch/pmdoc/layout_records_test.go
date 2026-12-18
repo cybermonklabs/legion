@@ -197,6 +197,53 @@ func oneBlock(t testing.TB, markdown string) *Node {
 	return doc.Children[0]
 }
 
+// TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse holds ParseBlocks of a measured layout
+// to the whole parse on the blocks whose bytes read as no node: a document of empty paragraphs
+// only, whose whole parse reads one empty paragraph and gives it to the first block, and a
+// paragraph holding only a line feed, which the render writes as one and the whole parse reads
+// as nothing beside other blocks (fuzz inputs 26064aa2ca56b9f5 and cfc34b24743f44cf). Each block
+// is read on the layout's own path, never the whole parse's.
+func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
+	t.Parallel()
+	headed, err := Parse("# A heading\n\nA paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineFeed := func() *Node { return paragraphOf(textOf("\n")) }
+	for _, row := range []struct {
+		name string
+		doc  *Node
+	}{
+		{"two empty paragraphs", document(paragraphOf(), paragraphOf())},
+		{"three empty paragraphs", document(paragraphOf(), paragraphOf(), paragraphOf())},
+		{"an empty paragraph and one holding a line feed", document(paragraphOf(), lineFeed())},
+		{"a paragraph holding a line feed alone", document(lineFeed())},
+		{"a paragraph holding a line feed, a heading and a paragraph", document(append([]*Node{lineFeed()}, headed.Children...)...)},
+	} {
+		markdown, _, layout, err := RenderWithLayout(row.doc)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		measureLayout(t, markdown, layout, row.doc)
+		if !layout.measuredBlocks || layout.wholeParseRefuses() {
+			t.Fatalf("UNKNOWN: %s (%q) is parsed whole, so the row tests nothing of the blocks' own reads", row.name, markdown)
+		}
+		for index := range layout.ends {
+			got, err := layout.ParseBlocks(markdown, []int{index})
+			if err != nil {
+				t.Fatalf("%s: ParseBlocks of block %d: %v", row.name, index, err)
+			}
+			want, err := wholeParseTouchedBlocks(markdown, layout, []int{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !document(got...).Equal(document(want...)) {
+				t.Errorf("%s (%q): ParseBlocks of block %d answers %d nodes %v, the whole parse %d nodes %v", row.name, markdown, index, len(got), got, len(want), want)
+			}
+		}
+	}
+}
+
 // BenchmarkMeasureBlocksOfLongProse is what the first read of a long document's records costs,
 // paid once per layout by an agent edit (MeasureBlocks), beside the render that no longer pays it.
 func BenchmarkMeasureBlocksOfLongProse(b *testing.B) {

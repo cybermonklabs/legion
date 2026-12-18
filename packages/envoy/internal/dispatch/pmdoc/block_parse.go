@@ -60,10 +60,14 @@ func blockReadingBudget() *WriteBudget {
 // The nodes answered are the caller's own, and carry only the block ids the markdown names: a
 // read-back compares no block id (readDifference), and minting one for every node of every block
 // would cost a write more than the parse does.
+//
+// Bytes that hold no block - an empty paragraph, which the render writes as nothing, or a
+// paragraph holding only a line feed, which it writes as one - read as no node, as they read in
+// the whole document's parse: the empty paragraph a parse gives a source with no block
+// (parseMarkdown) is the whole document's, which ParseBlocks gives its first block where no block
+// of it reads as a node.
 func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
 	if markdown == "" {
-		// A block the render wrote nothing for - an empty paragraph, which it writes as nothing -
-		// reads as no node, as it reads in the whole document's parse.
 		return nil, blockMeasure{counted: true}
 	}
 	if first {
@@ -83,8 +87,10 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 		}
 	}
 	var starts []int
+	noBlock := false
 	doc, err := parseMarkdown(blockReader, full, fromStart, keepLeadingMark, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, _ markdownOffsets) {
 		starts = sourceStarts(doc, root, rest)
+		noBlock = root.FirstChild() == nil && rest == 0
 	})
 	measure := blockMeasure{
 		nodes:          budget.elements.nodes,
@@ -97,6 +103,9 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 	}
 	measure.weight = budget.elements.made
 	measure.counted = budget.elements.nodes <= nodeGuard*budget.elements.limit
+	if noBlock {
+		return nil, measure
+	}
 	return blockNodes(doc, starts, len(source)), measure
 }
 
@@ -216,20 +225,32 @@ func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
 		if index < 0 || index >= len(l.ends) {
 			return nil, fmt.Errorf("%w: block %d of %d", ErrSchema, index, len(l.ends))
 		}
-		if markdown == "" {
-			// A document the render wrote nothing for reads as the one empty paragraph a parse
-			// gives a document with no block (parseMarkdown), and that is its first block.
-			nodes = append(nodes, &Node{Type: "paragraph"})
-			continue
-		}
 		bytes := markdown[l.start(index):l.ends[index]]
 		read, measure := readRenderingBlock(bytes, index == 0, blockStandIns(bytes, keys))
 		if measure.read != nil {
 			return parseRenderingWhole(markdown, l, touched)
 		}
+		if index == 0 && len(read) == 0 && (markdown == "" || l.readsNoNode()) {
+			// A document no block of which reads as a node - one the render wrote nothing for,
+			// or one of empty paragraphs and paragraphs holding only a line feed - reads as the one
+			// empty paragraph a parse gives a document with no block (parseMarkdown), and that
+			// is its first block's, as the whole parse groups it (renderingGroups).
+			read = []*Node{{Type: "paragraph"}}
+		}
 		nodes = append(nodes, read...)
 	}
 	return nodes, nil
+}
+
+// readsNoNode reports whether no block of l reads as a node at its place: every record's count
+// of the nodes its bytes read as (blockRecord.c) is 0.
+func (l *Layout) readsNoNode() bool {
+	for _, record := range l.recorded().blocks {
+		if record.c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // wholeParseRefuses reports whether the blocks' records say the whole parse of l's rendering
