@@ -24,6 +24,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 		out.fail("the record is of %s, not a scratch repository", r.Repo)
 	}
 	checkStackRules(&out, r.MainRules)
+	checkStackBypass(&out, r.MainRules, r.RulesetBypass)
 	checkCodeOwners(&out, r.MainRules, r.CodeOwners)
 	// bot is App 5341240's login as GitHub writes it, read from the App's own check run: the login
 	// that posts merge-bot and merges, and the approver's, since the approver is that App through its
@@ -116,6 +117,45 @@ func checkStackRules(out *result, rules *[]branchRule) {
 	}
 	if !mergeBot {
 		out.unread("main's rules do not require merge-bot from App %d", queueWriterAppID)
+	}
+}
+
+// routeRulesets answers, in order, each ruleset that applies one of the route's rules to main: linear
+// history, the pull_request rule and the required checks.
+func routeRulesets(rules []branchRule) []int64 {
+	var ids []int64
+	for _, rule := range rules {
+		switch rule.Type {
+		case "required_linear_history", "pull_request", "required_status_checks":
+			ids = append(ids, rule.RulesetID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// checkStackBypass needs the bot's token to read current_user_can_bypass "never" on each ruleset
+// that applies the route's rules to main. With a token that may bypass one, GitHub merges the plain
+// pull request past that ruleset's rules, so its merge would not show that merge-bot and the
+// approval gated it. Any other value, or no read, is UNKNOWN.
+func checkStackBypass(out *result, rules *[]branchRule, reads []rulesetBypass) {
+	if rules == nil {
+		return
+	}
+	for _, id := range routeRulesets(*rules) {
+		read := false
+		for _, bypass := range reads {
+			if bypass.RulesetID != id {
+				continue
+			}
+			read = true
+			if bypass.Value != "never" {
+				out.unread("the bot's token reads current_user_can_bypass %q on ruleset %d, not \"never\", so GitHub may merge past that ruleset's rules for it", bypass.Value, id)
+			}
+		}
+		if !read {
+			out.unread("the record holds no read of current_user_can_bypass on ruleset %d by the bot's token", id)
+		}
 	}
 }
 

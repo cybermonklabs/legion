@@ -223,11 +223,21 @@ type codeOwnersFile struct {
 	Text       *string `json:"text,omitempty"`
 }
 
+// rulesetBypass is current_user_can_bypass on one ruleset that applies the route's rules to main, as
+// GitHub answers it to the bot's token: always, pull_requests_only, never, or empty when unread.
+type rulesetBypass struct {
+	RulesetID int64  `json:"ruleset_id"`
+	Value     string `json:"current_user_can_bypass"`
+}
+
 type githubStackRecord struct {
 	Repo   string `json:"repo"`
 	Layers int    `json:"layers"`
 	// MainRules are the rules GitHub applies to main. Nil means unread.
 	MainRules *[]branchRule `json:"main_rules"`
+	// RulesetBypass holds the bot token's read of each ruleset that applies the route's rules to
+	// main, made before the first write.
+	RulesetBypass []rulesetBypass `json:"ruleset_bypass"`
 	// CodeOwners is the read of CODEOWNERS, made only when MainRules require a code owner's review.
 	CodeOwners *codeOwnersRead `json:"code_owners,omitempty"`
 	App        *appIdentity    `json:"app"`

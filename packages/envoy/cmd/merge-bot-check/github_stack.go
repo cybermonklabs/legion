@@ -68,6 +68,13 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
 	}
+	if err := c.readStackBypass(ctx, o.repo, rules, &r.RulesetBypass); err != nil {
+		return err
+	}
+	checkStackBypass(&unmet, r.MainRules, r.RulesetBypass)
+	if len(unmet.unknown) > 0 {
+		return fmt.Errorf("the bot's token may bypass main's rules: %s", strings.Join(unmet.unknown, "; "))
+	}
 	required := requiredChecks(rules)
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -91,6 +98,22 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
 		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, required, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// readStackBypass reads, with the bot's token, current_user_can_bypass on each ruleset that applies
+// the route's rules to main, and records each read, one GitHub did not answer with no value.
+func (c *apiClient) readStackBypass(ctx context.Context, repo string, rules []branchRule, reads *[]rulesetBypass) error {
+	for _, id := range routeRulesets(rules) {
+		var answer struct {
+			CurrentUserCanBypass string `json:"current_user_can_bypass"`
+		}
+		err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, id), &answer)
+		*reads = append(*reads, rulesetBypass{RulesetID: id, Value: answer.CurrentUserCanBypass})
+		if err != nil {
+			return fmt.Errorf("the bot's token cannot read current_user_can_bypass on ruleset %d: %w", id, err)
 		}
 	}
 	return nil
