@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,24 +20,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
 // observations against machines backed by Postgres, under the pace these tests chose, so each
 // turn is one interval after the turn before it. Its clock moves one turn at a
 // time (run), and restart reads the claims the store holds into new machines in front of a fresh
-// pacer, as a daemon's boot does.
+// pacer, as a daemon's boot does. stateDir is the daemon's state directory, which a restart keeps:
+// a start of a claim queued over the session it kept provisions the issue's workspace there before
+// it relaunches the claim (the outbox's supervise), as the daemon always can, since its
+// configuration requires a state directory and its boot makes it.
 type priorityWakeRig struct {
-	t       *testing.T
-	pool    *store.Pool
-	st      *store.Store
-	records record.Store
-	clock   *waveClock
-	rt      *waveRuntime
-	sup     *supervisor
-	runner  *outbox
-	logged  *syncBuffer
-	issue   int
+	t        *testing.T
+	pool     *store.Pool
+	st       *store.Store
+	records  record.Store
+	stateDir string
+	clock    *waveClock
+	rt       *waveRuntime
+	sup      *supervisor
+	runner   *outbox
+	logged   *syncBuffer
+	issue    int
 }
 
 // newPriorityWakeRig is a rig over a database of its own, with the pacer's burst already spent
@@ -44,7 +50,7 @@ type priorityWakeRig struct {
 func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore()}
+	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore(), stateDir: t.TempDir()}
 	r.open()
 	return r
 }
@@ -68,7 +74,10 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, tokens: outboxTokens{}, stateDir: r.stateDir,
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
