@@ -172,9 +172,9 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 // takes a stored serial as the count of the issue's state events never reads 0 for states that
 // settled. A release that appends the state events and stores serials again restores the fence
 // with them: a test handoff that waits for its issue's due marks before its transaction opens and
-// reads the serial under the owner lock the settler takes too.
-// stepSession, the session of the step a daemon's handoff reports (handoffStepSession), is stored
-// as sent, and is null on every handoff an agent writes of its own step.
+// reads the serial under the owner lock the settler takes too. stepSession, the session of the
+// step a daemon's handoff reports (handoffStepSession), is stored as sent, and is null on every
+// handoff an agent writes of its own step.
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
