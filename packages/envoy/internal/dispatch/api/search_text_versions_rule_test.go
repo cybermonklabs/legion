@@ -370,9 +370,9 @@ type r3AtCut struct {
 // versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
 // edited. Four databases hold it:
 //
-//   - A, filled with no sweep: every row whole, as the table is today. It and B are restored from
-//     a dump of W that holds no row of the keyword table, its cursor or its marks
-//     (r3KeywordTables), and each is filled from no row.
+//   - A, filled with no sweep: every row whole, as the table is today. It is restored from a dump
+//     of W that holds no row of the keyword table, its cursor or its marks (r3KeywordTables), B is
+//     a file copy of it made before either is filled, and each is filled from no row.
 //   - B, filled and then swept to its end (textversions.SweepToEnd).
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
 //     again, so a version the second half replaced is narrowed by the second sweep.
@@ -431,10 +431,10 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	// A and B, from W's dump with no keyword row, each filled from no row; B swept.
+	// A and B, from W's dump with no keyword row, each filled from no row; B swept. B is a file
+	// copy of A made before either is filled, so the dump is restored once for both.
 	keywordless := r3Dump(t, tools, w.database, "w", r3KeywordTables...)
-	a := r3Restore(t, tools, keywordless, "A")
-	b := r3Restore(t, tools, keywordless, "B")
+	a, b := r3RestoreWithCopy(t, tools, keywordless, "A", "B")
 	fillTextVersionsPast(t, a, last.cut)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
@@ -956,7 +956,26 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Sto
 	t.Helper()
 	target := storetest.Empty(t)
 	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	database, err := store.Open(t.Context(), target)
+	return r3Open(t, target, what)
+}
+
+// r3RestoreWithCopy is r3Restore into the database what names, and a second database, copied
+// names, that is a file copy of it (storetest.CopyOf), made before either is opened, since Postgres
+// copies only a database no session is connected to: two databases of the same rows for one
+// restore.
+func r3RestoreWithCopy(t *testing.T, tools r3RestoreTools, dump, what, copied string) (*store.Store, *store.Store) {
+	t.Helper()
+	target := storetest.Empty(t)
+	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
+	duplicate := storetest.CopyOf(t, target)
+	return r3Open(t, target, what), r3Open(t, duplicate, copied)
+}
+
+// r3Open opens a store on databaseURL, a database r3Restore or r3RestoreWithCopy made, whose
+// keyword table computes its reach with asOfReachMargin. what names the database in a failure.
+func r3Open(t *testing.T, databaseURL, what string) *store.Store {
+	t.Helper()
+	database, err := store.Open(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
