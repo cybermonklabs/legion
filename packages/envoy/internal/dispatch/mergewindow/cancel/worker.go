@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The worker's bounds. Every wait is a due time a pass persists (Wait),
@@ -90,7 +90,7 @@ var errShutdown = errors.New("the process is stopping")
 // The durable claim is the one exclusion between processes: the loop takes no lease. Every claim,
 // renewal and record is one statement on DB, and no transaction or connection is held across a
 // GitHub request or a wait. While a pass works an event, a renewal beside it extends the claim on
-// a hold mark of its own (store.ForConcurrentRead). Each request ends by the earlier of the
+// a hold mark of its own (poolguard.ForConcurrentRead). Each request ends by the earlier of the
 // claim's request deadline, as last confirmed, and the event's deadline, and the client's own
 // request timeout bounds it too; a pass whose claim has expired or been taken starts no further
 // request, so a renewal that comes late ends in a hand-over once the old claim and its request
@@ -151,7 +151,7 @@ type Worker struct {
 // (ReleaseWaiting), past the end of ctx and bounded by recordTimeout, so a worker of another
 // process takes each at its due time.
 func (w *Worker) Run(ctx context.Context) {
-	tracked := store.WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(tracked, duty.WokenLoop{
 		Wake: w.Wake, MinGap: passGap, Clock: w.Clock, Pass: w.Pass,
 	})
@@ -538,12 +538,12 @@ type hold struct {
 }
 
 // startHold holds the pass's claim and starts its renewal, every renewal interval, each one
-// statement on a hold mark of its own (store.ForConcurrentRead), taken here while the pass holds
+// statement on a hold mark of its own (poolguard.ForConcurrentRead), taken here while the pass holds
 // no connection, so a renewal and a statement of the pass never share a mark.
 func (p *pass) startHold(ctx context.Context) *hold {
 	h := &hold{until: p.ev.ClaimExpiresAt, ends: p.ev.RequestDeadline, quit: make(chan struct{})}
 	h.ctx, h.cancel = context.WithCancel(ctx)
-	renewing, err := store.ForConcurrentRead(ctx)
+	renewing, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		p.log.Error("dispatch: merge group cancel: the claim cannot be renewed beside the pass; it lasts its span", "claim_expires_at", h.until, "error", err)
 		return h
