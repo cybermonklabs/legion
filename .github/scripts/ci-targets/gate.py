@@ -157,7 +157,7 @@ def live_tests(head_runs):
     run reads in_progress for minutes while its ci-ok waits for a runner, so a test run older than
     the head's newest held run tests nothing more and its verdict will fail."""
     held = max((run["id"] for run in head_runs["runs"] if run["decision"] == "held"), default=0)
-    return sorted((run for run in head_runs["runs"] if run["decision"] == "test" and run["id"] > held),
+    return sorted((run for run in head_runs["runs"] if run["decision"] in ("test", "draft") and run["id"] > held),
                   key=lambda run: run["id"], reverse=True)
 
 
@@ -188,7 +188,7 @@ def tested_verdict(head_runs):
     """The head's newest other run that decided `test`, and its plain ci-ok's conclusion, where that
     run ended and its ci-ok passed or failed; else None, since a run cancelled, or ended with no
     verdict, did not do the work."""
-    tests = sorted((run for run in head_runs["runs"] if run["decision"] == "test"), key=lambda run: run["id"])
+    tests = sorted((run for run in head_runs["runs"] if run["decision"] in ("test", "draft")), key=lambda run: run["id"])
     if not tests or tests[-1]["status"] != "completed":
         return None
     conclusion = next((verdict["conclusion"] for verdict in head_runs["verdicts"] if verdict["run"] == tests[-1]["id"]),
