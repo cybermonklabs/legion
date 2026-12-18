@@ -163,15 +163,15 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	exitedHook.Store(&hook)
 	t.Cleanup(func() { exitedHook.Store(nil) })
 	started := time.Now()
-	answered := inFlight(func() answer[Result] {
+	answered := inFlight(func() runAnswer {
 		result, err := run.Run(ctx, Command{Dir: repository, Argv: []string{"git", "add", "work.txt"}, Timeout: timeout})
-		return answer[Result]{result, err}
+		return runAnswer{result, err}
 	})
 	awaitRunning(t, "the git's .git/index.lock", func() bool { return len(appeared) > 0 }, answered)
 	t.Logf("the git had taken .git/index.lock %s after its start; the row then ended its %s budget", (<-appeared).Sub(started), budget)
 	fake.Advance(budget)
 	ran := testwait.Receive(t, "the git add once its budget ended", answered)
-	result, err := ran.value, ran.err
+	result, err := ran.result, ran.err
 	elapsed := time.Since(started)
 
 	// exec reports a command whose Cancel succeeded as the context's error, so a Run that read
