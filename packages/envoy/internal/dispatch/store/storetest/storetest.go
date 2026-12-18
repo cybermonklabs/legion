@@ -434,8 +434,7 @@ func ready(t testing.TB) {
 
 // SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
 // reason every Postgres-backed test here skips with: for a test that opens no database itself, such
-// as one whose cases each open their own, and whose check over the cases has nothing to check once
-// every case skipped.
+// as one whose cases each open their own.
 func SkipWithoutDatabase(t testing.TB) {
 	t.Helper()
 	if _, set, _ := serverFromEnv(); !set {

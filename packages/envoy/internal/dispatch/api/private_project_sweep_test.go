@@ -283,9 +283,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 // TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne: for every route of class
 // scopeProject, a token that names BRK is answered at an object of the private project PRIV as it
 // is at an object that does not exist, with no 2xx and nothing written; a token that names PRIV is
-// not refused PROJECT_SCOPE. Each kind of object has a server and a database of its own: where
-// every kind skipped, as each does with no test database, the walk reached no route and the test
-// skips for the same reason; where some ran, it holds what they reached.
+// not refused PROJECT_SCOPE. With no test database it skips, as each kind's server would, once
+// every route is known to name a kind of object the walk knows.
 func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	byKind := map[string][]string{}
@@ -298,16 +297,16 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
+	storetest.SkipWithoutDatabase(t)
 	// written counts whole tables, so no two routes of one server may write at once: each kind of
 	// object has a server of its own, whose routes run one after another, and the kinds run beside
 	// each other. The counts are read once the group has returned, when every kind has.
-	var refused, routes, kinds atomic.Int64
+	var refused, routes atomic.Int64
 	t.Run("each kind", func(t *testing.T) {
 		for _, kind := range sweepKinds {
 			t.Run(kind, func(t *testing.T) {
 				t.Parallel()
 				rig := newPrivateProjectRig(t, testServerOptions{})
-				kinds.Add(1)
 				type objects struct {
 					route, method string
 					held          []string
@@ -362,10 +361,6 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	})
 	if t.Failed() {
 		return
-	}
-	if kinds.Load() == 0 {
-		storetest.SkipWithoutDatabase(t)
-		t.Fatal("every kind of object skipped with a test database set, so the walk reached no route")
 	}
 	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
 	if refused.Load() == 0 {

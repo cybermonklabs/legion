@@ -38,9 +38,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	read("pass.json", &manifest)
 	read("membership.json", &membership)
 	var logs testlog.Buffer
-	var skipped bool
-	if !t.Run("boot_and_stop", func(t *testing.T) {
-		defer func() { skipped = t.Skipped() }()
+	if !runOrSkip(t, "boot_and_stop", "no daemon ran whose receipts this test reads", func(t *testing.T) {
 		github := rateStandInFor(t, map[string][]rateInstallation{
 			"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
 			"2": {{id: "87", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
@@ -62,9 +60,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 		testwait.Eventually(t, "the daemon's initial sampled pass to finish", func() bool { return len(rateLines(t, logs.String())) >= 2 })
 	}) {
 		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
-	}
-	if skipped {
-		t.Skip("the subtest boot_and_stop skipped, its reason on its own line, so no daemon ran whose receipts this test reads")
 	}
 	// The subtest's boot helper has drained and stopped the actual workflow.
 	raw := logs.String()

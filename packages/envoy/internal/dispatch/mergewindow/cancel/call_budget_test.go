@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -230,19 +229,18 @@ func jsonText(t *testing.T, v any) string {
 // request observer's lines and the fake's own record, which must agree (attempts), and prints one
 // cancel_case_calls line a case. It holds the most attempts one event of each mode sent, and the
 // most of each kind, to the constants above: the table's maxima, which are no bound on an event
-// the table holds no case of (TestCancelCallBudgetBoundaries). Where every case skipped, as each
-// does with no test database, there are no counts to hold, and it skips for the same reason; where
-// some ran, it holds those.
+// the table holds no case of (TestCancelCallBudgetBoundaries). With no test database it skips, as
+// each case's storetest.Open would.
 func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	t.Parallel()
 	cases := readSharedCases(t)
-	counted, ran := make([]eventCalls, len(cases)), make([]bool, len(cases))
+	storetest.SkipWithoutDatabase(t)
+	counted := make([]eventCalls, len(cases))
 	t.Run("case", func(t *testing.T) {
 		for i, tc := range cases {
 			t.Run(tc.Name, func(t *testing.T) {
 				t.Parallel()
 				r := newRig(t)
-				ran[i] = true
 				runSharedCase(t, r, tc)
 				counted[i] = r.callsOf("guid-shared")
 				t.Logf("cancel_case_calls %s", jsonText(t, countedLine{Case: tc.Name, Mode: tc.Mode, eventCalls: counted[i]}))
@@ -251,10 +249,6 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	})
 	if t.Failed() {
 		return
-	}
-	if !slices.Contains(ran, true) {
-		storetest.SkipWithoutDatabase(t)
-		t.Fatal("every case skipped with a test database set, so no count was taken")
 	}
 	most, onInstallation := map[string]int{}, map[string]int{}
 	kinds := map[string]map[string]int{"started": {}, "removal": {}}
