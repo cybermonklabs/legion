@@ -1042,6 +1042,71 @@ test("a product write from a row's hook is still a seed call", () => {
   );
 });
 
+// The restore's count (INFRA-8839 plan v39, B0's "Counting the restore"). Each copy's quiesce
+// clears the agent-stream replay, so a live view's block publishes it again in the `fakes` step of
+// every restore: three publishes here, the same in each row.
+
+/** The three replay publishes, from 0 ms. */
+const replayCalls: FixtureRow["requests"] = [
+  [0, "POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
+  [10, "POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
+  [20, "POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
+];
+
+/** `rows`, each sending the three publishes `after` ms into its restore step, inside a `fakes`
+ *  step there where the restore step still runs then. */
+function replayed(rows: readonly FixtureRow[], after: number): FixtureRow[] {
+  return rows.map((row) => {
+    const restore = row.steps.find((step) => step.title.startsWith("blockState restore "));
+    if (restore === undefined) throw new Error(`${row.title} takes no copy`);
+    const at = restore.at + after;
+    return {
+      ...row,
+      requests: [...row.requests, ...shifted(replayCalls, at)].sort((a, b) => a[0] - b[0]),
+      steps:
+        after < restore.ms ? [...row.steps, { at: at - 10, ms: 50, title: "fakes" }] : row.steps,
+    };
+  });
+}
+
+test("the replay published in a row's body before its first page is the row's seed call, and both seed budgets flag it", () => {
+  // The control of the restore's count: the same three publishes, sent after the copy's restore
+  // step has ended and before the issue page.
+  const { err, status } = seedBudgets(blockRecords(replayed(blockRows, 320)));
+  expect(status).toBe(1);
+  expect(err).toEqual(
+    expect.arrayContaining([
+      `budget --seed-requests 2: passed by 3 rows; the most, 3, by ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0)`,
+      "budget --no-duplicate-seeds: passed, 3 rows are in 1 duplicate seed group",
+    ])
+  );
+});
+
+test("the replay published in a block's restore step, its fakes step included, is in the seed phase and in no row's seed calls", () => {
+  const dir = blockRecords(replayed(blockRows, 200));
+  const { err, out, status } = seedBudgets(dir);
+  expect(err).toEqual([]);
+  expect(status).toBe(0);
+  expect(out).toEqual(
+    expect.arrayContaining([
+      "block restores: 9 calls in the restore steps of 3 rows, each in its row's seed phase and in no row's seed calls",
+      "duplicate seed groups: 0 of 6 rows whose seed calls are known",
+      // The restore step and its publishes lie inside the 500 ms from the hooks' end to the page.
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 6 requests in 60 ms (30 ms in the database), 6 of them in 60 ms from the test's own process`,
+      "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
+      "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
+    ])
+  );
+  const json = run(["--population", population, "--requests", dir, "--json"]);
+  const seed = JSON.parse(json.out.join("\n")).seed;
+  expect(seed.restoreCalls).toBe(9);
+  expect(seed.restoreRows).toBe(3);
+  const keeps = seed.attempts.find(
+    (attempt: { identity: string }) => attempt.identity === blockRowName("keeps the corpus")
+  );
+  expect(keeps).toMatchObject({ restoreCalls: 3, seedCalls: {}, seedPhaseMs: 500 });
+});
+
 test("--requests gives each row's seed phase and calls, the duplicate seed groups, and names the rows whose server log the records lack", () => {
   const { err, out, status } = run([
     "--population",
