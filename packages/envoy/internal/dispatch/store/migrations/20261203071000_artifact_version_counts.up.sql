@@ -29,8 +29,12 @@
 -- writer, and then adds its own delta to the row, so two first writes of one artifact store the
 -- count of both. A delete upserts too, since an update does not see another writer's first row
 -- that is not committed yet. A delete's join to artifacts leaves out an artifact already deleted,
--- so a delete of its versions writes no row and the foreign key refuses none. The order by
--- artifact_id has two writers of the same artifacts take their rows in one order.
+-- so a delete of its versions writes no row and the foreign key refuses none. Inside one
+-- statement, the order by artifact_id has two writers of the same artifacts take their rows in
+-- one order. A transaction that writes two artifacts in two statements takes their rows in the
+-- order it writes them, so it can wait in a cycle with another writer of both; the boot fill,
+-- which stores many rows in one statement and holds no document's row, is one, and it runs its
+-- batch again when Postgres ends it for that (store.FillVersionCounts).
 --
 -- No trigger runs on an update of a version: no writer moves a version to another artifact.
 --

@@ -40,6 +40,19 @@ const VersionCountFillBatch = 1000
 // the foreign key refuses the insert's row of the artifact (SQLSTATE 23503). The fill then runs
 // the same batch again from the same point of the walk, and the batch's list no longer names the
 // removed artifact. Each retry follows a removal that committed, so the walk ends.
+//
+// A transaction that writes versions of two artifacts with no row, in two statements, stores
+// their rows in the order it writes them, which need not be id order: the decisions step's
+// conversion writes the decisions document and then the spec in one transaction
+// (docs.DecisionStep.RestoreAndConvert). Where it holds its row of a later id of a batch and then
+// asks for an earlier one, which the batch's insert has stored and holds while it waits on the
+// later one, each waits on the other, and Postgres ends one of them (SQLSTATE 40P01). It checks a
+// waiter once, deadlock_timeout after the wait began, so the batch, which began to wait first, is
+// the one it ends where the write closes the cycle within that time; a write that closes it later
+// is the one ended. The batch is one statement, so it rolled back whole, and the fill runs it
+// again from the same point of the walk: it then waits on the rows the write holds and, once the
+// write ends, does nothing for those it committed. Each such retry follows a write that went on
+// holding the rows of the cycle, so the walk ends.
 func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 	var filled, batches int64
 	var after *string
@@ -47,6 +60,10 @@ func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 		rows, last, err := fillVersionCountsBatch(ctx, pool, after)
 		if isForeignKeyViolation(err) {
 			slog.Info("dispatch: artifact_version_counts fill batch met an artifact a removal deleted, reading the batch again", "batches", batches)
+			continue
+		}
+		if isDeadlock(err) {
+			slog.Info("dispatch: artifact_version_counts fill batch was ended by a deadlock with a version write of two documents, running the batch again", "batches", batches)
 			continue
 		}
 		if err != nil {
@@ -129,4 +146,11 @@ const versionCountFillStatement = `
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+// isDeadlock reports whether err is Postgres's end of a transaction it chose to break a cycle of
+// lock waits (SQLSTATE 40P01).
+func isDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
