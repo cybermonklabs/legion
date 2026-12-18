@@ -1825,6 +1825,23 @@ test("shows a kindless developer item that opens with Codex's model tag whole un
   })
 })
 
+// The plugin's own SessionStart context is the hook's only by the plugin's `contexts/` record of
+// it: the same words where no record names them are any hook's, a person's or another sender's.
+test("shows the plugin's SessionStart words that no record names whole under the hook senders not recorded", async () => {
+  const line = rollout.find((entry) => entry.payload.id === "session-start")
+  const text = line?.payload.content[0]?.text
+  if (typeof text !== "string") throw new Error("the rollout holds no SessionStart context")
+  expect(shownRows(await rowsFor([line]))).toEqual([
+    {
+      id: "e:session-start",
+      parts: [
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text },
+      ],
+    },
+  ])
+})
+
 /** An environment item as Codex 0.154.0 renders it, with `cwd` and `roots` as Codex writes them
  *  escaped for XML (core/src/context/world_state/environment.rs:250-319,
  *  core/src/context/environment_context.rs:59-67). */
