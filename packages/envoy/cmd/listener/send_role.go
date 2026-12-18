@@ -156,18 +156,22 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 	return ""
 }
 
-// keepForField names the request field that lets Dispatch set a kept role copy's window.
+// keepForField names the request field that lets Dispatch, or a Legion daemon for its own
+// publish, set a kept role copy's window.
 const keepForField = "keep_for"
 
-// parseKeepFor reads a nonempty keep time from Dispatch's verified principal alone. It checks
-// the principal first, then that the request is a role publish or a role-marked send, then
-// that the duration is in whole minutes from one minute through maxRoleKeepWindow.
-// It reports whether it refused the request; zero without a refusal leaves the default window.
-func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole bool) (time.Duration, bool) {
+// parseKeepFor reads a nonempty keep time from Dispatch's verified principal, or from a Legion
+// daemon's role publish under its own session (daemon: daemonPublishesAsItself), whose notice core
+// asks Envoy to keep each publish for the time left of the notice's keep. It checks the caller
+// first, then that the request is a role publish or a role-marked send, then that the duration is
+// in whole minutes from one minute through maxRoleKeepWindow. Every other caller's keep_for is
+// refused 403 capability_refused. It reports whether it refused the request; zero without a
+// refusal leaves the default window.
+func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole, daemon bool) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" {
+	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" && !daemon {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, keepForField)
 		return 0, true
 	}
@@ -246,7 +250,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
 			return
 		}
-		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
+		if bus.ClassifyKeptCopyFor(*item, keep) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)

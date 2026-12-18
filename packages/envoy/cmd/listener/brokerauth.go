@@ -694,8 +694,15 @@ func daemonCaller(r *http.Request) bool {
 // one. A sender that names a legion-daemon: session on another credential is not a daemon's, as
 // the broker gives no other credential such a session (daemonCaller).
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
+	return daemonPublishesAsItself(r, item.SourceSession)
+}
+
+// daemonPublishesAsItself is daemonSendsAsItself for a request's source session, read before
+// its envelope is built: the gate on which the publish route also takes a daemon's keep_for
+// (parseKeepFor).
+func daemonPublishesAsItself(r *http.Request, sourceSession string) bool {
 	caller, _ := brokerCaller(r)
-	return daemonCaller(r) && item.SourceSession == caller.Session
+	return daemonCaller(r) && sourceSession == caller.Session
 }
 
 // sessionNotBound is the refusal a write that acts as session gets from the credential the

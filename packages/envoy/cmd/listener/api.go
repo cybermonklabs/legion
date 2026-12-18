@@ -1085,7 +1085,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "", false)
 		if refused {
 			return
 		}
@@ -1745,7 +1745,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
+		// A Legion daemon's publish under its own session may name its keep time too: its notice
+		// core asks for the time left of each notice's keep (parseKeepFor).
+		daemonKeep := daemonPublishesAsItself(r, strings.TrimSpace(request.SourceSession))
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole, daemonKeep)
 		if refused {
 			return
 		}
@@ -1767,9 +1770,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
 		// publishes under source dispatch it takes are Dispatch's own: its delivery of a post,
 		// which refuseDispatchPost took from Dispatch's own principal alone above, and a role
-		// publish with a keep time, whose keep_for parseKeepFor took from that principal alone
-		// above too. Source github is refused whatever the body carries.
-		takenFromDispatch := request.Source == "dispatch" && (request.DispatchPost != nil || keepFor > 0)
+		// publish with a keep time, whose keep_for parseKeepFor took from that principal above
+		// too. A daemon's keep time takes no source dispatch: its publish is the daemon's own.
+		// Source github is refused whatever the body carries.
+		takenFromDispatch := request.Source == "dispatch" && (request.DispatchPost != nil || (keepFor > 0 && !daemonKeep))
 		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")

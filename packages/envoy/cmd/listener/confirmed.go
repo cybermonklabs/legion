@@ -387,7 +387,7 @@ const (
 // for the role. Dispatch's delivery of a post and a send that asks for a keep time can be kept
 // without a source session, since Dispatch hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
-	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
+	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention) == bus.KeptCopyUnanswered
 }
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep

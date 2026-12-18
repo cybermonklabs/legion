@@ -233,11 +233,13 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 // ClassifyKeptCopyFor is the one rule every listener reader of a kept copy decides its kind
 // by: the walk, the keep's expiry reports and the wake scan. The send routes use it before a
 // copy is stored. A positive keep duration only changes the kind when ClassifyKeptCopy did not
-// already identify a copy Dispatch answers for. A reader of the expiry notice makes the
-// corresponding decision (KeptCopyExpiry.CopyKind).
-func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
+// already identify a copy Dispatch answers for, and the copy's sender asked for no receipts: a
+// copy that asked for receipts is a Legion daemon's publish under its own session, whose keep time
+// its notice core chose, so its end is told to the daemon (KeptCopySession), not to Dispatch. A
+// reader of the expiry notice makes the corresponding decision (KeptCopyExpiry.CopyKind).
+func ClassifyKeptCopyFor(item contracts.Envelope, keep Keep) KeptCopyKind {
 	kind := ClassifyKeptCopy(item)
-	if !kind.IsDispatch() && keepFor > 0 {
+	if !kind.IsDispatch() && keep.For > 0 && !keep.Receipts {
 		return KeptCopyDispatchKept
 	}
 	return kind

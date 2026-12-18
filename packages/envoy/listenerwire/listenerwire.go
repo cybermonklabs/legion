@@ -286,7 +286,9 @@ type PublishRequest struct {
 	ConnectedOnly bool `json:"connected_only,omitempty"`
 	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
 	// 1 minute to 3 hours. The listener first refuses it with 403 from any caller other than
-	// Dispatch's own verified principal, including when no principal is configured. It then
+	// Dispatch's own verified principal, including when no principal is configured, and a Legion
+	// daemon publishing on its own broker token under its own session, whose copy stays its own
+	// (it asks for receipts, and its end is a dead letter to the daemon). It then
 	// refuses a publish to a non-role topic with 400, then a bad duration with 400 naming both
 	// bounds. With a live holder, a successful publish answers 200 and the frame carries
 	// Envoy-Keep-For and Envoy-Keep-Key, even with ConnectedOnly. With no live holder,

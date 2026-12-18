@@ -989,8 +989,14 @@ Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may ask for a keep ti
 `keep_for`, a Go duration of a whole number of minutes from 1 minute to 3 hours
 (`bus.ParseKeepFor`, `bus.KeptRoleWindowMax`), on a role publish and on a send it marks with its
 role (`listenerwire.PublishRequest.KeepFor`, `listenerwire.SendRequest.KeepFor`, `parseKeepFor`).
+So may a Legion daemon on a role publish it makes on its own broker token under its own session
+(`daemonPublishesAsItself`, the gate of its receipts): its notice core asks Envoy to keep each
+publish for the time left of the notice's keep. Its copy stays the daemon's own: it asks for
+receipts, and its end is the dead letter on the daemon's report subject, not an expiry notice for
+Dispatch (`bus.ClassifyKeptCopyFor`), and its keep time takes no source `dispatch`.
 The route answers `403` naming `keep_for` to every other caller that carries it, and to every
-caller of a listener that names no Dispatch principal; then `400` naming `keep_for` to a publish
+caller but such a daemon of a listener that names no Dispatch principal; then `400` naming
+`keep_for` to a publish
 whose topic is not a role's and to a send with no `role`; then `400` naming `keep_for` and both
 bounds to a value that does not parse, is not a whole number of minutes, or is below 1 minute or
 past 3 hours. A request with no `keep_for` keeps the one hour on the role's default lane. When no
