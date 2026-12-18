@@ -44,20 +44,23 @@
     `playwright-chromium-<version>.tar.zst` holds the contents of `PLAYWRIGHT_BROWSERS_PATH` after `playwright install chromium`, named by the one `playwright-core` version bun.lock pins.
     A step of its own restores each object before the fetch it saves: `cache-checkout`, `cache-bun` and `cache-browsers`, and on the base side `cache-base-checkout` and, where the merge base's bun.lock differs, `cache-base-bun`.
     Where none was restored, the step of the same name with `-save` writes it after that fetch, only if it is still absent (`ifGenerationMatch=0`), so that Jobs that race write it once.
-    Every build account can replace a cache object, so a Job uses a checkout object, in any run, only once its content is checked: the object holds the commit, `git fsck --full --strict` finds every object it holds sound and the commit's tree whole, and the Job makes the checkout from those objects alone in a fresh repository, with no fetch from GitHub.
-    The object's index, files, config and hooks are never unpacked, so no edit of them reaches the checkout.
-    A check run uses a bun-cache or playwright-chromium object only where `--cache-pin <object>=<generation>:<sha256>` names it: the Job reads that generation alone and checks the sha256 of the bytes it read; it reads no unpinned one, fetches that dependency from npm or Playwright instead, and may still write the object where it is absent.
-    A pinned object whose generation is gone, or whose bytes have another sha256, is rejected, and the Job fetches from upstream.
-    The bun and Chromium objects are checked no other way: a pin holds a Job to the bytes its sha256 names, and an unpinned object's sha256 in the record only names the bytes a Job used.
-    A pin's sha256 must come from the session that built the object from upstream, by its own install or download, never from reading an object already in the cache; the driver cannot tell where a pin came from, so `summary.json` records every pin.
-    A run that is no check run reads unpinned objects too.
     The installers still run after a restore, and fetch only what it lacks.
+    An object over 2 GiB, or over 6 GiB unpacked, is rejected before it can fill the Job's 18 GiB volume; the largest objects today hold 415 MB, and 1.6 GB unpacked.
     A read or write that fails, or an object rejected, costs the Job only the time: the step still passes, the object stays as it is, and the Job fetches from the network as it does with no cache.
     Each transfer ends where it stalls, below 1 MB/s for 60 seconds or past 1800 seconds, so none reaches the step's budget.
     The prefix should be one whose objects expire, since each commit adds a checkout object; a Job writes an expired object again.
-    Each Job records in `cache-objects`, and its `verdict.json` under `cache`, every object it used, wrote or rejected: its path, generation and sha256, whether it was pinned, content-checked, unpinned, written or rejected, and why it was rejected; `summary.json` lists them all under `cache`, beside the cache's URL and its pins.
-    A check run's Job whose record names an object it used neither content-checked nor at its pin could not run.
+    Each Job records in `cache-objects`, and its `verdict.json` under `cache`, every object it used, wrote or rejected: its path, generation and sha256, whether it was pinned, content-checked, unpinned, written or rejected, and why it was rejected; `summary.json` lists them all under `cache`, beside the cache's URL, its pins, and whether the run allowed unpinned objects (`unpinned_objects_allowed`).
     Without `--cache` no cache step runs, and the Jobs fetch everything from the network.
+
+  - What a Job may use from the cache.
+    Every build account can replace a cache object, so a Job uses a checkout object, in any run, only once its content is checked: the object holds the commit, `git fsck --full --strict` finds every object it holds sound and the commit's tree whole, and the Job makes the checkout from those objects alone in a fresh repository, with no fetch from GitHub.
+    The object's index, files, config and hooks are never unpacked, so no edit of them reaches the checkout, and an object that holds a symbolic link is rejected, since a real object store holds none.
+    A check run uses a bun-cache or playwright-chromium object only where `--cache-pin <object>=<generation>:<sha256>` names it: the Job reads that generation alone and checks the sha256 of the bytes it read; it reads no unpinned one, fetches that dependency from npm or Playwright instead, and may still write the object where it is absent.
+    A pinned object whose generation is gone, or whose bytes have another sha256, is rejected, and the Job fetches from upstream.
+    The bun and Chromium objects are checked no other way: a pin holds a Job to the bytes its sha256 names, and an unpinned object's sha256 in the record only names the bytes a Job used.
+    A run that is no check run reads unpinned objects too, and a Job that used one writes no object from then on, since what it builds may hold that object's bytes: each `-save` step after it logs why and writes nothing.
+    So a pin's sha256 comes only from a Job's or a session's own build from upstream, by its own install or download: a `written` record, which only a Job that used nothing unpinned makes, never from reading an object already in the cache; the driver cannot tell where a pin came from, so `summary.json` records every pin.
+    A check run's Job whose record names an object it used neither content-checked nor at its pin could not run.
 
   - Provenance.
     The driver refuses to run, a dry run too, when its checkout's HEAD is not `--commit`, when the file that runs is not committed there, or when its `git hash-object` differs from its blob there.
