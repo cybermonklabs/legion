@@ -1,0 +1,34 @@
+-- 20261218182332_unmerged_head_reason.up.sql — a task's passed head that no merged head holds is a reason of the next change.
+--
+-- defects takes the kind unmerged_head (record.DefectKindUnmergedHead): a task of the issue's plan
+-- in force whose passed head no merged head of the issue's set holds, its head that commit. The
+-- close never closes over such a head (LEGION 2026-12-18 15:49Z, INFRA-3570): the next change
+-- carries it as its input (workflow's recordUnmergedReasons), and it holds the close, as a reported
+-- defect does, until a merged change carries it or a withdrawal ends it. Every row the table already
+-- holds keeps its kind.
+--
+-- The release before names each column of defects it reads and writes and writes none of this
+-- kind, so it inserts and carries as it did. It reads an open row of this kind among the open
+-- defects (record's OpenDefects) and holds the close on it, as on any reported defect, so a reason
+-- this release recorded keeps holding the close under it.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the release before starts, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It deletes
+-- every row of this kind, since the kind check the release before wrote refuses them, writes that
+-- check again, and deletes this migration's version row, which no other way back reads or writes.
+-- What the delete costs is each unmerged head's reason: the release before has no rule of unmerged
+-- heads, so it may close an issue over one, and a change already carrying one carries one reason
+-- fewer. The roll-forward writes the check of this release again, and the next read of each
+-- issue's checks records its unmerged heads again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from defects where kind = 'unmerged_head';
+-- alter table defects drop constraint if exists defects_kind_check;
+-- alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect', 'request'));
+-- delete from schema_version where version = 20261218182332;
+-- commit;
+alter table defects drop constraint defects_kind_check;
+alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect', 'request', 'unmerged_head'));

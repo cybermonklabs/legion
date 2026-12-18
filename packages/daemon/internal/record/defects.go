@@ -16,7 +16,8 @@ import (
 
 // DefectKind is what a reason of a next change is: a check of the issue's Verification document
 // that Dispatch computes as a fail, a production check's fail, a defect of the change a role
-// reported, or a request for new work on an issue whose work merged.
+// reported, a request for new work on an issue whose work merged, or a task's passed head that no
+// merged head holds.
 type DefectKind string
 
 const (
@@ -33,6 +34,11 @@ const (
 	// asked (RequesterPerson, claim.RoleController or claim.RoleArchitect). It holds the close until
 	// a merged change carries it, or until the asker's word ends it.
 	DefectKindRequest DefectKind = "request"
+	// DefectKindUnmergedHead is a task's passed head that no merged head of the issue's set holds
+	// (CloseWait.Unmerged), its Head that commit. The close never closes over it (LEGION
+	// 2026-12-18 15:49Z, INFRA-3570): the next change carries it as its input, and it holds the
+	// close, as a reported defect does, until a merged change carries it or a withdrawal ends it.
+	DefectKindUnmergedHead DefectKind = "unmerged_head"
 )
 
 // RequesterPerson is who asked for a request a person made: a Dispatch user's event, an operator's

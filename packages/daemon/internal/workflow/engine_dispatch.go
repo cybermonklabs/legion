@@ -246,6 +246,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
+	// A status out of the workflow that a writer other than a person wrote on an issue whose merged
+	// work's close waits is set back, and the close judged (closeWaitDoor): only its checks or a
+	// person end that wait.
+	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
+		return intake.Result{}, err
+	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
 		return intake.Result{}, err
 	}
@@ -362,26 +368,67 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
+// closeWaitDoor takes a status out of the workflow (record.OutOfWorkflow) that a writer other than
+// a person (otherThanPerson) wrote on issue while the close of its merged work waits: in verifying
+// or on a next change, or, for a done, on a child whose current generation's work merged
+// (closesByChecks). Such an issue ends only by its checks or by a person (D16 door 7, guarantee 7b;
+// Close.Doors.decide in the Lean model, whose faults ArchitectsPark, OutsideSessionPerson and
+// ControllerPark are the doors this closes). So whatever claim of the tree a session holds, or none,
+// and for the controller's set_status too, the observation is recorded with the status kept
+// (keepStatus), the daemon writes its own status back over the write and the close is judged
+// (setBackAndJudge). A person's move, the operator's set_status among them, and the daemon's own
+// write are the workflow's to act on.
+func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !record.OutOfWorkflow(fact.Status) || !otherThanPerson(fact) {
+		return false, nil
+	}
+	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
+	if !waits && fact.Status == record.DoneStatus {
+		var err error
+		if waits, err = e.closesByChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
+	}
+	if !waits {
+		return false, nil
+	}
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return false, err
+	}
+	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+}
+
+// otherThanPerson says whether fact's status was written by a writer other than a person: a session
+// (intake.DispatchIssue.ActorSession), or the controller through set_status, the daemon's own write
+// made for it (intake.OwnStatusWrite). A Dispatch user's own event, the operator's set_status, which
+// names a person, and the daemon's own writes are not.
+func otherThanPerson(fact intake.DispatchIssue) bool {
+	return fact.ActorSession != "" || fact.DaemonActor && fact.Requester == claim.RoleController
+}
+
 // sessionStatusWrite takes a lifecycle status change written by a session whose write the workflow
 // does not act on. A session holding a claim in the issue's tree is an agent, never a human move,
 // since a phase ends only by its completion (the `legion` tool's `handoff_complete`) and a tree
-// only by the architect's sign-off. Any other session on the root of a running tree — one holding
+// only by the architect's sign-off. Any other session on an issue of a running tree — one holding
 // its admission slot, or one waiting on a person, whose tree stays live and which keeps its slot
 // — another tree's agent, or one outside Legion that took the issue for its own, has no part
 // in the tree it would end or park, so the tree's architect is told who wrote what. Either way the
 // workflow does not react: the observation is recorded with the status kept (keepStatus), and the
 // daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
-// carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on.
+// carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on. A move
+// out of the workflow of an issue whose merged work's close waits never reaches here: closeWaitDoor
+// sets back each one a session writes.
 //
 // One write of a session of the tree is not set back: the owning architect's done, backlog,
-// icebox or triage on a child of its tree (owningArchitectsMove). The architect decides that the
-// work of a child is done, folded into another issue or no longer needed, and the child's status
-// in Dispatch is the one field that records that decision (dispatch://INFRA-3178). For that write
-// the function answers that it did not handle it, so dispatchIssue takes the move as it takes a
-// person's: it drops the status writes it queued for the child, and the child leaves the workflow
-// (leave). Every other write of a session of the tree is set back. That is a status that moves
-// the workflow or todo, any status of a phase worker, a child's own architect's status on its own
-// issue, an architect's status on an issue it does not own, and any status on the tree root.
+// icebox or triage on a child of its tree whose close does not wait (owningArchitectsMove). The
+// architect decides that the work of a child is done, folded into another issue or no longer
+// needed, and the child's status in Dispatch is the one field that records that decision
+// (dispatch://INFRA-3178). For that write the function answers that it did not handle it, so
+// dispatchIssue takes the move as it takes a person's: it drops the status writes it queued for the
+// child, and the child leaves the workflow (leave). Every other write of a session of the tree is
+// set back. That is a status that moves the workflow or todo, any status of a phase worker, a
+// child's own architect's status on its own issue, an architect's status on an issue it does not
+// own, and any status on the tree root.
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.ActorSession == "" {
 		return false, nil
@@ -395,12 +442,13 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	} else {
-		// Whether the write lands on the root of a tree that is running now, by the one rule every
-		// reader of that question asks (record.TreeRunning, record.TreeRuns): its lifecycle stands
-		// open under the workflow's own authority, it does not linger, and it is not itself waiting
-		// in the line for its tree to be opened. It is the lifecycle rather than a slot because a
-		// slot counts one issue at work now, and a running tree holds none of its own while every
-		// issue in it waits in the line.
+		// Whether the write lands on an issue of a tree that is running now, asked of the tree's
+		// root, since no tree is rooted at a child, by the one rule every reader of that question
+		// asks (record.TreeRunning, record.TreeRuns): the root's lifecycle stands open under the
+		// workflow's own authority, it does not linger, and it is not itself waiting in the line for
+		// its tree to be opened. It is the lifecycle rather than a slot because a slot counts one
+		// issue at work now, and a running tree holds none of its own while every issue in it waits
+		// in the line.
 		//
 		// It is deliberately not record.TreeLive, which also calls a root waiting in the line for
 		// its tree to be opened live, so that a todo child of such a root records into the tree
@@ -409,25 +457,19 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// inside its own linger among them, whose readmit cleared the linger while the ended run's
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
-			return false, err
+		root := &issue
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+				return false, err
+			}
 		}
-	}
-	// The owning architect's done on a child whose work merged is set back like any other session's
-	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
-	// is architectsDoneSetBack's to queue, once it knows what the done moved.
-	byChecks := false
-	if agent && fact.Status == record.DoneStatus {
-		if byChecks, err = e.closesByChecks(ctx, tx, issue); err != nil {
+		waiting := root.AwaitingPerson() && !root.Lingers()
+		if admitted, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
 		}
 	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
-	}
-	if byChecks {
-		return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
 	}
 	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
 		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
@@ -443,13 +485,11 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Four conditions make it one:
+// not set back. Three conditions make it one, beside the one closeWaitDoor answered first, that the
+// close of the issue's merged work does not wait:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
-//   - A done is of a child whose current generation's work has not merged: a merged child closes
-//     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
-//     told why.
 //   - The session holds the architect claim of an issue of the tree, in any state
 //     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
 //
@@ -457,12 +497,6 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
-	}
-	if fact.Status == record.DoneStatus {
-		byChecks, err := e.closesByChecks(ctx, tx, issue)
-		if err != nil || byChecks {
-			return false, err
-		}
 	}
 	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
 	if err != nil || !held {
