@@ -169,18 +169,20 @@
 #      the row moves each pin that must run the new image (.github/ci-images.yaml's header).
 #      The tree mode cannot make this comparison, because the label is on the published image
 #      and only a read of the registry can see it.
-#      The remedy is the build: let .github/workflows/ci-image-build.yaml push the image this
-#      recipe makes, then move the row's digest, and each pin that must run the image, onto
-#      what it pushed.
+#      The remedy is the build: dispatch .github/workflows/image-publish.yaml on the branch, so
+#      .github/workflows/ci-image-build.yaml pushes the image this recipe makes, then run
+#      `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>` with the digest it
+#      printed, which moves the row's digest and tag, and every tracked file that pins them.
 #      What this rule does NOT prove is where the published bytes came from: it reads only the
 #      image's label, which the run that published the image writes, so it passes any image at
 #      the row's digest whose label carries this tree's recipe hash, whatever built its bytes.
-#      On a pull request that run executes the pull request's own copy of that workflow, and of
-#      the install-crane action and ci_images.py it runs before the build, none of which is
-#      checked against the bytes it pushed. What it catches is a row left behind at an old
-#      digest. A gate on the bytes would read the attestation's source commit; none exists, by
-#      the controller's decision, no such attack having been seen, and no by-hand reading stands
-#      in for it (one was written and withdrawn).
+#      pin-built proves that before it writes: it runs `gh attestation verify` with
+#      ci_images.attestation_verify_args, which accepts only an attestation of the digest that
+#      this repository's registered signer workflow made on a GitHub-hosted runner, at the
+#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the tar-build row),
+#      and refuses another workflow, another repository, a self-hosted runner and a
+#      digest with no attestation. A row moved by hand instead is held by this rule to its label
+#      alone.
 #
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two
@@ -1767,7 +1769,12 @@ if MODE == PACKAGE:
                 f"build pushed the change: every job pinning this row would keep running the "
                 f"image built before it. Dispatch .github/workflows/image-publish.yaml on this "
                 f"branch (`{PUBLISH_DISPATCH}`), whose build pushes the image this recipe makes, "
-                f"then move this row's digest onto what it pushed."
+                f"then run `.github/scripts/mirror-ci-images.sh pin-built {one_line(source)} "
+                f"<the digest it printed>`: it moves this row and every tracked file pinning its "
+                f"digest or tag only once each registered platform carries this recipe and "
+                f"`gh attestation verify` accepts the digest as signed by {image.signer} of "
+                f"this repository on a GitHub-hosted runner"
+                f"{f' at {image.source_ref}' if image.source_ref else ''}."
             )
         for digest, (path, line, how) in pins.items():
             read = reads.get(digest)

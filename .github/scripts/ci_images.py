@@ -1,7 +1,8 @@
 """How this repository reads .github/ci-images.yaml: the grammar of a container image
 reference, the repository a row names with Docker Hub's implicit `library/` written out, the
 kind of row it is, the tag that kind and its digest give it, and, for a row this repository
-builds, the hash of the whole recipe its image is built from.
+builds, the hash of the whole recipe its image is built from and the attestation that may vouch
+for a digest of it.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
 and the `row` and `record` steps of .github/workflows/ci-image-build.yaml, run or import it from
@@ -13,7 +14,9 @@ image's label; the `record` step takes that image's tag from row_tag. One
 module, because the gate and the copy must read a row the same way: a row the gate counts as the
 library/golang row and the copy did not would escape the copy's Go check, and a row one reader
 counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
-upstream tag it has not got. The build and the gate read BUILT_IMAGES here for the same reason.
+upstream tag it has not got. The build and the gate read BUILT_IMAGES here for the same reason,
+and `mirror-ci-images.sh pin-built` verifies a digest with attestation_verify_args, so every
+verifier of a built row holds it to one signer policy.
 """
 
 import hashlib
@@ -123,30 +126,83 @@ BUILT = "built"
 
 
 class BuiltImage(NamedTuple):
-    """A Dockerfile's row: the image label its build writes the recipe hash into, and the
-    platforms the image is built for, each on a runner of its own architecture."""
+    """A Dockerfile's row: the image label its build writes the recipe hash into, the
+    platforms the image is built for, each on a runner of its own architecture, the workflow
+    whose attestation of a digest vouches that this repository built it, and the source ref
+    that attestation must name, or None for any ref of the repository."""
 
     label: str
     platforms: tuple[str, ...]
+    signer: str
+    source_ref: str | None
 
 
-# Each registered Dockerfile, its recipe label and the platforms the row must run on.
+# Each registered Dockerfile, its recipe label, the platforms the row must run on, its signer and
+# the ref its attestation must name. .github/workflows/image-publish.yaml calls BUILT_WORKFLOW
+# for each of them, on a push to main and on a dispatch of any branch or tag, and that workflow's
+# attest job signs every digest it pushes, so the reusable workflow is the signer GitHub names in
+# the attestation's certificate. A row that accepts any ref takes the digest a pull request that
+# changes its recipe dispatched on its own branch. The tar-build row builds the tar of the worker
+# image that production runs, so it takes only a digest that main published.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
-        "legion.browser-image.source-sha256", ("linux/amd64",)
+        "legion.browser-image.source-sha256", ("linux/amd64",), BUILT_WORKFLOW, None
     ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
-        "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+        "legion.pgvector-textsearch-image.source-sha256",
+        ("linux/amd64", "linux/arm64"),
+        BUILT_WORKFLOW,
+        None,
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
-        "legion.tar-build-image.source-sha256", ("linux/amd64",)
+        "legion.tar-build-image.source-sha256",
+        ("linux/amd64",),
+        BUILT_WORKFLOW,
+        "refs/heads/main",
     ),
 }
+
+# The repository whose workflows sign every built row.
+REPOSITORY = "cybermonklabs/legion"
 
 
 def built_image(source: str) -> BuiltImage | None:
     return BUILT_IMAGES.get(Path(source).as_posix())
+
+
+def publisher_identity(dockerfile: str, repository: str) -> str:
+    """The certificate identity an attestation of a digest of `dockerfile`'s image must carry,
+    as the regular expression `gh attestation verify --cert-identity-regex` takes: the
+    registered signer workflow of `repository`, at the row's source ref or at any ref of it.
+    It names the workflow's whole path, because gh's --signer-workflow matches that path as a
+    prefix, which would accept a workflow whose name only starts the same."""
+    image = built_image(dockerfile)
+    if image is None:
+        raise ValueError(f"{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+    ref = "refs/" if image.source_ref is None else re.escape(image.source_ref) + "$"
+    return f"^{re.escape(f'https://github.com/{repository}/{image.signer}')}@{ref}"
+
+
+def attestation_verify_args(
+    dockerfile: str, registry: str, digest: str, repository: str
+) -> tuple[str, ...]:
+    """The `gh` arguments that verify `registry@digest` was pushed and attested by
+    `dockerfile`'s signer in `repository`, on a GitHub-hosted runner, at the row's source ref
+    when it names one. The signer is a reusable workflow, which gh's --repo does not
+    identify, so --repo alone would accept an attestation any workflow of it made."""
+    if not DIGEST.fullmatch(digest):
+        raise ValueError(f"{digest} is not a sha256 manifest digest")
+    args = (
+        "attestation", "verify", f"oci://{registry}@{digest}",
+        "--repo", repository,
+        "--cert-identity-regex", publisher_identity(dockerfile, repository),
+        "--deny-self-hosted-runners",
+    )
+    source_ref = built_image(dockerfile).source_ref
+    if source_ref is not None:
+        args += ("--source-ref", source_ref)
+    return args
 
 
 def row_kind(row: object) -> tuple[str, str] | None:

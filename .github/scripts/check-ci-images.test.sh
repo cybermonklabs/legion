@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `check-ci-images.sh`: one red case per rule it enforces, under the mode that owns
 # that refusal, one per ground of its exception list, and the repository's own tree in the
-# package mode, which is the one mode a case of it is left for.
+# package mode, which is the one mode a case of it is left for. A rule 10 refusal of a built row
+# also names its next step, the `mirror-ci-images.sh pin-built` run that moves the row onto what
+# the dispatched build pushed.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script and the reference grammar it reads a reference with (ci_images.py) into it, so the code
@@ -720,9 +722,11 @@ check "names the recipe and the sha256 this tree holds" \
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 check "and the remedy" \
-  "$(contains "$out" "move this row's digest onto what it pushed")"
+  "$(contains "$out" "it moves this row and every tracked file pinning its digest or tag")"
 check "and the dispatch whose build pushes that image" \
   "$(contains "$out" "Dispatch .github/workflows/image-publish.yaml on this branch (\`gh workflow run image-publish.yaml --ref <branch>\`)")"
+check "and the pin-built run that moves the row onto what that build pushed" \
+  "$(contains "$out" ".github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.

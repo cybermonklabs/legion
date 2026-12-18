@@ -22,11 +22,19 @@ name: Image Publish
 #                              label with the tree's recipe hash, the gate
 #                              .github/scripts/check-image-trigger-paths.sh pins, and its build job
 #                              reads the computed input that script lists beside it. Each run
-#                              prints the digest it pushed. A pull request that changes a recipe
-#                              dispatches this file on its branch and moves the row onto that digest
-#                              in a later push of the same pull request: rule 10 refuses the pull
-#                              request until then, and this repository has no workflow that pushes
-#                              the row for it.
+#                              prints the digest it pushed, and its attest job attests that digest
+#                              as signed by ci-image-build.yaml. A pull request that changes a
+#                              recipe dispatches this file on its branch, then runs
+#                              `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`
+#                              and pushes what it wrote: pin-built moves the row and every tracked
+#                              file that pins its old digest or tag only after each registered
+#                              platform carries the tree's recipe and `gh attestation verify`
+#                              accepts the digest as attested by this repository's
+#                              ci-image-build.yaml on a GitHub-hosted runner, at any ref of this
+#                              repository for the browser and pgvector-textsearch rows and at main
+#                              for the tar-build row (ci_images.BUILT_IMAGES' source_ref).
+#                              Rule 10 refuses the pull request until then, and this
+#                              repository has no workflow that pushes the row for it.
 #
 # The worker image is not here: .github/workflows/release.yaml publishes it on each push to main
 # that reaches its inputs, and .github/workflows/worker-image.yaml publishes it on a dispatch, as
