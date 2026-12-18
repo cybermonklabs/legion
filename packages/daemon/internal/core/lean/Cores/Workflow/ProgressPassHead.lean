@@ -24,11 +24,13 @@ No engine write changes the evidence (`EngineWrite`, `CloseAct`, `Fact.lean`). S
 `PassReadHead`, whatever the state (`step_passReadHead`), every engine write does (`write_passReadHead`), and hence every
 act list a fact's contract admits, every fact and every run of facts (`factOf_passReadHead`, `runFacts_passReadHead`).
 
-The corollary (`coverBad_iff`, `staleAt_of_noReadHead`): where `PassReadHead` holds, `attesterCovered`'s check of an
-input fails exactly where the stale-evidence rerun's test (`ownEvidenceStaleAt`, `Attest.lean:666-669`, the rule's
-`StaleEvidence.StaleRow`) holds or the input itself has no passed head or has not passed; an empty read head alone never
-makes the two differ, so no state a run reaches from a `PassReadHead` state holds a current pass with no read head
-(`ProgressCloseCx3.noReadHead`'s configuration, `not_noReadHead`).
+The corollary (`coverBad_eq`, `not_noReadHead`, `run_no_noReadHead`): where `PassReadHead` holds, `attesterCovered`'s
+check of an input (`DoneOnly.coverBad`) fails exactly where the stale-evidence rerun's test (`ownEvidenceStaleAt`,
+`Attest.lean:666-669`, the rule's `StaleEvidence.StaleRow`) holds, or the input has no passed head, or another task's
+input has not passed its steps; an empty read head alone never makes the two differ, so no state a run reaches from a
+`PassReadHead` state holds a current pass with no read head (`ProgressCloseCx3.noReadHead`'s configuration). The
+control (`noReadHead_control`): `PassReadHead` fails of every state with `noReadHead`'s evidence, and holds where that
+pass records a read head.
 
 The walk is `StartRunFrame.lean`'s (`Rf`), over the evidence: `Ph st` says the stepping's evidence keeps the rule, and
 `ph_step` takes one step of it by the head of the goal's term.
@@ -1193,3 +1195,19 @@ end Workflow
 
 /-- info: 'Workflow.PassHead.step_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.PassHead.step_passReadHead
+/-- info: 'Workflow.Progress.write_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.write_passReadHead
+/-- info: 'Workflow.Progress.acts_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.acts_passReadHead
+/-- info: 'Workflow.Progress.factOf_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.factOf_passReadHead
+/-- info: 'Workflow.Progress.runFacts_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.runFacts_passReadHead
+/-- info: 'Workflow.Progress.not_noReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.not_noReadHead
+/-- info: 'Workflow.Progress.coverBad_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.coverBad_eq
+/-- info: 'Workflow.Progress.run_no_noReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.run_no_noReadHead
+/-- info: 'Workflow.Progress.noReadHead_control' does not depend on any axioms -/
+#guard_msgs in #print axioms Workflow.Progress.noReadHead_control
