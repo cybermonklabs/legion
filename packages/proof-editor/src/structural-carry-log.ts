@@ -17,14 +17,6 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
-import {
-  type CharacterMove,
-  carryWork,
-  type DeletionLog,
-  type LoggedCharacter,
-  type LoggedElement,
-  type RemovedFormat,
-} from "./structural-carry";
 import { placingNeighbour } from "./structural-carry-place";
 import {
   addedBy,
@@ -35,6 +27,14 @@ import {
   marksKey,
   writtenBlockId,
 } from "./structural-carry-read";
+import {
+  type CharacterMove,
+  carryWork,
+  type DeletionLog,
+  type LoggedCharacter,
+  type LoggedElement,
+  type RemovedFormat,
+} from "./structural-carry-types";
 
 /** How long the log keeps an entry, in the milliseconds `now` counts. */
 export const DELETION_LOG_WINDOW_MS = 60_000;

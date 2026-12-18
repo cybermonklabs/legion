@@ -3,16 +3,13 @@
  * `afterTransaction`, before Yjs collects what a transaction deleted: block ids and attribute
  * entries as they stood before the transaction, the structs it added, a replaced unit's tokens as
  * they stood before it, its target's after it, and the members a copy of the unit can hold. The
- * planner and the log of deliberate deletes (./structural-carry-log.ts) read with it.
- *
- * It imports only types of the planner's, so the planner can import it: a read that walks items
- * or scans structs counts them in the `work` its `Reading` carries, which the planner hands it.
+ * planner and the log of deliberate deletes (./structural-carry-log.ts) read with it. A read that
+ * walks items or scans structs counts them in `carryWork`.
  */
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
-import type { CarriedNode, LoggedCharacter, Marks, RemovedFormat } from "./structural-carry";
 import {
   COLLECTED,
   type Member,
@@ -21,6 +18,13 @@ import {
   WILDCARD,
 } from "./structural-carry-alignment";
 import type { ChildOrigins, HiddenRun, Origins } from "./structural-carry-place";
+import {
+  type CarriedNode,
+  carryWork,
+  type LoggedCharacter,
+  type Marks,
+  type RemovedFormat,
+} from "./structural-carry-types";
 
 /**
  * The elements whose replacement carries the text under them: a list item, a table row and a
@@ -37,21 +41,14 @@ export function isCarryContainer(element: Y.XmlElement): boolean {
   return CONTAINERS[element.nodeName] === true;
 }
 
-/** The items a read walked and the structs it scanned, which `carryWork` counts for tests. */
-export interface ReadWork {
-  walked: number;
-  scanned: number;
-}
-
 /**
  * A remote transaction as the planner reads it: `unwritten` names the compensating deletes the
  * page planned for earlier transactions and has not written yet, whose items read as deleted
- * before `transaction`, and `work` counts what the reads walk and scan.
+ * before `transaction`.
  */
 export interface Reading {
   readonly transaction: Y.Transaction;
   readonly unwritten: ItemRangeSet;
-  readonly work: ReadWork;
 }
 
 /**
@@ -74,17 +71,16 @@ export function forEachNewStruct(
   }
 }
 
-/** `forEachNewStruct` as the planner reads: each struct it hands `visit` counts in `work`. */
+/** `forEachNewStruct` as the planner reads: each struct it hands `visit` counts as scanned. */
 export function scanNewStructs(
   transaction: Y.Transaction,
-  work: ReadWork,
   visit: (struct: Y.Item | Y.GC) => boolean,
   clients?: Iterable<number>
 ): void {
   forEachNewStruct(
     transaction,
     (struct) => {
-      work.scanned += 1;
+      carryWork.scanned += 1;
       return visit(struct);
     },
     clients
@@ -386,7 +382,7 @@ function contentBefore(
 
 /** What `item` holds, where it was visible before the transaction; each call walks one item. */
 export function typeBefore(reading: Reading, item: Y.Item): Y.AbstractType<unknown> | undefined {
-  reading.work.walked += 1;
+  carryWork.walked += 1;
   if (!shownBefore(reading, item) || !(item.content instanceof Y.ContentType)) return undefined;
   return item.content.type;
 }
@@ -419,7 +415,7 @@ function textBefore(
     wroteMarks = Object.fromEntries(wrote);
   };
   for (let item = text._start; item !== null; item = item.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const content = item.content;
     const { client, clock } = item.id;
     if (!shownBefore(reading, item)) {
@@ -492,7 +488,7 @@ function pastFormats(reading: Reading, id: Y.ID | null, step: -1 | 1): ItemId | 
   if (!(named instanceof Y.Item) || !(named.content instanceof Y.ContentFormat)) return id;
   let item: Y.Item | null = named;
   while (item !== null && item.content instanceof Y.ContentFormat) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     item = step < 0 ? item.left : item.right;
   }
   if (item === null) return id;
@@ -515,7 +511,7 @@ export function targetTokens(
   const tokens: TargetToken[] = [];
   let offset = 0;
   for (let child = target._start; child !== null; child = child.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const fresh = addedBy(reading.transaction, child);
     if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
@@ -579,7 +575,7 @@ function targetText(
     return copyLook;
   };
   for (let item = text._start; item !== null; item = item.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const content = item.content;
     const fresh = addedBy(transaction, item);
     const live = !item.deleted;
@@ -647,13 +643,13 @@ function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): 
 }
 
 /**
- * Whether the reading's transaction brought a struct the sender's document had already
- * collected: what it held, which a copy may hold, never reaches the page, so no reading of a
- * replaced element shows every item a copy of it came from.
+ * Whether `transaction` brought a struct the sender's document had already collected: what it
+ * held, which a copy may hold, never reaches the page, so no reading of a replaced element shows
+ * every item a copy of it came from.
  */
-export function collectedArrived({ transaction, work }: Reading): boolean {
+export function collectedArrived(transaction: Y.Transaction): boolean {
   let found = false;
-  scanNewStructs(transaction, work, (struct) => {
+  scanNewStructs(transaction, (struct) => {
     found = !(struct instanceof Y.Item);
     return found;
   });
@@ -678,7 +674,7 @@ export function members(
   const entries = new Map(logged.map((entry) => [itemKey(entry.id), entry]));
   const found: Member[] = [];
   for (let child = element._start; child !== null; child = child.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     if (child.content instanceof Y.ContentDeleted) {
       const { client, clock } = child.id;
       found.push({ client, clock, key: COLLECTED, marks: undefined });
@@ -751,7 +747,7 @@ function textMembers(
     return look;
   };
   for (let item = text._start; item !== null; item = item.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const { content } = item;
     const { client, clock } = item.id;
     if (content instanceof Y.ContentFormat) {

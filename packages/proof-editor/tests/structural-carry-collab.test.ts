@@ -59,6 +59,7 @@ import {
   STRUCTURAL_CARRY_TR_META,
   structuralCarryOf,
 } from "../src/structural-carry-plugin";
+import { carryWork, resetCarryWork } from "../src/structural-carry-types";
 import {
   runTableAction,
   run as runTableTransaction,
@@ -3139,6 +3140,68 @@ describe("a copy that reaches Bob before another writer's update it holds delete
   }
 });
 
+describe("a copy that reaches Bob before another writer's update it holds deletes that writer's letter where the window's count places his delete", () => {
+  const SEED = "by human:seed";
+  // Every placement of a logged letter rests on causal delivery, the window's count rule too: it
+  // checks no evidence, and it decides alone wherever no members are built. A send path that does
+  // not keep commit order (one process's fan-out, or a browser's relay, the block-ID backfill or
+  // the expired-mark removal against a batch the room applied but has not sent) can bring Bob
+  // Alice's copy before Carol's update it holds. The delivery is built here by hand, at the Yjs
+  // level. Bob and Alice each delete Carol's a, and Carol, who has Alice's delete, types a again
+  // there, which Alice gets; Alice's z, typed and deleted, reaches Bob collected, so he builds no
+  // members. Ahead of Carol's update, his window between x and y holds only Alice's copy of
+  // Carol's new a, one candidate for his one logged a, and it is deleted: the stated loss. In
+  // commit order, Carol's a stands in his element, the alignment takes Alice's copy of it, and it
+  // stays.
+  for (const order of ["Alice's copy first", "Carol's a first"] as const) {
+    const lost = order === "Alice's copy first";
+    test(`in xy Carol types a, and every page has it; Bob deletes it; Alice deletes it too and types and deletes z; Carol, who has Alice's delete, types a again there, which Alice gets; Alice Tabs; ${order} reaches Bob, through the room relay: ${lost ? "xy, Carol's a deleted" : "xay"}`, async () => {
+      const options = {
+        author: SEED_AUTHOR,
+        carol: true,
+        clients: { alice: 3, bob: 4, carol: 2 },
+        relay: "room" as const,
+      };
+      await withRoom("- first\n- xy\n- last\n", options, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xy");
+        typesAs(carol.view, unitId, 1, "a", "human:carol");
+        room.sync();
+        await room.settle();
+        deletesAt(bob.view, unitId, 1);
+        deletesAt(alice.view, unitId, 1);
+        typesAs(alice.view, unitId, 2, "z", "human:alice");
+        deletesAt(alice.view, unitId, 2);
+        Y.applyUpdate(
+          carol.doc,
+          Y.encodeStateAsUpdate(alice.doc, Y.encodeStateVector(carol.doc)),
+          RELAY
+        );
+        typesAs(carol.view, unitId, 1, "a", "human:carol");
+        const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(alice.doc));
+        Y.applyUpdate(room.server, carols, RELAY);
+        Y.applyUpdate(alice.doc, carols, RELAY);
+        alicePresses("Tab")(room, unitId);
+        if (!lost) Y.applyUpdate(bob.doc, carols, RELAY);
+        room.send(alice, true);
+        if (lost) Y.applyUpdate(bob.doc, carols, RELAY);
+        room.send(carol);
+        room.send(bob);
+        await room.settle();
+        expectHeld(room, unitId, { text: lost ? "xy" : "xay" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+            `x (${SEED})`,
+            ...(lost ? [] : ["a (by human:carol)"]),
+            `y (${SEED})`,
+          ]);
+        }
+      });
+    });
+  }
+});
+
 describe("a hard break Bob deletes and another he inserts are told apart by nothing", () => {
   /** Each row: the steps, the seed, the unit's text, Bob's edits, Alice's writes, and what every
    * surface reads with the seed text unauthored and with it authored. */
@@ -4131,7 +4194,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     /** The text item each of his later letters stood in, by the letter's id. */
     readonly textOf: ReadonlyMap<string, string>;
     /** The letters every page's carry left out because its update holds a spare of them. */
-    readonly spared: NonNullable<typeof carryPlanner.carryWork.spared>;
+    readonly spared: NonNullable<typeof carryWork.spared>;
     /** The first item of each letter an edit wrote again, by the item it wrote. */
     readonly firstOf: ReadonlyMap<string, string>;
     /** The first item of each letter of her copy as she replaced the item. */
@@ -4156,7 +4219,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     const yAt = pick(word.length + 1);
     const undoneAt = pick(word.length + 1);
     const markdown = `- first\n- ${word}\n`;
-    carryPlanner.resetCarryWork();
+    resetCarryWork();
     await withRoom(markdown, { clients, relay, undo: "local" }, async (room) => {
       const { alice, bob } = room;
       const unitId = textblockId(bob.view.state.doc, word);
@@ -4317,7 +4380,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
           liveTokens(doc, unitId)
         ),
         scenario: `${JSON.stringify(word)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}; Bob puts breaks at ${breakAts.join(", ")}, which every page has; Alice deletes ${deleted.size} of them, keeps ${kept}, and replaces the item by ${replaces}; Bob, unseen, ${later}`,
-        spared: [...(carryPlanner.carryWork.spared ?? [])],
+        spared: [...(carryWork.spared ?? [])],
         textOf,
         trace: {
           aimed: deleted,
@@ -5158,7 +5221,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}${author === SEED_AUTHOR ? "" : `, written by ${author}`}`,
     ];
     let played: Played | undefined;
-    carryPlanner.resetCarryWork();
+    resetCarryWork();
     await withRoom(markdown, options, async (room) => {
       if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const { alice, bob, carol } = room;
@@ -6442,7 +6505,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const carriedFrom = new Map<string, string>();
       const placedFrom = new Map<string, string>();
       for (const [k, page] of room.pages.entries()) {
-        const runs = (carryPlanner.carryWork.carried ?? []).filter(
+        const runs = (carryWork.carried ?? []).filter(
           (run) => run[0]?.client === page.doc.clientID
         );
         const runLetters = (run: readonly { client: number; clock: number }[]) =>
@@ -6684,7 +6747,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         retyped !== undefined &&
         fits(liveTokens(room.server, unitId))?.stood.has(aliceModel.indexOf(retyped)) === true;
       const typedAgain = [...sources].find(([, source]) => source === "t0")?.[0];
-      const spared = [...(carryPlanner.carryWork.spared ?? [])];
+      const spared = [...(carryWork.spared ?? [])];
       if (dropT0 && typedAgain !== undefined) {
         const [client, clock] = typedAgain.split(":").map(Number);
         spared.push({ client, clock, pool: "unlike" });
@@ -6912,8 +6975,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // same edit deleted: where an edit took equal letters and wrote one again, which of them the
       // editor wrote again shows nowhere, and the log and this oracle may name either, each with
       // the look y-prosemirror's diff wrote by place.
-      const refused = new Set((carryPlanner.carryWork.refused ?? []).map(({ id }) => itemKey(id)));
-      const explained = new Set((carryPlanner.carryWork.explained ?? []).map(itemKey));
+      const refused = new Set((carryWork.refused ?? []).map(({ id }) => itemKey(id)));
+      const explained = new Set((carryWork.explained ?? []).map(itemKey));
       const serverIds = new Set(liveTokens(room.server, unitId).map(({ id }) => id));
       const rewrittenAs = (id: string): boolean => {
         for (let each: string | undefined = id; each !== undefined; ) {
@@ -7830,8 +7893,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse };
   }
 
-  const runs = Array.from({ length: SEEDS - FIRST + 1 }, (_, index) => FIRST + index);
-  const stated = new Set([...STATED.map(([run]) => run), ...PINNED].filter((run) => run > SEEDS));
+  // A run that starts past seed 1 is the merge group's lane, where :bun_test runs the stated and
+  // pinned seeds too.
+  const pinned = new Set([...STATED.map(([run]) => run), ...PINNED]);
+  const runs = Array.from({ length: SEEDS - FIRST + 1 }, (_, index) => FIRST + index).filter(
+    (run) => FIRST === 1 || !pinned.has(run)
+  );
+  const stated = FIRST === 1 ? [...pinned].filter((run) => run > SEEDS) : [];
   for (const run of [...runs, ...stated]) {
     test(`seed ${run}`, async () => {
       const { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse } =
@@ -7890,10 +7958,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
 
   test("a letter the carry left out through the unlike pool stands where her copy holds it by item or a decided case lets it go, never by the authored-letter allowance: seed 85's drop, held by item, and seed 225's, which Carol's fourth case lets go, are no faults, and without that case seed 225's is; read as through unlike, seed 1423's authored letter is a fault and seed 16's held letter is not", async () => {
     const held = await play(85, "the carry");
-    expect((carryPlanner.carryWork.spared ?? []).map(({ pool }) => pool)).toEqual(["unlike"]);
+    expect((carryWork.spared ?? []).map(({ pool }) => pool)).toEqual(["unlike"]);
     expect(held.spareFaults).toEqual([]);
     const carols = await play(225, "the carry");
-    expect((carryPlanner.carryWork.spared ?? []).map(({ pool }) => pool)).toEqual(["unlike"]);
+    expect((carryWork.spared ?? []).map(({ pool }) => pool)).toEqual(["unlike"]);
     expect(carols.spareFaults).toEqual([]);
     expect((await play(225, "the carry", "Carol's fourth case's spare")).spareFaults).toEqual([
       "Carol's c0 at clock 1, through unlike",
@@ -8953,7 +9021,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
    * the band (`alignTokensBanded`).
    */
   function observe(deliver: () => void) {
-    carryPlanner.resetCarryWork();
+    resetCarryWork();
     const whole = spyOn(alignment, "alignTokens");
     const band = spyOn(alignment, "alignTokensBanded");
     try {
@@ -9022,7 +9090,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
             warnings: reported ? fallbackLines([m, n]) : [],
             whole: [],
           });
-          expect(carryPlanner.carryWork.alignments).toBe(reported ? 0 : 1);
+          expect(carryWork.alignments).toBe(reported ? 0 : 1);
           expect(spy.enabled).toHaveBeenCalledTimes(reported ? 1 : 0);
           expect(spy.report.mock.calls).toEqual(reported ? [["alignment-fallback", [m, n]]] : []);
           await room.settle();
@@ -9093,6 +9161,68 @@ describe("an element above the alignment's size bound keeps the page's typed tex
       }
     );
   });
+
+  for (const [name, letter, edit, text] of [
+    [
+      `Bob deletes the e of his "yes", which Alice saw, and types an e among the a's, unseen: the e he deleted counts for her copy of it, so the e he typed is carried, beside her copy's e, which comes back`,
+      "e",
+      (view: EditorView, unit: string) => {
+        deletes(view, unit, 1);
+        types(view, unit, "e", 500);
+      },
+      "eyes",
+    ],
+    [
+      `Bob types a y after his "yes", which Alice saw, and deletes it, unseen: the y he deleted counts for her copy of his y, so his y she saw is carried again and reads twice, the stated cost of a count that leans to carrying`,
+      "y",
+      (view: EditorView, unit: string) => {
+        types(view, unit, "y", 3);
+        deletes(view, unit, 3);
+      },
+      "yyes",
+    ],
+  ] as const) {
+    for (const relay of ["sender", "room"] as const) {
+      test(`with no evidence, ${name}, through the ${relay} relay`, async () => {
+        const base = "a".repeat(1_000);
+        const added = "b".repeat(1_000);
+        const spy = spyReporter();
+        await withRoom(
+          `- first\n- ${base}\n`,
+          { bob: { reporter: spy.reporter }, relay },
+          async (room) => {
+            const { alice, bob } = room;
+            const unit = textblockId(bob.view.state.doc, base);
+            types(bob.view, unit, "yes", 0);
+            room.send(bob);
+            edit(bob.view, unit);
+            // His one live letter of that content, which his page carries.
+            const carried = liveCharacterIds(bob.doc, unit, letter);
+            types(alice.view, unit, added);
+            alicePresses("Tab")(room, unit);
+            resetCarryWork();
+            expect(warned(() => room.send(alice, true))).toEqual(fallbackLines([1_003, 2_003]));
+            expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_003, 2_003]]]);
+            expect(carryWork.carried).toEqual([carried]);
+            await room.settle();
+            expectConverged(room);
+            const names = new Map([
+              [alice.doc.clientID, "alice"],
+              [bob.doc.clientID, "bob"],
+            ]);
+            for (const doc of [alice.doc, bob.doc, room.server]) {
+              expect(textOf(elementById(doc, unit))).toBe(`${text}${base}${added}`);
+              expect(
+                liveCharacterIds(doc, unit, letter)
+                  .map(({ client }) => names.get(client))
+                  .sort()
+              ).toEqual(["alice", "bob"]);
+            }
+          }
+        );
+      });
+    }
+  }
 
   test("Bob types w and v after an item's first character; Alice saw both, deleted w and the item's first and last characters, typed 1,000 b's at its end and Tabbed it, in one merged frame: the element takes the fallback, reported once, so w comes back and v, which carries Bob's authorship, reads once on every page and the server", async () => {
     const text = `P${"a".repeat(999)}Q`;
@@ -9234,12 +9364,12 @@ describe("an element above the alignment's size bound keeps the page's typed tex
 
   /**
    * Bob types `earlier` after V's first character, then k at the end of U, and every page has
-   * both; he types `unseen` after `earlier`, while Alice, who does not see it, does `paste` to V,
-   * drops its first and last characters, writes 1,000 b's at its end and Tabs U, then V, in
-   * `order`. Her writes reach Bob in one transaction, in one merged frame or on his reconnect, so
-   * U's match of his k, typed after `earlier`, shows in V's transaction that she held `earlier`.
-   * Answers V's id, the ids of the characters Bob typed unseen, and what `observe` read of that
-   * transaction.
+   * both; he does `also` to V and types `unseen` at `at`, after `earlier` by default, while Alice,
+   * who sees neither, does `paste` to V, drops its first and last characters, writes 1,000 b's at
+   * its end and Tabs U, then V, in `order`. Her writes reach Bob in one transaction, in one merged
+   * frame or on his reconnect, so U's match of his k, typed after `earlier`, shows in V's
+   * transaction that she held `earlier`. Answers V's id, the ids of the characters Bob typed
+   * unseen, and what `observe` read of that transaction.
    */
   async function besideAMatchedItem(
     room: Room,
@@ -9248,7 +9378,9 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     order: Order,
     earlier: string,
     unseen: string,
-    paste: (view: EditorView, v: string) => void
+    paste: (view: EditorView, v: string) => void,
+    also?: (view: EditorView, v: string) => void,
+    at = 1 + earlier.length
   ) {
     const { alice, bob } = room;
     const v = textblockId(bob.view.state.doc, text);
@@ -9267,7 +9399,8 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     };
     if (order === "the edit first") edits();
     const from = Y.getState(bob.doc.store, bob.doc.clientID);
-    types(bob.view, v, unseen, 1 + earlier.length);
+    also?.(bob.view, v);
+    types(bob.view, v, unseen, at);
     const typed = [...new Set(unseen)]
       .flatMap((character) => liveCharacterIds(bob.doc, v, character))
       .filter(({ client, clock }) => client === bob.doc.clientID && clock >= from);
@@ -9308,7 +9441,47 @@ describe("an element above the alignment's size bound keeps the page's typed tex
               whole: [[6, 6]],
             });
             expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_007, 2_002]]]);
-            const spared = [...(carryPlanner.carryWork.spared ?? [])];
+            const spared = [...(carryWork.spared ?? [])];
+            await room.settle();
+            expectConverged(room);
+            expectEverywhere(room, v, [
+              { marks: AUTHORED, text: "yesyes" },
+              { marks: {}, text: `${"a".repeat(999)}${"b".repeat(1_000)}` },
+            ]);
+            expect(spared).toEqual([]);
+          }
+        );
+      });
+
+      test(`Bob types "yes" after an item V's first character, then k in a small item U, which Alice saw; he bolds that "yes" and types "yes" in the middle of V's a's, unseen, while Alice drops V's first and last characters, writes 1,000 b's at its end and Tabs U, then V, ${via} through the ${relay} relay, ${order}: V takes the fallback, reported once, and his bold "yes", which U's match shows she held, accounts for her plain copy of it though its look differs, so the plain "yes" he typed is carried whole`, async () => {
+        const text = `P${"a".repeat(999)}Q`;
+        const spy = spyReporter();
+        await withRoom(
+          `- A\n- ${text}\n- C\n- small\n`,
+          { bob: { reporter: spy.reporter }, relay },
+          async (room) => {
+            const { observed, v } = await besideAMatchedItem(
+              room,
+              text,
+              via,
+              order,
+              "yes",
+              "yes",
+              () => {},
+              (view, unit) => {
+                const { doc, schema } = view.state;
+                const [from, to] = [positionIn(doc, unit, 1), positionIn(doc, unit, 4)];
+                view.dispatch(view.state.tr.addMark(from, to, schema.marks.strong.create()));
+              },
+              504
+            );
+            expect(observed).toEqual({
+              band: [[1_007, 2_002]],
+              warnings: fallbackLines([1_007, 2_002]),
+              whole: [[6, 6]],
+            });
+            expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_007, 2_002]]]);
+            const spared = [...(carryWork.spared ?? [])];
             await room.settle();
             expectConverged(room);
             expectEverywhere(room, v, [
@@ -9350,7 +9523,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
               whole: [[6, 6]],
             });
             expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_003, 2_001]]]);
-            const spared = [...(carryPlanner.carryWork.spared ?? [])];
+            const spared = [...(carryWork.spared ?? [])];
             await room.settle();
             expectConverged(room);
             expectEverywhere(room, v, [
@@ -9397,7 +9570,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
               whole: [],
             });
             expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_007, 2_002]]]);
-            const spared = [...(carryPlanner.carryWork.spared ?? [])];
+            const spared = [...(carryWork.spared ?? [])];
             await room.settle();
             room.reconnect(carol);
             await room.settle();
@@ -9442,7 +9615,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
             const observed = observe(() => room.reconnect(alice));
             expect(observed.band).toContainEqual([1_004, 2_002]);
             expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_004, 2_002]]]);
-            const spared = [...(carryPlanner.carryWork.spared ?? [])];
+            const spared = [...(carryWork.spared ?? [])];
             await room.settle();
             expectConverged(room);
             expectEverywhere(room, v, [
@@ -9488,7 +9661,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
           const observed = observe(() => room.reconnect(alice));
           expect(observed.band).toContainEqual([1_002, 1_004]);
           expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_002, 1_004]]]);
-          const spared = [...(carryPlanner.carryWork.spared ?? [])];
+          const spared = [...(carryWork.spared ?? [])];
           await room.settle();
           expectConverged(room);
           expectEverywhere(room, v, [
@@ -9649,7 +9822,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
         );
         const warnings = aligned ? [] : fallbackLines([element, element]);
         expect(observed).toEqual({ band: [[element, element]], warnings, whole: [] });
-        expect(carryPlanner.carryWork.alignments).toBe(aligned ? 1 : 0);
+        expect(carryWork.alignments).toBe(aligned ? 1 : 0);
         expect(spy.report.mock.calls).toEqual(
           aligned ? [] : [["alignment-fallback", [element, element]]]
         );
@@ -9746,7 +9919,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
           { marks: AUTHORED, text: " too" },
         ]);
         expect(observed).toEqual({ band: [[1_222, 1_200]], warnings: [], whole: [[9, 5]] });
-        expect(carryPlanner.carryWork.alignments).toBe(2);
+        expect(carryWork.alignments).toBe(2);
         expect(spy.report).not.toHaveBeenCalled();
       }
     );
@@ -9812,7 +9985,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
             warnings: reported ? fallbackLines([1_000, target]) : [],
             whole: [[6, 5]],
           });
-          expect(carryPlanner.carryWork.alignments).toBe(reported ? 1 : 2);
+          expect(carryWork.alignments).toBe(reported ? 1 : 2);
           expect(spy.report.mock.calls).toEqual(
             reported ? [["alignment-fallback", [1_000, target]]] : []
           );
@@ -10086,9 +10259,9 @@ describe("a letter the page put back, beside another writer's equal letter in ot
           alicePresses("Tab")(room, unit);
           room.send(carol);
           room.send(bob);
-          carryPlanner.resetCarryWork();
+          resetCarryWork();
           room.send(alice);
-          const spared = [...(carryPlanner.carryWork.spared ?? [])];
+          const spared = [...(carryWork.spared ?? [])];
           await room.settle();
           expectConverged(room);
           const names = new Map([
@@ -10128,9 +10301,9 @@ describe("a letter the replacer copied is carried once where another writer's eq
           room.send(bob);
           alicePresses("Tab")(room, unit);
           room.reconnect(carol);
-          carryPlanner.resetCarryWork();
+          resetCarryWork();
           room.send(alice);
-          const spared = [...(carryPlanner.carryWork.spared ?? [])];
+          const spared = [...(carryWork.spared ?? [])];
           await room.settle();
           expectConverged(room);
           const names = new Map([

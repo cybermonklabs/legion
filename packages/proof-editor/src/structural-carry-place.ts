@@ -3,11 +3,24 @@
  * explanation of the page's logged deletes (./structural-carry-alignment.ts, `explainLogged`): at
  * the gap its own item gives it (`ownGap`), or between its two neighbours (`unmatchedSpan`). The
  * planner reads what orders the items that were not visible (`UnitOrder`); the log reads which
- * neighbour places an entry (`placingNeighbour`).
+ * neighbour places an entry (`placingNeighbour`). It imports nothing of the carry's.
  */
 
 import { type ItemId, itemKey } from "./item-ranges";
-import type { LoggedPlace } from "./structural-carry-alignment";
+
+/**
+ * Where a character the page deliberately deleted stood: its content and marks, its own item
+ * (deleted, or of the copy the carry deleted it in last), and the characters or inline nodes it
+ * stands between, `null` at the unit's start or end. The log keeps both neighbours visible: a
+ * later delete of one hands over that delete's own neighbours, and a rewrite of one its new id.
+ */
+export interface LoggedPlace {
+  readonly content: string;
+  readonly marks: string;
+  readonly id: ItemId;
+  readonly before: ItemId | null;
+  readonly after: ItemId | null;
+}
 
 /**
  * The neighbour a logged character's place is read from where the neighbours alone place it: the

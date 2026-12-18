@@ -776,8 +776,9 @@ function editShapeShown(
         placedNodes(tree).filter(
           ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === edit.text
         ).length;
-      if (reading(before) > 0) return `the tree before already holds an item reading ${edit.text}`;
-      const count = reading(after);
+      // Both trees are the run's recorded documents, fixed once it ended, so one reading answers.
+      const [held, count] = [reading(before), reading(after)];
+      if (held > 0) return `the tree before already holds an item reading ${edit.text}`;
       return count === 1
         ? undefined
         : `the tree holds ${count} items reading ${edit.text} where one was wanted`;

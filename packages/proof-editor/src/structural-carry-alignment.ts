@@ -9,7 +9,7 @@
  */
 
 import { type ItemId, type ItemRange, itemKey } from "./item-ranges";
-import { ownGap, type UnitOrder, unmatchedSpan } from "./structural-carry-place";
+import { type LoggedPlace, ownGap, type UnitOrder, unmatchedSpan } from "./structural-carry-place";
 
 /**
  * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
@@ -144,20 +144,6 @@ export interface Member {
 }
 
 /**
- * Where a character the page deliberately deleted stood: its content and marks, its own item
- * (deleted, or of the copy the carry deleted it in last), and the characters or inline nodes it
- * stands between, `null` at the unit's start or end. The log keeps both neighbours visible: a
- * later delete of one hands over that delete's own neighbours, and a rewrite of one its new id.
- */
-export interface LoggedPlace {
-  readonly content: string;
-  readonly marks: string;
-  readonly id: ItemId;
-  readonly before: ItemId | null;
-  readonly after: ItemId | null;
-}
-
-/**
  * A placed logged character that explained nothing, by its item, and the rule that refused it:
  * an equal character around its place, its window's count, an equal token of the replacer's in
  * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
@@ -200,6 +186,15 @@ export interface Refusal {
  * swapped their looks by place (`swappedBound`): the one whose live look is the logged one is
  * deleted, so each look stays where it stands, and the candidate becomes the kept letter's
  * counterpart in `matches`.
+ *
+ * Every placement of a logged character, the embedding, the order rule, the count rule and the
+ * swapped pair, rests on causal delivery: each reads the copy against the page's element as it
+ * holds it, and the count rule, which checks no evidence of what the replacer held, decides alone
+ * wherever no `members` are built. A send path that does not keep commit order (one process's
+ * fan-out, or a browser's relay, the block-ID backfill or the expired-mark removal against a
+ * batch the room applied but has not sent) can bring the copy before an update it holds, and any
+ * of them can then delete a letter of another writer, the replacer's included: no rule sees a
+ * letter the page never received.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -531,9 +526,10 @@ function between(
  * pairing after them. With every equal member one she held and kept, a token of such a letter
  * leaves the copy one over. With updates out of causal order, as a send path that does not keep
  * commit order (one process's fan-out, or a browser's relay, the block-ID backfill or the
- * expired-mark removal against a batch the room applied but has not sent) can bring them, the
- * order rule and the embedding (`uniqueEmbedding`) can delete a letter of another writer, the
- * replacer's included.
+ * expired-mark removal against a batch the room applied but has not sent) can bring them, this
+ * order rule can delete a letter of another writer, the replacer's included, as can every other
+ * placement of a logged character: the embedding (`uniqueEmbedding`), the window's count rule and
+ * the swapped pair (`swappedBound`).
  */
 function pairsInOrder(
   target: readonly TargetToken[],
@@ -599,8 +595,9 @@ function sameLook(
  * so may a token no member could pair with, which may copy a letter the page never had. With
  * updates out of causal order, as a send path that does not keep commit order (one process's
  * fan-out, or a browser's relay, the block-ID backfill or the expired-mark removal against a batch
- * the room applied but has not sent) can bring them, the embedding, like the order rule
- * (`pairsInOrder`), can delete a letter of another writer, the replacer's included.
+ * the room applied but has not sent) can bring them, the embedding can delete a letter of another
+ * writer, the replacer's included, as can every other placement of a logged character: the order
+ * rule (`pairsInOrder`), the window's count rule and the swapped pair (`swappedBound`).
  */
 function uniqueEmbedding(
   target: readonly TargetToken[],

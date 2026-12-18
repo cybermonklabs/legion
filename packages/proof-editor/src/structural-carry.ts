@@ -15,12 +15,14 @@
  * The page writes the plan itself (inserts as a ProseMirror transaction, deletes by item id) in a
  * transaction of its own after this one ends; this module only reads. A plan made before the
  * page wrote an earlier plan's deletes reads those deletes as made. The books it reads between
- * transactions, the log of the page's deliberate deletes and the pending records of a move in two
- * transactions, are kept by ./structural-carry-log.ts. What the transaction replaced, and the live
- * element that holds each replaced element's block id after it, is read by
- * ./structural-carry-units.ts, through the Yjs reads of ./structural-carry-read.ts; the token
- * alignment it runs on what it read is ./structural-carry-alignment.ts, and the spare letters of a
- * copy are counted by ./structural-carry-spare.ts.
+ * transactions are kept by ./structural-carry-log.ts, the log of the page's deliberate deletes,
+ * and ./structural-carry-pending.ts, the pending records of a move in two transactions. What the
+ * transaction replaced, and the live element that holds each replaced element's block id after
+ * it, is read by ./structural-carry-units.ts, through the Yjs reads of
+ * ./structural-carry-read.ts; the token alignment it runs on what it read is
+ * ./structural-carry-alignment.ts, and the spare letters of a copy are counted by
+ * ./structural-carry-spare.ts. The data these modules share, and the work the tests count, are
+ * in ./structural-carry-types.ts.
  */
 
 import * as Y from "yjs";
@@ -31,10 +33,8 @@ import {
   alignTokens,
   alignTokensBanded,
   explainLogged,
-  type Refusal,
   type TargetToken,
 } from "./structural-carry-alignment";
-import type { UnitOrder } from "./structural-carry-place";
 import {
   appendNode,
   blockIdBefore,
@@ -52,246 +52,27 @@ import {
   writtenBlockId,
 } from "./structural-carry-read";
 import { type LookCounts, sparePool, UnlikePool } from "./structural-carry-spare";
-import { type AlignmentInput, ReplacedUnits } from "./structural-carry-units";
-
-/** A run's formatting as Yjs writes it: each format key (a mark's name) and its value. */
-export type Marks = Readonly<Record<string, unknown>>;
-
-/** What the carry writes: text with its marks, or an element with its attributes and children. */
-export type CarriedNode =
-  | { readonly kind: "text"; readonly text: string; readonly marks: Marks }
-  | {
-      readonly kind: "element";
-      readonly nodeName: string;
-      readonly attributes: Readonly<Record<string, unknown>>;
-      readonly children: readonly CarriedNode[];
-    };
-
-/**
- * A lost run and the place it goes: `offset` counts the target's content as ProseMirror does
- * (each UTF-16 code unit of text and each inline node is one), as the target stands after the
- * transaction. The runs of a target are in ascending order of offset, no two at one offset.
- */
-export interface CarryRun {
-  readonly offset: number;
-  readonly content: readonly CarriedNode[];
-}
-
-/**
- * The runs to insert into the live textblock that holds a replaced unit's block id: `target`, the
- * element the plan resolved it to, whose content the runs' offsets count.
- */
-export interface UnitCarry {
-  readonly targetBlockId: string;
-  readonly target: Y.XmlElement;
-  readonly runs: readonly CarryRun[];
-}
-
-/** An attribute value of the page's own to set on the live element with `blockId`. */
-export interface AttributeCarry {
-  readonly blockId: string;
-  readonly key: string;
-  readonly value: unknown;
-}
-
-/**
- * Blocks the page added inside a replaced element, to insert as `parentBlockId`'s children at
- * `index`, counted in the live parent's children after the transaction.
- */
-export interface BlockCarry {
-  readonly parentBlockId: string;
-  readonly index: number;
-  readonly nodes: readonly CarriedNode[];
-}
-
-/**
- * The report a compensating delete makes: a character another writer inserted that a logged
- * delete of the page explains, or a pasted list item or row whose block id the page deleted.
- */
-export type CarryDeleteKind = "fresh-character" | "paste";
-
-/** One item to delete by its id, one character (`length` UTF-16 code units) or one element. */
-export interface CarryDelete extends ItemRange {
-  readonly kind: CarryDeleteKind;
-}
-
-/** What a remote transaction took from the page, and where it goes. */
-export interface CarryPlan {
-  readonly units: readonly UnitCarry[];
-  readonly attributes: readonly AttributeCarry[];
-  readonly blocks: readonly BlockCarry[];
-  /** The compensating deletes the log of the page's deliberate deletes asks for. */
-  readonly deletes: readonly CarryDelete[];
-  /** The records of a move in two transactions to keep until its paste. */
-  readonly pending: readonly PendingMoveRecord[];
-  /** The unit block ids of the pending records this transaction's paste took. */
-  readonly taken: readonly string[];
-  /**
-   * For each replaced element that took the fallback, its tokens and its target's: its whole
-   * table needs more than `ALIGNMENT_BOUND` entries and the band that aligns it more cells than
-   * that, or the platform cannot allocate its table or band. The page reports it.
-   */
-  readonly fallbacks: readonly (readonly [number, number])[];
-  /**
-   * The logged characters whose copies `deletes` deletes, each to follow its copy: the page hands
-   * them to its log as it settles the plan (`DeliberateDeleteLog.follow`).
-   */
-  readonly moves: readonly CharacterMove[];
-}
-
-/** A list item or row the page deleted deliberately, and when. */
-export interface LoggedElement {
-  readonly blockId: string;
-  readonly at: number;
-}
-
-/** A character the page deleted deliberately inside an element it kept, and when. */
-export interface LoggedCharacter {
-  readonly content: string;
-  /** The marks it had when it was deleted, as `marksKey` writes them. */
-  readonly marks: string;
-  /** The deleted character's own item, or that of the copy the carry deleted it in last. */
-  readonly id: ItemId;
-  readonly unitBlockId: string;
-  /** The unit's own item, which a delete set names when a transaction deletes the unit. */
-  readonly unit: ItemId;
-  /**
-   * The characters or inline nodes it stands between, `null` at the unit's start or end: those
-   * that stayed visible after the delete, which every character of one deleted run shares, so an
-   * Undo that recreates the run with new ids, its inner neighbours included, still finds them;
-   * then those a later delete or rewrite of one hands over (`DeliberateDeleteLog.record`).
-   */
-  readonly before: ItemId | null;
-  readonly after: ItemId | null;
-  readonly at: number;
-}
-
-/**
- * Where a logged character goes once the carry deleted the copy of it that a replacement wrote,
- * `id`: into that copy's textblock, between the copy's visible characters around it, so a later
- * replacement of the copy, made from a view that still held the character, is explained again.
- */
-export interface CharacterMove {
-  /** The entry the log holds, which keeps its number, content and time. */
-  readonly entry: LoggedCharacter;
-  readonly id: ItemId;
-  readonly unit: ItemId;
-  readonly unitBlockId: string;
-  readonly before: ItemId | null;
-  readonly after: ItemId | null;
-}
-
-/** The page's log of its deliberate deletes, as `planCarry` reads it: entries within their window. */
-export interface DeletionLog {
-  /** How many entries it holds. With none, and no pending record, an ordinary transaction costs nothing. */
-  readonly size: number;
-  /** Whether `blockId` names a logged element, or the unit of a logged character. */
-  hasBlockId(blockId: string): boolean;
-  /** The units that hold logged characters, to look up in a transaction's delete set. */
-  units(): Iterable<ItemId>;
-  element(blockId: string): LoggedElement | undefined;
-  characters(unitBlockId: string): readonly LoggedCharacter[];
-  /** Whether `id` is a character the page's Undo put back where it had deleted a logged one. */
-  restored(id: ItemId): boolean;
-  /**
-   * The format items the page's own transactions removed from the textblock with `unitBlockId`
-   * while it held a logged character, by item as `client:clock`.
-   */
-  removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat>;
-  /**
-   * The look, as `marksKey` writes it, that the page's own transaction wrote character `id` with,
-   * where it wrote it into a textblock that held a logged character.
-   */
-  writtenLook(id: ItemId): string | undefined;
-}
-
-/** A format item the page removed: its key and the value it set. */
-export interface RemovedFormat {
-  readonly key: string;
-  readonly value: unknown;
-}
-
-/** A character of a unit as it stood before a cut: its item, its UTF-16 length, and what it is. */
-export interface RecordedCharacter {
-  readonly id: ItemId;
-  readonly length: number;
-  readonly content: CarriedNode;
-}
-
-/** An attribute entry of the page's own on the element with `blockId`. */
-export interface RecordedAttribute {
-  readonly id: ItemId;
-  readonly blockId: string;
-  readonly key: string;
-  readonly value: unknown;
-}
-
-/** What a cut of a move in two transactions took from the page, kept until its paste. */
-export interface PendingMoveRecord {
-  readonly unitBlockId: string;
-  /** The list item or row that held the unit. */
-  readonly containerBlockId: string;
-  readonly characters: readonly RecordedCharacter[];
-  readonly attributes: readonly RecordedAttribute[];
-  /** Where the unit's characters that were not visible before the cut stood among `characters`. */
-  readonly order: UnitOrder;
-}
-
-/** The page's pending records of moves in two transactions, as `planCarry` reads them. */
-export interface PendingMoves {
-  readonly size: number;
-  /** Whether `blockId` names a record's unit or container. */
-  hasBlockId(blockId: string): boolean;
-  record(unitBlockId: string): PendingMoveRecord | undefined;
-}
-
-/**
- * A letter of the page's own that `lostRuns` left out because the update held a spare copy of it,
- * by item, and the pool that copy came from: `spare`, the replacer's letters no token matched, or
- * `unlike`, hers that the alignment matched to another writer's letter in other marks.
- */
-export interface SparedLetter extends ItemId {
-  readonly pool: "spare" | "unlike";
-}
-
-/**
- * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
- * its fast path, the items of the document it walked, the structs a transaction added that it
- * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
- * each one that took the fallback; the page's own letters it left out because the update held a
- * spare copy of them, each with the pool the copy came from: every authored letter, and a letter
- * its Undo put back where the copy came from `unlike`; for each run it carried, in the order of
- * the plan's runs, the page's own items the run carries, in the run's order; the logged
- * characters that `explainLogged` explained, and the placed ones it refused, each by item; and the
- * work of the log of deliberate deletes (./structural-carry-log.ts): the structs of a delete set
- * it scanned, and the textblocks it read. The lists are kept only after a `resetCarryWork`, so a
- * page that never resets them, as a page in use does not, holds no list that grows with its edits.
- */
-export const carryWork = {
-  alignments: 0,
-  carried: undefined as ItemId[][] | undefined,
-  logBlocks: 0,
-  logScanned: 0,
-  explained: undefined as ItemId[] | undefined,
-  passed: 0,
-  refused: undefined as Refusal[] | undefined,
-  scanned: 0,
-  spared: undefined as SparedLetter[] | undefined,
-  walked: 0,
-};
-
-export function resetCarryWork(): void {
-  carryWork.alignments = 0;
-  carryWork.carried = [];
-  carryWork.explained = [];
-  carryWork.refused = [];
-  carryWork.spared = [];
-  carryWork.logBlocks = 0;
-  carryWork.logScanned = 0;
-  carryWork.passed = 0;
-  carryWork.scanned = 0;
-  carryWork.walked = 0;
-}
+import {
+  type AttributeCarry,
+  type BlockCarry,
+  type CarriedNode,
+  type CarryDelete,
+  type CarryPlan,
+  type CarryRun,
+  type CharacterMove,
+  carryWork,
+  type DeletionLog,
+  type Marks,
+  type PendingMoveRecord,
+  type PendingMoves,
+  type SparedLetter,
+} from "./structural-carry-types";
+import {
+  type AlignedUnit,
+  type AlignmentInput,
+  type MatchedUnit,
+  ReplacedUnits,
+} from "./structural-carry-units";
 
 /** The unwritten deletes of a page that has none. */
 const NOTHING_UNWRITTEN: readonly ItemRange[] = [];
@@ -346,7 +127,7 @@ function touchesTheRecords(
     if (Y.isDeleted(transaction.deleteSet, Y.createID(client, clock))) return true;
   }
   let touched = false;
-  scanNewStructs(transaction, carryWork, (struct) => {
+  scanNewStructs(transaction, (struct) => {
     const blockId = writtenBlockId(struct);
     touched =
       blockId !== undefined &&
@@ -364,24 +145,6 @@ function authored(marks: Marks): boolean {
   return Object.keys(marks).some(
     (key) => key === "proofAuthored" || key.startsWith("proofAuthored--")
   );
-}
-
-/** A replaced unit and its alignment, before the page's logged deletes in it are explained. */
-export interface MatchedUnit extends AlignmentInput {
-  /** For each unit token, the index of the target token it is matched to, or -1. */
-  readonly matches: Int32Array;
-  /** The copy's clock: the highest clock of the replacer that makes up the copy of this unit. */
-  readonly copyClock: number;
-  /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
-  readonly fallback: readonly [number, number] | undefined;
-}
-
-/** A replaced unit, its alignment, and what the page's logged deletes in it explain. */
-export interface AlignedUnit extends MatchedUnit {
-  /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
-  readonly deletes: readonly CarryDelete[];
-  /** Each logged character that explains one of `deletes`, to follow it into the target. */
-  readonly moves: readonly CharacterMove[];
 }
 
 /** A unit a paste of this transaction brings back, with the pending record it takes. */
@@ -415,7 +178,7 @@ class Carry {
     pending: PendingMoves,
     unwritten: ItemRangeSet
   ) {
-    this.reading = { transaction, unwritten, work: carryWork };
+    this.reading = { transaction, unwritten };
     this.units = new ReplacedUnits(this.reading, own, log, pending);
   }
 
@@ -561,7 +324,7 @@ class Carry {
 
   /** `collectedArrived`, read once for the transaction. */
   private collectedArrived(): boolean {
-    this.collectedArrival ??= collectedArrived(this.reading);
+    this.collectedArrival ??= collectedArrived(this.transaction);
     return this.collectedArrival;
   }
 
@@ -647,7 +410,6 @@ class Carry {
     }
     scanNewStructs(
       this.transaction,
-      carryWork,
       (struct) => {
         if (!(struct instanceof Y.Item)) return false;
         for (const named of [struct.origin, struct.rightOrigin]) {

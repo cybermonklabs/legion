@@ -33,18 +33,18 @@ import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
 import { dispatchPartsAsOwnUndoStep, type EditPart, PartTargetGone } from "./shared-undo";
-import {
-  type AttributeCarry,
-  type CarriedNode,
-  type CarryDelete,
-  type CarryDeleteKind,
-  type CarryPlan,
-  type Marks,
-  planCarry,
-} from "./structural-carry";
+import { planCarry } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog } from "./structural-carry-log";
 import { PendingMoveStore } from "./structural-carry-pending";
+import type {
+  AttributeCarry,
+  CarriedNode,
+  CarryDelete,
+  CarryDeleteKind,
+  CarryPlan,
+  Marks,
+} from "./structural-carry-types";
 
 /**
  * The Yjs transaction meta of a carry's writes: the `ItemRange`s each deleted, which the log of
