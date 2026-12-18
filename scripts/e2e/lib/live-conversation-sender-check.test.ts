@@ -207,6 +207,107 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   ]);
 });
 
+test("A tool card is judged by the header that names its call and its kind, and main's older card only on a run whose web may be main's", () => {
+  const argsText = JSON.stringify({ command: "printf hi" }, null, 2);
+  const turn = (kind?: string): Fields => ({
+    v: 1,
+    kind: "message",
+    seq: 2,
+    publishedAt: 1794614360000,
+    message: {
+      id: "a1",
+      at: 1794614355037,
+      order: 2,
+      role: "assistant",
+      streaming: false,
+      model: "anthropic/model-a",
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "call-1",
+          toolName: "bash",
+          argsText,
+          ...(kind === undefined ? {} : { kind }),
+        },
+      ],
+    },
+  });
+  const answered: Fields = {
+    v: 1,
+    kind: "tool-result",
+    seq: 3,
+    publishedAt: 1794614360001,
+    result: {
+      toolCallId: "call-1",
+      toolName: "bash",
+      at: 1794614355040,
+      output: "hi\n",
+      isError: false,
+    },
+  };
+  const check: Check = {
+    baseline: "shown",
+    kind: "tool result",
+    operation: "Pi bash",
+    testId: "agent-message-assistant",
+  };
+  const tool = {
+    command: "printf hi",
+    id: "call-1",
+    kind: "result" as const,
+    name: "bash",
+    output: "hi\n",
+  };
+  const judge = (
+    frame: Fields,
+    card: Row["tools"][number],
+    { baseline = false, olderWeb = false }: { baseline?: boolean; olderWeb?: boolean } = {}
+  ) =>
+    problems(
+      assess(
+        check,
+        { row: { line: 1, type: "message" }, tool },
+        [
+          {
+            ...row("a1", ""),
+            model: "anthropic/model-a",
+            testId: "agent-message-assistant",
+            text: [],
+            tools: [card],
+          },
+        ],
+        { messages: new Map([["a1", frame]]), results: new Map([["call-1", answered]]) },
+        "shown",
+        new Set(),
+        baseline,
+        olderWeb
+      ),
+      "shown"
+    );
+  const wrong = ["wrong frame shape, source or rendered content"];
+  // This checkout's card of an execute call: its header names the call and calls it Run, and its
+  // terminal prints the output without its last newline.
+  const head = { callId: "call-1", name: "Run", args: argsText, output: "hi" };
+  expect(judge(turn("execute"), head)).toEqual([]);
+  expect(judge(turn("execute"), { ...head, name: "bash" })).toEqual(wrong);
+  expect(judge(turn("execute"), { ...head, callId: "call-2" })).toEqual(wrong);
+  expect(judge(turn("execute"), { ...head, args: "hi" })).toEqual(wrong);
+  expect(judge(turn("execute"), { ...head, output: "" })).toEqual(wrong);
+  // A frame with no kind, as an older plugin sends, or with one the web does not know, is headed
+  // by its tool's name.
+  for (const frame of [turn(), turn("shell")]) {
+    expect(judge(frame, { ...head, name: "bash" })).toEqual([]);
+    expect(judge(frame, head)).toEqual(wrong);
+  }
+  // `main`'s older card names no call and names its tool: a run on this checkout's web refuses
+  // it, and a run on an older web or a baseline's passes it.
+  const older = { callId: null, name: "bash", args: argsText, output: "hi\n" };
+  expect(judge(turn("execute"), older)).toEqual(wrong);
+  expect(judge(turn("execute"), older, { olderWeb: true })).toEqual([]);
+  expect(judge(turn("execute"), older, { baseline: true })).toEqual([]);
+  expect(judge(turn("execute"), { ...older, name: "Run" }, { olderWeb: true })).toEqual(wrong);
+});
+
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
   const body = "<local-command-stdout>literal\n  terminal words</local-command-stdout>";
   const inputs = [{ nativeId: "terminal-a", body }];

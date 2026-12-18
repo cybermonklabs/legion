@@ -1,8 +1,10 @@
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  type AgentStreamToolKind,
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
+  readAgentStreamToolKind,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
@@ -201,6 +203,19 @@ const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+/** What this checkout's web calls each kind of tool call in the call's header (`KIND_WORDS` in
+ *  `packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx`). */
+const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
+  edit: "Edit",
+  execute: "Run",
+  fetch: "Fetch",
+  other: "Tool",
+  plan: "To-do list",
+  question: "Question from the agent",
+  read: "Read",
+  search: "Search",
+  subagent: "Subagents",
+};
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
 
@@ -739,10 +754,20 @@ export function assess(
     dom.testId === (styledEvent ? eventRow : check.testId)
   ) {
     if (tool) {
-      // The card has no call-ID attribute. Join by the exact wire turn and its tool-part slot,
-      // and check that the card at that slot renders that call's name, command and result.
+      // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
+      // renders that call's name, command and result. This checkout's card names its call and
+      // heads it with its kind's name, or its tool's where the frame gives no kind the web knows.
+      // `main`'s older card names no call and names its tool, and passes only on a run whose web
+      // may be that old: an older Dispatch's, or a baseline's, which is `main`'s unless the run
+      // names another.
       const card = dom.tools[slot];
       const args = text(call?.argsText);
+      const kind = readAgentStreamToolKind(call?.kind);
+      const named =
+        card?.callId === null
+          ? (olderWeb || baseline) && card.name === tool.name
+          : card?.callId === tool.id &&
+            card.name === (kind === undefined ? tool.name : KIND_WORDS[kind]);
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
@@ -750,7 +775,8 @@ export function assess(
         callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
         call?.toolName === tool.name &&
         readObject(args).command === tool.command &&
-        card?.name === tool.name &&
+        card !== undefined &&
+        named &&
         normalize(card.args) === normalize(args) &&
         (tool.kind === "call" ||
           (isRenderableFrame(resultFrame) &&

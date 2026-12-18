@@ -186,7 +186,12 @@ export type Row = {
   reasoning: string[];
   testId: string;
   text: string[];
-  tools: { name: string; args: string; output: string }[];
+  /**
+   * Each call's card: the call it names (`data-tool-call-id`), what its header calls it, its raw
+   * arguments and what it answered or printed. `main`'s older card names no call (`callId` null)
+   * and names its tool in its button.
+   */
+  tools: { callId: string | null; name: string; args: string; output: string }[];
 };
 
 /** Observe the socket used by the page, not an auxiliary replay subscription. */
@@ -1103,6 +1108,15 @@ export class ConversationPage {
     // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
     if (expandTools) {
+      // A run of calls of one kind hides each call, and its own fold, until the run opens.
+      const runs = thread
+        .getByTestId("agent-tool-group-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      while ((await runs.count()) > 0) {
+        await runs.first().click({ timeout: budget.remaining() });
+      }
+      // A card's header opens its result, and then its raw arguments' toggle and an execute
+      // call's lines past its terminal's first twenty each open their own.
       const collapsed = thread
         .getByTestId("agent-tool-call")
         .locator('button[aria-expanded="false"]');
@@ -1114,19 +1128,24 @@ export class ConversationPage {
       const collapsed = thread
         .getByTestId("agent-event-toggle")
         .and(thread.locator('button[aria-expanded="false"]'));
-      const ids = await collapsed.evaluateAll((buttons) =>
-        buttons.map((button) =>
-          button.closest("[data-message-id]")?.getAttribute("data-message-id")
-        )
+      // A row's preview is read in the pass that finds its fold closed: a compaction draws no
+      // body until its fold opens, so it has none to wait for.
+      const folded = await collapsed.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const row = button.closest("[data-message-id]");
+          return {
+            id: row?.getAttribute("data-message-id"),
+            preview: row?.querySelector('[data-testid="agent-event-body"]')?.textContent ?? null,
+          };
+        })
       );
-      for (const id of ids) {
+      for (const { id, preview } of folded) {
         if (!id || !eventIds.has(id)) continue;
-        const row = thread.locator(`[data-message-id=${JSON.stringify(id)}]`);
-        const preview = await row.getByTestId("agent-event-body").textContent({
-          timeout: budget.remaining(),
-        });
         if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
-        await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
+        await thread
+          .locator(`[data-message-id=${JSON.stringify(id)}]`)
+          .getByTestId("agent-event-toggle")
+          .click({ timeout: budget.remaining() });
       }
     }
     // A finished reasoning part draws its words only while its toggle is open. A web that never
@@ -1168,11 +1187,27 @@ export class ConversationPage {
               text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
               tools: Array.from(
                 node.querySelectorAll('[data-testid="agent-tool-call"]'),
-                (card) => ({
-                  args: visibleText(card.querySelector("pre")),
-                  name: visibleText(card.querySelector("button > span:first-child")),
-                  output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
-                })
+                (card) => {
+                  const header = card.querySelector('[data-testid="agent-tool-header"]');
+                  if (header === null) {
+                    return {
+                      callId: null,
+                      args: visibleText(card.querySelector("pre")),
+                      name: visibleText(card.querySelector("button > span:first-child")),
+                      output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                    };
+                  }
+                  return {
+                    callId: card.getAttribute("data-tool-call-id"),
+                    args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                    // What the call is: the header's first span, after the kind's glyph.
+                    name: visibleText(header.querySelector(":scope > span")),
+                    output: visibleText(
+                      card.querySelector('[data-testid="agent-tool-result"]') ??
+                        card.querySelector('[data-testid="agent-terminal"] pre')
+                    ),
+                  };
+                }
               ),
             },
           ];

@@ -593,6 +593,7 @@ omp=${SESSION_DELIVERY_OMP:-$(command -v omp || true)}
 if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
 [[ -n "$omp" && -x "$omp" ]] || refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
+# shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
 real_codex_model=${SESSION_DELIVERY_CODEX_MODEL:-gpt-5.5}
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
@@ -1016,7 +1017,9 @@ if [[ -n "$real_sessions" ]]; then
   . "$repo_root/scripts/e2e/lib/session-delivery-codex.sh"
   real_codex_fetch
   real_codex_build_stages
+  # shellcheck disable=SC2154 # set by real_codex_fetch (lib/session-delivery-codex.sh)
   note "Codex: $real_codex_reported, @openai/codex@$real_codex_version-$real_codex_platform held to $real_codex_integrity, at $real_codex_bin; $("$real_codex_tmux_bin" -V) at $real_codex_tmux_bin"
+  # shellcheck disable=SC2154 # set by real_codex_build_stages (lib/session-delivery-codex.sh)
   for stage in "${!real_codex_stage_label[@]}"; do
     note "the Codex thread's codex-envoy $((stage + 1)) of ${#real_codex_stage_label[@]}: ${real_codex_stage_label[$stage]}"
   done
@@ -1906,6 +1909,7 @@ start_codex() {
 # Codex's model provider is the model gateway's Responses API, through the logging proxy under
 # --log-model-requests, as the other sessions reach the gateway.
 if [[ -n "$real_sessions" ]]; then
+  # shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
   real_codex_base_url="${model_proxy_url:-${ANTHROPIC_BASE_URL%/}}/v1"
   real_codex_session
 fi
