@@ -170,7 +170,6 @@ type closeReadStreaks struct {
 	failing    map[int64]closeReadStreak
 }
 
-// closeReadStreak is one failing close read row's issue and when its run of failures began.
 type closeReadStreak struct {
 	issue string
 	since time.Time
@@ -207,9 +206,12 @@ func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeRead
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
-	due := map[int64]closeReadStreak{}
+	var due map[int64]closeReadStreak
 	for failing, streak := range s.failing {
 		if streak.since.After(s.answeredAt) {
+			if due == nil {
+				due = map[int64]closeReadStreak{}
+			}
 			due[failing] = streak
 		}
 	}

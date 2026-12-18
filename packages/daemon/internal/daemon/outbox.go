@@ -146,8 +146,6 @@ type outbox struct {
 	// mergeReads is the pass every merge read of this daemon spends its GET attempts from
 	// (mergeRead): eight a pass, across every issue whose read is pending.
 	mergeReads mergeReadPassCount
-	// closeReads is when the project's close reads last answered and which are failing since when,
-	// for the sweep an answered read makes (closeRead, makeFailedReadsDue).
 	closeReads closeReadStreaks
 	// idleReleases is whether the deployment's idle release runs (attachIdleRelease sets it), so
 	// the idle rule for a pod with no live claim ends a start's wait for a pod built before its
