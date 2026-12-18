@@ -59,11 +59,9 @@ async function handOnTo(container: HTMLElement, person: string) {
   await userOnFakeClock().click(pick);
 }
 
-/** The card's Ask back, from its split button's menu: the action then reads Ask back, and its
- *  press sends the text in the answer box. */
+/** The card's Ask back: the ask offers options and none is picked, so the action reads Ask back,
+ *  and its one press sends the text in the answer box. */
 async function askBack(user: UserEvent, container: HTMLElement) {
-  await user.click(within(container).getByRole("button", { name: "More actions" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
   await user.click(within(container).getByRole("button", { name: "Ask back" }));
 }
 
@@ -184,7 +182,7 @@ test("a clarification the reader stopped says Retry asks again under its key, no
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const field = card.getByLabelText("Your answer");
+    const field = card.getByLabelText("Ask a question back");
     await user.click(field);
     await user.paste("Ship what, exactly?");
     await askBack(user, view.container);
@@ -362,7 +360,9 @@ test("an answer that lands after the card moves to another ask leaves that ask's
     expect(onAnswered.mock.calls).toEqual([["ask-1"]]);
     expect(screen.queryAllByText(open.question).length).toBe(0);
     expect(screen.getByText(next.question)).toBeInTheDocument();
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe(
+    // The pick is the first ask's draft, not the next one's: the next ask holds none, so its box
+    // is the question back's, and keeps the draft written for it.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Ask a question back").value).toBe(
       "Hold until Friday"
     );
     expect(answerDraft(next.id)).toBe("Hold until Friday");
@@ -386,7 +386,7 @@ test("a stopped question back's Retry after the card moves to another ask posts 
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    await user.click(screen.getByLabelText("Your answer"));
+    await user.click(screen.getByLabelText("Ask a question back"));
     await user.paste("Ship what, exactly?");
     await askBack(user, view.container);
     await stopTheLateWrite(queryClient);
@@ -432,7 +432,9 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
   try {
     jest.useFakeTimers();
     // user-event's paste carries text, never the file this field uploads.
-    fireEvent.paste(screen.getByLabelText("Your answer"), { clipboardData: { files: [shot] } });
+    fireEvent.paste(screen.getByLabelText("Ask a question back"), {
+      clipboardData: { files: [shot] },
+    });
     await tick(1_000);
     await untilAttempted(uploadArtifact, 1);
     await stopTheLateWrite(queryClient);
@@ -450,7 +452,7 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
     expect(again?.[0]).toEqual({ issue: "CORE-1" });
     expect(again?.[2].key).toBe(stoppedKey);
     expect(answerDraft("ask-1")).toBe(SHOT_TEXT);
-    expect(screen.getByLabelText("Your answer")).toHaveValue("");
+    expect(screen.getByLabelText("Ask a question back")).toHaveValue("");
   } finally {
     realClock();
     view.unmount();

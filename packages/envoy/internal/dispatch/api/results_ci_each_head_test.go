@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -206,7 +205,7 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	t.Run("a read that does not end", func(t *testing.T) {
 		// GitHub's client timeout must outlast the row's wait, so only ciReadBound can end H2's read.
 		// githubapp.RequestTimeout is a package variable every results read of the test binary
-		// reads, which keeps this test serial too.
+		// reads, which keeps this test serial.
 		savedTimeout := githubapp.RequestTimeout
 		githubapp.RequestTimeout = 24 * time.Hour
 		testcleanup.Add(t, func() { githubapp.RequestTimeout = savedTimeout })
@@ -276,28 +275,28 @@ func (h *ciHeldRead) wait(r *http.Request) {
 	}
 }
 
-// ciReadBounds stands in for ciReadBound for one test, so no bound of a read of GitHub ends on a
-// clock: it ignores the server's clock it is handed. It keeps only the first bound it is asked
-// for. readCIHeads asks for the bound of the reads of every head before readCIRuns asks for each
-// head's bound under it, so the bound kept is the whole read's: it ends with
-// context.DeadlineExceeded when expire is called, as ciReadDeadline would end it. A head's bound
-// ends only with the context it was made under or with its own cancel.
+// ciReadBounds stands in for ciReadBound on one test's server (server.ciReadHold), so no bound of
+// a read of GitHub ends on a clock. It keeps only the first bound it is asked for. readCIHeads
+// asks for the bound of the reads of every head before readCIRuns asks for each head's bound under
+// it, so the bound kept is the whole read's: it ends with context.DeadlineExceeded when expire is
+// called, as ciReadDeadline would end it. A head's bound ends only with the context it was made
+// under or with its own cancel.
 type ciReadBounds struct {
 	mu    sync.Mutex
 	outer *ciEndedBound
 }
 
-// holdCIReadBounds puts a ciReadBounds in ciReadBound's place until t ends.
-func holdCIReadBounds(t *testing.T) *ciReadBounds {
+// holdCIReadBounds puts a ciReadBounds in served's ciReadBound's place until t ends.
+func holdCIReadBounds(t *testing.T, served *server) *ciReadBounds {
 	t.Helper()
 	bounds := &ciReadBounds{}
-	before := ciReadBound
-	ciReadBound = bounds.bound
-	testcleanup.Add(t, func() { ciReadBound = before })
+	before := served.ciReadHold
+	served.ciReadHold = bounds.bound
+	testcleanup.Add(t, func() { served.ciReadHold = before })
 	return bounds
 }
 
-func (b *ciReadBounds) bound(ctx context.Context, _ clock.Clock) (context.Context, context.CancelFunc) {
+func (b *ciReadBounds) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bound := &ciEndedBound{parent: ctx, done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { bound.end(ctx.Err()) })
 	b.mu.Lock()

@@ -16,16 +16,15 @@ import (
 
 // relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
 // for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again
-// (skill://legion-controller/references/parked-decisions.md); kept alone for the next architect
-// start of a root that waits for its slot, whose tree already runs again; not relayed, for a
-// session's write on a parked tree or on a root waiting for its slot, or for a lingering root
-// someone moved back into the workflow. A decision on a tree that runs, which hears it itself, and
-// an ask of an issue Legion does not record log nothing: that is every ordinary ask. The writes are
-// in the event's own transaction, which ApplyFact keys by the Dispatch event's id, so a replay
-// writes none of them again.
+// became of it: relayed to the project's controller, which decides whether the tree runs again;
+// kept alone for the next architect start of a root that waits for its slot, whose tree already
+// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
+// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
+// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
+// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
+// Dispatch event's id, so a replay writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
-	root, err := e.treeRoot(ctx, tx, key)
+	root, err := treeRootOf(ctx, tx, e.store, key)
 	if err != nil || root == nil {
 		return err
 	}
@@ -54,14 +53,38 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	return nil
 }
 
-// treeRoot is the record of the root of key's tree, nil when key is not recorded: key's own row
-// when it is its tree's root, read once.
-func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
-	issue, err := e.store.Issue(ctx, tx, key)
+// RelaysDecision says whether the relay above carries a person's decision on an ask of key
+// itself: the half of that question the record answers, the tree key stands in and who decided
+// (record.RelayDecisionOutcome, the rule relayParkedDecision follows). An issue Legion does not
+// record, and one whose tree root it does not hold, is relayed nothing — a worker's finding ask
+// on the controller's report issue is such an issue — and so is a decision on a tree that runs,
+// one on a lingering root someone moved back into the workflow, and one no person made. The
+// other half is the ask's kind: dispatchAskClosed relays an answer or resolution only on an ask of a
+// kind record.RelaysAskAnswer names, and dispatchAskReply relays a reply whatever its ask's kind.
+//
+// The answer loop is to ask it of the ask's own issue — the issue the relay reads, which is not the
+// stopped agent's conversation issue when the agent opened its ask elsewhere — and to pass on the
+// decisions it answers false for.
+func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
+	root, err := treeRootOf(ctx, tx, store, key)
+	if err != nil || root == nil {
+		return false, err
+	}
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
+	if err != nil {
+		return false, err
+	}
+	return outcome == record.RelaySent || outcome == record.RelayKept, nil
+}
+
+// treeRootOf is the record of the root of key's tree in store, nil when key is not recorded: key's
+// own row when it is its tree's root, read once.
+func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {
+	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Tree == key {
 		return issue, err
 	}
-	return e.store.Issue(ctx, tx, issue.Tree)
+	return store.Issue(ctx, tx, issue.Tree)
 }
 
 // ParkedDecisionTask is what root's architect is told at its start when the daemon kept a person's
@@ -296,8 +319,8 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 			latest = max(latest, gate.LatestVersion)
 		}
 		parts = append(parts, fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d. "+
-			"Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. "+
-			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says.",
+			"Request approval of version %d with `dispatch request-approval`. "+
+			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval.",
 			kept.Approved, document, document, latest, latest, tree))
 	}
 	return strings.Join(parts, " "), kept

@@ -67,6 +67,15 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // (TestATakeOverCreatesTheDurableAlreadyBound holds it for the create). Then this intake records
 // the subject alone as the hold's token, still under the lease.
 //
+// Before it changes the durable -- before keepDurable's update, and before finishTakeOver -- it
+// runs beforeTakeOver (runBeforeTakeOver), and a failure ends the take-over with the durable as it
+// was, for the next attempt to take over again. The delivery intake marks there the check states
+// of every issue with an open head owed (markOpenHeadsOwed): this intake holds the durable's hold,
+// so the holder before it has stopped delivering, and a settlement of a pull request's checks that
+// holder acknowledged with no mark, as a build before the settlements' marks does, is read again by
+// the settle each mark starts. A mark the take-over could not write would leave such a settlement
+// unread, so the take-over waits for one rather than go on without it.
+//
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
 // absent leaves behind). A take-over that keeps the durable never leaves it absent.
@@ -98,7 +107,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				d.keepDurable(kept, info, plan.start)
+				if d.runBeforeTakeOver(ctx) {
+					d.keepDurable(kept, info, plan.start)
+				}
 				return
 			}
 		}
@@ -114,7 +125,27 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
+	if !d.runBeforeTakeOver(ctx) {
+		return
+	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
+}
+
+// runBeforeTakeOver runs the owner's step before a take-over changes the durable
+// (beforeTakeOver), when it names one, bounded by takeOverCallTimeout, and reports whether the
+// take-over may go on: it may not once the step fails.
+func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
+	if d.beforeTakeOver == nil {
+		return true
+	}
+	before, cancel := context.WithTimeout(ctx, takeOverCallTimeout)
+	err := d.beforeTakeOver(before)
+	cancel()
+	if err != nil {
+		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
+		return false
+	}
+	return true
 }
 
 // The bounds on finishTakeOver and keepDurable, the steps of a take-over that make the durable
@@ -319,16 +350,21 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // retryHeld calls step until it succeeds, while this intake holds its hold and finish has not
 // ended, waiting takeOverFirstRetry on the hold's clock (holdClock) after the first failed try and
 // twice as long after each one after it, up to takeOverLastRetry. A try lost with its connection
-// (bus.ErrRequestLostWithConnection) is tried again at once, on the connection that came back,
-// and leaves the wait where it was: the loss says nothing about the step. A try the connection's
-// grant refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it.
-// Each try runs on a context that ends takeOverCallTimeout after it starts on that clock, at the
-// hold's loss deadline, or when finish ends, whichever comes first, and no try starts once the loss
-// deadline has passed. A failed try the grant does not refuse is logged at WARN as doing what names
-// (takeOverStepRetried), and the failure retryHeld gives up on at ERROR by failedStep, so a caller
+// (bus.ErrRequestLostWithConnection) waits for that connection instead (reconnected), and is tried
+// again the moment it is back, on the connection that came back, with the wait left where it was:
+// the loss says nothing about the step, and a try started while nats.go reconnects is refused at
+// once, so a wait that only backed off would send the step into the outage again and again. A
+// reconnect wait that ends with the connection still not back, finish or the hold's loss deadline
+// passed, goes on to the backoff as any other failure does. A try the connection's grant refuses
+// (bus.ErrPublishDenied) ends the step at once, since no later try gets past it. Each try runs on
+// a context that ends takeOverCallTimeout after it starts on that clock, at the hold's loss
+// deadline, or when finish ends, whichever comes first, and no try starts once the loss deadline
+// has passed. A failed try the grant does not refuse is logged at WARN as doing what names
+// (takeOverStepRetried), with retry_at reconnect for a try lost with its connection and retry_in
+// for every other, and the failure retryHeld gives up on at ERROR by failedStep, so a caller
 // writes no step's text a second time and keeps only what it does next. A test's hook on the
-// tuning (retrying), when one is set, runs after that WARN line with the wait before the next try,
-// for a try that waits: a try lost with its connection, tried again at once, runs no hook, since a
+// tuning (retrying), when one is set, runs with the wait before the next try, for a try that
+// waits out the backoff: a try tried again once its connection is back runs no hook, since a
 // hook's report with no wait reads as a try that has ended (holdTries, intake_hold_test.go).
 // It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
 // attributes are the caller's own on that ERROR line.
@@ -347,21 +383,32 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if errors.Is(err, bus.ErrPublishDenied) {
 			return d.failedStep(doing, err, attributes)
 		}
-		retryIn := wait
 		if errors.Is(err, bus.ErrRequestLostWithConnection) {
-			retryIn = 0
+			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_at", "reconnect", "error", err)
+			if d.reconnected(finish, err) {
+				continue
+			}
+		} else {
+			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
 		}
-		d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", retryIn, "error", err)
-		if hook := d.tuning.retrying.Load(); hook != nil && retryIn > 0 {
-			(*hook)(d, retryIn)
+		if hook := d.tuning.retrying.Load(); hook != nil {
+			(*hook)(d, wait)
 		}
-		if d.holdClock.Sleep(finish, retryIn) != nil {
+		if d.holdClock.Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)
 		}
-		if retryIn > 0 {
-			wait = takeOverBackoff.Next(wait)
-		}
+		wait = takeOverBackoff.Next(wait)
 	}
+}
+
+// reconnected waits for the connection a take-over step's try lost (bus.ErrRequestLostWithConnection)
+// to be back (bus.Reconnected), within finish and the hold's loss deadline, so the try after it
+// sends nothing before the reconnect and nothing once another process can hold the hold. It
+// reports whether the connection is back.
+func (d *heldDurable) reconnected(finish context.Context, lost error) bool {
+	wait, cancel := d.holdClock.WithDeadline(finish, d.hold.Deadline())
+	defer cancel()
+	return bus.Reconnected(wait, lost)
 }
 
 // failedStep logs the take-over step retryHeld gave up on at ERROR, as "dispatch delivery: " and

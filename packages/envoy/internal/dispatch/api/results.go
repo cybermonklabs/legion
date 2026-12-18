@@ -274,9 +274,9 @@ type resultRole struct {
 // session that holds none and for a person, whose actor names no session. It reads the by-session
 // table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
-// architect's, so a credential that proves no session, such as the shared token, records with no
-// role whatever session it names. It is the recording issue's role, not the check's issue's: a
+// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
+// credential that proves no session, such as the shared token, records with no role whatever
+// session it names. It is the recording issue's role, not the check's issue's: a
 // Legion session holds its role on the issue it works, and a child's run of a parent's check is
 // recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
 func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
@@ -361,7 +361,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
 	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", blockID)
+			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -374,6 +374,16 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	// The reading is markdown every reader of the result is shown as the tree the server reads it
+	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
+	// dry run's line reads the same text the record's does.
+	input.Observed = pmdoc.LineFeeds(input.Observed)
+	// The surface, the run and the negative control are stored with line feeds alone too, as every
+	// text a write stores is.
+	input.Surface = pmdoc.LineFeeds(input.Surface)
+	input.Run = pmdoc.LineFeeds(input.Run)
+	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -432,10 +442,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
 	// refusal keyed on the recording issue would disagree with the read about which repository
 	// the commit belongs to. It is resolved through the one helper the results read resolves
-	// through (issue_repo.go, server.checkIssueRepository), under the canonical name the
-	// repository is called today: a refusal asking under a name the repository was renamed away
-	// from reads the 404 GitHub answers for that name's installation, where the read reads the
-	// commit — so it would store every result of such an issue.
+	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
+	// repository the read reads the commit from.
 	//
 	// The App key is checked here and not in the helper: every use of the answer below is a
 	// GitHub round trip, while the results read needs the repository even with no App key, for
@@ -452,7 +460,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// repository do.
 	var checkRepo *string
 	if s.deps.GitHub != nil {
-		checkRepo, _ = s.checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
 	// Asked here for the reason resolveCheck is asked here, before the transaction opens: it is
@@ -649,8 +657,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
-	// A passing before_merge result states the negative control that would have caught its
-	// failure: the deliberately broken input and the refusal seen. A pass of an after_merge or
+	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
+	// A pass states the removed rule or property, or an input that rule must refuse. An after_merge or
 	// default_branch check and any fail may leave it empty, and a row stored with an empty one
 	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
 	// so a closed issue answers ISSUE_CLOSED whatever the result states.
@@ -735,10 +743,10 @@ type issueCheckResults struct {
 // issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
 // (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
 // check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
+// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
 // where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
 // named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
+// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
 // Dispatch reads no check run at any head or at the named commit, and every check CI proves of
 // those rows answers unread for the case read_failed. The check's `ci` is the read at the first
 // head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
@@ -960,7 +968,7 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // request's second document.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
 		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
 		limit 1
 	`, issueKey, slug))
@@ -1159,7 +1167,7 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
+// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
 // issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
 // `…` in its place. No line is stored: each is written when the record, its dry run or the results
 // read answers it, by the projects Dispatch holds then.
@@ -1217,23 +1225,19 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost and tailnetHost are the two host rules of .github/scripts/check-private-names.sh,
-// read in any case as that script reads them: a host below `.internal.`, and a Tailscale MagicDNS
-// host, a DNS label then `.ts.net` with no ASCII letter or digit after it. privateHost also takes
-// a host that ends in `.internal` with no ASCII letter or digit after it (a full stop, a
-// parenthesis or a hyphen included). Both read case-insensitively, so the Kelvin sign U+212A and
-// the long s U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does
-// not. privateHost's trailing `.internal` is what the script refuses only in a pull request's own
-// text (check-pr-text.sh turns it on there), where it still lets metadata.google.internal and
-// host.docker.internal pass: over the whole repository it reads no such ending, since those names
-// are well known and not private there. The line is pasted into public text with no reader in
-// between, so it is stricter than either on purpose. The line drops every word holding one,
-// written without a scheme too, the two well-known names and the script's reserved example hosts
-// with them, since no line needs such a host.
-var (
-	privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
-)
+// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
+// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
+// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
+// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
+// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
+// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
+// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
+// reads no such ending, since those names are well known and not private there. The line is pasted
+// into public text with no reader in between, so it is stricter than either on purpose. The line
+// drops every word holding one, written without a scheme too, the two well-known names and the
+// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
+// host is no private host: the line keeps it.
+var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
 
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
@@ -1282,7 +1286,7 @@ func (w lineWords) drops(word string) bool {
 // holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
 // issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
+	return holdsLink(word) || privateHost.MatchString(word) ||
 		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 

@@ -55,11 +55,12 @@ type intakeTuning struct {
 	// real clock or a fake (INFRA-3149's ruling,
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
-	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
+	// headWriteMaxDeliveries is how many deliveries an envelope whose own write failed (a head row
+	// that could not be stored, or a settlement's mark that could not be written) gets before
+	// deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
-	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope
-	// whose head row could not be stored, which deliver hands back with that delay
+	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope whose
+	// own write failed (a head row or a settlement's mark), which deliver hands back with that delay
 	// (intakeDelivery.handBackOwn): headWriteRedeliverAfter. It is the server's own span (a delayed
 	// negative acknowledgement), which no clock of this module reaches, so a row that waits for the
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.
@@ -116,6 +117,11 @@ type intakeTuning struct {
 	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
 	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
+	// recordWatchAttached, when set, runs each time the CI record watch has started its watch of
+	// the bucket and before it marks every issue with an open head (recordWatch.watch), so a test
+	// writes between the two or waits for an attach rather than for a span of the clock. Nil
+	// outside tests.
+	recordWatchAttached atomic.Pointer[func()]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
 	// as it is at that moment, which is what those lines went to before, so a program that sets

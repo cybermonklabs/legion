@@ -40,12 +40,16 @@ go_test(
         "load_test.go",
         "main_test.go",
     ],
+    data = [":dev-proxy-stands"],  # keep
     embed = [":dev-proxy-stands_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests start the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "dev-airlock-stands",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :dev-proxy-stands)",
+        }],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/secrets",

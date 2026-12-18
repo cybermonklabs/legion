@@ -17,11 +17,12 @@
 //     each text field of them is cut to FieldBytes (ClipFields), so whatever the caller sends,
 //     the line stays one Cloud Logging entry.
 //
-// A refusal is an answer with a status from 400 to 499. Three of them are counted and write no
-// line, because a caller is told each again and again while nothing changes: a 429, and the OAuth
-// device grant's slow_down and authorization_pending (RFC 8628 section 3.5), which a machine
-// polls once an interval for as long as its person has not decided. A 5xx writes no line here
-// either: the writer of each one already logs its cause.
+// A refusal is an answer with a status from 400 to 499, but for an upstream's own answer a handler
+// carries to its caller (NoteCarried), which is counted served and writes no line. Three of them
+// are counted and write no line, because a caller is told each again and again while nothing
+// changes: a 429, and the OAuth device grant's slow_down and authorization_pending (RFC 8628
+// section 3.5), which a machine polls once an interval for as long as its person has not decided.
+// A 5xx writes no line here either: the writer of each one already logs its cause.
 //
 // The edge is recorded by EdgeMiddleware: its lines name port=edge and its samples carry
 // port="edge", so a reader can leave it out, and the mux's own 404 and 405 there, and the
@@ -35,9 +36,9 @@
 // What a handler knows and the answer does not, it notes on the request's Recorder, which
 // FromContext and FromWriter reach: the caller it authenticated (NoteCaller), the secrets the
 // request named (NoteSecrets), the code of a refusal whose body names none, such as the
-// approval page's HTML (NoteCode), and a caller that went away before its answer
-// (NoteCallerEnded). A request with no Recorder notes nothing, so a handler notes whether or not
-// it runs behind Middleware.
+// approval page's HTML (NoteCode), an upstream's answer it carries as it came (NoteCarried), and a
+// caller that went away before its answer (NoteCallerEnded). A request with no Recorder notes
+// nothing, so a handler notes whether or not it runs behind Middleware.
 //
 // It is a leaf: the standard library, internal/metrics and clock, so the packages that
 // note on it (api, approval, oauth, requests) take nothing else through it.
@@ -200,6 +201,8 @@ type Recorder struct {
 	callerEnded bool
 	// quiet is whether this answer is counted and writes no refusal line (NoteQuiet).
 	quiet bool
+	// carried is whether the answer is an upstream's own, carried as it came (NoteCarried).
+	carried bool
 
 	// status is the answer's status, 0 until the handler has set one.
 	status int
@@ -351,6 +354,27 @@ func (rec *Recorder) NoteQuiet() {
 	rec.mu.Unlock()
 }
 
+// NoteCarried marks this answer as an upstream's own, carried to the caller as it came: GitHub's
+// answer to an App operation the broker made (POST /v1/github/app-operations). The status is the
+// upstream's and the broker refused nothing, so a 4xx is not held, gains no answer_id, writes no
+// refusal line and is counted served under HTTP_<status>, as the airlock's proxy port counts a
+// service's answer (CountCarried). It is noted before the status is written.
+func (rec *Recorder) NoteCarried() {
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.carried = true
+	rec.mu.Unlock()
+}
+
+// isCarried is whether the handler noted this answer as carried (NoteCarried).
+func (rec *Recorder) isCarried() bool {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.carried
+}
+
 // SecretNames is the secret names a request named as a refusal's line lists them: the first of
 // them, in the request's order and each cut by Clip, up to secretNamesBytes of names as the line
 // writes them (listedBytes), and a count of the names after them. The first name that would pass
@@ -461,18 +485,19 @@ type RefusalLine struct {
 
 // refusalLineFields is the room Fields makes for a line's attributes, keys and values counted
 // alike, before it appends them: the line's own at most, 22 (its seven pairs, the names' three
-// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 10 (host,
-// reason and path before correlation_id, issue and slot after it), so no port's line grows its
-// list. A port that adds more is appended past it.
-const refusalLineFields = 32
+// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 22 (host,
+// reason, path and client_address before correlation_id; issue, ci_check_run_id, session,
+// runtime, slot, placeholder_grant and placeholder_sha256_prefix after it), so no port's line
+// grows its list. A port that adds more is appended past it.
+const refusalLineFields = 44
 
 // Fields is the line's attributes as slog takes them, in the one order every port writes:
 // answer_id, status, code, method, route, caller_class, caller, the names
 // (SecretNames.AppendFields), then extras, a port's own fields that come before correlation_id,
 // then correlation_id when the caller sent one, then trailing, a port's own fields that come
 // after it. The API port has none of either, the edge names port=edge as its one extra, and the
-// airlock's proxy port names its host, reason and path as extras, and its issue and slot as
-// trailing.
+// airlock's proxy port names its host, reason, path and client address as extras, and what it
+// knows of the grant and the placeholder the call presented as trailing.
 //
 // Every text field of the line, extras and trailing included, is cut by Clip here (ClipFields),
 // where it enters the line, rather than by each writer: the method, the host and the path are
@@ -532,8 +557,8 @@ func (rec *Recorder) NoteCallerEnded() {
 }
 
 // WriteHeader records the answer's status and sets its id header. A refusal's status is held back
-// with its body until the handler returns; any other goes on at once. A 1xx informational answer
-// goes on as it is, and the final status still follows it.
+// with its body until the handler returns, but for a carried answer's (NoteCarried); any other goes
+// on at once. A 1xx informational answer goes on as it is, and the final status still follows it.
 func (rec *Recorder) WriteHeader(status int) {
 	switch {
 	case rec.status != 0:
@@ -549,7 +574,7 @@ func (rec *Recorder) WriteHeader(status int) {
 	}
 	rec.status = status
 	rec.Header().Set(Header, rec.id)
-	if refusal(status) {
+	if refusal(status) && !rec.isCarried() {
 		rec.holding = true
 		return
 	}
@@ -639,19 +664,22 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 		rec.Header().Set(Header, rec.id)
 	}
 	rec.mu.Lock()
-	class, caller, secrets, noted, ended, quiet := rec.class, rec.caller, rec.secrets, rec.code, rec.callerEnded, rec.quiet
+	class, caller, secrets, noted, ended, quiet, carried := rec.class, rec.caller, rec.secrets, rec.code, rec.callerEnded, rec.quiet, rec.carried
 	rec.mu.Unlock()
 
 	body := rec.body.Bytes()
 	answerCode := httpCode(rec.status)
 	var fields map[string]json.RawMessage
-	if refusal(rec.status) {
+	if refusal(rec.status) && !carried {
 		fields = jsonObject(rec.Header(), body)
 		answerCode = refusalCode(rec.status, fields, noted)
 	}
-	if ended {
+	switch {
+	case ended:
 		answers.Inc(rec.labels(outcome(outcomeCancelled), code(answerCode), callerClass(class))...)
-	} else {
+	case carried:
+		answers.Inc(rec.labels(outcome(outcomeServed), code(answerCode), callerClass(class))...)
+	default:
 		if Refused(rec.status, answerCode) && !rec.unrouted(r) && !quiet {
 			line := RefusalLine{ID: rec.id, Status: rec.status, Code: answerCode, Method: r.Method, Route: r.Pattern,
 				CallerClass: class, Caller: caller, Secrets: secrets, Correlation: rec.correlation}

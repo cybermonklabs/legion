@@ -7,13 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The two wrappers a pod's PATH puts in front of git and jj (packages/daemon/docker/git and
@@ -64,7 +64,7 @@ func RepointedCopy(t *testing.T, name, path string, mode os.FileMode, repointed 
 // lets an argument holding a newline be read back whole.
 func logging(t *testing.T, path, log string) string {
 	t.Helper()
-	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" >> '" + log + "'\nexit 0\n"
+	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" >> " + shQuote(log) + "\nexit 0\n"
 	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +86,11 @@ func ranAs(t *testing.T, log string) []string {
 // wrapper's. A caller's own `-c core.hooksPath=<anywhere>` used to win, which is a push with no
 // pre-push hook and so no leak check at all.
 func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 	const callers = "/tmp/a-hooks-path-of-the-callers-own"
@@ -119,10 +120,11 @@ func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
 // The pin that keeps hooks off for every other command is the runtime's, and this wrapper leaves
 // it alone.
 func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 	want := []string{"-c", "core.hooksPath=/tmp/x", "--git-dir", "/tmp/repo/.git", "status", "--porcelain", "--no-verify"}
@@ -141,10 +143,11 @@ func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
 // (packages/daemon/cmd/legion/git_test.go). Here the stand-in is legion, and the real git is not
 // run at all.
 func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
-		"legion=/opt/legion/bin/legion", "legion=" + logging(t, filepath.Join(dir, "stand-in-legion"), log),
+		"legion=/opt/legion/bin/legion", "legion=" + shQuote(logging(t, filepath.Join(dir, "stand-in-legion"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 	if out, err := run.Try(dir, script, "-C", dir, "commit", "-m", "x"); err != nil {
@@ -165,14 +168,15 @@ func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
 // with the wrapper's hooks path in front of the subcommand and without the `--no-verify` after it.
 // Every other command reaches the real git byte for byte. Neither of the last two runs legion.
 func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range fixturegit.Subcommands() {
 		t.Run(strings.Join(tc.Args, " "), func(t *testing.T) {
 			dir := t.TempDir()
 			gitLog, legionLog := filepath.Join(dir, "argv"), filepath.Join(dir, "legion-argv")
 			git := logging(t, filepath.Join(dir, "stand-in-git"), gitLog)
 			script := wrapperCopy(t, dir, "git",
-				[2]string{"real=/usr/bin/git", "real=" + git},
-				[2]string{"legion=/opt/legion/bin/legion", "legion=" + logging(t, filepath.Join(dir, "stand-in-legion"), legionLog)},
+				[2]string{"real=/usr/bin/git", "real=" + shQuote(git)},
+				[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(logging(t, filepath.Join(dir, "stand-in-legion"), legionLog))},
 			)
 			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 			if out, err := run.Try(dir, append([]string{script}, tc.Args...)...); err != nil {
@@ -211,10 +215,11 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 // 10 s: without a rebuild it takes milliseconds, and the rebuild the wrapper made before took four
 // minutes in a pod.
 func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebuild(t *testing.T) {
+	// Not parallel: its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 	const count, bound = 20_000, 10 * time.Second
@@ -246,6 +251,7 @@ func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebu
 // stays that value. `--shallow-file` takes the next word as its value, as git reads it: a wrapper
 // that read that value as the subcommand would run the push with no hooks path of its own.
 func TestTheGitWrapperPutsItsHooksPathAfterTheCallersGlobalOptions(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitDir := filepath.Join(repo, ".git")
@@ -279,7 +285,7 @@ func TestTheGitWrapperPutsItsHooksPathAfterTheCallersGlobalOptions(t *testing.T)
 			dir := t.TempDir()
 			log := filepath.Join(dir, "argv")
 			script := wrapperCopy(t, dir, "git", [2]string{
-				"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+				"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 			})
 			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 			if out, err := run.Try(dir, append([]string{script}, tc.args...)...); err != nil {
@@ -321,6 +327,7 @@ func ranMarked(t *testing.T, log string) (string, []string) {
 // them, the negations, which name no program, and a commit and a status whose arguments only read
 // as one reach their tool with no mark. A mark the caller set stays as the caller set it.
 func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	// program is the shape that both reviews of dispatch://INFRA-3309's spec measured writing to a
 	// path other than the local URL the hook got.
@@ -349,8 +356,8 @@ func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
 			gitLog, legionLog := filepath.Join(dir, "argv"), filepath.Join(dir, "legion-argv")
 			git := marking(t, filepath.Join(dir, "stand-in-git"), gitLog)
 			script := wrapperCopy(t, dir, "git",
-				[2]string{"real=/usr/bin/git", "real=" + git},
-				[2]string{"legion=/opt/legion/bin/legion", "legion=" + marking(t, filepath.Join(dir, "stand-in-legion"), legionLog)},
+				[2]string{"real=/usr/bin/git", "real=" + shQuote(git)},
+				[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(marking(t, filepath.Join(dir, "stand-in-legion"), legionLog))},
 			)
 			run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With(tc.env...)
 			if out, err := run.Try(dir, append([]string{script}, tc.args...)...); err != nil {
@@ -397,6 +404,7 @@ func noVerifySpellings() []string {
 // refuses each, and taking one out would turn a push git refuses, with its own status and text,
 // into one it makes.
 func TestTheGitWrapperTakesEverySpellingOfNoVerifyOutOfAPush(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	takenOut := []string{"--no-veri", "--no-verif", "--no-verify"}
 	for _, spelling := range noVerifySpellings() {
@@ -404,7 +412,7 @@ func TestTheGitWrapperTakesEverySpellingOfNoVerifyOutOfAPush(t *testing.T) {
 			dir := t.TempDir()
 			log := filepath.Join(dir, "argv")
 			script := wrapperCopy(t, dir, "git", [2]string{
-				"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+				"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 			})
 			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 			if out, err := run.Try(dir, script, "push", spelling, "origin", "main", spelling); err != nil {
@@ -448,9 +456,9 @@ func newGitPushRig(t *testing.T) gitPushRig {
 	legionLog := filepath.Join(dir, "legion-ran")
 	legion := logging(t, filepath.Join(dir, "stand-in-legion"), legionLog)
 	wrapper := wrapperCopy(t, dir, "git",
-		[2]string{"real=/usr/bin/git", "real=" + realGit},
-		[2]string{"hooks=/opt/legion/githooks", "hooks=" + hooksDir},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + legion},
+		[2]string{"real=/usr/bin/git", "real=" + shQuote(realGit)},
+		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shQuote(hooksDir)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(legion)},
 	)
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
 	remote := filepath.Join(dir, "remote.git")
@@ -508,6 +516,7 @@ func (r gitPushRig) remoteRefs(t *testing.T) string {
 // the hook and land the push unchecked. Driving the real git over every prefix of `no-verify` and
 // `--no-verify=1` also catches any newer git that comes to accept one more spelling.
 func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
+	t.Parallel()
 	for _, spelling := range noVerifySpellings() {
 		t.Run(spelling, func(t *testing.T) {
 			rig := newGitPushRig(t)
@@ -536,6 +545,7 @@ func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
 // Negations (`--no-receive-pack`, `--no-e`) name no program and leave the mark unset. Driving the
 // real git catches every prefix git accepts rather than hard-coding one release's ambiguity cut.
 func TestEverySpellingGitReadsAsReceivePackOrExecMarksThePush(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name     string
 		args     func(program string) []string
@@ -625,6 +635,24 @@ type jjWrapper struct {
 	setup, run                               fixturegit.Runner
 }
 
+// jjWrapperCopy is wrapperCopy of the jj wrapper into dir, repointed at real as the real jj, at
+// gitWrapper as the git wrapper it looks for on PATH and gives jj, and at legion. Each path is
+// one word of sh. The force line names gitWrapper as a TOML basic string, the form jj reads a
+// --config value in: the script's own line puts $wrapper between two `"` as it is, so a `\` in a
+// test's directory would start a TOML escape, and jj refuses one TOML does not have and reads any
+// other as another character. wrapper= stays the path itself, which the script compares with the
+// value jj reads back. For the image's /opt/legion/bin/git, the repointed line sets force to the
+// value the script's own line sets.
+func jjWrapperCopy(t *testing.T, dir, real, gitWrapper, legion string) string {
+	t.Helper()
+	return wrapperCopy(t, dir, "jj",
+		[2]string{"real=/usr/local/bin/jj", "real=" + shQuote(real)},
+		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + shQuote(gitWrapper)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(legion)},
+		[2]string{`force="--config=git.executable-path=\"$wrapper\""`, "force=" + shQuote("--config=git.executable-path="+workspace.TOMLString(gitWrapper))},
+	)
+}
+
 func newJJWrapper(t *testing.T) jjWrapper {
 	t.Helper()
 	f := jjWrapper{dir: t.TempDir(), jj: fixturegit.CompiledJJ(t)}
@@ -634,13 +662,9 @@ func newJJWrapper(t *testing.T) jjWrapper {
 	}
 	f.log = filepath.Join(f.dir, "argv")
 	f.gitWrapper = wrapperCopy(t, bin, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(f.dir, "stand-in-git"), f.log),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(f.dir, "stand-in-git"), f.log)),
 	})
-	f.script = wrapperCopy(t, f.dir, "jj",
-		[2]string{"real=/usr/local/bin/jj", "real=" + f.jj},
-		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + f.gitWrapper},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + passingLegion(t, filepath.Join(f.dir, "stand-in-legion"))},
-	)
+	f.script = jjWrapperCopy(t, f.dir, f.jj, f.gitWrapper, passingLegion(t, filepath.Join(f.dir, "stand-in-legion")))
 	f.setup = fixturegit.Isolated(t, filepath.Join(f.dir, "home"))
 	f.remote = filepath.Join(f.dir, "remote.git")
 	f.setup.Run(f.dir, fixturegit.InitBare(f.remote, "main")...)
@@ -686,6 +710,7 @@ func assertRefused(t *testing.T, out string, err error, says string) {
 // goes to legion jj, here a stand-in that runs the real jj with the line the wrapper hands it, the
 // git wrapper's layers included, and no step (passingLegion).
 func TestTheJJWrapperReadsTheConfigurationThePushWouldUse(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// A configuration file naming another git, for the --config-file spelling.
 	configFile := filepath.Join(f.dir, "another.toml")
@@ -747,6 +772,7 @@ func TestTheJJWrapperReadsTheConfigurationThePushWouldUse(t *testing.T) {
 // and 0.46.0-sami): a case whose plain jj no longer says it fails as a stale expectation, not as
 // the wrapper's fault.
 func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	repo := f.repo("repo")
 	empty := t.TempDir()
@@ -804,6 +830,7 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 // the push with nothing, which jj then reports as a failed push; that failure is the stand-in's,
 // and what this test reads is what reached it.
 func TestTheJJWrapperChecksAGerritUploadAsAPush(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// A change to upload, made by the test's own jj, so the stand-in records the upload's git alone.
 	repo := f.repo("repo")
@@ -853,6 +880,7 @@ func TestTheJJWrapperChecksAGerritUploadAsAPush(t *testing.T) {
 // subcommand read the configuration of the directory it ran in, and let `jj git push -R <a
 // repository whose own configuration names another git>` through to that git.
 func TestTheJJWrapperReadsTheRepositoryNamedAfterTheSubcommand(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// named is the repository whose own configuration each case sets, and clean sets nothing. The
 	// pushes run in the fixture's directory, which is no repository, so a wrapper that missed the
@@ -900,6 +928,7 @@ func TestTheJJWrapperReadsTheRepositoryNamedAfterTheSubcommand(t *testing.T) {
 // repository's own configuration as a role could write it. Whatever the wrapper does about it,
 // refuse the push or run it through the git wrapper, the other git must never run.
 func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	otherLog := filepath.Join(f.dir, "other-argv")
 	other := logging(t, filepath.Join(f.dir, "other-git"), otherLog)
@@ -926,7 +955,7 @@ func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			scoped := fmt.Sprintf("[[--scope]]\n--when.commands = [%q]\n[--scope.git]\nexecutable-path = %q\n", tc.command, other)
+			scoped := fmt.Sprintf("[[--scope]]\n--when.commands = [%s]\n[--scope.git]\nexecutable-path = %s\n", workspace.TOMLString(tc.command), workspace.TOMLString(other))
 			if err := os.MkdirAll(filepath.Dir(repoConfig), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -965,6 +994,7 @@ func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
 // jj says to those two is plain jj's, which each of their cases runs first: a case whose plain jj
 // no longer says it fails as a stale expectation, not as the wrapper's fault.
 func TestTheJJWrapperKeepsTheCallersConfigurationOnThePushUnderItsOwnGit(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	otherLog := filepath.Join(f.dir, "other-argv")
 	other := logging(t, filepath.Join(f.dir, "other-git"), otherLog)
@@ -993,7 +1023,7 @@ func TestTheJJWrapperKeepsTheCallersConfigurationOnThePushUnderItsOwnGit(t *test
 		{command: "git push", args: []string{"git", "push", "--bookmark", "probe"}},
 		{command: "gerrit upload", args: []string{"gerrit", "upload", "-r", "@", "--remote-branch", "main"}},
 	} {
-		scope := fmt.Sprintf("[{ \"--when\" = { commands = [%q] }, git = { executable-path = %q } }]", push.command, other)
+		scope := fmt.Sprintf("[{ \"--when\" = { commands = [%s] }, git = { executable-path = %s } }]", workspace.TOMLString(push.command), workspace.TOMLString(other))
 		for _, spelling := range []struct {
 			name string
 			args []string
@@ -1078,6 +1108,7 @@ func passingLegion(t *testing.T, path string) string {
 // git.executable-path naming another git, is refused in the shared check's words and with its
 // status, and legion is never run.
 func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -1086,7 +1117,7 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 	}
 	// The git wrapper, under the name and in the directory the jj wrapper looks for on PATH.
 	gitWrapper := wrapperCopy(t, bin, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), filepath.Join(dir, "git-argv")),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), filepath.Join(dir, "git-argv"))),
 	})
 	repo := filepath.Join(dir, "repo")
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With("PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"))
@@ -1100,16 +1131,12 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 		t.Helper()
 		at := t.TempDir()
 		legionLog = filepath.Join(at, "legion-argv")
-		script = wrapperCopy(t, at, "jj",
-			[2]string{"real=/usr/local/bin/jj", "real=" + real},
-			[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + gitWrapper},
-			[2]string{"legion=/opt/legion/bin/legion", "legion=" + logging(t, filepath.Join(at, "stand-in-legion"), legionLog)},
-		)
+		script = jjWrapperCopy(t, at, real, gitWrapper, logging(t, filepath.Join(at, "stand-in-legion"), legionLog))
 		return script, legionLog
 	}
 	// first is the git wrapper's layer in front of every line the wrapper runs; last is the layer
 	// it writes once more on a push, the last one jj reads.
-	force := `--config=git.executable-path="` + gitWrapper + `"`
+	force := "--config=git.executable-path=" + workspace.TOMLString(gitWrapper)
 	first := []string{force, "--config-file=/dev/null"}
 	last := []string{"--config-file=/dev/null", force}
 
@@ -1165,8 +1192,8 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 			logged := logging(t, filepath.Join(at, "logged-jj"), realLog)
 			standIn := filepath.Join(at, "stand-in-jj")
 			body := "#!/bin/sh\n" +
-				"[ \"$*\" = '--ignore-working-copy --color=never config get git.executable-path' ] && exec '" + jj + "' \"$@\"\n" +
-				"exec '" + logged + "' \"$@\"\n"
+				"[ \"$*\" = '--ignore-working-copy --color=never config get git.executable-path' ] && exec " + shQuote(jj) + " \"$@\"\n" +
+				"exec " + shQuote(logged) + " \"$@\"\n"
 			if err := testexec.WriteFile(standIn, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -1246,6 +1273,7 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 // then put after `status`, a deeper level than the caller's own `--config`, so jj dropped the
 // caller's: `jj --config <a template> st` ran without it.
 func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -1254,13 +1282,9 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 	}
 	// The git wrapper, under the name and in the directory the jj wrapper looks for on PATH.
 	gitWrapper := wrapperCopy(t, bin, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), filepath.Join(dir, "argv")),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), filepath.Join(dir, "argv"))),
 	})
-	script := wrapperCopy(t, dir, "jj",
-		[2]string{"real=/usr/local/bin/jj", "real=" + jj},
-		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + gitWrapper},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + passingLegion(t, filepath.Join(dir, "stand-in-legion"))},
-	)
+	script := jjWrapperCopy(t, dir, jj, gitWrapper, passingLegion(t, filepath.Join(dir, "stand-in-legion")))
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With("PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"))
 	// plain names no git of its own and has the remote a real push has, so a push from it runs to
 	// jj's "Nothing changed." under jj 0.45 and 0.46 alike and runs no git.
@@ -1310,7 +1334,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 		{aliased, "aliases.debug", `["git", "push"]`},
 		{defaulted, "git.executable-path", "/usr/bin/git"},
 		{defaulted, "ui.default-command", `["git", "push"]`},
-		{carrier, "aliases.pa", `["git", "push", "-R", ` + strconv.Quote(another) + `]`},
+		{carrier, "aliases.pa", `["git", "push", "-R", ` + workspace.TOMLString(another) + `]`},
 		{twice, "git.executable-path", "/usr/bin/git"},
 		{twice, "aliases.q", `["--quiet"]`},
 		{twice, "ui.default-command", `["q", "git", "push"]`},
@@ -1429,6 +1453,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 // itself, with the scoped git: the remote then holds the bookmark, so the test can see another git
 // push.
 func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -1437,13 +1462,9 @@ func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
 	}
 	log := filepath.Join(dir, "argv")
 	gitWrapper := wrapperCopy(t, bin, "git", [2]string{
-		"real=/usr/bin/git", "real=" + logging(t, filepath.Join(dir, "stand-in-git"), log),
+		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
-	script := wrapperCopy(t, dir, "jj",
-		[2]string{"real=/usr/local/bin/jj", "real=" + jj},
-		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + gitWrapper},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + passingLegion(t, filepath.Join(dir, "stand-in-legion"))},
-	)
+	script := jjWrapperCopy(t, dir, jj, gitWrapper, passingLegion(t, filepath.Join(dir, "stand-in-legion")))
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With(
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",

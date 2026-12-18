@@ -8,8 +8,8 @@
 #
 # --context is required: kubectl's current context is never assumed, since more than one cluster can
 # hold a namespace of the same name. The line reporting what was applied names the cluster that
-# context points at. Both files go in as they are; a models.yml still holding the example's baseUrl
-# placeholder is refused, since nothing expands it.
+# context points at. Both files go in as they are; a models.yml still holding either of the
+# example's baseUrl placeholders is refused, since nothing expands them.
 #
 # It writes with a server-side apply under its own field manager, legion-operator-route-apply, and
 # forces conflicts: the two data keys become that manager's whichever manager held them before (an
@@ -35,8 +35,6 @@ me=operator-route/apply.sh
 namespace=legion
 name=legion-operator-route
 manager=legion-operator-route-apply
-# shellcheck disable=SC2016  # the example models.yml's literal placeholder, not an expansion
-placeholder='${MODEL_BASE_URL}'
 
 refuse() {
   echo "$me: $*" >&2
@@ -73,10 +71,15 @@ overlay=$dir/overlay.yml
 for file in "$models" "$overlay"; do
   [ -f "$file" ] && [ -r "$file" ] || fail "$file is not a readable file"
 done
-# A placeholder on a line before any comment is a value nothing will expand.
-if grep -qE '^[^#]*\$\{MODEL_BASE_URL\}' "$models"; then
-  fail "$models still holds $placeholder: put the model endpoint's base URL in its place"
-fi
+# unfilled NAME FIX refuses a models.yml still holding the example's ${NAME} placeholder on a line
+# before any comment, a value nothing will expand, saying FIX.
+unfilled() {
+  if grep -qE "^[^#]*\\\$\\{$1\\}" "$models"; then
+    fail "$models still holds \${$1}: $2"
+  fi
+}
+unfilled MODEL_BASE_URL "put the model endpoint's base URL in its place"
+unfilled OPENAI_MODEL_BASE_URL "put the OpenAI-compatible endpoint's base URL in its place, or remove the openai provider"
 
 cluster=$(kubectl config view -o jsonpath="{.contexts[?(@.name==\"$context\")].context.cluster}") ||
   fail "could not read the kubeconfig to resolve --context $context"

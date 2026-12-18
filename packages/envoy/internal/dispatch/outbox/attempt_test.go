@@ -58,9 +58,9 @@ func (p *countingPublisher) attempted() []string {
 	return append([]string(nil), p.topics...)
 }
 
-// seedThreeDestinationEvent appends a human reply to a session's comment on an issue routed to a
-// role: its issue topic, its role route and its author route.
-func seedThreeDestinationEvent(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+// seedRoutedCommentReply appends a human reply to a session's comment on an issue routed to a
+// role. It goes to both issue subjects, the role route and the comment author's subject.
+func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
@@ -81,7 +81,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedThreeDestinationEvent(t, database, broker)
+	event := seedRoutedCommentReply(t, database, broker)
 	next := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
@@ -93,7 +93,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	stop, atRest := runResting(t, outbox, timers)
 	defer stop()
 
-	waitFor(t, "the first event's three destinations tried", func() bool { return len(publisher.attempted()) >= 3 })
+	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
 	// Read after both the hold's scan and the LISTEN connection's catch-up scan have returned.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	if armed := timers.Armed(); len(armed) != 0 {
@@ -122,7 +122,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedThreeDestinationEvent(t, database, broker)
+	event := seedRoutedCommentReply(t, database, broker)
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -136,7 +136,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
-	waitFor(t, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
+	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
 	atRest("the holder to rest after the failing record write")
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, event.ID) != nil {
@@ -159,8 +159,8 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	waitFor(t, "the event published once the store records again", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 3 || attempts != 0 {
-		t.Fatalf("published_destinations = %v and attempt_count %d, want the three destinations and no attempt", destinations, attempts)
+	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 4 || attempts != 0 {
+		t.Fatalf("published_destinations = %v and attempt_count %d, want the four destinations and no attempt", destinations, attempts)
 	}
 }
 
@@ -190,7 +190,7 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedThreeDestinationEvent(t, database, broker)
+	event := seedRoutedCommentReply(t, database, broker)
 	unreachable := errors.New("bus: waiting for NATS to reconnect: context deadline exceeded")
 	publisher := &countingPublisher{failTopics: map[string]error{
 		roleTopic:                    denial(roleTopic),
@@ -212,7 +212,7 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	reply := seedThreeDestinationEvent(t, database, broker)
+	reply := seedRoutedCommentReply(t, database, broker)
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
 	seedFollower(t, database, askID, "follower")
 	askReply := appendEvent(t, database, broker, model.Event{

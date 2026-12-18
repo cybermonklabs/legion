@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,6 +48,7 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 		t.Fatalf("connect the listener's bus through the relay and the handshake hold: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	deps := budgetRouteDeps(t, client, fake)
 	// nats.go's Close and the stores' cleanups wait for the connection lock a held handshake holds,
 	// so the hold ends before them (cleanups run last registered, first run).

@@ -14,6 +14,7 @@ import {
   sessionAnswersWindow,
   sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
+import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -32,7 +33,6 @@ import {
   requestOf,
   skill,
 } from "../test/session-answers-requests";
-import { messageKey } from "./context-message";
 import {
   type CarriedAnswers,
   type LegacyOmission,

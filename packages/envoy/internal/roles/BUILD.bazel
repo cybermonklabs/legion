@@ -24,6 +24,7 @@ go_test(
     name = "roles_test",
     srcs = [
         "buckets_handshake_test.go",
+        "buckets_loss_test.go",
         "buckets_test.go",
         "forward_fence_test.go",
         "roles_test.go",
@@ -32,6 +33,8 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",

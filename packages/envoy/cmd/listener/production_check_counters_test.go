@@ -84,7 +84,14 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 	_, err := p.write("Delete", key, nil, func() (uint64, error) { return 0, p.KeyValue.Delete(key, opts...) })
 	return err
 }
-func (p *bucketWriteProbe) wrap(kv nats.KeyValue) nats.KeyValue { p.KeyValue = kv; return p }
+
+// wrap installs p over kv: over its legacy handle, and as its jetstream twin (bucketWriteProbeJS)
+// over the jetstream handle a write under its caller's context goes through (watchHandleFor), on
+// kv's own connection.
+func (p *bucketWriteProbe) wrap(kv bus.KeyValue) bus.KeyValue {
+	p.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
+}
 
 // stopReportingClock makes the hourly ticker's deferred Stop observable, so a
 // stopped known store proves its held pass returned without releasing the answer.
@@ -126,11 +133,11 @@ func newProductionCounterRig(t *testing.T) *productionCounterRig {
 	r := &productionCounterRig{start: start, met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
 	r.counters = newProductionCheckCounters(r.met)
 	r.client = setupPublishTestClient(t)
-	r.harness = newListenerDeliveryHarnessWith(t, r.client, []store.OpenOption{
-		store.WithClock(r.stamp.Now), store.WithTimerClock(r.interestTimers),
+	r.harness = newListenerDeliveryHarnessAt(t, r.client, r.stamp.Now, []store.OpenOption{
+		store.WithTimerClock(r.interestTimers),
 		store.WithReaperCounters(r.counters.reaper()),
 		store.WithBucketWrap(r.interestWrites.wrap),
-	}, session.WithSessionClock(r.stamp.Now), session.WithSessionBucketWrap(r.sessionWrites.wrap))
+	}, session.WithSessionBucketWrap(r.sessionWrites.wrap))
 	r.knownClock = &stopReportingClock{Clock: r.knownTimers, stopped: make(chan time.Duration, 32)}
 	r.known = openKnownSessionsOn(t, r.client.Conn, r.stamp.Now,
 		session.WithKnownSessionTimers(r.knownClock),
@@ -259,7 +266,7 @@ func (r *productionCounterRig) seedKnown(t *testing.T, chunked bool) {
 
 func (r *productionCounterRig) reap(t *testing.T) {
 	t.Helper()
-	if _, err := r.harness.registry.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
+	if _, err := r.harness.registry.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -546,7 +553,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		before := productionCounterSamples(t, r.met, false)
 		r.resetWrites()
 		judged := make(map[string]bool, len(keys))
-		sweep, err := r.harness.registry.Reap(func(id string) (bool, error) {
+		sweep, err := r.harness.registry.Reap(testwait.Context(t), func(id string) (bool, error) {
 			judged[id] = true
 			return false, nil
 		}, interestLastWrite(r.harness.registry), store.InterestReapGrace)
@@ -623,8 +630,9 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				r.stamp.Advance(age)
 				result := make(chan error, 1)
 				returned = result
+				ctx := testwait.Context(t)
 				go func() {
-					_, err := r.harness.registry.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace)
+					_, err := r.harness.registry.Reap(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace)
 					result <- err
 				}()
 			case "InterestChunksCollected":

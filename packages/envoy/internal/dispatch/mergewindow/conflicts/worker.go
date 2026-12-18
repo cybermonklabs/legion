@@ -124,12 +124,13 @@ type ForwardMergeRequest struct {
 
 func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
 
-// ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
-// so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
-// two parents of which Base holds at least one, the first or the second, and whose tree is the
-// tree a clean re-merge of its two parents writes. A merge that resolved a conflict, or that
-// adds an edit neither parent has, answers false, so an approval of From carries across no change
-// its reviewer did not see.
+// ForwardMergeAnswer says whether From is an ancestor of To and every commit of From..To that
+// Base does not hold merges Base into the branch. ForwardMergeOnly requires a two-parent merge,
+// one parent held by Base in either position, whose tree is the tree a clean re-merge writes.
+// BaseMergesOnly also accepts a two-parent merge whose re-merge conflicts, but neither a merge
+// whose parents merge cleanly to another tree nor one with three or more parents.
+// ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
+// worker built before BaseMergesOnly was added still serves clean-merge proofs.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
 // least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
 // more than two parents.
@@ -139,6 +140,7 @@ func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
 type ForwardMergeAnswer struct {
 	Pair             ForwardMergePair `json:"pair"`
 	ForwardMergeOnly bool             `json:"forward_merge_only"`
+	BaseMergesOnly   bool             `json:"base_merges_only"`
 	ConflictMerges   []string         `json:"conflict_merges"`
 	Error            string           `json:"error,omitempty"`
 }
@@ -190,8 +192,9 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
-// NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
-// /livez. It has no authentication of its own, so its deployment admits Dispatch's pods alone.
+// NewHandler serves POST /v1/conflicts, /v1/forward-merges, /v1/staging and
+// /v1/staging-refs/delete, and GET /livez. It has no authentication of its own, so its deployment
+// admits Dispatch's pods alone.
 // gitDir holds a bare, blobless clone per repository; origin is the server the clones fetch
 // from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
 // container's CPU limit, when parallel is 0 or less).
@@ -227,6 +230,8 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/staging", h.stage)
+	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
 	h.mux = mux
 	return h
 }
@@ -777,9 +782,9 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put f
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, merges, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	answer, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only, ConflictMerges: merges}
+	return answer
 }

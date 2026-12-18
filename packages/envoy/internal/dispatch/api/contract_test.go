@@ -133,8 +133,8 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	issuerKey := contractIssuerKey(t)
 	issuer.Publish(issuerKey)
 	subjects := ciphertest.Identities(t)
-	// An enrollment's lease is a window a test needs open for its whole run, and the race job's
-	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
+	// An enrollment's lease is a window a test needs open for its whole run, and the race targets'
+	// 70-minute deadline outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	// Issuers is BROKER_K8S_OIDC_ISSUER naming the rig's one issuer, whose URL a token login's
 	// credential and a pod's enrollment record, as cmd/cipherd wires it.
 	enr := &enroll.Service{
@@ -168,8 +168,8 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		}
 	}
 	// A person's machine login waits pending from the rig's clock, which stands still where the rig
-	// was made, for the whole of a test's run, and the race job's 70-minute guard outlasts any
-	// shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
+	// was made, for the whole of a test's run, and the race targets' 70-minute deadline outlasts
+	// any shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
 	mach := &machine.Service{
 		Store: brokerStore, Enroll: enr, Policy: cur,
 		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: pastTheRun, CredentialLifetime: 7 * 24 * time.Hour,
@@ -280,8 +280,8 @@ func (rig *contractRig) newSessionEnrollment(t *testing.T, operator string) (enr
 		t.Fatalf("insert launcher_credentials: %v", err)
 	}
 	enrollmentID = uuid.NewString()
-	// The lease is a window the test needs open for its whole run, and the race job's 70-minute
-	// guard outlasts an hour, so it is pastTheRun: no slow run sees the session's lease lapse.
+	// The lease is a window the test needs open for its whole run, and the race targets' 70-minute
+	// deadline outlasts an hour, so it is pastTheRun: no slow run sees the session's lease lapse.
 	if _, err := rig.brokerStore.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		values ($1,'session',$2,$3,$4,$5, now() + make_interval(secs => $6))`, enrollmentID, "session-"+t.Name(), operator, thumbprint, credentialID, pastTheRun.Seconds()); err != nil {
 		t.Fatalf("insert enrollments: %v", err)
@@ -933,7 +933,8 @@ func (rig *contractRig) tokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
 	// clock, and the credential's expires_at, the sooner of exp and the broker's
 	// time.Now()+MaxTokenLoginLifetime, which the machine-login list judges against Postgres now().
 	// Both hold because the token is minted in the call that logs in and never kept for a later
-	// login: the race job's 70-minute guard outlasts the hour, so a kept token could expire mid-run.
+	// login: the race targets' 70-minute deadline outlasts the hour, so a kept token could expire
+	// mid-run.
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	key := contractSigningKey(t)
 	compact, err := record.Sign(key, rig.BrokerURL,

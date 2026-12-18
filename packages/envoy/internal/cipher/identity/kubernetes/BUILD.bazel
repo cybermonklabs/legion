@@ -38,6 +38,7 @@ go_test(
         "pods_test.go",
         "settings_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":kubernetes"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

@@ -3,17 +3,17 @@
 # text an agent of the rig gets comes from the label's own code, built in the label's own tree:
 # five tests of the label's daemon module. Three of them each read a request and write an answer,
 # and one runs the label's whole daemon for a scored run. The fifth, TestRigDaemon, runs that
-# daemon in its own case; it is a check of its own (CI's daemon-go job), and no verb runs it.
-# This script lives in the label's checkout and runs that checkout's tests. Its request and answer
-# files are the shapes of scored-runs-contracts.ts.
+# daemon in its own case; it is a check of its own (//packages/daemon/internal/daemon:daemon_test,
+# in ci.yaml's test-x86_64 leg), and no verb runs it. This script lives in the label's checkout and
+# runs that checkout's tests. Its request and answer files are the shapes of
+# scored-runs-contracts.ts.
 #
 #   label-texts.sh build [--compile]
-#       Compiles the three test binaries with `go test -c -tags e2e`, once for each state of the
-#       label's tree (its commit, and the digest of its changes when it has any), into
-#       $RIG_TEXTS_BIN/<commit>[-<digest>]/. The tag puts TestRigDaemonLive into the daemon
-#       binary. Then it runs the own case of TestRigWorld, TestRigLaunch and TestRigPlanCheck,
-#       with no request, and prints the three `--- PASS:` lines. With --compile it makes the
-#       binaries and runs no test.
+#       Uses the supplied prebuilt binaries for their named checkout and tree, otherwise compiles
+#       with `go test -c -tags e2e` once per tree state into $RIG_TEXTS_BIN/<commit>[-<digest>]/.
+#       The e2e tag puts TestRigDaemonLive into the daemon binary. Then it runs the own case of
+#       TestRigWorld, TestRigLaunch and TestRigPlanCheck, with no request, and prints the three
+#       `--- PASS:` lines. With --compile it prepares the binaries and runs no test.
 #   label-texts.sh world <request> <answer>        runs TestRigWorld      (internal/workflow)
 #   label-texts.sh launch <request> <answer>       runs TestRigLaunch     (internal/daemon)
 #   label-texts.sh plan-check <request> <answer>   runs TestRigPlanCheck  (internal/api)
@@ -22,6 +22,11 @@
 #       binary exits 0 when -test.run selects no test, so the run passes only with the test's own
 #       `--- PASS: <test>` line and an answer file the run wrote. Each test refuses a request field
 #       it does not handle, naming the field.
+#   label-texts.sh key <checkout>
+#       Prints the key tree_key gives the label checkout <checkout>, any label tree, which build
+#       keys a tree's binaries by: the rig's feature reader keys its records with its own
+#       checkout's script (label-features.ts labelTree), so a label whose own script has no such
+#       verb still gets the same key. It needs neither the test files nor RIG_TEXTS_BIN.
 #   label-texts.sh daemon <request> <ready> <status> <record>
 #       Runs TestRigDaemonLive (internal/daemon) the same way, with the four absolute paths in
 #       RIG_TEXTS_REQUEST, RIG_TEXTS_READY, RIG_TEXTS_STATUS and RIG_TEXTS_RECORD. It needs the
@@ -33,20 +38,29 @@
 #       passes on to it. The run passes only with the test's own `--- PASS: TestRigDaemonLive` line
 #       and the three files.
 #
-# RIG_TEXTS_BIN, which every verb needs, is the directory the binaries are built in: an absolute
-# path outside the label's checkout, so that the build leaves the checkout as it was (git lists
-# nothing new, and jj snapshots nothing). The rig gives each checkout a directory of its own under
-# its work directory (rig.sh load_label), as it builds every other output there, so the labels of
-# one checkout share its builds.
+# RIG_TEXTS_BIN, which every other verb needs, is the directory the binaries are built in: an
+# absolute path outside the label's checkout, so that the build leaves the checkout as it was (git
+# lists nothing new, and jj snapshots nothing). The rig gives each checkout a directory of its own
+# under its work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN (rig.sh
+# load_label), as it builds every other output there: each state of a tree has a directory of its
+# own under it, so the labels that share one compile each tree once.
+# RIG_TEXTS_PREBUILT_CHECKOUT, RIG_TEXTS_PREBUILT_KEY and RIG_TEXTS_PREBUILT_DIR together select
+# e2e-tagged workflow.test, daemon.test and api.test for that checkout and tree state alone. Other
+# labels and changed trees still build their own binaries.
+# RIG_TEXTS_REQUIRE_PREBUILT=1 refuses to compile that checkout when its directory is missing or
+# its tree changed. Other checkouts still compile their own binaries.
+#
 #
 # Exit codes:
 #   0  the verb did what it says.
-#   1  a run failed: the compile, a test that failed, a binary that printed no `--- PASS: <test>`
-#      line, a run that wrote no answer file or one of the daemon's three files, or a binary that
-#      build has not made.
+#   1  a run failed: a tree whose state has no key (a git step or a hash of tree_key that failed),
+#      the compile, a test that failed, a binary that printed no `--- PASS: <test>` line, a run
+#      that wrote no answer file or one of the daemon's three files, or a binary that build has
+#      not made.
 #   2  a usage error, a label that lacks one of the five test files (each is named), a
-#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, or a daemon
-#      verb with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRES_URL unset (each is named).
+#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, a key verb's
+#      checkout that is no directory, or a daemon verb with RIG_TEXTS_NATS_URL or
+#      RIG_TEXTS_POSTGRES_URL unset (each is named).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -54,7 +68,7 @@ label=$(cd "$here/../../../.." && pwd)
 daemon="$label/packages/daemon"
 
 usage() {
-  echo "usage: label-texts.sh build [--compile] | world|launch|plan-check <request> <answer> | daemon <request> <ready> <status> <record>" >&2
+  echo "usage: label-texts.sh build [--compile] | world|launch|plan-check <request> <answer> | key <checkout> | daemon <request> <ready> <status> <record>" >&2
   exit 2
 }
 
@@ -108,32 +122,49 @@ require_bin() {
 
 # tree_key prints the state of the label's tree that its binaries are built from: its commit, and
 # when the tree has changes (a control's label tree has), a digest of them, untracked files
-# included.
+# included. It checks each step and exits 1 with no key when one fails: bash runs a command
+# substitution without set -e, and build and each verb but key run tree_key in one, so a git
+# status, a git diff, an untracked listing or a hash that failed unchecked would give the clean
+# commit's key or a partial one, which names another tree's binaries.
 tree_key() {
-  local commit changes
+  local commit changes digest
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
     echo "label-texts: $label is not a git checkout with a commit" >&2
     exit 1
   fi
-  changes=$(git -C "$label" status --porcelain --untracked-files=all)
+  if ! changes=$(git -C "$label" status --porcelain --untracked-files=all); then
+    echo "label-texts: git status of $label failed, so its tree has no key" >&2
+    exit 1
+  fi
   if [ -z "$changes" ]; then
     echo "$commit"
     return
   fi
-  local digest
-  digest=$(
-    cd "$label"
-    git diff HEAD --binary
-    git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum --
-  )
-  digest=$(printf '%s' "$digest" | sha256sum)
+  if ! digest=$(
+    cd "$label" || exit 1
+    git diff HEAD --binary || exit 1
+    git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
+  ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
+    echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2
+    exit 1
+  fi
   echo "$commit-${digest:0:12}"
+}
+
+# The caller binds the binaries to one checkout; a historical label must compile its own code.
+use_prebuilt() {
+  [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_KEY:-}" ] &&
+    [ "$key" = "$RIG_TEXTS_PREBUILT_KEY" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]
 }
 
 # require_binary prints the built binary of package pkg for this label's tree, and exits 1 when
 # build has not made it.
 require_binary() {
   local binary="$out/$1.test"
+  if use_prebuilt; then binary="$RIG_TEXTS_PREBUILT_DIR/$1.test"; fi
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1
@@ -150,19 +181,42 @@ require_pass() {
   fi
 }
 
+# test_binary_env [NAME...] sets test_env to an `env` command that runs a built test binary as go
+# test runs one: without the rules_go wrapper (GO_TEST_WRAP=0), which otherwise writes its report
+# over the outer test's (XML_OUTPUT_FILE) and interposes a process on the daemon's signal path, and
+# without what a Bazel test action sets for its own test, which a rules_go test main reads:
+# TEST_TIMEOUT (its -test.timeout, with a SIGTERM handler that does nothing), TESTBRIDGE_*
+# (TESTBRIDGE_TEST_ONLY replaces -test.run), and TEST_SRCDIR, TEST_WORKSPACE and TEST_TARGET,
+# from which envoy's testcheckout.Find would take the outer action's tree for the checkout. Each
+# NAME is unset too.
+test_binary_env() {
+  local name
+  test_env=(env)
+  for name in $(compgen -e); do
+    case $name in
+      TEST_TIMEOUT | TEST_SRCDIR | TEST_WORKSPACE | TEST_TARGET | TESTBRIDGE_*) test_env+=(-u "$name") ;;
+    esac
+  done
+  for name; do test_env+=(-u "$name"); done
+  test_env+=(GO_TEST_WRAP=0)
+}
+
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
-# as go test runs a test binary, and exits 1 unless the test ran and passed.
+# as go test runs a test binary (test_binary_env), and exits 1 unless the test ran and passed.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0
+  local -a test_env
   binary=$(require_binary "$pkg")
   if [ -n "$request" ]; then
     rm -f -- "$answer"
+    test_binary_env
     output=$(cd "$daemon/internal/$pkg" &&
-      RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   else
+    test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
     output=$(cd "$daemon/internal/$pkg" &&
-      env -u RIG_TEXTS_REQUEST -u RIG_TEXTS_ANSWER "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
   if [ "$status" -ne 0 ]; then
@@ -207,11 +261,14 @@ run_daemon() {
   tee_pid=$!
   # The binary gets the pipe as its stdout and stderr, and no other descriptor this script holds,
   # so tee ends once the binary, and each process it gave its stdout or stderr, has ended.
+  local -a test_env
+  test_binary_env
   (exec {stream}>&-
     cd "$daemon/internal/daemon" &&
-    RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file RIG_TEXTS_RECORD=$record \
-      LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL exec "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
-  # $! is the binary's pid, not tee's, so the status the waits below read is the binary's own.
+    exec "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file \
+      RIG_TEXTS_RECORD=$record LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
+  # $! is the binary's pid, not tee's: the subshell execs env, which execs the binary in the same
+  # process, so the status the waits below read is the binary's own.
   pid=$!
   exec {stream}>&-
   # A wait that a trapped signal cuts short returns at once, and the next wait still returns the
@@ -258,10 +315,31 @@ compile() {
 # build [--compile] makes the binaries of this label's tree once, then runs each own case unless
 # it is told to compile alone.
 build() {
+  local key
+  key=$(tree_key) || exit 1
   local only_compile=$1
   mkdir -p "$bin_root"
-  out="$bin_root/$(tree_key)"
-  if [ ! -f "$out/built" ]; then
+  out="$bin_root/$key"
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] || {
+      echo "label-texts: RIG_TEXTS_PREBUILT_CHECKOUT is missing" >&2
+      exit 1
+    }
+    if [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+      [ "$key" = "${RIG_TEXTS_PREBUILT_KEY:-}" ] || {
+        echo "label-texts: current tree differs from RIG_TEXTS_PREBUILT_KEY" >&2
+        exit 1
+      }
+      [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] || {
+        echo "label-texts: RIG_TEXTS_PREBUILT_DIR is missing for the current tree" >&2
+        exit 1
+      }
+    fi
+  fi
+  if use_prebuilt; then
+    local pkg
+    for pkg in workflow daemon api; do require_binary "$pkg" >/dev/null; done
+  elif [ ! -f "$out/built" ]; then
     local bin
     bin=$(mktemp -d "$bin_root/build.XXXXXX")
     if ! (compile "$bin"); then
@@ -321,12 +399,22 @@ case $verb in
     existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
-    out="$bin_root/$(tree_key)"
+    key=$(tree_key) || exit 1
+    out="$bin_root/$key"
     case $verb in
       world) run_test workflow TestRigWorld "$request" "$answer" ;;
       launch) run_test daemon TestRigLaunch "$request" "$answer" ;;
       plan-check) run_test api TestRigPlanCheck "$request" "$answer" ;;
     esac
+    ;;
+  key)
+    [ "$#" -eq 1 ] || usage
+    if [ ! -d "$1" ]; then
+      echo "label-texts: no checkout $1" >&2
+      exit 2
+    fi
+    label=$(cd -- "$1" && pwd)
+    tree_key
     ;;
   daemon)
     [ "$#" -eq 4 ] || usage
@@ -336,7 +424,8 @@ case $verb in
     existing_parent "$2" ready
     existing_parent "$3" status
     existing_parent "$4" record
-    out="$bin_root/$(tree_key)"
+    key=$(tree_key) || exit 1
+    out="$bin_root/$key"
     run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;
   *) usage ;;

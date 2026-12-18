@@ -283,6 +283,39 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 	}
 }
 
+// An answer the handler noted as carried (NoteCarried) is an upstream's own, whatever its status: a
+// 404 or a 403 of GitHub's goes on with its body byte for byte, no answer_id added and its length
+// kept, writes no refusal line and is counted served under HTTP_<status>, as the airlock counts a
+// service's answer (CountCarried). Named revert: drop the carried checks of WriteHeader and finish,
+// and the 404 is held, gains answer_id and writes a refusal line.
+func TestACarriedAnswerGoesOnAsItCameAndRefusesNothing(t *testing.T) {
+	const body = `{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}`
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				answer.FromWriter(w).NoteCarried()
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			}))
+			w := r.serve(httptest.NewRequest(http.MethodPost, "/", nil))
+			if w.Code != status || w.Body.String() != body || w.Header().Get("Content-Length") != fmt.Sprint(len(body)) {
+				t.Errorf("answer = %d %q with length %q, want %d and the body as it came", w.Code, w.Body, w.Header().Get("Content-Length"), status)
+			}
+			if !idPattern.MatchString(w.Header().Get(answer.Header)) {
+				t.Errorf("%s = %q, want the answer's id", answer.Header, w.Header().Get(answer.Header))
+			}
+			if lines := r.lines(t); len(lines) != 0 {
+				t.Errorf("a carried %d wrote %v, want no line", status, lines)
+			}
+			if got := r.count(t, fmt.Sprintf(`outcome="served",code="HTTP_%d",caller_class="public"`, status)); got != "1" {
+				t.Errorf("a carried %d counted %s served, want 1", status, got)
+			}
+		})
+	}
+}
+
 // A code a writer noted for the refusal it was about to write names no other answer: a writer
 // that notes one and then answers 500 instead, as the approval page does when its template
 // fails, is counted failed under HTTP_500, and writes no line.

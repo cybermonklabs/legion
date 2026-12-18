@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -17,13 +18,24 @@ type slowWriteInput struct {
 	DelayMS int64  `json:"delay_ms"`
 }
 
+// slowWriteArm is what the slow-write hook holds for one armed route: the delay each keyed run of
+// it waits, and the channel the route's disarm closes, which ends every wait still running there.
+// A re-arm keeps the channel, so a disarm releases the runs held under every arm since the route
+// was last disarmed.
+type slowWriteArm struct {
+	delay    time.Duration
+	released chan struct{}
+}
+
 // armSlowWrite is POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow, {method,
 // path, delay_ms}: from now on every keyed run of that method and exact request path, once its key
 // is claimed, waits delay_ms on its handler's context before the handler runs (slowedByTestHook),
 // so a browser test can drive a write Dispatch takes longer to finish than the page waits for an
-// answer, without holding the request in the browser. It replaces what an earlier call armed for
-// that method and path; delay_ms 0 disarms it. Test-only: mounted only under
-// Deps.TestHooksEnabled.
+// answer, without holding the request in the browser. It replaces the delay an earlier call armed
+// for that method and path; delay_ms 0 disarms it, and every run still waiting on it then goes on
+// to its handler at once, so a test can hold a run for as long as it takes something to happen and
+// end the hold when it has, rather than guess a delay that outlasts it. Test-only: mounted only
+// under Deps.TestHooksEnabled.
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -42,29 +54,56 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route := input.Method + " " + input.Path
+	s.slowWritesArming.Lock()
+	held, armed := s.slowWrites.Load(route)
 	if input.DelayMS == 0 {
-		s.slowWrites.Delete(route)
+		if armed {
+			s.slowWrites.Delete(route)
+			close(held.(*slowWriteArm).released)
+		}
 	} else {
-		s.slowWrites.Store(route, time.Duration(input.DelayMS)*time.Millisecond)
+		released := make(chan struct{})
+		if armed {
+			released = held.(*slowWriteArm).released
+		}
+		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, released: released})
 	}
+	s.slowWritesArming.Unlock()
 	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
 }
 
 // slowedByTestHook is handler behind the slow-write hook's delay for the request's method and path,
 // when armSlowWrite armed one. The delay waits on the handler's own context: the one keyedWrites
-// detaches from the client, so a client that gives up does not end it. A context that ends during
-// the delay ends the run with the handler never called, answered 503 as an interrupted run is, so
-// the key is released and nothing is written.
+// detaches from the client, so a client that gives up does not end it. A disarm ends the delay
+// early and the handler runs. A context that ends during the delay ends the run with the handler
+// never called, answered 503 as an interrupted run is, so the key is released and nothing is
+// written.
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
-		if delay, armed := s.slowWrites.Load(route); armed {
-			if s.clock().Sleep(r.Context(), delay.(time.Duration)) != nil {
+		if held, armed := s.slowWrites.Load(route); armed {
+			if !s.waitSlowWrite(r.Context(), held.(*slowWriteArm)) {
 				writeError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
 				return
 			}
 		}
 		handler(w, r)
+	}
+}
+
+// waitSlowWrite waits arm's delay out on ctx - the handler's own context - or until the route is
+// disarmed, answering whether the run goes on to its handler. False is a context that ended inside
+// the delay, whose run never reaches its handler.
+func (s *server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
+	timer := s.clock().NewTimer(arm.delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C():
+		return true
+	case <-arm.released:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }

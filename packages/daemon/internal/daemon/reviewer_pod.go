@@ -1,191 +1,208 @@
 package daemon
 
-// A reviewer starts only in an issue pod at or above the contract floor. The reviewer works in a
-// git clone of its own, with a git that runs no program a configuration names
-// (internal/workspace's ProvisionReviewClone and ReviewGitEnv), and only a pod a daemon at or
-// above the floor made serves that: an older pod's role-init makes no clone and its launcher works
-// the wrong path, so a reviewer started in such a pod would review in the issue's shared
-// workspace. Each issue pod records the contract of the daemon that made it
-// (internal/runtime/sandbox's contractAnnotation), and the floor rule reads it
-// (sandbox.Contracts.Below).
+// A review role the deployment or an issue's plan defines needs a pod whose role-init prepares its
+// recorded review commits and tells it LEGION_REVIEW_GIT for it, as every role-init does for the
+// built-in reviewer (sandbox.Contracts.ReviewRolesGap): a pod made below that capability prepares
+// them for the built-in reviewer alone. Such a pod is replaced through its normal update round,
+// which the pod-update sweep opens for the role's claim or start, by the claim's role and the plan
+// in force (podupdate.go's groupDrift). The runtime refuses new launches of the role there
+// (sandbox's reviewRoleAwaitsCommits, runtime.AwaitingPodRound), and the role's live process there
+// receives no new task or held message (waits). The built-in reviewer waits on nothing here, and no
+// role waits on the contract floor here: the general update round replaces a pod below the floor.
 //
-// The replacement is the pod's own update round (podupdate.go): the floor's drift breaks the pod
-// (runtime.DriftFloor), so its round asks every role in the pod to push its work and answer, and
-// replaces the pod once they have, or at its bound. A reviewer's launch into such a pod is refused
-// by the Sandbox runtime until that round replaces it (sandbox's reviewerAwaitsFloor,
-// runtime.AwaitingPodRound), and its claim waits on the pod (supervise.Claim.AwaitsPod). A
-// reviewer whose process already runs in such a pod is handed no task and no held message there
-// (waits). A reviewer waiting for replacement exempts the round from opening limits, not from
-// a project pause (reviewerWaitsOnFloor, openPodUpdateUnderLimits).
-//
-// Under a runtime that runs no issue pods (tmux) nothing here holds anything: a pane runs on the
-// daemon's own host, whose reviewer clone the daemon makes itself (specs.reviewerGit).
+// Tmux runs no issue pods. The daemon prepares each review role's commits on its own host
+// (specs.reviewerEnvironment), so this gate holds nothing there.
 
 import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// reviewerPodReplacedLine is the line written once for each pod a reviewer waits on below the
-// contract floor.
-const reviewerPodReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor"
-
-// reviewerPods is the daemon's reviewer floor rule: whether a reviewer's issue pod is below the
-// floor, and, by issue, the pod a reviewer waits on to be replaced, which the update-round sweep
-// reads (waitsFor). It keeps nothing in the store: a restarted daemon holds the reviewer again,
-// and records the pod again.
-type reviewerPods struct {
-	// pods is the Sandbox runtime's reading of the contract an issue's live pod records its maker
-	// at ((*sandbox.Runtime).IssuePodContract), nil under a runtime that runs no issue pods.
-	pods      func(issue string) (sandbox.PodContract, bool)
-	contracts sandbox.Contracts
-	log       *slog.Logger
+// reviewRolePods holds the tasks and held messages of a review role the deployment or the issue's
+// plan defines whose issue's live pod lacks the role-init that prepares its recorded review
+// commits. For each issue it records the pod its review roles await and, for each delivery held
+// there, the claim it is held for and when that hold began: a claim's machine names its pending
+// task by its one source (supervise.PendingTaskHold), and the outbox names each row by its own id
+// (outboxHoldSource), so one held thing is one hold. It logs the pod when a delivery of the issue
+// is first held on it, and again only after every hold there has ended; the pod-update walk dates
+// and names the wait of a review role whose process runs in the pod from its oldest hold
+// (held, waitBegan, waitingRoles), which records no wait of its own. A hold ends with the thing it
+// was taken for: the delivery gets through (waits), the machine retires its held task
+// (supervise.Deps.DeliveryHoldEnds), the held row ends undelivered (outbox.releaseReviewHold), or
+// the claim fails or retires (keepOnly). This map is memory-only: a restarted daemon checks and
+// records each hold again, as a claim's machine begins its own wait on a pod again
+// (supervise.Claim.AwaitsPodSince).
+type reviewRolePods struct {
+	// pods is the runtime's reading of whether an issue's live pod lacks a role's recorded review
+	// commits (runtime.IssuePodReviewCommits), the one the pod-update walk reads too
+	// (reviewCommitsLack); nil under a runtime that runs no issue pods.
+	pods runtime.IssuePodReviewCommits
+	// now is the daemon's clock, the one the walk reads a decline of the pod against
+	// (podKeepStands).
+	now func() time.Time
+	log *slog.Logger
 
 	mu      sync.Mutex
-	waiting map[string]string
+	waiting map[string]reviewPodWait
 }
 
-func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.Logger) *reviewerPods {
-	p := &reviewerPods{contracts: contracts, log: log, waiting: map[string]string{}}
-	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
-		p.pods = sandboxRuntime.IssuePodContract
-	}
+// reviewPodWait is the pod an issue's review roles await, and the moment each delivery held there
+// began to wait.
+type reviewPodWait struct {
+	pod   string
+	holds map[reviewHoldKey]time.Time
+}
+
+// reviewHoldKey is one held delivery of an issue's pod: the claim it is held for, and the name its
+// holder gives it (supervise.Deps.DeliveryWaits's source).
+type reviewHoldKey struct {
+	token  claim.Token
+	source string
+}
+
+// reviewHolds is, for each claim a delivery is held for on an issue's pod, the moment its oldest
+// hold began (reviewRolePods.held). Nil holds nothing.
+type reviewHolds map[claim.Token]time.Time
+
+func newReviewRolePods(rt runtime.Runtime, now func() time.Time, log *slog.Logger) *reviewRolePods {
+	p := &reviewRolePods{now: now, log: log, waiting: map[string]reviewPodWait{}}
+	p.pods, _ = rt.(runtime.IssuePodReviewCommits)
 	return p
 }
 
-// belowFloor is the live pod of c's issue, the contract it records and the floor's reason, where c
-// is a reviewer's claim and that pod is below the floor (sandbox.Contracts.Below). A pod the
-// runtime does not answer live (no Sandbox, a suspended one, a pod that ended) is none: the launch
-// makes a fresh pod, which records this daemon's contract.
-func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
-	if p == nil || p.pods == nil || c.Role != claim.RoleReviewer || c.Issue == "" {
-		return sandbox.PodContract{}, runtime.DriftReason{}, false
-	}
-	pod, live := p.pods(c.Issue)
-	if !live {
-		return sandbox.PodContract{}, runtime.DriftReason{}, false
-	}
-	reason, below := p.contracts.Below(pod)
-	return pod, reason, below
-}
-
-// behind is the stale-plugin lane's term (staleForTheLane): c is a reviewer whose issue pod is
-// below the floor, which the lane leaves to that pod's round. It records nothing, since the
-// state's count reads it too.
-func (p *reviewerPods) behind(c supervise.Claim) bool {
-	_, _, below := p.belowFloor(c)
-	return below
-}
-
-// awaitsFloorRound reports a launch with no process that waits on the same live pod
-// that cannot start its reviewer. A wait for a different pod cannot change a pause hold.
-func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
-	uid := podOf(c.AwaitsPod)
-	if c.Locator != nil || uid == "" {
-		return false
-	}
-	live, _, below := p.belowFloor(c)
-	return below && live.Pod == uid
-}
-
-// waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
-// outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
-// handed nothing there, whichever backend runs it and whatever contract its plugin records. What
-// waits stays queued until the reviewer can run in the replacement. note records which pod
-// it waits on so an eligible round can open outside the opening limits. The outbox reports
-// that wait at debug level (routineWaiting). A reviewer that can start clears the record.
-func (p *reviewerPods) waits(c supervise.Claim) error {
-	if p == nil || c.Role != claim.RoleReviewer {
+// waits holds new tasks and held messages for a review role the deployment or c's issue's plan
+// defines whose live pod's role-init prepares no recorded review commits
+// (supervise.Deps.DeliveryWaits, outbox.deliverHeld). reviews is the caller's answer to whether
+// c's role is a review role on its issue (supervise's sendPending takes it from the claim's
+// machine, deliverHeld from the outbox's one read of the attempt, by the claim's role), so this
+// reads no role's definition. source names the held thing, so each hold ends with its own
+// (release). The plugin's contract does not exempt it. With no live pod, the next launch creates
+// one at this daemon's contract, so nothing waits. A delivery that does not wait ends its own
+// hold: its role is no review role now (a later version of the plan can change its type), its pod
+// prepares the commits, or it has no pod, and either way that delivery waits no longer.
+func (p *reviewRolePods) waits(c supervise.Claim, reviews bool, source string) error {
+	if p == nil {
 		return nil
 	}
-	pod, reason, below := p.belowFloor(c)
-	if !below {
-		p.mu.Lock()
-		delete(p.waiting, c.Issue)
-		p.mu.Unlock()
+	if c.Role == claim.RoleReviewer || !reviews {
+		p.release(c.Issue, c.Token, source)
 		return nil
 	}
-	p.note(c.Issue, pod)
-	return routineWaiting{err: wait.Errorf("the reviewer of %s starts only in a pod at or above the contract floor %d, and its pod %s was made at %s: the pod's update round replaces it first",
-		c.Issue, p.contracts.Floor, pod.Pod, reason.Text)}
+	if p.pods != nil && c.Issue != "" {
+		if pod, reason, lacks := p.pods.PodLacksReviewCommits(c.Issue, c.Role); lacks {
+			p.hold(c.Issue, pod, reviewHoldKey{token: c.Token, source: source}, reason)
+			return routineWaiting{err: wait.Errorf("the review role %s of %s waits for its pod %s to be replaced: %s",
+				c.Role, c.Issue, pod, reason.Text)}
+		}
+	}
+	p.release(c.Issue, c.Token, source)
+	return nil
 }
 
-// note records pod as the one issue's reviewer waits on to be replaced, and writes the line the
-// first time a reviewer waits on that pod: the issue, the pod, the contract the pod records and
-// the floor.
-func (p *reviewerPods) note(issue string, pod sandbox.PodContract) {
+// hold records that the delivery key names is held on pod, issue's live pod, from now where that
+// delivery holds nothing there yet, and logs the pod where no delivery of the issue was held on it,
+// with the reason the runtime gives (sandbox.Contracts.ReviewRolesGap: the contract the pod records
+// and the capability it needs).
+func (p *reviewRolePods) hold(issue, pod string, key reviewHoldKey, reason runtime.DriftReason) {
 	p.mu.Lock()
-	first := p.waiting[issue] != pod.Pod
-	p.waiting[issue] = pod.Pod
+	held, ok := p.waiting[issue]
+	first := !ok || held.pod != pod
+	if first {
+		held = reviewPodWait{pod: pod, holds: map[reviewHoldKey]time.Time{}}
+		p.waiting[issue] = held
+	}
+	if _, holding := held.holds[key]; !holding {
+		held.holds[key] = p.now()
+	}
 	p.mu.Unlock()
 	if !first {
 		return
 	}
-	recorded := pod.Recorded
-	if !pod.Present {
-		recorded = "none"
-	}
-	p.log.Info(reviewerPodReplacedLine, "issue", issue, "pod", pod.Pod, "contract", recorded, "floor", p.contracts.Floor)
+	p.log.Info("supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
+		"issue", issue, "pod", pod, "reason", reason.Text)
 }
 
-// waitsFor is whether a reviewer of issue waits for pod, the pod the issue's claims record, to be
-// replaced. It reads and changes nothing.
-func (p *reviewerPods) waitsFor(issue, pod string) bool {
-	if p == nil {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	held, ok := p.waiting[issue]
-	return ok && held == pod
-}
-
-// keepOnly drops what is recorded for every issue but issues, sorted, the issues with a live
-// claim: an issue that has none starts no reviewer.
-func (p *reviewerPods) keepOnly(issues []string) {
+// release ends the hold of the delivery source names for token's claim on issue's pod: that
+// delivery got past the wait (waits), was retired by the claim's machine
+// (supervise.Deps.DeliveryHoldEnds), or ended undelivered (outbox.releaseReviewHold). Every other
+// hold of the claim stands. The issue's record goes with its last hold.
+func (p *reviewRolePods) release(issue string, token claim.Token, source string) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	maps.DeleteFunc(p.waiting, func(issue, _ string) bool {
-		_, found := slices.BinarySearch(issues, issue)
-		return !found
+	held, ok := p.waiting[issue]
+	if !ok {
+		return
+	}
+	delete(held.holds, reviewHoldKey{token: token, source: source})
+	if len(held.holds) == 0 {
+		delete(p.waiting, issue)
+	}
+}
+
+// held is, for each claim a delivery is held for on pod, issue's pod, the moment its oldest hold
+// began, and nil where none is held on that pod: what dates and names the wait of a review role
+// whose process runs in the pod (waitBegan, waitingRoles), which records no wait of its own. The
+// walk reads it once for each issue in each sweep, so the date and the names agree.
+func (p *reviewRolePods) held(issue, pod string) reviewHolds {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	held, ok := p.waiting[issue]
+	if !ok || held.pod != pod || len(held.holds) == 0 {
+		return nil
+	}
+	oldest := reviewHolds{}
+	for key, at := range held.holds {
+		if began, seen := oldest[key.token]; !seen || at.Before(began) {
+			oldest[key.token] = at
+		}
+	}
+	return oldest
+}
+
+// keepOnly ends every hold of a claim that is not live among groups, the sweep's claims by issue
+// (podUpdateGroups, which leaves out retired claims), and forgets each issue left with no hold: a
+// claim that failed or retired holds nothing, whatever was held for it.
+func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	maps.DeleteFunc(p.waiting, func(issue string, held reviewPodWait) bool {
+		maps.DeleteFunc(held.holds, func(key reviewHoldKey, _ time.Time) bool {
+			return !slices.ContainsFunc(groups[issue], func(c supervise.Claim) bool {
+				return c.Token == key.token && !supervise.FailedOrRetired(c.State)
+			})
+		})
+		return len(held.holds) == 0
 	})
 }
 
-// reviewerWaitsOnFloor is whether the round over pod, the pod issue's claims record, opens at once
-// and outside the project's two limits (openPodUpdateUnderLimits): reasons, the drift the sweep
-// read of that pod, holds the floor's kind, and a reviewer waits on the pod, either a reviewer's
-// launch the runtime refused for want of the pod's round (its claim waits on round's own pod,
-// awaitsRoundPod), or a reviewer whose task or held message the rule holds (waitsFor). A reviewer
-// of the first kind has its pod recorded and the line written here, as waits does for the second.
-func (s *supervision) reviewerWaitsOnFloor(issue string, group []supervise.Claim, pod, round string, reasons runtime.DriftReasons) bool {
-	if !slices.Contains(reasons.Kinds(), runtime.DriftFloor) {
-		return false
+// releaseReviewHold ends the hold of the row id names for token's claim on the pod of issue
+// (reviewRolePods.release), where the outbox's held row ended undelivered: deliverHeld's end for a
+// claim that failed or retired, and a conflict notice or a merge-forward message the workflow no
+// longer owes. A supervisor with no review holds holds nothing.
+func (r *outbox) releaseReviewHold(issue string, token claim.Token, id int64) {
+	if r.supervisor != nil {
+		r.supervisor.reviewHolds.release(issue, token, outboxHoldSource(id))
 	}
-	if s.reviewerPods.waitsFor(issue, pod) {
-		return true
-	}
-	if !slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer && awaitsRoundPod(c, round) }) {
-		return false
-	}
-	recorded := sandbox.PodContract{Pod: pod}
-	if s.reviewerPods != nil && s.reviewerPods.pods != nil {
-		if live, ok := s.reviewerPods.pods(issue); ok && live.Pod == pod {
-			recorded = live
-		}
-	}
-	if s.reviewerPods != nil {
-		s.reviewerPods.note(issue, recorded)
-	}
-	return true
 }
+
+// outboxHoldSource names an outbox row as the holder of a review hold (reviewHoldKey.source), apart
+// from the source a claim's machine names its pending task by (supervise.PendingTaskHold).
+func outboxHoldSource(id int64) string { return "outbox row " + strconv.FormatInt(id, 10) }

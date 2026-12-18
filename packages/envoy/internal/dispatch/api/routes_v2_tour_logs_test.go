@@ -49,6 +49,15 @@ func logsTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/events/pages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.issueOfEvents(t, 7), tour.issueOfEvents(t, 11)
+				return tourRequest{Query: url.Values{
+					"issue": {first, "MISSING-404", second}, "issue_before": {first + ":5"}, "events_limit": {"2"},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"id": tour.document(t)}, Query: url.Values{"after": {"0"}}, As: alice}

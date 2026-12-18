@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // stagedAhead leaves a row live for the whole test, until the test makes it due.
@@ -248,11 +250,12 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 	return startProcessWith(t, name, database, url, counter, nil, nil)
 }
 
-// startProcessWith connects with options, lets with amend the process's Deps, and calls set
-// on the constructed outbox before starting Run. Either callback can be nil.
+// startProcessWith connects to an already provisioned bus with options, lets with amend the
+// process's Deps, and calls set on the constructed outbox before starting Run. Either callback
+// can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -392,7 +395,8 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(holdClock))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -555,6 +559,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)
 	database, move := databaseMoment(t, storetest.Open(t), fake)
@@ -626,6 +631,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 // its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -835,6 +841,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	timers, holdClock := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	database := storetest.Open(t)
@@ -879,6 +886,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -968,6 +976,7 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -978,7 +987,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1169,7 +1178,8 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(renewals))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -1434,7 +1444,7 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 // batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
@@ -1469,8 +1479,8 @@ func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
 	outbox := New(deps)
 	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (store.ErrNestedAcquire).
-	held, release := store.HoldsConnection(store.WithTransactionTracking(context.Background()))
+	// connection of its own (poolguard.ErrNestedAcquire).
+	held, release := poolguard.HoldsConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer release()
 
 	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
@@ -1536,7 +1546,7 @@ func failedClaims(logged *lockedBuffer) int {
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}

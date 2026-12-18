@@ -833,7 +833,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
 		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
-			return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
+			return srv.viewerOf(ctx, model.BrowserActor("alice"))
 		})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)

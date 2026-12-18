@@ -37,13 +37,13 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
 		from := standingIn(issue.Phase)
-		got, why := returnStep(issue, w, from, 3)
+		got, why := returnStep(issue, w, from, 3, failReport)
 		if why != "" || got != stepPlace(3) {
 			t.Fatalf("returnStep(3) at step 4 = %+v, %q; want step 3 and no refusal", got, why)
 		}
 		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that failed; " +
 			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"
-		if got, why := returnStep(issue, w, from, 4); why != refusal || got != (record.TaskPlace{}) {
+		if got, why := returnStep(issue, w, from, 4, failReport); why != refusal || got != (record.TaskPlace{}) {
 			t.Fatalf("returnStep(4) at step 4 = %+v, %q; want the refusal %q", got, why, refusal)
 		}
 
@@ -58,7 +58,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, types, "implementer", "checker", "linter")
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2); why != "" || got != stepPlace(2) {
+		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2, failReport); why != "" || got != stepPlace(2) {
 			t.Fatalf("returnStep(2) at step 3 = %+v, %q; want step 2 and no refusal", got, why)
 		}
 	})
@@ -100,37 +100,15 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	}
 }
 
-// A fail of a step its task does not stand at is an error, not a stop: LEGION-208 stands in
-// testing while the task of its plan `implementer reviewer`, whose line holds no testing, waits at
-// no act, so no place of the line is where the tester's step stands (Walk.placeIn). The tester's
-// fail that names no step finds no row of the walk's table, and returnOf answers that the line
-// holds no such return; it does not read the miss as a step with no step before it, which would
-// stop the task at no step (stopUnreturned).
+// A missing place of the failed phase is an error, not the valid stop of a step with no earlier
+// implementation. This direct input exercises returnOf's guard without an inconsistent seed.
 func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-
-	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		pr, err := engine.store.PullRequest(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, *issue)
-		if err != nil {
-			return err
-		}
-		return engine.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
-	})
-	const want = "return the work of LEGION-208 from testing, where task a stands at {Kind: Position:0}: its line [implementing reviewing retro merging] holds no such return"
-	if err == nil || err.Error() != want {
-		t.Fatalf("the tester's fail of %s in testing on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
+	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
+	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
+	if err == nil || stops {
+		t.Fatalf("the return of a missing testing place = stop %t, %v; want an error and no stop", stops, err)
 	}
 }
 
@@ -147,10 +125,11 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
+			"checker", "implementer", "linter", "reviewer")
+	})
 	seedTreeLifecycle(t, pool, waiting.Key)
-	seedStepsAt(t, pool, waiting.Key, waiting.Generation, 4, map[string]string{"checker": "testing", "linter": "testing"},
-		"checker", "implementer", "linter", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: waiting.Key, Role: "linter", Claim: "linter-claim", HandoffCommit: "head", Verdict: "pass",
 		Summary: "Linted."})
 
@@ -163,14 +142,14 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	})
 
 	assertWalksAt(t, pool, engine, waiting.Key, phase.Step, stepPlace(3))
-	if got := issueOf(t, pool, engine, waiting.Key).WorkerAt(phase.Step); got != "linter" {
+	if got := workerAt(t, pool, engine, waiting.Key, phase.Step); got != "linter" {
 		t.Fatalf("the running role = %q, want linter", got)
 	}
 	linters := roleStartsOf(t, pool, waiting.Key, "linter")
 	if len(linters) != 1 || linters[0].Phase != phase.Step {
 		t.Fatalf("the linter's starts = %+v, want one of step", linters)
 	}
-	if want := "and starts step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
+	if want := "and starts the linter's step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
 		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
 	}
 	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {

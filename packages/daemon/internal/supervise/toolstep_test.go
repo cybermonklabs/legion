@@ -39,6 +39,7 @@ func (h *harness) stepped(tool, callID string, args string, end bool) {
 // frame. The end frame repeats neither the arguments nor the intent, so what stands beside its
 // own time is what the start left.
 func TestACallsStartAndEndLeaveTheRecordNamingThatCallWithBothTimes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -71,6 +72,7 @@ func TestACallsStartAndEndLeaveTheRecordNamingThatCallWithBothTimes(t *testing.T
 // their ends in either order: the call id is the only thing that pairs an end with its start,
 // and each end is written with its own call's start.
 func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -105,6 +107,7 @@ func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *te
 // what the agent was doing and nothing about what it is doing now, so it records its call and
 // leaves the claim's last-step time exactly where it was.
 func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -140,6 +143,7 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 // turn's own event writes through the same narrow call: a turn that hangs before its first call
 // reads as the turn it is rather than as a claim that has never stepped.
 func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.advance(time.Second)
@@ -160,6 +164,7 @@ func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
 // the recovery it exists for ends the hung process and starts a turn on the replacement, and the
 // one fact anybody is looking for is which call was open when the agent stopped.
 func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -191,6 +196,7 @@ func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
 // text (stream.ToolStep), and the machine writes those two and nothing else of them. The case
 // stands in for the stream, hashing the arguments the way it does.
 func TestACredentialInAToolStepsArgumentsIsInNoColumnAndNoLogLine(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-live-9d41f0c2a7b34e11"
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -227,6 +233,7 @@ func TestACredentialInAToolStepsArgumentsIsInNoColumnAndNoLogLine(t *testing.T) 
 // Claude Code bridge writes one) is a step with no call to name: it moves the claim's last-step
 // time and leaves the call the record holds exactly as it stands.
 func TestAnUnpairedEndAndACallIdlessStartRecordWhatTheDaemonKnows(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)

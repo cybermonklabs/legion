@@ -33,8 +33,11 @@ import (
 // change whatever skipped runs stand beside it, and wakes the implementer, as does a settlement
 // whose only change is newer runs that keep their word, with no skipped run among them, and one in
 // which no run changed. A change of unit's word, or a name new to the head that is not skipped, is
-// told and wakes. A row marked "line unchanged" keeps every word and adds no name, so its line is
-// the one told already and tellChecks queues nothing, whatever its wake.
+// told and wakes. A newer run of unit that GitHub skipped changes no word of a unit told failed or
+// cancelled: a skipped run says nothing of its check, so unit stays as told (classify's
+// ranNothing), and the newer run of a check told cancelled still wakes. A row marked "line
+// unchanged" keeps every word and adds no name, so its line is the one told already and
+// tellChecks queues nothing, whatever its wake.
 //
 // In each row the settlement standing before is applied first, and wakes the implementer; the pod
 // then comes back and is released again, as in TestWakeOnSettlementOfAnOldHeadWakesNobody, which
@@ -98,7 +101,7 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 		{"failure", newerRun, "cancelled", alone, true, true},    // unit's word changed
 		{"cancelled", sameRun, "cancelled", alone, false, true},  // line unchanged; no run changed
 		{"cancelled", newerRun, "cancelled", alone, false, true}, // line unchanged; a newer cancelled run
-		{"cancelled", newerRun, "skipped", alone, true, true},    // a skipped run replaces a run told by another word
+		{"cancelled", newerRun, "skipped", alone, false, true},   // line unchanged: unit stays cancelled under its skipped run, a newer run of a told cancelled check
 		{"skipped", sameRun, "skipped", alone, false, true},      // line unchanged; no run changed
 		{"skipped", newerRun, "skipped", alone, false, false},    // line unchanged; its only change is a skipped run
 		{"skipped", newerRun, "success", alone, true, true},
@@ -132,7 +135,7 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 		{"failure", newerRun, "cancelled", besideNewer, true, true},    // unit's word changed
 		{"cancelled", sameRun, "cancelled", besideNewer, false, false}, // line unchanged; its only change is a skipped run
 		{"cancelled", newerRun, "cancelled", besideNewer, false, true}, // line unchanged; a newer cancelled run is a change
-		{"cancelled", newerRun, "skipped", besideNewer, true, true},    // a skipped run replaces a run told by another word
+		{"cancelled", newerRun, "skipped", besideNewer, false, true},   // line unchanged: unit stays cancelled under its skipped run, a newer run of a told cancelled check
 		{"skipped", sameRun, "skipped", besideNewer, false, false},     // line unchanged; its only change is a skipped run
 		{"skipped", newerRun, "skipped", besideNewer, false, false},    // line unchanged; its only changes are skipped runs
 		{"skipped", newerRun, "success", besideNewer, true, true},

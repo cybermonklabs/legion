@@ -84,6 +84,19 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 	return record
 }
 
+// passWithin runs one pass of the sweep (KnownSessions.pass) on the test's goroutine, under the
+// shared wait's context (testwait.Context), in place of the pass the hourly timer starts. That
+// pass runs under the store's own context, which holds no deadline, so its read from the stream's
+// leader takes the bus's RequestTimeout on the client's wall clock, which a loaded runner can
+// outlast with nothing wrong. Here, while the test binary has a deadline, that read is bounded only
+// by the shared wait's give-up and ends sooner on an answer or an error, and the row judges this one
+// pass. The rig's timer clock does not move and its Ready never answers, so no pass of the store's
+// own runs beside it.
+func (r knownTouchRig) passWithin(t *testing.T) {
+	t.Helper()
+	r.known.pass(testwait.Context(t))
+}
+
 func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_live", "ses_unresponsive", "ses_young")
@@ -298,6 +311,12 @@ type touchWriteKV struct {
 }
 
 func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
+}
+
+// update counts a conditional write of key, through the legacy handle or the jetstream twin
+// (touchWriteJS), measures how many run at once, runs before ahead of it, and then makes it.
+func (kv *touchWriteKV) update(key string, write func() (uint64, error)) (uint64, error) {
 	kv.calls.Add(1)
 	active := kv.active.Add(1)
 	defer kv.active.Add(-1)
@@ -306,7 +325,7 @@ func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint6
 	if kv.before != nil {
 		kv.before(key)
 	}
-	return kv.KeyValue.Update(key, value, revision)
+	return write()
 }
 
 func TestATouchThatAnotherWriteBeatsKeepsTheOtherWrite(t *testing.T) {
@@ -486,7 +505,7 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.known.records.Put(watcher, epoch, "ses_touch_chunks", newKnownRow(KnownSession{SessionID: "ses_touch_chunks", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().UnixMilli()}, kvchunk.Layout{}), entry.Revision()+10000)
 	r.known.mu.Unlock()
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
-	r.pass(t)
+	r.passWithin(t)
 	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
 	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
 	// fit, so the topics are read from the record the leader stores: its head and each chunk.

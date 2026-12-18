@@ -237,7 +237,13 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 // connection runs through a proxy that holds back each copy's forward to the holder's agent
 // subject (testnats.Proxy.Withhold) until the test releases it. The forward is the listener's own
 // (startRoleForward); its window and the handover's pauses run on a clock nothing moves, so a
-// loaded machine cannot end the window of a forward the proxy holds.
+// loaded machine cannot end the window of a forward the proxy holds. The handover's own windows
+// are the context package's contexts, armed at the test's give-up (clocktest.TimeoutsAtGiveUp), as
+// the real clock's are: the stop's cancel of the handovers then ends the walk's context, which the
+// walk derives from the handover's window with context.WithTimeout, before the stop's cancel
+// returns. A window on the fake would pass that cancel on from a goroutine of its own
+// (clock.WithShownDeadline's doc says why), so a released forward could confirm its cursor write
+// before the walk saw the stop.
 type heldKeptCopies struct {
 	harness      listenerDeliveryHarness
 	cfg          listenerDeliveryHandlerConfig
@@ -270,7 +276,7 @@ func newHeldKeptCopies(t *testing.T, role, holder string) *heldKeptCopies {
 	}
 	h.cfg.roleKeepDrains = h.guards
 	clk := clocktest.New(time.Now())
-	h.cfg.clock = clk
+	h.cfg.clock = clocktest.TimeoutsAtGiveUp(t, clk)
 	h.cfg.forwardRole = startRoleForward(h.cfg.client, clk)
 	h.first = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-first")
 	h.second = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second")

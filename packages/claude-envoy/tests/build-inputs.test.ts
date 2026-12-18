@@ -57,7 +57,8 @@ async function filesTheBuildReads(scratch: string): Promise<string[]> {
   // bundled source, so only the bundles' inputs go through them. `buildLegionPlugin` reads the
   // skills and agents as plain files, with no resolution or notices behind them, and probing their
   // package roots would demand packages/pi-legion/package.json and the like from the list for
-  // files the build never reads.
+  // files the build never reads. A community package's skills it copies are reported as the
+  // lockfile and the manifest that pin them, which the list names.
   const probes = new Set<string>(legionInputs)
   const local = bundleInputs.filter((input) => !input.split(sep).includes("node_modules"))
   for (const input of local) probes.add(input)
