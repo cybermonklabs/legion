@@ -5,6 +5,7 @@ package legionfacts
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,19 +23,25 @@ type warmRead struct {
 	matches *regexp.Regexp
 }
 
+// warmReads match each class by text pg_stat_statements keeps, which writes a $n in place of each
+// literal, so no pattern names a literal of its statement.
 var warmReads = []warmRead{
 	{"readObservations (scope's whole history)", regexp.MustCompile(`from legion_observations where project = \$1 and issue_key = any\(\$2\)`)},
 	{"readObservationsSince (rows after the last computation)", regexp.MustCompile(`from legion_observations where id > \$1 order by id limit \$2`)},
 	{"newest observation id", regexp.MustCompile(`max\(observation\.id\)`)},
-	{"workflowstore.readSteps counted (IssuesSteps)", regexp.MustCompile(`from_kind = 'step'.*select count\(\*\)|select count\(\*\).*from_kind = 'step'`)},
-	{"workflowstore.IssuesPlans", regexp.MustCompile(`from_kind = 'plan'.*union all`)},
-	{"status marks", regexp.MustCompile(`payload->>'status' from events where issue_key = any`)},
+	{"workflowstore.readSteps counted (IssuesSteps)", regexp.MustCompile(`select t\.to_id, n\.id, n\.attributes, \(select count\(\*\)`)},
+	{"workflowstore.IssuesPlans", regexp.MustCompile(`select t\.seq, t\.to_id, n\.id, n\.attributes, n\.made_at`)},
+	{"status marks", regexp.MustCompile(`from events where issue_key = any\(\$1::text\[\]\) and type like`)},
 	{"ask turns", regexp.MustCompile(`from events where issue_key = any\(\$1::text\[\]\) and type in`)},
 	{"role events (issue_sessions first_at)", regexp.MustCompile(`select issue_key, session_id, first_at from issue_sessions`)},
 	{"phase work (issue_sessions, handoffs)", regexp.MustCompile(`select issue_key, session_id from issue_sessions|select distinct issue_key from handoffs where`)},
 	{"handoffs", regexp.MustCompile(`select issue_key, phase, version, created_at from handoffs`)},
 	{"merge times", regexp.MustCompile(`select issue_key, merged_at from delivery_pull_requests`)},
 }
+
+// passTotal names the sum of every statement of the database pg_stat_statements recorded over a
+// pass, each class above among them.
+const passTotal = "every statement of the pass"
 
 // statementCost is what pg_stat_statements recorded of one class of statement over one pass:
 // its calls, the rows they answered, and the shared blocks they hit and read.
@@ -65,6 +72,9 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 		if err := rows.Scan(&query, &cost.calls, &cost.rows, &cost.buffers); err != nil {
 			t.Fatal(err)
 		}
+		total := costs[passTotal]
+		total.calls, total.rows, total.buffers = total.calls+cost.calls, total.rows+cost.rows, total.buffers+cost.buffers
+		costs[passTotal] = total
 		for _, read := range warmReads {
 			if read.matches.MatchString(query) {
 				held := costs[read.name]
@@ -77,7 +87,7 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, read := range warmReads {
+	for _, read := range append(slices.Clone(warmReads), warmRead{name: passTotal}) {
 		cost := costs[read.name]
 		t.Logf("%s | %s | calls=%d rows=%d buffers=%d", name, read.name, cost.calls, cost.rows, cost.buffers)
 	}
