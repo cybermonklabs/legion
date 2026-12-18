@@ -2417,8 +2417,7 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 // GET <proxy>/ws/doc/<room>: the Authorization and DPoP headers of its token transport
 // (presentedBy), so each proof is fresh and names the upgrade's own method and URL. The room is
 // socket-notes.md, a document the rig's setup adds to the daemon's issue of P: the edits route lets
-// the daemon's token of P write it, since it is a document of P and neither the spec nor the
-// Verification document of its issue, which the spec-writer rule holds. The upgrade's
+// the daemon's token of P write it, since it is a document of P. The upgrade's
 // schema_version and the token message both carry the version GET /api/v1/schema/blocks answers,
 // the schema this server serves, so the fleet admits the page writable. Once a socket opens, the
 // test sends the room its token message and reads the scope the room grants.

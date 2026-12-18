@@ -1674,6 +1674,7 @@ go_test(
         "read_class_drive_test.go",
         "read_class_drive_v2_test.go",
         "read_classes_test.go",
+        "read_only_token_mounted_test.go",
         "read_only_token_test.go",
         "reader_words_test.go",
         "readers_first_test.go",

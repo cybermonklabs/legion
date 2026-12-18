@@ -311,13 +311,7 @@ func PersonCaller(login string) SocketCaller {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	caller, err := s.requestCaller(r)
-	s.serveSocket(w, r, caller, err)
-}
-
-// serveSocket is ServeHTTP for a request whose caller is caller, or whose sign-in failed with
-// signIn.
-func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, caller SocketCaller, signIn error) {
+	caller, signIn := s.requestCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
