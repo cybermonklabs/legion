@@ -33,6 +33,7 @@ func rescanned(text string) func() {
 
 // The growth check fails a read whose work is quadratic: it must grow at least costBound times.
 func TestPlantHoldsSeedGrowthCatchesQuadraticWork(t *testing.T) {
+	// Not parallel: a control row of a scratch branch, which runs alone so no other row shares its timing.
 	small, large := costInputs(costLarge/costScale), costInputs(costLarge)
 	last := len(small) - 1 // ordinary text
 	growth, smallWork, largeWork := cputest.Growth(costSamples, costScale, cputest.Again(rescanned(small[last].text)), cputest.Again(rescanned(large[last].text)))
@@ -68,6 +69,7 @@ func busy(n int) (stop func()) {
 // windows beside nested percent signs against 10 s of wall time, fails, and the growth check
 // passes for every input.
 func TestPlantHoldsSeedGrowthHoldsUnderLoad(t *testing.T) {
+	// Not parallel: its spinning goroutines (busy) would slow every row beside it.
 	stop := busy(8 * runtime.GOMAXPROCS(0))
 	defer stop()
 	old := costInputs(1 << 20)[3]
