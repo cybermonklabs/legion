@@ -1,8 +1,6 @@
 package docs
 
 import (
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -59,11 +57,11 @@ func optionsRead(list *pmdoc.Node, options []model.AskOption) []model.AskOption 
 // read as CommonMark reads a code span: its backtick runs paired as the parser pairs them
 // (pmdoc.CodeSpans), and its code what lies between them, less one character at each end where
 // the parser takes one off (pmdoc.CodeSpanPadded). A run no run of its length follows is text,
-// and so is a backtick a backslash escapes, without that backslash (withoutBacktickEscapes).
+// and so is a backtick a backslash escapes, without that backslash (pmdoc.WithoutBacktickEscapes).
 func codeSpansOf(line string) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	text := func(value string) {
-		if value = withoutBacktickEscapes(value); value != "" {
+		if value = pmdoc.WithoutBacktickEscapes(value); value != "" {
 			nodes = append(nodes, &pmdoc.Node{Type: "text", Text: value})
 		}
 	}
@@ -85,24 +83,4 @@ func codeSpansOf(line string) []*pmdoc.Node {
 	}
 	text(line[start:])
 	return nodes
-}
-
-// withoutBacktickEscapes is text that lies outside every code span of a line, with the backslash
-// that escapes a backtick (pmdoc.EscapedBacktick) taken off: it says that backtick is text and
-// opens no span, and is no text itself. Every other backslash is text, as an ask edit has always
-// written it. text starts at its line's start or just past a span's closing backtick, so the
-// backslashes before each of its backticks are all in it.
-func withoutBacktickEscapes(text string) string {
-	if !strings.Contains(text, "\\`") {
-		return text
-	}
-	var unescaped strings.Builder
-	unescaped.Grow(len(text))
-	for index := range len(text) {
-		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && pmdoc.EscapedBacktick(text, index+1) {
-			continue
-		}
-		unescaped.WriteByte(text[index])
-	}
-	return unescaped.String()
 }

@@ -4791,24 +4791,21 @@ func applyAlone(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, error) {
 // and leaving the document as it was; those two rows send the find the refusal names, which
 // spells the bold, and hold R19's reach of the end space through it.
 //
-// The fixtures are blocks of two project documents of the deployment, at versions 103 and 372,
-// read with `dispatch doc-read --project <KEY> --artifact <document> --version <n>`: from the
-// first, block 173627b0-bf5c-4395-86fa-deb65d469199 (the item with no inline mark that ends in a
-// space) and the controls ee1c5f6c-5571-4830-9163-d80159bdab46 and
-// 321e74d2-74d9-44ed-b074-c7edf87e181c, with the other items of their list; from the second, block
-// d39409d3-7b86-4290-99fc-e485b3d447fd (the item opening with bold that ends in a space) and the
-// control b3ce5578-b3cf-46b9-899d-d214168bb431, with the `-` list and the `*` list before them,
+// The fixtures are made-up text in the markup of the documents where this was reported.
+// one-list.md holds block A, an item with no inline mark that ends in a space, and two controls
+// with no end space, one with no inline mark and one opening with bold, among other items of the
+// same list. alternating-lists.md holds block B, an item opening with bold that ends in a space,
+// and a control opening with bold in a `*` list, with the `-` list and the `*` list before them,
 // since the renderer writes adjacent lists with alternating markers and so reads those markers off
-// the lists that come first. The markup is as captured: the list markers, the blank lines between
-// lists, the opening bold runs, the code spans, each bare dispatch:// address (under the key ACME),
-// the quotation marks, the brackets and the space at each block's end. The words are replaced:
-// names of people, products, teams, keys and repositories, paths, dates, the ids of messages, and
-// every other word of prose.
+// the lists that come first. Their markup is the reported documents': the list markers, the blank
+// lines between lists, the opening bold runs, the code spans, the bare dispatch:// addresses
+// (under the key ACME, with made-up ids), the quotation marks, the brackets and the space at each
+// block's end.
 func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T) {
 	t.Parallel()
 	const replaced = "REPLACED."
 	fixtures := map[string]string{}
-	for _, name := range []string{"version-103.md", "version-372.md"} {
+	for _, name := range []string{"one-list.md", "alternating-lists.md"} {
 		raw, err := os.ReadFile(filepath.Join("testdata", "trailing-space", name))
 		if err != nil {
 			t.Fatal(err)
@@ -4825,8 +4822,8 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 		}
 		fixtures[name] = fixture
 	}
-	noMark := quotedListItem(t, fixtures["version-103.md"], "- The north tap is closed, not removed.")
-	bold := quotedListItem(t, fixtures["version-372.md"], "- **2026-02-03, 03:38Z, 04:40Z and 06:41Z:")
+	noMark := quotedListItem(t, fixtures["one-list.md"], "- The rye starter is fed at midnight and at noon.")
+	bold := quotedListItem(t, fixtures["alternating-lists.md"], "- **2031-06-10, 02:20Z, 03:30Z and 05:55Z:")
 	for _, item := range []listItemQuote{noMark, bold} {
 		if !strings.HasSuffix(item.line, "&#32;") {
 			t.Fatalf("the fixture prints %q, want it ending in &#32;", item.line)
@@ -4836,9 +4833,9 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 	// boldSpan is the text of the bold span block B opens with, which a refusal of a find across
 	// its edge names.
 	boldSpan, _, _ := strings.Cut(strings.TrimPrefix(bold.line, "- **"), "**")
-	plain := quotedListItem(t, fixtures["version-103.md"], "- Mend a broken fence")
-	boldPlain := quotedListItem(t, fixtures["version-103.md"], "- **No shortage of tap water")
-	boldStarred := quotedListItem(t, fixtures["version-372.md"], "* **2026-02-03, 03:15Z:")
+	plain := quotedListItem(t, fixtures["one-list.md"], "- Sweep the flour bin")
+	boldPlain := quotedListItem(t, fixtures["one-list.md"], "- **Every loaf cools for an hour")
+	boldStarred := quotedListItem(t, fixtures["alternating-lists.md"], "* **2031-06-10, 01:45Z:")
 	for _, test := range []struct {
 		name string
 		item listItemQuote

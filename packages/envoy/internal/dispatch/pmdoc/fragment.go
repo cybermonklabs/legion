@@ -1118,13 +1118,13 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 
 // CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
 // span that the next run of the same length closes, and a run that no such run follows is text.
-// Each span is the offset of its opening run and the offset past its closing run, in text order. A
-// backtick a backslash escapes (EscapedBacktick) opens no span, and the rest of its run is a run
-// of its own; inside a span a backslash escapes nothing, so a closing run is never escaped.
+// Each span is the offset of its opening run and the offset past its closing run, in text order.
+// A backtick a backslash escapes (escapedByBackslashes) opens no span, and the rest of its run is
+// a run of its own; inside a span a backslash escapes nothing, so a closing run is never escaped.
 func CodeSpans(text string) [][2]int {
 	var spans [][2]int
 	for index := 0; index < len(text); {
-		if text[index] != '`' || EscapedBacktick(text, index) {
+		if text[index] != '`' || escapedByBackslashes(text, index) {
 			index++
 			continue
 		}
@@ -1152,13 +1152,22 @@ func CodeSpans(text string) [][2]int {
 	return spans
 }
 
-// EscapedBacktick reports whether a backslash escapes the backtick at index of text, as CommonMark
-// reads a backslash escape: an odd number of backslashes stands right before it, so the last of
-// them is not itself escaped.
-func EscapedBacktick(text string, index int) bool {
-	backslashes := 0
-	for at := index - 1; at >= 0 && text[at] == '\\'; at-- {
-		backslashes++
+// WithoutBacktickEscapes is text that lies outside every code span of a line (CodeSpans), with
+// the backslash that escapes a backtick (escapedByBackslashes) taken off: it says that backtick is
+// text and opens no span, and is no text itself. Every other backslash is text. text starts at its
+// line's start or just past a span's closing backtick, so the backslashes before each of its
+// backticks are all in it.
+func WithoutBacktickEscapes(text string) string {
+	if !strings.Contains(text, "\\`") {
+		return text
 	}
-	return backslashes%2 == 1
+	var unescaped strings.Builder
+	unescaped.Grow(len(text))
+	for index := range len(text) {
+		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && escapedByBackslashes(text, index+1) {
+			continue
+		}
+		unescaped.WriteByte(text[index])
+	}
+	return unescaped.String()
 }
