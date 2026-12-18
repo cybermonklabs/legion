@@ -433,7 +433,7 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 			}
-			want := string(token) + " stays retired with its recorded session ses_implementer left behind, and the start of its phase " +
+			want := string(token) + " stays queued with its recorded session ses_implementer left behind, and the start of its phase " +
 				"implementing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 			if note := freshSessionNote(t, recorder); note != want {
 				t.Fatalf("the answer says %q, want %q: the phase was restarted, and its start waits for the slot", note, want)

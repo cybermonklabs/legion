@@ -189,6 +189,8 @@ func daemonDecisions() []daemonDecision {
 	stoppedAfter := acted{suspends: 1, revocations: 1, registrationStops: 1}
 	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	releasedAfter := acted{releases: 1, revocations: 1, registrationStops: 1}
+	// A tree root's end releases it as a worker's does, and stops its Envoy session cleanly after.
+	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
 	// A relaunch whose launching write fails owed stops the process it let go once more, since no
 	// start is coming to wait it out (writeTry).
@@ -233,7 +235,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateQueued, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
 			name: "a worker's exit", claim: queuedClaim,
@@ -290,6 +292,13 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+		},
+		{
+			name: "a stop: the controller's stop of a tree root's idle architect", claim: rootClaim,
+			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByController}) },
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,

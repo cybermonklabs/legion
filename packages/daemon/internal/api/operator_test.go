@@ -286,9 +286,8 @@ func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
 
 // stop is the machine's request: it answers the claim as the request left it, the machine's
 // refusal when its state does not allow the request, and 404 for a claim the daemon does not
-// hold. The tree's root claim ends only when its tree closes, so the operator's stop of it is
-// refused and, since no workflow issue backs this tree, names the close that ends it; a worker's
-// claim it stops.
+// hold. It stops a worker's claim and the tree's root claim alike, each released by the runtime
+// with its session kept, whatever state the tree is in.
 func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
@@ -316,10 +315,16 @@ func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != workerToken {
 		t.Fatalf("after the stop the runtime released %+v, want %s alone", releases, workerToken)
 	}
-	wantRefusal(t, h.operator(http.MethodPost, route(architectToken, "stop"), nil), http.StatusConflict,
-		"stop refused: the tree's root claim ends only when its tree closes; no workflow issue backs its tree, so legion claims close ends it")
-	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 {
-		t.Errorf("the refused stop of the root reached the runtime: %+v", releases)
+	recorder = h.operator(http.MethodPost, route(architectToken, "stop"), nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop of the root = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	decodeInto(t, recorder, &got)
+	if got.State != string(supervise.StateQueued) {
+		t.Fatalf("stop of the root answered state %s, want %s", got.State, supervise.StateQueued)
+	}
+	if releases := h.runtime.CallsOf("Release"); len(releases) != 2 || releases[1].Released.Claim != architectToken {
+		t.Errorf("after the root's stop the runtime released %+v, want the worker, then %s", releases, architectToken)
 	}
 
 	for _, action := range []string{"deliver", "stop", "retry", "close"} {

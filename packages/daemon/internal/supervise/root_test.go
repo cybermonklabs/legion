@@ -1,8 +1,8 @@
 package supervise
 
-// The tree's root claim — the architect of the issue its tree is named for — ends only when its
-// tree closes: its exit and its registration deadline suspend it, and only the tree's close
-// releases it.
+// The tree's root claim — the architect of the issue its tree is named for: its exit and a stop
+// release it as a worker's are released, with its session kept for its next start, and its
+// registration deadline relaunches it without a release.
 
 import (
 	"errors"
@@ -31,10 +31,35 @@ func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testin
 	h.wantState(StateLaunching)
 }
 
-// The tree's root claim is not retired before its tree closes: its agent's exit suspends it, so
-// the claim keeps its session and stays resumable — and known to the orphan sweep, which under a
-// sandbox would otherwise delete its Sandbox and the issue's volume with it.
-func TestARootClaimsExitSuspendsIt(t *testing.T) {
+// A stop of a tree's root architect, asked by the controller or an operator, is accepted and
+// releases the claim as a worker's stop does: the runtime releases its process and what it holds
+// for it, and the claim is queued with its session kept for its next start. Its tree does not
+// have to close first: the owner asked that a controller can stop the architect of a root parked
+// in backlog, or of a done root (dispatch://INFRA-3570/comment/9310eb63-4609-47d9-ab73-acd5b9722a14).
+func TestAStopOfARootsArchitectReleasesItAsAWorkersStopDoes(t *testing.T) {
+	for _, by := range []Asker{AskedByController, AskedByOperator} {
+		t.Run(string(by), func(t *testing.T) {
+			h := newHarnessOf(t, rootClaim())
+			h.reach(StateIdle)
+			releases := len(h.calls("Release"))
+
+			h.must(RequestStop{Claim: rootToken, By: by})
+
+			h.m.Wait()
+			if got := len(h.calls("Release")); got != releases+1 {
+				t.Fatalf("the root after a stop by the %s was released %d times, want once", by, got-releases)
+			}
+			if c := h.claim(); c.State != StateQueued || c.Locator != nil || c.Session != session {
+				t.Fatalf("the root after a stop by the %s is %s with process %+v and session %q, want queued with no process and its session kept",
+					by, c.State, c.Locator, c.Session)
+			}
+		})
+	}
+}
+
+// The tree root's exit releases its claim as a worker's exit does, and the claim keeps its session
+// and stays resumable: the next start resumes the same session after the released process.
+func TestARootClaimsExitReleasesItAndKeepsItsSession(t *testing.T) {
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -43,60 +68,58 @@ func TestARootClaimsExitSuspendsIt(t *testing.T) {
 
 			h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 
-			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-				t.Errorf("suspended %+v, want %+v", suspend.Locator, loc)
-			}
-			h.wantCalls("Release", 0)
+			wantReleasedAt(t, h, rootToken, loc)
+			h.wantCalls("Suspend", 0)
 			h.wantState(StateQueued)
 			c := h.claim()
 			if c.Locator != nil || c.Session != session || c.SessionFile != sessionFile || h.clock.Live() != 0 {
 				t.Errorf("claim %+v with %d timers armed, want no locator, the session kept, and nothing armed", c, h.clock.Live())
 			}
 			if stored := h.store.load(rootToken); stored.State != StateQueued || stored.Locator != nil {
-				t.Errorf("stored %+v, want the suspension persisted", stored)
+				t.Errorf("stored %+v, want the release persisted", stored)
 			}
 
 			h.must(RequestSpawn{Claim: rootToken, Exempt: true})
 			if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc || resume.Spec.ResumeSessionFile != sessionFile {
-				t.Errorf("resumed %+v waiting out %+v, want the session after the suspended incarnation", resume.Spec, resume.Previous)
+				t.Errorf("resumed %+v waiting out %+v, want the session after the released incarnation", resume.Spec, resume.Previous)
 			}
 		})
 	}
 }
 
-// An exit is the agent's own end, so a runtime that cannot suspend its process does not keep a
-// finished root live: the error is logged and the claim is suspended anyway, its secret revoked,
-// with the process remembered for the resume to wait out.
-func TestARootExitWhoseSuspendFailsStillSuspendsIt(t *testing.T) {
+// An exit is the agent's own end, so a runtime that cannot release its process does not keep a
+// finished root live, as it keeps no worker live: the error is logged and the claim ends anyway,
+// its secret revoked, with the process remembered for the resume to wait out.
+func TestARootExitWhoseReleaseFailsStillEndsIt(t *testing.T) {
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	loc := h.locator()
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailRelease(errBoom)
 
 	h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 
 	h.wantState(StateQueued)
 	if stored := h.store.load(rootToken); stored.State != StateQueued || stored.Locator != nil || stored.CapabilityHash != nil {
-		t.Errorf("stored %+v, want the root suspended with no process and no capability", stored)
+		t.Errorf("stored %+v, want the root ended with no process and no capability", stored)
 	}
-	if lines := h.logs.lines("suspend", errBoom.Error()); len(lines) != 1 {
-		t.Errorf("logged %v, want the failed suspension named once", lines)
+	if lines := h.logs.lines("release", errBoom.Error()); len(lines) != 1 {
+		t.Errorf("logged %v, want the failed release named once", lines)
 	}
-	h.rt.FailSuspend(nil)
+	h.rt.FailRelease(nil)
 	h.must(RequestSpawn{Claim: rootToken, Exempt: true})
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc {
 		t.Errorf("resumed waiting out %+v, want the exited process %+v", resume.Previous, loc)
 	}
 }
 
-// A root's exit ends its phase as a suspension does, so a task still pending unconfirmed — sent and
-// acknowledged, no turn started — is retired with it: the next resume starts with its new phase's
-// task, never the finished one's. That holds whether or not the runtime could suspend the process.
+// A root's exit ends its phase, so a task still pending unconfirmed — sent and acknowledged, no
+// turn started — is retired with it: the next resume starts with its new phase's task, never the
+// finished one's. That holds whether or not the runtime could release the process.
 func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
-	for _, failSuspend := range []bool{false, true} {
-		name := "suspend ok"
-		if failSuspend {
-			name = "suspend fails"
+	for _, failRelease := range []bool{false, true} {
+		name := "release ok"
+		if failRelease {
+			name = "release fails"
 		}
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -108,8 +131,8 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 			if stored, ok := h.store.delivery(rootToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
 				t.Fatalf("stored delivery %+v (ok=%v), want it acknowledged and unconfirmed", stored, ok)
 			}
-			if failSuspend {
-				h.rt.FailSuspend(errBoom)
+			if failRelease {
+				h.rt.FailRelease(errBoom)
 			}
 
 			h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
@@ -125,7 +148,7 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-// The compound failure: a root's exit whose Suspend fails leaves a process that may still run, the
+// The compound failure: a root's exit whose Release fails leaves a process that may still run, the
 // resumes that follow are refused while it does, and the claim fails. The retry the workflow sends
 // next resumes the same session after that exited process — never with nothing to wait out, which
 // on tmux would start a second agent on the session beside the first. The workflow's retry leaves
@@ -135,7 +158,7 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	exited := h.locator()
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailRelease(errBoom)
 	h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 	h.wantState(StateQueued)
 	still := errors.New("previous incarnation still running")
@@ -158,17 +181,20 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	h.wantCalls("Spawn", 1)
 }
 
-// The tree's close is the one thing that releases its root: a root the daemon already suspended
-// has no process, so the release carries no locator.
-func TestTreeCloseReleasesASuspendedRootWithNoLocator(t *testing.T) {
+// The tree's close releases its root once more, with no locator, as it releases each queued claim
+// of the tree: the root's exit released its process already, so the close has none to name.
+func TestTreeCloseReleasesAnExitedRootWithNoLocator(t *testing.T) {
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 	h.wantState(StateQueued)
+	h.wantCalls("Release", 1)
 
 	h.must(RequestTreeClose{Claim: rootToken})
 
-	wantReleasedWithNoLocator(t, h, rootToken)
+	if released := h.wantCalls("Release", 2)[1].Released; released.Claim != rootToken || released.Locator != nil {
+		t.Errorf("the close released %+v, want %s with no locator", released, rootToken)
+	}
 	h.wantState(StateQueued)
 }
 

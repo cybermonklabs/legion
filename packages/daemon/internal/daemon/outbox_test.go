@@ -2725,10 +2725,11 @@ func TestAnEndSessionRowEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 	}
 }
 
-// A start queued before its tree closed, backing off, reaches its claim after the close's suspend.
-// Linger holds the member where it stood, so the start finishes without resuming the worker, and
-// records no start, so the close's suspend still applies if it runs later. Once re-admission ends
-// the linger, the same start resumes the worker.
+// A start queued before its tree closed, backing off, reaches its claim after the close ended its
+// session. Linger holds the member where it stood, so the start finishes without resuming the
+// worker, and records no start, so the close still applies if it runs later. Once re-admission
+// ends the linger, the same start provisions the workspace the linger may have removed and resumes
+// the worker.
 func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2750,24 +2751,31 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	provisioned := 0
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			provisioned++
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-209"}, nil
+		}},
+	}
 	start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Carry on testing."}, time.Now())
 	start.ID = 57
 
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start on the lingering tree = %v, want finished without acting", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("tester after a start on the lingering tree = %s with last start %d and %d resumes, want suspended, no start recorded, none",
-			got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 || provisioned != 0 {
+		t.Fatalf("tester after a start on the lingering tree = %s with last start %d, %d resumes and %d provisions, want queued, no start recorded, none and none",
+			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), provisioned)
 	}
 	root.LingerUntil = nil
 	putOutboxIssue(t, pool, records, root)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start once the tree runs again: %v", err)
 	}
-	if got := machine.Claim(); got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("tester once the tree runs again = %s with last start %d and %d resumes, want resumed by row 57", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	if got := machine.Claim(); got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 || provisioned != 1 {
+		t.Fatalf("tester once the tree runs again = %s with last start %d, %d resumes and %d provisions, want resumed by row 57 after one provision",
+			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), provisioned)
 	}
 }
 

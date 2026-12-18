@@ -145,47 +145,15 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	})
 }
 
-// A start the tester of `implementer:a tester:a reviewer` owes, held for its slot, would reach key
-// a's claim `…-implementer`, which the open run of the tester's step names. That claim was stopped
-// after the run started, so the row would only start a stopped worker, and the repair finishes it.
-// A repair that weighed the claim of the role's own token, `…-tester`, finds no claim and keeps
-// the row.
-func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	const key = "LEGION-310"
-	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := agentToken(t, key, "implementer")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2}); err != nil {
-			t.Fatalf("seed the tester's row: %v", err)
-		}
-		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: key,
-			Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test the widget.", NeedsSlot: true}, fixedNow); err != nil {
-			t.Fatalf("queue the tester's held start: %v", err)
-		}
-	})
-	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
-	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired")
-	admission := newAdmission(t, 1, nil)
-	var held int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1`, key).Scan(&held); err != nil || held != 1 {
-		t.Fatalf("the held starts of %s = %d, %v; want the tester's one: the case's premise", key, held, err)
+// endStepRunOf ends the open run of key's task when end is set.
+func endStepRunOf(t *testing.T, pool *pgxpool.Pool, key, task string, end bool) {
+	t.Helper()
+	if !end {
+		return
 	}
-
-	// The Dispatch fact is applied through the mirror, as the daemon applies it, whose write of the
-	// issue's row is the record the pass runs for (Admission.Apply's pass rule).
-	applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
-		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
-
-	var after int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'role' = 'tester'`, key).Scan(&after); err != nil {
-		t.Fatalf("read the held starts of %s: %v", key, err)
-	}
-	if after != 0 {
-		t.Fatalf("the held start of the tester's step stands, want it finished: key a's agent %s was stopped after it", keyed)
+	tag, err := pool.Exec(context.Background(), `update step_starts set run = 'ended' where issue = $1 and task = $2 and run = 'open'`, key, task)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("end the open run of %s's task %s: %d rows, %v", key, task, tag.RowsAffected(), err)
 	}
 }
 
@@ -293,8 +261,11 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, finishFencedStarts judges a
 // held start of task b against b's agent impl-b and never against the role's phases row:
-//   - when impl-b was retired after the start while impl-a is ready, the start is finished;
-//   - when impl-a was retired after the start while impl-b is ready, the start stays owed.
+//   - when impl-b's run has ended while impl-a's is open, the start is finished;
+//   - when impl-a's run has ended while impl-b's is open, the start stays owed.
+//
+// A run that ends is the fence these cases weigh: a stop no longer holds work (a person stops
+// work by moving the issue to backlog or removing its legion label), so each claim is ready.
 //
 // The assertion reads the held start's own row, by its id. A count of the issue's implementer
 // starts would also count any entry repair starts the same pass queues.
@@ -302,26 +273,24 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 // The fault it catches is judging task b's start against task a's claim. The control is
 // record.owedStartsSQL selecting Claim from the issue's highest-entry stored run of the payload's
 // role instead of record's queuedStartClaimSQL("outbox"), with no task or payload-claim filter.
-// finishFencedStarts then reads impl-a's stop instead of the queued impl-b's:
+// finishFencedStarts then reads impl-a's run instead of impl-b's:
 // subtest 1 keeps the dead start and subtest 2 finishes the live one.
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		aState   string
-		bState   string
+		aEnded   bool
+		bEnded   bool
 		wantHeld bool
 	}{
 		{
-			name:     "task b's agent retired after the start while task a's is ready",
-			aState:   "ready",
-			bState:   "retired",
+			name:     "task b's run ended while task a's is open",
+			bEnded:   true,
 			wantHeld: false,
 		},
 		{
-			name:     "task a's agent retired after the start while task b's is ready",
-			aState:   "retired",
-			bState:   "ready",
+			name:     "task a's run ended while task b's is open",
+			aEnded:   true,
 			wantHeld: true,
 		},
 	} {
@@ -374,8 +343,10 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 					t.Fatalf("read task b's held start: %v", err)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState)
-			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState)
+			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready")
+			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "ready")
+			endStepRunOf(t, pool, key, "a", tc.aEnded)
+			endStepRunOf(t, pool, key, "b", tc.bEnded)
 			// Keep the live claim caught up on its own entry so the entry repair does not
 			// replace the start row this test is checking.
 			markGivenEntry(t, pool, implA, 2)
@@ -398,26 +369,25 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 
 // A held start of a plan of one task acts on the claim its stored run and queued start name,
 // not on a different worker left on its role's report row. This is the same rule as a plan of
-// several tasks: retiring the named worker finishes the start, while retiring the decoy does not.
+// several tasks: the named worker's run ending finishes the start, while the decoy's open run
+// beside an open run of the named worker does not keep or end it.
 func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		namedState string
-		rowState   string
+		namedEnded bool
+		decoyRuns  bool
 		wantHeld   bool
 	}{
 		{
-			name:       "the claim the start names was retired after it while the role's row names a ready one",
-			namedState: "retired",
-			rowState:   "ready",
+			name:       "the run of the claim the start names has ended while the claim the role's row names runs the step",
+			namedEnded: true,
+			decoyRuns:  true,
 			wantHeld:   false,
 		},
 		{
-			name:       "the claim the role's row names was retired after the start while the claim the start names is ready",
-			namedState: "ready",
-			rowState:   "retired",
-			wantHeld:   true,
+			name:     "the claim the start names runs the step while the claim the role's row names has no run",
+			wantHeld: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -461,8 +431,15 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 					t.Fatalf("read task a's held start: %v", err)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState)
-			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState)
+			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, "ready")
+			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, "ready")
+			endStepRunOf(t, pool, key, "a", tc.namedEnded)
+			if tc.decoyRuns {
+				inTx(t, pool, func(tx pgx.Tx) {
+					startStepRun(t, tx, record.NewStore(), key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+						row, record.RunEntry{Entry: 1}, fixedNow)
+				})
+			}
 			markGivenEntry(t, pool, named, 1)
 			a := newAdmission(t, 1, nil)
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

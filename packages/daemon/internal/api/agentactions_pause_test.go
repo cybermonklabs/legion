@@ -22,11 +22,11 @@ import (
 func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
 	h := newPauseHarness(t)
 	grant := h.controllerSession()
-	// The tester its stop retired, which its retry would start.
+	// The tester its stop left queued, which its retry would start.
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 	h.ready(tester, "ses_tester", 1)
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "queued"})
 	planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
 	h.ready(planner, "ses_planner", 1)
 
@@ -61,7 +61,7 @@ func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
 	}
 
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "queued"})
 	if _, open := h.svc.Paused(); !open {
 		t.Fatal("the pause ended under the requests")
 	}
