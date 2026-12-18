@@ -174,9 +174,23 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
-# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
-# whose two kubernetes patterns may match none.
+# Job test-arm64: the live proofs' index and document links (`bun test
+# scripts/e2e-docs-links.test.ts` from the root), over the index and the documents it reads.
+bun_test(
+    name = "bun_test_e2e_docs_links",
+    srcs = ["e2e-docs-links.test.ts"],
+    bun_args = ["scripts/e2e-docs-links.test.ts"],
+    data = [
+        "e2e/README.md",
+        ":e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the typecheck of the guides' layout checker, the live proofs' link check and
+# their tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data
+# are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -187,7 +201,7 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+    data = ["tsconfig.guide-layout.json"] + glob(["e2e-docs-links.test.ts", "semantic-line-breaks*.ts"]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",
