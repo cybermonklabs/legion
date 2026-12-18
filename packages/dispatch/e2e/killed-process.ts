@@ -59,6 +59,10 @@ export async function forgetKilledProcess(
       delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
     ), keywords as (
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+    ), upkeep as (
+      delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), barriers as (
+      delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
     )
     delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
   await restoreProcesses();
