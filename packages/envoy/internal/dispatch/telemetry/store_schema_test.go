@@ -571,8 +571,8 @@ func busInRows(t *testing.T) (string, int) {
 // bus made again must be. The sleep view on events.bus (Store.HoldAcks) still holds the reader's
 // insert, and so its acknowledgement, until the stream delivers the message again, and that second
 // delivery is a row too.
-// Control: events.bus_in's view made again with no SQL SECURITY, which runs as the inserting login,
-// refuses the same insert (ACCESS_DENIED), so the definer is what lets it through.
+// Control: events.bus_in's view given a definer that may not insert into events.bus refuses the
+// same insert (ACCESS_DENIED), so the definer's rights are what carry it.
 func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -639,17 +639,26 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	}
 
-	schema := store.Client(telemetrytest.Schema)
+	// The control: the same view with a definer that may read events.bus_in and may not insert
+	// into events.bus refuses the same insert, so the definer's rights, not the inserting login's,
+	// carry the insert into events.bus.
 	store.StopReader(t)
+	admin := store.Client(telemetrytest.Admin)
+	t.Cleanup(func() {
+		if err := admin.Exec(context.Background(), "DROP USER IF EXISTS legion_weak_definer"); err != nil {
+			t.Errorf("drop the control's definer: %v", err)
+		}
+	})
 	for _, statement := range []string{
-		"DROP VIEW events.bus_in_mv SYNC",
-		"CREATE MATERIALIZED VIEW events.bus_in_mv TO events.bus AS SELECT stream, subject, body FROM events.bus_in",
+		"CREATE USER IF NOT EXISTS legion_weak_definer IDENTIFIED WITH sha256_password BY 'weak'",
+		"GRANT SELECT ON events.bus_in TO legion_weak_definer",
+		"ALTER TABLE events.bus_in_mv MODIFY SQL SECURITY DEFINER DEFINER = legion_weak_definer",
 	} {
-		if err := schema.Exec(ctx, statement); err != nil {
+		if err := admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("control: %s: %v", statement, err)
 		}
 	}
 	if err := writer.Exec(ctx, insert); !telemetry.IsCode(err, accessDenied) {
-		t.Errorf("control: legion_bus_writer's insert through a view of events.bus_in with no SQL SECURITY = %v, want ACCESS_DENIED", err)
+		t.Errorf("control: legion_bus_writer's insert through events.bus_in's view with a definer that may not insert into events.bus = %v, want ACCESS_DENIED", err)
 	}
 }

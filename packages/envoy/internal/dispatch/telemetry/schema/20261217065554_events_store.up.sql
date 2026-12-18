@@ -21,11 +21,13 @@
 -- deliveries, three inserts, one row of events.bus).
 --
 -- Every view runs as its definer, the login the migrations run as (DEFINER = CURRENT_USER SQL
--- SECURITY DEFINER). The reader's role, legion_bus_writer, may insert into events.bus_in alone,
--- and a materialized view made with no SQL SECURITY runs with the rights of the login whose insert
--- it serves: ClickHouse 26.8 then refuses the reader's insert for want of SELECT on the view's
--- source. legion_reader reads the views below that keep a private project's rows out, and none of
--- the tables they read.
+-- SECURITY DEFINER). The reader's role, legion_bus_writer, may insert into events.bus_in alone, so
+-- each materialized view under its insert must read and insert with its definer's rights. The
+-- clause is written out, not left to the server's defaults: on DeploySchema's two-replica rig a
+-- view made with none ran as the inserting login and ClickHouse 26.8 refused the insert for want of
+-- SELECT on the view's source (Job linux-ts-role-grant-rig-mqh7h), while on the tests' one server
+-- such a view ran as its creator (Job schemareader-tests2-qsjvr). legion_reader reads the views
+-- below that keep a private project's rows out, and none of the tables they read.
 
 CREATE TABLE IF NOT EXISTS events.bus (
     stream LowCardinality(String),
