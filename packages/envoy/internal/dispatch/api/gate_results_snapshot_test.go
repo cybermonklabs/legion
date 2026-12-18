@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -275,5 +276,21 @@ func TestTheGateReportsTheHeadsItDidNotList(t *testing.T) {
 				t.Fatalf("the gate answers %+v (%v); want CIHeads %d", got, err, row.want)
 			}
 		})
+	}
+}
+
+// TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails: the owner acceptance's carry from a pass
+// at #71's head needs the conflict worker the rig's gate lacks, so the read after the gate's read
+// at #70's head fails. The gate answers that error with CIHeads 12, the heads its read at head
+// selected, and nothing else: a read that lists check runs had listed them before it failed.
+func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
+	t.Parallel()
+	r := newTwelveHeadGateRig(t)
+	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	passOwnerAcceptance(t, r, gateHeadOf(71))
+	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks)
+	if want := (mergebot.IssueResults{CIHeads: 12}); err == nil || !strings.Contains(err.Error(), "read acceptance carry") || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the gate answers %+v (%v); want the acceptance carry's error with %+v", got, err, want)
 	}
 }

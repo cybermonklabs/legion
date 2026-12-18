@@ -15,13 +15,15 @@ import (
 type stepResultsReads map[string]*resultsReads
 
 // resultsReads is one repository's count: the reads of each issue, and of all of them the reads
-// that failed, the reads that selected heads of a check CI proves, and those heads.
+// that failed, the reads that selected heads of a check CI proves, whether or not they failed, and
+// those heads.
 type resultsReads struct {
 	failed, ciReads, ciHeads int
 	issues                   map[string]int
 }
 
-// add counts read, the results of issue read in repo, which err failed.
+// add counts read, the results of issue read in repo, which err failed; a failed read's heads count
+// too, as IssueResults.CIHeads says.
 func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) {
 	if s == nil {
 		return
@@ -32,10 +34,10 @@ func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) 
 		s[repo] = r
 	}
 	r.issues[issue]++
-	switch {
-	case err != nil:
+	if err != nil {
 		r.failed++
-	case read.CIHeads > 0:
+	}
+	if read.CIHeads > 0 {
 		r.ciReads++
 		r.ciHeads += read.CIHeads
 	}

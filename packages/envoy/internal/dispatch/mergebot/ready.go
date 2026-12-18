@@ -37,8 +37,8 @@ var legionRequiredChecks = [...]string{CIOKCheck, "pr-title", PrivateNamesCheck}
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
 // CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
 // has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
-// at a head lists none, so the bot's log line counts the listing the snapshot spared. No
-// readiness rule reads it.
+// at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
+// fails after its read at the head answers them with its error. No readiness rule reads it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
