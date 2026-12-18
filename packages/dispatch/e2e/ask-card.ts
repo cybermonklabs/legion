@@ -472,6 +472,14 @@ export function instructed(instructions: string): string {
   return `<reader_instructions>\n${instructions}\n</reader_instructions>`;
 }
 
+/** A rewrite's answer (`rewriteText`, `keptRewrite`) as a run of instructions must give it: the
+ *  schema of such a run requires `kept`, the names of the rules of what a rewrite keeps that kept
+ *  a change the instructions asked for (`option_labels`), none by default. A run without
+ *  instructions has no such field, and a reply to it must not carry one. */
+export function withKept(answer: string, kept: readonly string[] = []): string {
+  return JSON.stringify({ ...(JSON.parse(answer) as object), kept });
+}
+
 /** The stand-in's definition of `words` for any Define, citing `links`. */
 export function defineRule(
   words: string,
