@@ -1179,6 +1179,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	forcedStart(t, "fr632-connect")
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
@@ -1283,6 +1284,13 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	// (b) A stream at three copies across a SIGKILL of its leader.
 	const r3, messages = "LIVE_R3", 1000
+	{
+		var pids []int
+		for _, s := range servers {
+			pids = append(pids, s.proc.Cmd.Process.Pid)
+		}
+		forcedStop("fr632-connect", "every hub server, around the operator's first connect,", 6*time.Second, pids...)
+	}
 	operator := connectHub(t, urls, r.keys.operatorSeed)
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
