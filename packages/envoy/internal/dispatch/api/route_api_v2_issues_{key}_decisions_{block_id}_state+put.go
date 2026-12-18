@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +
 			"(the person and approve scopes): text_sha256 is the decision's own from GET " +
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +

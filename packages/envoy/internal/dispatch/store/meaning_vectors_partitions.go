@@ -13,6 +13,14 @@ import (
 
 const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 
+// meaningVectorProjectHasPartition is true when the project p has its partition of
+// meaning_vectors, named by meaning_vectors_partition_name.
+const meaningVectorProjectHasPartition = `exists (
+		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
+		   join pg_namespace n on n.oid=c.relnamespace
+		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
+		    and c.relname=public.meaning_vectors_partition_name(p.key))`
+
 // meaningVectorPartitionPolicies is each policy a partition of meaning_vectors holds: its name, and
 // what follows `create policy <name> on <partition>` in the statement that makes it. A partition
 // takes its parent's class, EM (RowSecurityClasses), and the three policies the parent's
@@ -84,11 +92,7 @@ type meaningVectorPartition struct{ key, table string }
 func (s *Store) missingMeaningVectorPartitions(ctx context.Context) ([]meaningVectorPartition, error) {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
-		where not exists (
-		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
-		   join pg_namespace n on n.oid=c.relnamespace
-		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
-		    and c.relname=public.meaning_vectors_partition_name(p.key))
+		where not `+meaningVectorProjectHasPartition+`
 		order by p.key`)
 	if err != nil {
 		return nil, fmt.Errorf("list missing meaning vector partitions: %w", err)
