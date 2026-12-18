@@ -57,21 +57,24 @@ const (
 	cpuMaxLimit = 0.85
 )
 
-// cpuMinuteCompleteness is the share of a window's minutes Cloud Monitoring must have answered for
-// the CPU to be judged; a window with fewer is unmeasured.
+// cpuMinuteCompleteness is the share of a window's minutes the CPU file must hold for the CPU to
+// be judged; a window with fewer is unmeasured.
 const cpuMinuteCompleteness = 0.90
 
 // judgeInput is what the judge decides a run's measures from: the window's summed series, the
 // (family, kind) the mix drove and the routes of more than 1,000 a day it judges alone, the
-// clone's CPU over the window, the pod restarts, and Part E's probe lines; and, for the ungated
+// database's CPU over the window, the pod restarts, and Part E's probe lines; and, for the ungated
 // diagnostics R3 asks for beside the gated verdicts, the window's top statements, the maximum
 // outbox oldest-unsent gauge, the lock waits, Cloud SQL's disk operations, the replay's per-entry
 // offered/sent/answered/dropped counts, and the exact p95 of the copy's request lines per family.
 type judgeInput struct {
-	Window             windowSeries
-	Families           []routeClass
-	RouteDaily         map[string]int64
+	Window     windowSeries
+	Families   []routeClass
+	RouteDaily map[string]int64
+	// CPU is the database's CPU over the window and CPUFile the step file it came from: the
+	// Postgres pod's (db-cpu.json) where the step holds it, else Cloud SQL's (cloudsql-cpu.json).
 	CPU                *cloudsqlCPUFile
+	CPUFile            string
 	CPUMinutesExpected int
 	PodRestarts        int
 	Probe              []measure
@@ -98,6 +101,23 @@ type judgeInput struct {
 	// ResultsMix is whether the mix the run replayed holds a results route, which decides whether
 	// the results family is judged: a run that meant to drive it and served none is unmeasured.
 	ResultsMix bool
+	// DeployMix is whether the mix the run replayed holds a deploy write, which decides whether
+	// the deploy measures are judged; DeployLock is the lock sampler's reading of the window.
+	DeployMix  bool
+	DeployLock *deployLockReading
+	// Copy is what copy.json says of the copy's multiple, its source and its open checks; nil for
+	// a step that holds no copy.json.
+	Copy *copyFacts
+	// Merges is the merges driver's record (merges.json), nil for a run that published no merge,
+	// which has no hub measure.
+	Merges *mergesRecord
+	// Load is what the load lines are read from, nil for a run that drove no saved mix; Floors is
+	// loadgen judge's -floors, floorsTenfold to gate them.
+	Load   *loadFacts
+	Floors string
+	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
+	// copy's request lines, nil where they hold none.
+	ArtifactsLargestBytes *int64
 }
 
 // replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
@@ -155,12 +175,16 @@ func runJudgeMeasures(in judgeInput) []measure {
 		measures = append(measures, errorShareMeasure(id, in.Window.Delta, keepFamily(family), errorShareLimitFamily))
 	}
 
-	// Per route of more than 1,000 a day in the mix's source day.
+	// Per route of more than 1,000 a day in the mix's source day, but the artifacts listing, which
+	// is judged only with its family.
 	for _, route := range sortedKeys(in.RouteDaily) {
 		if in.RouteDaily[route] <= routeDailyJudged {
 			continue
 		}
 		method, pattern, _ := strings.Cut(route, " ")
+		if isArtifactsRoute(method, pattern) {
+			continue
+		}
 		class := classifyRoute(method, pattern)
 		p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
 		id95 := fmt.Sprintf(measureRouteIDFormat, method, pattern, "p95")
@@ -180,6 +204,11 @@ func runJudgeMeasures(in judgeInput) []measure {
 	if in.GitHubFake != nil {
 		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
 	}
+	// The deploy write and its lock wait, the live hub, and the load lines.
+	measures = append(measures, deployMeasures(in)...)
+	measures = append(measures, hubMeasures(in)...)
+	measures = append(measures, loadMeasures(in)...)
+	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	// The global 5xx rate.
 	if in.Window.Unmeasured {
@@ -205,8 +234,8 @@ func runJudgeMeasures(in judgeInput) []measure {
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
 
-	// The clone's CPU.
-	measures = append(measures, cpuMeasures(in.CPU, in.CPUMinutesExpected)...)
+	// The database's CPU.
+	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected)...)
 
 	// Pod restarts.
 	restarts := float64(in.PodRestarts)
@@ -349,10 +378,18 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 	return sortedKeys(seen)
 }
 
-// requestLinesByFamily appends each request line's elapsed time (ms) from r to its family's slice:
-// a line that is not a request line or whose family is none is skipped. The Dispatch pods' logs the
-// run followed (final-metrics-<pod>.log) hold the request lines as slog text, scanned across pods.
-func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) error {
+// requestLines is what judge-input reads of the copy's request lines: each family's elapsed times
+// (ms) and the largest answer of the artifacts listing, which the report gives on a line of its
+// own. The Dispatch pods' logs the run followed (final-metrics-<pod>.log) hold the request lines
+// as slog text, scanned across pods.
+type requestLines struct {
+	byFamily         map[routeFamily][]int64
+	artifactsLargest *int64
+}
+
+// read adds each request line of r: a line that is not a request line is skipped, and one whose
+// family is none counts for no family.
+func (rl *requestLines) read(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
@@ -361,7 +398,11 @@ func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) error {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
-			byFamily[class.Family] = append(byFamily[class.Family], line.ElapsedMS)
+			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
+		}
+		if isArtifactsRoute(line.Method, line.Route) && (rl.artifactsLargest == nil || line.Bytes > *rl.artifactsLargest) {
+			largest := line.Bytes
+			rl.artifactsLargest = &largest
 		}
 	}
 	return sc.Err()
@@ -383,11 +424,11 @@ func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]
 // requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
 // family, read from one reader of the Dispatch pods' request lines (slog text).
 func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
-	byFamily := map[routeFamily][]int64{}
-	if err := requestLinesByFamily(r, byFamily); err != nil {
+	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	if err := rl.read(r); err != nil {
 		return nil, err
 	}
-	return requestLineP95OfFamilies(byFamily), nil
+	return requestLineP95OfFamilies(rl.byFamily), nil
 }
 
 // keepClass accepts a histogram series of the class (family and kind); keepFamily any kind of the
@@ -461,9 +502,10 @@ func errorShareMeasure(id string, delta map[string]float64, keep func(map[string
 		Basis: &measureBasis{AtOrBelow: int64(fives), Total: int64(total)}}
 }
 
-// cpuMeasures are db.cpu.p95_1m and db.cpu.max_1m: the clone's CPU over the window, unmeasured
-// when no file was read or fewer than 90% of the window's minutes were.
-func cpuMeasures(cpu *cloudsqlCPUFile, minutesExpected int) []measure {
+// cpuMeasures are db.cpu.p95_1m and db.cpu.max_1m: the database's CPU over the window, from file,
+// each naming its source; unmeasured when no file was read, it holds no sample, or it holds fewer
+// than 90% of the window's minutes.
+func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measure {
 	p95Limit, maxLimit := cpuP95Limit, cpuMaxLimit
 	unmeasured := func(reason string) []measure {
 		return []measure{
@@ -473,14 +515,21 @@ func cpuMeasures(cpu *cloudsqlCPUFile, minutesExpected int) []measure {
 	}
 	switch {
 	case cpu == nil:
-		return unmeasured("no Cloud SQL CPU was read")
+		return unmeasured("the step holds no database CPU (" + podCPUFileName + " or " + cloudsqlCPUFileName + ")")
+	case cpu.Samples == 0:
+		return unmeasured(fmt.Sprintf("%s holds no CPU sample", file))
 	case minutesExpected > 0 && float64(cpu.Samples) < cpuMinuteCompleteness*float64(minutesExpected):
-		return unmeasured(fmt.Sprintf("the window held %d of %d minutes, below 90%%", cpu.Samples, minutesExpected))
+		return unmeasured(fmt.Sprintf("%s held %d of the window's %d minutes, below 90%%", file, cpu.Samples, minutesExpected))
 	}
-	return []measure{
+	source := fmt.Sprintf("source %s: %s, %s (%s)", cpu.Source, cpu.Instance, cpu.Metric, file)
+	out := []measure{
 		atMostMeasure(measureDBCPUP95, cpu.UtilizationP95, p95Limit, unitRatio),
 		atMostMeasure(measureDBCPUMax, cpu.UtilizationMax, maxLimit, unitRatio),
 	}
+	for i := range out {
+		out[i].Reason = source
+	}
+	return out
 }
 
 // atMostMeasure is a gated measure whose value passes at or below limit.
@@ -519,6 +568,8 @@ func renderReportMarkdown(r report) string {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis)
 	}
 	renderFleetMarkdown(&b, r.Fleet)
+	renderCPUMarkdown(&b, r.CPU)
+	renderArtifactsMarkdown(&b, r.Measures)
 	return b.String()
 }
 
@@ -530,29 +581,32 @@ func runJudge(args []string) error {
 // Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
 // static source and no wait. Without -job it judges the step as it is (today's judge -step). With
 // -job it first fetches the Job's files from the Job's log over [-from, -to) into -step (as
-// job-files-fetch does), reads the clone's CPU over the measured window (the window from
-// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does), and then judges. Its exit
+// job-files-fetch does); for a step whose files hold no db-cpu.json (a database outside the pod)
+// it reads the Cloud SQL instance's CPU over the measured window (the window from
+// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does); and then judges. Its exit
 // status stays the run's verdict (0 all pass, 1 a fail, 2 an unmeasured).
 func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and reads the clone's CPU, then judges (the run's second step)")
+	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds the dump's age, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
+	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
-	project := fs.String("project", "", "the Google project of the Job's log and the clone's CPU (with -job)")
+	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")
 	run := fs.String("run", "", "the run id the framed lines carry (with -job)")
-	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job)")
+	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job, for a step whose files hold no "+podCPUFileName+")")
 	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (with -job)")
 	fromFlag := fs.String("from", "", "the start of the Job log's time range, RFC3339 (with -job)")
 	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> -instance <name> -from <t> -to <t>")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
-		_, _ = fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured. With")
-		_, _ = fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
+		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
+		_, _ = fmt.Fprintln(fs.Output(), "unmeasured. With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
+		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -563,6 +617,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *step == "":
 		return errors.New("-step is required: the step directory the run wrote its series into")
+	case *floors != "" && *floors != floorsTenfold:
+		return fmt.Errorf("-floors %q is not %s", *floors, floorsTenfold)
 	}
 	if *out == "" {
 		*out = *step
@@ -573,11 +629,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		case *namespace == "":
 			return errors.New("-namespace is required with -job: the Job pod's namespace")
 		case *project == "":
-			return errors.New("-project is required with -job: the Google project of the Job's log and the clone's CPU")
+			return errors.New("-project is required with -job: the Google project of the Job's log and the Cloud SQL instance's CPU")
 		case *run == "":
 			return errors.New("-run is required with -job: the run id the framed lines carry")
-		case *instance == "":
-			return errors.New("-instance is required with -job: the Cloud SQL instance whose CPU is read")
 		case *fromFlag == "" || *toFlag == "":
 			return errors.New("-from and -to are required with -job: the Job log's time range, RFC3339")
 		case *vcpus <= 0:
@@ -603,7 +657,11 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err != nil {
 		return err
 	}
-	if *job != "" {
+	in.Floors = *floors
+	if *job != "" && in.CPUFile != podCPUFileName {
+		if *instance == "" {
+			return errors.New("-instance is required with -job for a step whose files hold no " + podCPUFileName + ": the Cloud SQL instance whose CPU is read")
+		}
 		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
 		if err != nil {
 			return err
@@ -611,7 +669,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
 			return err
 		}
-		in.CPU = &cpu
+		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
 		readOps, writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To)
 		if err != nil {
 			return err
@@ -619,7 +677,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
 	}
 	measures := runJudgeMeasures(in)
-	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet}
+	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile)}
 	rep.Run.FamiliesVersion = familiesVersion
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
@@ -702,7 +760,7 @@ func sumCloudSQLPoints(points []cloudsqlPoint) float64 {
 
 // judgeInputFile is the assembled input a run writes into the step directory for the judge: the
 // window's series, the families the mix drove, the routes of more than 1,000 a day, the pod
-// restarts and the probe lines. The CPU is cloudsql-cpu.json beside it.
+// restarts and the probe lines. The CPU is db-cpu.json or cloudsql-cpu.json beside it.
 const judgeInputFile = "judge-input.json"
 
 // judgeInputJSON is judgeInputFile on disk, with the report's run identity.
@@ -734,11 +792,25 @@ type judgeInputJSON struct {
 	Fleet *reportFleet `json:"fleet,omitempty"`
 	// GitHubFake is the run's github-fake.json, absent for a run that named no GitHub fake.
 	GitHubFake *githubFakeWindow `json:"github_fake,omitempty"`
-	// ResultsMix is whether the mix the run replayed holds a results route (mixHoldsResults).
+	// ResultsMix is whether the mix the run replayed holds a results route (mixHoldsResults), and
+	// DeployMix whether it holds a deploy write.
 	ResultsMix bool `json:"results_mix,omitempty"`
+	DeployMix  bool `json:"deploy_mix,omitempty"`
+	// DeployLock is the lock sampler's reading of the window (summary.json's ungranted_locks).
+	DeployLock *deployLockReading `json:"deploy_lock,omitempty"`
+	// Copy is what the step's copy.json says of the copy; absent for a step with none.
+	Copy *copyFacts `json:"copy,omitempty"`
+	// Merges is the step's merges.json, absent for a run that published no merge.
+	Merges *mergesRecord `json:"merges,omitempty"`
+	// Load is what the load lines read, absent for a run that drove no saved mix.
+	Load *loadFacts `json:"load,omitempty"`
+	// ArtifactsLargestBytes is the largest answer of the artifacts listing in the copy's request
+	// lines (final-metrics-<pod>.log), absent where they hold none.
+	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
 }
 
-// readJudgeInput reads judge-input.json and cloudsql-cpu.json from step into a judgeInput.
+// readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
+// Postgres pod's db-cpu.json where the step holds it, else cloudsql-cpu.json.
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
 	b, err := os.ReadFile(filepath.Join(step, judgeInputFile))
 	if err != nil {
@@ -768,13 +840,25 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		GitHubFake:            j.GitHubFake,
 		Measured:              j.Run.Window,
 		ResultsMix:            j.ResultsMix,
+		DeployMix:             j.DeployMix,
+		DeployLock:            j.DeployLock,
+		Copy:                  j.Copy,
+		Merges:                j.Merges,
+		Load:                  j.Load,
+		ArtifactsLargestBytes: j.ArtifactsLargestBytes,
 	}
-	if cpuBytes, err := os.ReadFile(filepath.Join(step, cloudsqlCPUFileName)); err == nil {
-		var cpu cloudsqlCPUFile
-		if err := json.Unmarshal(cpuBytes, &cpu); err != nil {
-			return judgeInput{}, reportRun{}, fmt.Errorf("cloudsql-cpu.json is not a CPU file: %w", err)
+	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
+		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)
+		if err != nil {
+			return judgeInput{}, reportRun{}, err
 		}
-		in.CPU = &cpu
+		if found {
+			if cpu.Source == "" {
+				cpu.Source = c.source
+			}
+			in.CPU, in.CPUFile = &cpu, c.file
+			break
+		}
 	}
 	return in, j.Run, nil
 }

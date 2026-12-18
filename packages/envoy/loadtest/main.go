@@ -27,6 +27,7 @@ var loadgenCommands = []struct {
 	run           func([]string) error
 }{
 	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
+	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
 	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
@@ -52,6 +53,7 @@ var loadgenCommands = []struct {
 	{"cgroup-merge", "Reduce cgroup samples to a step directory's cgroup.json", runCgroupMerge},
 	{"vm-sample", "Sample VM and container cgroups over SSH", runVMSample},
 	{"cloudsql-cpu", "Read a step's Cloud SQL CPU and memory from Cloud Monitoring", runCloudSQLCPU},
+	{"pod-cpu", "Write db-cpu.json from the Postgres pod's cgroup samples", runPodCPU},
 	{"scrape-processes", "Scrape metrics from each Dispatch pod", runScrapeProcesses},
 	{"fleet-peers", "Record Dispatch processes from the copy's database", runFleetPeers},
 	{"judge-input", "Assemble the inputs for loadgen judge", runJudgeInput},
@@ -93,9 +95,18 @@ func main() {
 
 // runGitHubFake runs the fake until SIGINT or SIGTERM.
 func runGitHubFake(args []string) error {
+	fs := newCommandFlagSet("github-fake", githubfake.Synopsis, githubfake.Description)
+	flags := githubfake.RegisterFlags(fs)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	command, err := flags.Command()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return githubfake.Run(ctx, args, os.Stderr)
+	return githubfake.Serve(ctx, command, os.Stderr)
 }
 
 func printLoadgenUsage(w io.Writer) {

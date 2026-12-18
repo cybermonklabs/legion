@@ -8,7 +8,9 @@
 #   cluster.sh <subcommand> -h | --help
 #
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
-#                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
+#                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
+#                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
+#                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
@@ -25,47 +27,56 @@
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
 #       --pg-volume that is not a whole number of Gi
-#       or is above the 240Gi the namespace's quota leaves beside NATS's three 20Gi claims, a
-#       --dispatch-memory that is not a whole number of Gi from 1 to 96, and a session id that is
-#       no Kubernetes label value (The session label, below).
+#       or is above the 6740Gi the namespace's quota (requests.storage 6800Gi) leaves beside
+#       NATS's three 20Gi claims, a claim of --source-size-gib and --claim-multiple above it too,
+#       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
+#       name, a --dispatch-memory that is not a whole number of Gi from 1 to 96, and a session id
+#       that is no Kubernetes label value (The session label, below).
 #       Refuses with exit 2 while the lock ConfigMap
 #       dispatch-loadtest-lock exists. Then takes the lock, mints the copy's own token issuer
-#       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres 16 CPU /
-#       60Gi on a --pg-volume data volume, default 100Gi, Dispatch 16 / --dispatch-memory, default
-#       32Gi, which state.json keeps as dispatch_memory for every later render, listener 500m /
-#       512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), checks that the
+#       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres at
+#       production's Cloud SQL tier by default, db-custom-32-212992: --pg-cpu 32 / --pg-memory
+#       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
+#       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch 16 /
+#       --dispatch-memory, default 32Gi, which state.json keeps as dispatch_memory for every later
+#       render, listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 /
+#       16Gi), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, and prints each copy container's requests and limits and the size of the
 #       Postgres data volume.
-#       Budget 47.25 CPUs, 121.31Gi of memory and 14.5Gi of ephemeral storage for the default
-#       16-vCPU Postgres copy. These are the sums of container requests in manifests/, including
+#       The Postgres claim is --pg-volume (default 100Gi), or, for a run at a multiple, the copy
+#       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
+#       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
+#       known); state.json keeps M, and copy refuses a chosen multiple above it.
+#       Budget 63.25 CPUs, 269.31Gi of memory and 14.5Gi of ephemeral storage for the default
+#       32-vCPU Postgres copy. These are the sums of container requests in manifests/, including
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 9 pods count
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
 #       up creates 8 Services. replay-mix adds a ninth, dispatch-pods. The 4 claims request
 #       160Gi on --storage-class by default: three NATS claims at 20Gi each and Postgres at 100Gi.
-#       Changing --pg-volume changes only the Postgres claim. db-size 4 15Gi removes 12 CPUs
-#       and 45Gi from the Postgres requests without changing its claim.
-#       With --database cloudsql, the database is INFRA-7289's scratch copy of production's Cloud
-#       SQL, in namespace dispatch-scratch of cluster dispatch, rather than a Postgres pod:
-#   cluster.sh up ... --database cloudsql --dsn-secret NAME --prod-address IP --instance-prefix P
-#                 [--dsn-secret-host-key host] [--dsn-secret-port-key port] [--dsn-secret-user-key user]
-#                 [--dsn-secret-password-key password] [--dsn-secret-instance-key instance]
-#       INFRA-7289's own Job makes and deletes the scratch copy and writes its instance name, private
-#       address, port, user and a random password into the Secret dispatch-copy-NAME in the run's
-#       namespace; up reads nothing of Google and calls no instance or database creation or deletion.
-#       It installs no Postgres pod; Dispatch reads the clone's DSN from that Secret's four keys as
-#       secretKeyRef env and composes it in its own command (keyword/value, sslmode=require), and
-#       the runner reads the same Secret to run the target guard (loadgen copy -check-target) before
-#       anything opens the DSN: the guard refuses production's --prod-address, an instance outside
-#       --instance-prefix, and a clone still holding broker. Dispatch stays at 0 replicas through up
-#       (only cluster.sh copy scales it up, after its own guard), so a refused target never starts
-#       Dispatch. --dsn-secret, --prod-address and --instance-prefix are required with --database
-#       cloudsql and no private name is a default; --database incluster (the default) is the Postgres
-#       pod path above. No value of the Secret ever reaches a command line of cluster.sh.
-#   cluster.sh up ... --database cloudsql --github-fake sample|0 --github-fake-image REF@sha256
-#                 [--ci-revisions-seed]
+#       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
+#       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
+#       With --database cloudsql, the database is one outside the pod that the run names by
+#       address and login, such as a scratch regional copy of production, rather than a Postgres pod:
+#   cluster.sh up ... --database cloudsql --db-host HOST --db-instance INSTANCE --db-login-secret NAME
+#                 --prod-address IP --instance-prefix P [--db-port 5432]
+#       --db-host and --db-port are its address, --db-instance its Cloud SQL instance (the guard
+#       holds it to --instance-prefix, and the judge reads its CPU from Cloud Monitoring by it),
+#       and --db-login-secret the Secret in the run's namespace whose keys user and password are
+#       its login. up reads nothing of Google, no value of the Secret, and calls no instance or
+#       database creation or deletion. It installs no Postgres pod; Dispatch reads the login from
+#       that Secret as secretKeyRef env and composes the DSN in its own command (keyword/value,
+#       sslmode=require), and the runner reads the same Secret to run the target guard (loadgen
+#       copy -check-target) before anything opens the DSN: the guard refuses production's
+#       --prod-address, an instance outside --instance-prefix, and a database still holding broker.
+#       Dispatch stays at 0 replicas through up (only cluster.sh copy scales it up, after its own
+#       guard), so a refused target never starts Dispatch. --db-host, --db-instance,
+#       --db-login-secret, --prod-address and --instance-prefix are required with --database
+#       cloudsql and no private name is a default; --database incluster (the default) is the
+#       Postgres pod path above. No value of the Secret ever reaches a command line of cluster.sh.
+#   cluster.sh up ... --github-fake sample|0 --github-fake-image REF@sha256 [--ci-revisions-seed]
 #       The copy's GitHub is the fake (loadgen github-fake of the loadtest image REF, a Deployment
 #       and Service github-fake), answering at the latency sample's delay or at once. up makes the
 #       run's throwaway App key (openssl genpkey) and client id into state.json and the run's
@@ -75,8 +86,9 @@
 #       /work/copy/seeded-heads.json) and start the fake on their repositories; with
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
-#       fake's counts at the window's start and end (loadgen run -github-fake). A run without
-#       --github-fake has no App, no fake and no heads seed.
+#       fake's counts at the window's start and end (loadgen run -github-fake), and with
+#       --merges-per-day merges those heads. A run without --github-fake has no App, no fake and
+#       no heads seed.
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
@@ -97,7 +109,8 @@
 #       --duration, then curves again, until refine.txt is empty.
 #   cluster.sh soak --namespace NS [--duration 60m]     the step 10x-hour.
 #   cluster.sh db-size --namespace NS CPU MEMORY        Postgres resized to the Cloud SQL tier of
-#                                                       CPU and MEMORY (Gi), on the same PVC.
+#                                                       CPU and MEMORY (Gi), on the same PVC and
+#                                                       ComputeClass.
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA   Dispatch's image only, then a reset.
 #       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
 #       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
@@ -107,46 +120,75 @@
 #       maxUnavailable 0), so a replay-mix window keeps its replicas and the clone's database
 #       through the roll (the --rollout-at arm). With LOADTEST_CLUSTER_CHECKER set, that file
 #       becomes the run's stored-order checker for SHA (Prebuilt binaries, below).
-#   cluster.sh copy --namespace NS --multiple M --private-projects KEYS|none --rank-dsn-secret NAME
-#                   --recovery-point RFC3339-UTC [--resume]
-#       Only for a --database cloudsql run. Makes production's data at multiple M on INFRA-7289's
-#       multiply scratch copy (up's --dsn-secret) and ranks both the clone and the copy, in five
-#       steps, every loadgen step run in the runner pod: (1) the target guard on the multiply copy
-#       (again, since copy may run in a later shell than up) and on the ranking copy; (2) the
-#       clone's ranking -- apply dispatch-rank (manifests/dispatch.yaml rendered a second time with
-#       DISPATCH_NAME=dispatch-rank and the ranking copy's DSN Secret, --rank-dsn-secret's
-#       dispatch-copy-NAME, the same key names as up's), scale it to one, wait until it serves,
-#       loadgen copy -rank -rank-side clone through it, then scale it to 0 and delete its Deployment
-#       and its three Services; (3) the multiply, loadgen copy -multiple M -private-projects KEYS,
-#       resumable through public.loadtest_copy_progress under the run id; (4) scale the copy's
-#       Dispatch up (one replica, as the incluster start raises), wait until it serves, then loadgen
-#       copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy -rank -rank-side
-#       copy through it, so copy.json is complete. --recovery-point is the clone's recovery point,
-#       the point the operator gave INFRA-7289's make; it is recorded in state.json and passed to
-#       every loadgen copy call as -recovery-point, and names census-<recovery point>.md and
-#       copy.json's copy. A missing or malformed --recovery-point, --multiple, --private-projects or
-#       --rank-dsn-secret is refused by name before any step. A refused target guard ends copy with
-#       the guard's message, exit 1, and no Dispatch scaled above 0. copy creates and deletes no
-#       instance and no database: INFRA-7289's own Job makes and deletes both scratch copies.
-#       --private-projects 'none' means no private project; --rank-dsn-secret names INFRA-7289's
-#       second (ranking) scratch copy. No part of either Secret is on a command line: the multiply
-#       copy's DSN comes from the runner's secretKeyRef env, the ranking copy's from its Secret on an
-#       exec's standard input. The runner leaves copy.json, census-<recovery point>.md and the two
-#       rankings in its step directory /work/copy; the Job has no Dispatch credential, so a later
-#       item writes them to the Job's log rather than uploading them. --resume skips the clone's
-#       ranking when it is already in /work/copy and runs the multiply again (which itself resumes).
+#   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
+#                      [--restore-service-account dispatch-copy-restore] [--run-start RFC3339-UTC]
+#                      [--jobs 4]
+#       Only for a run whose database is the copy's Postgres pod. Loads a dump of production's
+#       dispatch database (agent-infra's dump Job writes one prefix of the bucket per snapshot)
+#       into it: stops Dispatch and the listener, makes database dispatch empty, creates the
+#       restore Job (manifests/restore.yaml: one pod of the Postgres image, as the restore
+#       identity's ServiceAccount, the one account of the namespace that may read the bucket,
+#       with the dump's prefix alone mounted read-only through the Cloud Storage FUSE CSI driver), copies the
+#       run's loadgen into it and runs loadgen restore there, with the copy's DSN on the exec's
+#       standard input. loadgen restore refuses, before it loads anything, a manifest that lacks a
+#       field, has another format or names other masked columns than the masking decision's, a part
+#       whose SHA-256 or size differs (naming it), and a dump whose snapshot is more than 24 hours
+#       before --run-start (default now), printing both times; it then loads the parts in the
+#       manifest's load order and records the dump as the copy's source in the database. restore
+#       deletes its Job, records the dump's snapshot and the database's size in state.json, prints
+#       both times and the size, and refuses a restored database that the claim up sized
+#       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free. Its log is
+#       <run>/logs/restore.log. A restore that fails leaves state.json's restore unfinished, which
+#       copy refuses.
+#   cluster.sh copy --namespace NS --private-projects KEYS|none
+#                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
+#                   [--recovery-point RFC3339-UTC] [--run-start RFC3339-UTC] [--resume]
+#       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
+#       which restore loaded, or the database outside the pod that up named -- and ranks both the
+#       source and the copy, in five steps, every loadgen step run in the runner pod, which
+#       composes the database's DSN from its own secretKeyRef env (no part of the login is on a
+#       command line): (1) the target guard (again, since copy may run in a later shell than up);
+#       (2) the source's ranking -- loadgen copy -make-rank-copy makes dispatch_rank, a file copy of
+#       the source on the same server, the guard checks it, dispatch-rank (manifests/dispatch.yaml
+#       rendered a second time with DISPATCH_NAME=dispatch-rank on dispatch_rank) is applied, scaled
+#       to one and waited on, loadgen copy -rank -rank-side clone runs through it, then dispatch-rank
+#       is scaled to 0 and deleted and loadgen copy -drop-rank-copy drops dispatch_rank, whose disk
+#       the multiply needs; (3) the multiply, loadgen copy at --multiple M, or, without it, at the
+#       smallest whole multiple that brings every kind the copy counts to its floor, ten times its count of
+#       2026-12-01 (the --baseline-* counts of documents, comments and asks are read from
+#       production and have no default; the other kinds' counts are the baseline of 2026-12-01), with
+#       -private-projects KEYS, resumable through public.loadtest_copy_progress under the run id,
+#       and refused before it writes when the chosen multiple is above the --claim-multiple up
+#       sized the claim for; (4) scale the copy's Dispatch up (one replica), wait until it serves,
+#       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
+#       -rank -rank-side copy through it, so copy.json is complete. The copy's source is the
+#       restored dump, whose snapshot the copy reads and holds to 24 hours before --run-start
+#       (default now), or, on a database no restore loaded, a source whose snapshot time
+#       --recovery-point gives (required there, refused after a restore). copy.json records the
+#       source and how the multiple was chosen (floors, source and copy counts), and copy prints
+#       the snapshot time, the run's start, each kind's count in the source and the copy beside
+#       its floor, and the multiple. A missing or malformed flag is refused by name before any
+#       step. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
+#       scaled above 0. copy creates and deletes no database but dispatch_rank.
+#       --private-projects 'none' means no private project. The runner leaves copy.json,
+#       census-<snapshot>.md and the two rankings in its step directory /work/copy; the Job has
+#       no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
+#       them. --resume skips the source's ranking when it is already in /work/copy and runs the
+#       multiply again (which itself resumes).
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
+#                 [--merges-per-day N [--merge-views N]]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
 #                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...']
-#       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
+#       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
-#       Dispatch process (the copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
+#       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
+#       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
 #       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
 #       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
 #       pg-statements (statements and the lock waits) at the window's start, runs loadgen run
@@ -154,11 +196,18 @@
 #       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
 #       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
 #       metrics lines, writes pods.json and stops the sampler, writes <step>/images.json and runs
-#       loadgen fleet-peers (the copy's DSN) for <step>/fleet.json, collects the step's files, and
-#       runs loadgen judge-input and loadgen job-files in the runner so the judge's input, fleet.json
-#       and the final metrics lines reach the Job's log. The judge is no cluster.sh command: loadgen
-#       judge, in the issue pod, reads that log and gives the verdict. With --probe both|one it
-#       passes -probe to loadgen run (the access probe). The arms: --fault-delay and
+#       loadgen fleet-peers (the copy's DSN) for <step>/fleet.json, collects the step's files, and,
+#       where the database is the copy's Postgres pod, writes the database's CPU over the window,
+#       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
+#       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
+#       judge-input and loadgen job-files in the runner so the judge's input, fleet.json, copy.json,
+#       db-cpu.json and the final metrics lines reach the Job's log. The judge is no cluster.sh
+#       command: loadgen judge, in the issue pod, reads that log and gives the verdict (-floors
+#       tenfold for the ten-times run). With --probe both|one it
+#       passes -probe to loadgen run (the access probe). --merges-per-day N runs loadgen run's
+#       merges driver, merging the copy's open heads that the GitHub fake's run seeded
+#       (/work/copy/seeded-heads.json) at N a day, with --merge-views N delivery views open while
+#       it does; it needs a run with --github-fake. The arms: --fault-delay and
 #       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
 #       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
 #       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
@@ -256,23 +305,34 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #   cluster.sh start --namespace NS --reuse-copy copy.json
-#       Only for a --database cloudsql run. Brings a finished copy's Dispatch up again without
-#       copying: it guards the target (the copy's own guard, from up's Secret), checks that
-#       copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
-#       (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages the
-#       validated record at /work/copy/copy.json for replay, and only then scales Dispatch up (one
-#       replica). A refused check or failed transfer scales nothing.
+#       Brings a finished copy's Dispatch up again without copying: it guards the target (the
+#       copy's own guard), checks that copy.json's copy-id is a complete copy in the run's
+#       database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
+#       foreign or unfinished copy-id), stages the validated record at /work/copy/copy.json for
+#       replay, and only then scales Dispatch up (one replica). A refused check or failed transfer
+#       scales nothing.
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
-#                  (--multiple M --private-projects KEYS|none --rank-dsn-secret NAME
-#                   --recovery-point RFC3339 | --reuse-copy copy.json)
+#                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
+#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --run-start]
+#                   | --database cloudsql ... (--recovery-point RFC3339 --private-projects KEYS|none
+#                     [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
+#                  [--merges-per-day N [--merge-views N]]
 #                  [replay-mix fault, rollout, fleet or rollback flags]
-#       The ten-times run as one Job (dispatch://INFRA-7159): up (--database cloudsql), then copy
-#       (or start --reuse-copy), replay-mix and down, in one process. The copy census uses the mix's
-#       source.from / source.to for write targets, independently of the clone's recovery point.
-#       It leaves the judge's input and the final metrics lines in the Job's log and runs no judge:
-#       loadgen judge, in the issue pod, reads that log and gives the verdict. Any exit after up runs down.
+#       The ten-times run as one Job: up, restore (on the copy's
+#       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
+#       replay-mix and down, in one process. On the pod, the claim defaults to the copy of
+#       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6
+#       --claim-multiple 7, about 6426Gi; --pg-volume or either flag overrides it), and the
+#       --baseline-* counts default to the read of production's (documents 130089, comments
+#       268870, asks 13293, created on or before 2026-12-01), so without --multiple the copy
+#       chooses the smallest multiple that reaches every floor. The restore and the copy hold the
+#       dump to 24 hours before --run-start (default tenfold's start). The copy census uses the
+#       mix's source.from / source.to for write targets. It leaves the judge's input, copy.json,
+#       db-cpu.json and the final metrics lines in the Job's log and runs no judge: loadgen judge
+#       -floors tenfold, in the issue pod, reads that log and gives the verdict. Any exit after up
+#       runs down.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's one batch/v1 Job manifest for INFRA's controller to submit
@@ -305,11 +365,12 @@
 # the image's baked static loadgen and fixturebuckets (INCLUSTER_LOADGEN and
 # INCLUSTER_FIXTUREBUCKETS, overridable by LOADTEST_CLUSTER_LOADGEN and
 # LOADTEST_CLUSTER_FIXTUREBUCKETS) and
-# builds and stages no stored-order checker and no browsertype (the in-cluster runs are copy,
-# replay-mix and tenfold, which run neither), so --stored-order-source, --stored-order-checker-commit
+# builds and stages no stored-order checker and no browsertype (the in-cluster runs are restore,
+# copy, replay-mix and tenfold, which run neither), so --stored-order-source, --stored-order-checker-commit
 # and --browsertype-commit are refused. state.json records in_cluster true and the image by digest;
 # replay-mix's --fleet-image <sha>=<ref@sha256> gives each --fleet build's image by digest, since
-# image_for_commit cannot walk to it. The copy's manifests name no ServiceAccount, so their pods run
+# image_for_commit cannot walk to it. The copy's manifests name no ServiceAccount but the restore
+# Job's (the restore identity's, the one account that may read the dump's bucket), so their pods run
 # as the namespace's default account (dispatch://INFRA-7289/comment/21be0339-8d74-429d-8a28-4110f39f0ff6).
 #
 # The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
@@ -705,13 +766,44 @@ MANIFEST_TYPES='application/vnd.oci.image.index.v1+json,application/vnd.docker.d
 SAMPLE_ROLES=(dispatch pprof postgres nats-0 nats-1 nats-2 listener runner)
 # The Postgres data volume: where postgres.yaml mounts the claim (PGDATA is under it), the
 # default and the largest --pg-volume, and what the namespace's ResourceQuota leaves for it.
-# The quota allows requests.storage 300Gi over 10 claims, and NATS takes three claims of 20Gi, so
-# the Postgres claim may ask for at most 300 - 60 = 240Gi. db-size keeps the claim it finds.
+# The quota allows requests.storage 6800Gi, and NATS takes three claims of 20Gi, so the Postgres
+# claim may ask for at most 6800 - 60 = 6740Gi. db-size keeps the claim it finds.
 PG_DATA_MOUNT=/var/lib/postgresql/copy
 PG_VOLUME_DEFAULT=100Gi
-PG_QUOTA_STORAGE_GI=300
+PG_QUOTA_STORAGE_GI=6800
 NATS_VOLUME_GI=60
 PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - NATS_VOLUME_GI))
+# The Postgres pod's tier when up is given no --pg-cpu or --pg-memory: production's Cloud SQL
+# tier, db-custom-32-212992 (32 vCPU, 208 GiB, gcloud sql instances describe on 2026-12-18), and
+# the ComputeClass whose nodes hold a pod of it when up is given no --pg-compute-class (none names
+# no class). The claim of a ten-times run holds the copy at its multiple with 30% free: the
+# source's size on disk (--source-size-gib) times the multiple over PG_CLAIM_FILL.
+PG_CPU_DEFAULT=32
+PG_MEMORY_DEFAULT=208Gi
+PG_COMPUTE_CLASS_DEFAULT=dispatch-scratch-db
+PG_CLAIM_FILL=0.7
+# tenfold's claim on the pod when it is given no --pg-volume: the source's size, production's
+# dispatch database (690,024,183,487 bytes, pg_database_size at 2026-12-18T20:07:51Z, read by
+# INFRA's controller), and the multiple the ten-times floor of issues takes of production's 26,499
+# issues of 2026-12-18:
+# ceil(163,710 / 26,499). copy's -max-multiple refuses a chosen multiple above it, naming the need.
+SOURCE_SIZE_GIB_DEFAULT=642.6
+TENFOLD_CLAIM_MULTIPLE=7
+# The restore (cluster.sh restore): the ServiceAccount the restore Job runs as, the one account of
+# the namespace that may read the dump's bucket; where its pod mounts the dump's prefix; the Job's
+# deadline, which outlasts a restore of production's dump; and how long its pod may take to run
+# (Autopilot may add a node for it, and the Cloud Storage FUSE sidecar starts first).
+RESTORE_SERVICE_ACCOUNT_DEFAULT=dispatch-copy-restore
+RESTORE_DUMP_MOUNT=/dump
+RESTORE_SECONDS=86400
+RESTORE_POD_SECONDS=900
+# The counts of documents, comments and asks created on or before 2026-12-01 that a read of
+# production gave through the read-only login at 2026-12-18T20:07Z: tenfold's
+# defaults of --baseline-documents, --baseline-comments and --baseline-asks, ten times each of
+# which is that kind's floor.
+BASELINE_DOCUMENTS_DEFAULT=130089
+BASELINE_COMMENTS_DEFAULT=268870
+BASELINE_ASKS_DEFAULT=13293
 # Dispatch's memory request and limit when up is given no --dispatch-memory, and the one a
 # state.json that records no dispatch_memory renders.
 DISPATCH_MEMORY_DEFAULT=32Gi
@@ -739,14 +831,15 @@ PG_DISK_STOP_FINE_SECONDS=0.05
 # pg_disk_watch_stop writes when it has to kill it.
 PG_DISK_SIZE="" PG_DISK_USED="" PG_DISK_FREE=""
 PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
-# replay-mix (the ten-times mix replay against the Cloud SQL copy): the metrics port the sampler
-# scrapes on each Dispatch process, the sampler's scrape interval (loadgen metrics.go
-# judgeScrapeInterval) and the extra drain cluster.sh keeps every Dispatch process up for after the
-# load stops, so each frame of the window lands in the live histogram and the last scrape is taken
-# after it (loadgen metrics.go judgeDrain, 60 s), beside two scrape intervals. REPLAY_LOG_PIDS and
-# REPLAY_LOG_SEEN are the kubectl-logs-f followers of each Dispatch pod of a replay-mix run and the
-# pods already followed, so a pod a rollout or kill replaces gets its own follower and its own file.
-REPLAY_METRICS_PORT=6062
+# replay-mix (the ten-times mix replay against the copy): the port the sampler scrapes /metrics on
+# in each Dispatch process, the API port, where Dispatch serves it; the sampler's scrape interval
+# (loadgen metrics.go judgeScrapeInterval) and the extra drain cluster.sh keeps every Dispatch
+# process up for after the load stops, so each frame of the window lands in the live histogram and
+# the last scrape is taken after it (loadgen metrics.go judgeDrain, 60 s), beside two scrape
+# intervals. REPLAY_LOG_PIDS and REPLAY_LOG_SEEN are the kubectl-logs-f followers of each Dispatch
+# pod of a replay-mix run and the pods already followed, so a pod a rollout or kill replaces gets
+# its own follower and its own file.
+REPLAY_METRICS_PORT=8766
 REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
 REPLAY_LOG_PIDS=()
@@ -947,6 +1040,20 @@ valid() {
     secret_key) re='^[-._A-Za-z0-9]+$' ;;
     # An IPv4 or IPv6 address, loosely (the target guard parses it strictly with netip.ParseAddr).
     ip) re='^[0-9A-Fa-f:.]+$' ;;
+    # The run's database by address: a host (the outside database's IP, or the copy's Postgres
+    # Service), a port, its TLS mode, the database a Dispatch of the copy reads (dispatch, or the
+    # ranking copy) and the key of the run's Secret that holds its URL.
+    dsn_host) re='^[a-z0-9][-a-z0-9.:]*$' ;;
+    port) re='^[1-9][0-9]{0,4}$' ;;
+    sslmode) re='^(disable|require)$' ;;
+    dbname) re='^[a-z_][a-z0-9_]*$' ;;
+    # The dump's bucket and its prefix (the restore's mount): a bucket name, and a path of the
+    # bucket with no comma, which would end the FUSE mount's option.
+    bucket) re='^[a-z0-9][-a-z0-9_.]{1,220}[a-z0-9]$' ;;
+    dump_prefix) re='^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)*/?$' ;;
+    restore_deadline) re='^[1-9][0-9]{0,6}$' ;;
+    gib) re='^[1-9][0-9]{0,5}(\.[0-9]+)?$' ;;
+    count) re='^[1-9][0-9]{0,11}$' ;;
     # The envoy-dispatch container's command, a YAML flow sequence ([/usr/local/bin/envoy-dispatch]
     # or [/bin/sh, -ec]); render_manifest fills __DISPATCH_COMMAND__ with the database shape's.
     command) re='^\[[-/A-Za-z0-9, ._]+\]$' ;;
@@ -1170,8 +1277,9 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
-  [DSN_SECRET_NAME]=pod [DSN_HOST_KEY]=secret_key [DSN_PORT_KEY]=secret_key
-  [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
+  [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
+  [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
+  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
@@ -1182,8 +1290,9 @@ declare -A PLACEHOLDER_KIND=(
 # (`theorem.dev/omp-session: __OMP_SESSION__`): an empty value leaves the line out, as a run with
 # no session labels no pod with one, and any other value is written in double quotes, so YAML
 # reads it as the string a label value must be (123 and true are label values, which YAML would
-# read as a number and a boolean).
-LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD "
+# read as a number and a boolean). The Postgres pod's ComputeClass is one too: a run that names
+# none selects no class.
+LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD PG_COMPUTE_CLASS "
 
 # manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql / # @githubfake blocks are each closed
 # by a # @end, none nested and none left open. Returns non-zero when a marker is unclosed, nested or
@@ -1203,10 +1312,10 @@ manifest_markers_ok() {
 # a file holding both shapes renders as one. The sed script goes through stdin, so no credential is
 # on a command line.
 render_manifest() {
-  local file=$1 kv key value kind script="" out left mode=incluster fake=""
+  local file=$1 kv key value kind script="" out left mode=incluster fake_latency=""
   shift
   [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE")
-  [ ! -f "${STATE:-}" ] || fake=$(jq -r '.github_fake // empty | .latency' "$STATE")
+  [ ! -f "${STATE:-}" ] || fake_latency=$(jq -r '.github_fake // empty | .latency' "$STATE")
   manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake marker left unclosed or an # @end with no open block"
   # Delete the inactive mode's blocks, the GitHub fake's for a run that names none, then every
   # marker line; a manifest with no marker is unchanged. These lead the sed script so the
@@ -1216,7 +1325,7 @@ render_manifest() {
   else
     script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  [ -n "$fake" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$fake_latency" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
@@ -1242,8 +1351,10 @@ render_manifest() {
 # manifest_values: every placeholder's value from state.json, as KEY=VALUE lines. A state.json
 # that records no session (session null, or a run up started before it recorded one) gives
 # OMP_SESSION an empty value, so no pod carries the session label; one that records no
-# dispatch_memory gives DISPATCH_MEMORY_DEFAULT. The drive's deadline is its caller's
-# (drive_create).
+# dispatch_memory gives DISPATCH_MEMORY_DEFAULT, and one that records no compute class selects
+# none. The run's database is the copy's Postgres pod (its Service and postgres-credentials) or
+# the database outside the pod that up's flags named. The drive's and the restore's values are
+# their callers' (drive_create, restore_run).
 manifest_values() {
   # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
   jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
@@ -1252,7 +1363,8 @@ manifest_values() {
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
-    "PG_VOLUME=\(.postgres.volume)", "DISPATCH_MEMORY=\(.dispatch_memory // $dispatch_memory)",
+    "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "DISPATCH_MEMORY=\(.dispatch_memory // $dispatch_memory)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
@@ -1263,12 +1375,14 @@ manifest_values() {
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)",
+    "DSN_DBNAME=dispatch", "DATABASE_URL_KEY=DATABASE_URL",
     (if .database == "cloudsql" then
-       "DSN_SECRET_NAME=dispatch-copy-\(.cloudsql.dsn_secret)",
-       "DSN_HOST_KEY=\(.cloudsql.keys.host)", "DSN_PORT_KEY=\(.cloudsql.keys.port)",
-       "DSN_USER_KEY=\(.cloudsql.keys.user)", "DSN_PASSWORD_KEY=\(.cloudsql.keys.password)",
-       "DSN_INSTANCE_KEY=\(.cloudsql.keys.instance)"
-     else empty end),
+       "DSN_HOST=\(.cloudsql.host)", "DSN_PORT=\(.cloudsql.port)", "DSN_LOGIN_SECRET=\(.cloudsql.login_secret)",
+       "DSN_SSLMODE=require", "DSN_INSTANCE=\(.cloudsql.instance)"
+     else
+       "DSN_HOST=postgres.\(.namespace).svc", "DSN_PORT=5432", "DSN_LOGIN_SECRET=postgres-credentials",
+       "DSN_SSLMODE=disable", "DSN_INSTANCE=postgres"
+     end),
     (if .github_fake != null then
        "GITHUB_FAKE_IMAGE=\(.github_fake.image)", "GITHUB_FAKE_LATENCY=\(.github_fake.latency)",
        "GITHUB_APP_CLIENT_ID=\(.github_fake.client_id)", "GITHUB_APP_PEM_B64=\(.secrets.github_app_pem_b64)",
@@ -1496,9 +1610,9 @@ loadgen_local() { LOADTEST_ROOT=$RUN_DIR "$LOADGEN" "$@"; }
 # JOB.<random>, so two starts of one job name, of this command or of another one of the run, never
 # share one. The three credentials are their -…-file forms, naming the files runner_start -c and
 # replay_checksum write there (RUNNER_CREDENTIALS), so no credential is an argument of kubectl here
-# or of anything in the runner pod. -metrics is the address manifests/dispatch.yaml gives
-# Dispatch as DISPATCH_METRICS_ADDR. If Dispatch serves nothing there, each sample has empty
-# metrics and the sampler records each scrape as a failed read.
+# or of anything in the runner pod. -metrics is Dispatch's API port, where it serves /metrics; a
+# build that serves no /metrics there gives each sample empty metrics, which the sampler records
+# as a failed read.
 endpoints() {
   JOB_SECRETS=$RUNNER_SECRETS/$1.$(random_hex 8)
   [[ $JOB_SECRETS =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "the runner job name '$1' is not letters, digits, '.', '_' and '-' alone"
@@ -1506,7 +1620,7 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
     -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }
@@ -1544,16 +1658,16 @@ RUNNER_SECRETS=/work/secrets
 # shellcheck disable=SC2016 # expanded by the runner's sh
 RUNNER_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && for f in dispatch-token listener-token pg-url; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done) || { rm -rf -- "$secrets"; exit 1; }'
 
-# REPLAY_RUN_CREDENTIALS: like RUNNER_CREDENTIALS, but for a --database cloudsql job (runner_start
-# -C: replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
+# REPLAY_RUN_CREDENTIALS: like RUNNER_CREDENTIALS, but for the replay's jobs (runner_start -C:
+# replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
 # the two API tokens of replay_api_tokens into dispatch-token and listener-token, and composes the
-# clone's DSN into pg-url from the runner's own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER,
-# DSN_PASSWORD, as the Dispatch container and copy do), the password single-quoted as pgdsn reads
-# it. loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
+# run's database's DSN into pg-url from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER,
+# DSN_PASSWORD and DSN_SSLMODE, as copy does), the password single-quoted as pgdsn reads it.
+# loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
 # credential is an argument of any process: the tokens come on standard input and the DSN parts
 # from env, and sh builtins alone (read, printf) touch them.
 # shellcheck disable=SC2016,SC1003 # expanded by the runner's sh; the esc() single-quote escaping is deliberate
-REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=require\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
+REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=%s\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" "$DSN_SSLMODE" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
 
 # RUNNER_SECRETS_CLEANUP: the traps of the runner sh that waits on a job given credentials: its
 # EXIT removes the directory $secrets names, and a HUP, INT or TERM exits through that EXIT, which
@@ -2439,141 +2553,213 @@ stop_copy() {
 }
 
 # runner_check NOTE DIE_PRE DIE_POST SCRIPT [ARG...]: the shared body of the copy's target and
-# completeness checks -- note NOTE, run SCRIPT in the runner (its positional params ARG..., and its
-# standard input RUNNER_CHECK_STDIN when that global is set), echo the runner's output, and on a
-# non-zero exit die "DIE_PRE (exit <rc>)DIE_POST".
+# completeness checks -- note NOTE, run SCRIPT in the runner (its positional params ARG...), echo
+# the runner's output, and on a non-zero exit die "DIE_PRE (exit <rc>)DIE_POST".
 runner_check() {
   local note=$1 die_pre=$2 die_post=$3 script=$4 out rc=0
   shift 4
   note "$note"
-  if [ -n "${RUNNER_CHECK_STDIN+set}" ]; then
-    out=$(runner_exec -i sh -c "$script" sh "$@" <<<"$RUNNER_CHECK_STDIN" 2>&1) || rc=$?
-  else
-    out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
-  fi
+  out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
   [ -z "$out" ] || note "$out"
   ((rc == 0)) || die "$die_pre (exit $rc)$die_post"
 }
 
-# cloudsql_guard: the copy target guard, in the runner, before anything opens the DSN for a write or
-# starts Dispatch. The runner composes the clone's DSN (COPY_DSN_ENV_PREFIX) into a mode-600 file and
-# runs loadgen copy -check-target against it, reading no Secret from a command line; $1 is the
-# production address the guard refuses and $2 the clone-name prefix it requires, there is no
-# -project. Dispatch (dispatch.yaml's # @cloudsql shape) is at 0 replicas and up scales it nowhere,
-# so a refused guard ends up with the guard's message and exit 1 and no scale of Dispatch above 0:
-# a refused target never starts Dispatch, whose boot migrates the database it is given.
-cloudsql_guard() {
-  local script
-  # shellcheck disable=SC2016 # $1/$2 are the runner sh's positional params; $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are its vars
-  script=$(printf '%s\n/work/loadgen copy -check-target %s -prod-address "$1" -instance-prefix "$2"\n' \
-    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS")
-  runner_check "checking the copy target guard in the runner (loadgen copy -check-target -target cloudsql, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
-    "up --database cloudsql: the copy target guard refused the clone" \
-    ", so Dispatch was not started (it is still at 0 replicas); its message is above" \
-    "$script" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX"
+# copy_guard WHAT DIE_POST [DBNAME]: the copy target guard, in the runner, before anything opens the
+# run's database for a write or starts a Dispatch on it. The runner composes the DSN of DBNAME
+# (default dispatch) from its own env (COPY_DSN_ENV_PREFIX) into a mode-600 file and runs loadgen
+# copy -check-target against it, so no part of the login is on a command line. A refused guard
+# ends the command with the guard's message, exit 1, and DIE_POST.
+copy_guard() {
+  local what=$1 die_post=$2 db=${3:-dispatch} script
+  copy_load_state
+  script=$(copy_script "" "$db" -check-target "")
+  runner_check "$what: checking the copy target guard in the runner (loadgen copy -check-target, $COPY_TARGET_NOTE, database $db)" \
+    "$what: the copy target guard refused the database $db" "$die_post" "$script"
+}
+
+# ---- the restore (cluster.sh restore) -------------------------------------------------------------
+#
+# cluster.sh restore loads a dump of production's dispatch database (the dump's prefix in its
+# bucket, written by agent-infra's dump Job) into the copy's Postgres pod: Dispatch and the listener
+# stop, database dispatch is made empty, and a Job of the restore identity (manifests/restore.yaml)
+# runs loadgen restore against it, which checks the whole dump before it loads any part and records
+# the dump as the copy's source in the database. The copy then reads that record.
+
+# restore_delete: the restore Job deleted by the run's and the role's labels (this run's by
+# construction, as down's delete is), until its pod is gone (at most 300 s). A delete that fails is
+# said, and down removes the Job with the run.
+restore_delete() {
+  local deadline pods
+  if kube delete job -l "$RUN_LABEL=$RUN,$ROLE_LABEL=restore" --ignore-not-found --wait=false >/dev/null; then
+    deadline=$((EPOCHSECONDS + 300))
+    while :; do
+      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=restore" -o name) || pods="(kubectl get failed)"
+      [ -n "$pods" ] || break
+      ((EPOCHSECONDS < deadline)) || {
+        note "the restore's pod is still there 300 s after its Job was deleted: $(tr '\n' ' ' <<<"$pods")"
+        break
+      }
+      sleep 3
+    done
+  else
+    note "kubectl delete of the restore Job failed; cluster.sh down --namespace $NS removes it with the run"
+  fi
+}
+
+# restore_pod_wait SA: the restore Job's running pod, found by the run's and the role's labels, on
+# standard output, within RESTORE_POD_SECONDS of its create; SA names the account in the failure.
+restore_pod_wait() {
+  local deadline=$(($(now) + RESTORE_POD_SECONDS)) pod
+  while :; do
+    pod=$(find_pod restore 2>/dev/null) || pod=""
+    if [ -n "$pod" ]; then
+      valid pod "$pod" || {
+        note "the restore Job runs a pod whose name '$pod' is not a pod name"
+        return 1
+      }
+      printf '%s\n' "$pod"
+      return 0
+    fi
+    (($(now) < deadline)) || {
+      note "the restore Job ran no pod within $RESTORE_POD_SECONDS s (kubectl -n $NS describe job restore says why: a ServiceAccount $1 that is not in $NS, or one that may not read the bucket, leaves its pod pending)"
+      return 1
+    }
+    sleep 3
+  done
+}
+
+# restore_run BUCKET PREFIX SA RUN_START JOBS: the steps of cluster.sh restore. A refusal of loadgen
+# restore (a manifest, a part or a snapshot it refuses) ends it with loadgen's message in
+# RUN_DIR/logs/restore.log, exit 1, the restore Job deleted, and database dispatch empty or half
+# loaded; state.json's restore then holds started_at and no snapshot, which copy refuses until a
+# restore finishes.
+restore_run() {
+  local bucket=$1 prefix=$2 sa=$3 run_start=$4 jobs=$5 values=() job pod log rc=0 record size gib need claim volume
+  log=$RUN_DIR/logs/restore.log
+  note "restore: stopping Dispatch and the listener, and making database dispatch empty"
+  stop_copy
+  # shellcheck disable=SC2016 # $t is jq's variable
+  state_set '.restore = {started_at: $t}' --arg t "$(utc_now)"
+  psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null ||
+    die "restore: dropping database dispatch failed"
+  psql_write postgres 'create database dispatch owner dispatch' >/dev/null ||
+    die "restore: creating the empty database dispatch failed"
+
+  mapfile -t values < <(manifest_values)
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" \
+    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$RESTORE_SECONDS" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
+    die "restore: rendering manifests/restore.yaml failed"
+  copy_is_ours "the restore Job" ||
+    die "restore: refusing to create the restore Job: the lock does not give this run the copy (above)"
+  kube create -f - <<<"$job" >/dev/null ||
+    die "restore: kubectl create of the restore Job (manifests/restore.yaml) failed; if a killed restore left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=restore"
+  pod=$(restore_pod_wait "$sa") || {
+    restore_delete
+    die "restore: the restore Job's pod did not run (above)"
+  }
+  note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix at $RESTORE_DUMP_MOUNT"
+  if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null; then
+    restore_delete
+    die "restore: copying loadgen into the restore's pod $pod failed"
+  fi
+
+  # The DSN goes on the exec's standard input into a mode-600 file, never on a command line.
+  note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-run-start $run_start, -jobs $jobs); log $log"
+  # shellcheck disable=SC2016 # expanded by the restore pod's sh
+  copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" -i sh -c '
+f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
+trap '\''rm -f "$f"'\'' EXIT
+cat >"$f" || exit 1
+/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -run-start "$3" -jobs "$4"' sh \
+    "$RESTORE_DUMP_MOUNT" "$prefix" "$run_start" "$jobs" >"$log" 2>&1 \
+    <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
+    rc=$?
+  restore_delete
+  ((rc == 0)) || die "restore: loadgen restore ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+
+  # loadgen pg-statements reads pg_stat_statements, which the pod preloads
+  # (manifests/postgres.yaml) but only a database it was created in holds.
+  psql_write dispatch 'create extension if not exists pg_stat_statements' >/dev/null ||
+    die "restore: create extension pg_stat_statements in the restored database failed"
+  record=$(psql_at dispatch 'select record::text from loadtest_restore.source') ||
+    die "restore: reading the source the restore recorded (loadtest_restore.source) failed"
+  size=$(psql_at dispatch "select pg_database_size('dispatch')") || die "restore: reading database dispatch's size failed"
+  gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
+  # shellcheck disable=SC2016 # $r, $b, $p, $s, $t and $z are jq variables
+  state_set '.restore = {bucket: $b, dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time), run_start: $s,
+      restored_at: $t, size_bytes: ($z | tonumber)}' \
+    --arg r "$record" --arg b "$bucket" --arg p "$prefix" --arg s "$run_start" --arg t "$(utc_now)" --arg z "$size"
+  note "restore done: the dump's snapshot $(state .restore.snapshot), the run's start $run_start; database dispatch is $gib GiB"
+
+  # The claim up sized from the source's size before any restore holds the copy at its
+  # --claim-multiple with 30% free only if the restored database is no larger than that size.
+  claim=$(state '.postgres.claim_multiple // empty')
+  [ -n "$claim" ] || return 0
+  need=$(awk -v b="$size" -v m="$claim" -v f="$PG_CLAIM_FILL" 'BEGIN { v = b / 1073741824 * m / f; c = int(v); if (c < v) c++; print c }')
+  volume=$(state .postgres.volume)
+  ((need <= ${volume%Gi})) ||
+    die "restore: the restored database at multiple $claim with 30% free needs a ${need}Gi claim, more than this run's $volume; bring the copy up again with --source-size-gib $gib --claim-multiple $claim"
 }
 
 # ---- the copy (cluster.sh copy) -------------------------------------------------------------------
 #
-# cluster.sh copy makes production's data, at a multiple, on INFRA-7289's multiply scratch copy (up's
-# --dsn-secret), and ranks both the clone (on the ranking scratch copy, --rank-dsn-secret) and the
-# copy, through Dispatch servers of the head's image. Every loadgen step runs in the runner pod and
-# composes the clone's DSN there -- from the runner's own secretKeyRef env (the multiply copy, up's
-# Secret) or from the ranking copy's Secret, read here and piped on standard input -- into a mode-600
-# file; no part of either Secret is on a command line. The runner leaves copy.json,
-# census-<recovery point>.md and the rankings in its step directory COPY_DIR; replay-mix's
-# replay_collect and replay_judge (loadgen job-files) write them to the Job's log, since the Job
-# has no Dispatch credential to upload them.
+# cluster.sh copy makes production's data, at a multiple, on the run's database (the copy's Postgres
+# pod, which cluster.sh restore loaded, or a database outside the pod that up named by address and
+# login), and ranks both the source (on its ranking copy, dispatch_rank, a file copy of it on the
+# same server) and the copy, through Dispatch servers of the head's image. Every loadgen step runs in
+# the runner pod and composes the database's DSN there from the runner's own env into a mode-600
+# file; no part of the login is on a command line. The runner leaves copy.json,
+# census-<snapshot>.md and the rankings in its step directory COPY_DIR; replay-mix's replay_collect
+# and replay_judge (loadgen job-files) write them to the Job's log, since the Job has no Dispatch
+# credential to upload them.
 COPY_DIR=/work/copy
 
-# -copy-id is the run id, stable across shells, so a resumed copy finds its rows of
-# public.loadtest_copy_progress.
+# COPY_RANK_DB is the ranking copy's database, loadgen's copyRankDatabase.
+COPY_RANK_DB=dispatch_rank
 
-# COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the multiply copy's DSN from the runner's
-# own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, from up's Secret) into a
-# mode-600 file "$f", the password single-quoted as pgdsn reads it (\ -> \\, ' -> \'). The scripts
-# below append their loadgen call, which reads "$f" through -dsn-file or -pg-file, and cloudsql_guard
-# appends the guard's call. A quoted heredoc keeps the lines literal; the trailing newline is dropped
+# COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the DSN of database DSN_DBNAME (dispatch
+# when unset) from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, DSN_SSLMODE,
+# manifests/runner.yaml) into a mode-600 file "$f", the password single-quoted as pgdsn reads it
+# (\ -> \\, ' -> \'). The scripts below append their loadgen call, which reads "$f" through
+# -dsn-file or -pg-file. A quoted heredoc keeps the lines literal; the trailing newline is dropped
 # so the appended call's leading one is the only break.
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
 esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require" >"$f"
+printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=${DSN_DBNAME:-dispatch} sslmode=$DSN_SSLMODE" >"$f"
 PREFIX
 COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 
-# COPY_DSN_STDIN_PREFIX: the same, but for the ranking copy, whose five DSN parts (host, port, user,
-# password, instance) cluster.sh reads from its Secret and pipes here one a line, so the runner reads
-# them with the shell builtin read -- never a command line. The instance is DSN_INSTANCE, which the
-# ranking calls pass to loadgen's -instance. Each value must hold no newline (INFRA-7289 writes
-# random parts), the line the protocol rests on. The read of the five parts leads COPY_DSN_ENV_PREFIX.
-COPY_DSN_STDIN_PREFIX="IFS= read -r DSN_HOST; IFS= read -r DSN_PORT; IFS= read -r DSN_USER; IFS= read -r DSN_PASSWORD; IFS= read -r DSN_INSTANCE"$'\n'"$COPY_DSN_ENV_PREFIX"
-
-# Each loadgen copy call of the copy is built inline in copy_run (and the two guards in
-# copy_guard_self / copy_guard_rank) from a DSN-compose prefix and the call's own flags with their
-# values, so the recorded command line shows each call's flags. The ranking copy's guard carries
-# the marker "# rank-guard" so cluster.test.sh's fake tells it from the multiply copy's guard, since
-# both run loadgen copy -check-target.
-
-# COPY_TARGET_ARGS: the target flags every loadgen copy call of the copy shares, reading the DSN
-# file "$f" and the instance "$DSN_INSTANCE" the DSN prefix composes (the runner's sh variables,
-# kept literal here). copy_run appends each call's own flags with their values, so the recorded
-# command line shows each call's flags.
-# shellcheck disable=SC2016 # $f and $DSN_INSTANCE are the runner's sh variables
-COPY_TARGET_ARGS='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE"'
-
-# cloudsql_load_state: the clone's address and prefix (CS_PROD_ADDRESS, CS_INSTANCE_PREFIX), from
-# state.json. The multiply copy's guard, the ranking copy's guard, every loadgen copy call and the
-# reuse completeness check pass them.
-cloudsql_load_state() {
-  CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
-  CS_INSTANCE_PREFIX=$(state .cloudsql.instance_prefix)
-}
-
-# copy_load_state: cloudsql_load_state plus the ranking copy's Secret and keys (RANK_SECRET and
-# RANK_*_KEY). --rank-dsn-secret names INFRA-7289's second scratch copy; copy requires it, so there
-# is no default, and the key names are up's, from state.json.
+# copy_load_state: the copy's target flags, which every loadgen copy call of the run passes, from
+# state.json, into COPY_TARGET (and COPY_TARGET_NOTE, which the notes name): the copy's Postgres
+# pod is -target incluster in the run's namespace, and a database outside the pod is -target
+# cloudsql with the instance up named (the runner's DSN_INSTANCE), the production address the guard
+# refuses and the instance prefix it requires. "$f" and $DSN_INSTANCE are the runner sh's own.
 copy_load_state() {
-  cloudsql_load_state
-  RANK_SECRET=${OPT[rank-dsn-secret]:-}
-  valid gcpname "$RANK_SECRET" || die "copy: --rank-dsn-secret '$RANK_SECRET' is not a name (lowercase letters, digits and '-')"
-  RANK_HOST_KEY=$(state .cloudsql.keys.host)
-  RANK_PORT_KEY=$(state .cloudsql.keys.port)
-  RANK_USER_KEY=$(state .cloudsql.keys.user)
-  RANK_PASSWORD_KEY=$(state .cloudsql.keys.password)
-  RANK_INSTANCE_KEY=$(state .cloudsql.keys.instance)
+  if [ "$(state '.database // "incluster"')" = cloudsql ]; then
+    CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
+    CS_INSTANCE_PREFIX=$(state .cloudsql.instance_prefix)
+    # shellcheck disable=SC2016 # $f and $DSN_INSTANCE are the runner's sh variables
+    COPY_TARGET='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE" -prod-address '"$CS_PROD_ADDRESS"' -instance-prefix '"$CS_INSTANCE_PREFIX"
+    COPY_TARGET_NOTE="-target cloudsql, instance $(state .cloudsql.instance), prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
+  else
+    # shellcheck disable=SC2016 # $f is the runner's sh variable
+    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"
+    COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod"
+  fi
 }
 
-# copy_rank_dsn_stdin: the ranking copy's five DSN parts, one a line, decoded from its Secret
-# dispatch-copy-<RANK_SECRET>. Each value is read with -o jsonpath (its base64 the kubectl output,
-# never an argument) and decoded; the password never reaches a command line. Fails, naming the
-# Secret, when a part is empty, so a Secret INFRA-7289 did not fill does not open a half DSN.
-copy_rank_dsn_stdin() {
-  local k raw
-  for k in "$RANK_HOST_KEY" "$RANK_PORT_KEY" "$RANK_USER_KEY" "$RANK_PASSWORD_KEY" "$RANK_INSTANCE_KEY"; do
-    raw=$(kube get secret "dispatch-copy-$RANK_SECRET" -o "jsonpath={.data.$k}") ||
-      die "copy: reading the ranking copy's Secret dispatch-copy-$RANK_SECRET failed"
-    [ -n "$raw" ] || die "copy: the ranking copy's Secret dispatch-copy-$RANK_SECRET has no key $k (INFRA-7289 writes host, port, user, password and instance)"
-    printf '%s\n' "$(printf %s "$raw" | base64 -d)"
-  done
-}
-
-# copy_script MARKER PREFIX HEAD TAIL: a runner script of one loadgen copy call -- an optional
-# "# MARKER" line, PREFIX (COPY_DSN_ENV_PREFIX or COPY_DSN_STDIN_PREFIX), then "/work/loadgen copy
-# HEAD <COPY_TARGET_ARGS> -prod-address <CS_PROD_ADDRESS> -instance-prefix <CS_INSTANCE_PREFIX>
-# TAIL". HEAD is the call's leading flags (empty for the multiply), TAIL the trailing ones
-# (-recovery-point and the rest, or -copy-id for the reuse check). The DSN file "$f" and
-# $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner sh's own; CS_* and the call's values are this
-# shell's.
+# copy_script MARKER DBNAME HEAD TAIL: a runner script of one loadgen copy call on database DBNAME:
+# an optional "# MARKER" line, DSN_DBNAME and COPY_DSN_ENV_PREFIX, then "/work/loadgen copy HEAD
+# <COPY_TARGET> TAIL". HEAD is the call's leading flags (empty for the multiply), TAIL the trailing
+# ones, so the recorded command line shows each call's flags.
 copy_script() {
-  local marker=$1 prefix=$2 head=$3 tail=$4 mark="" headp=""
+  local marker=$1 db=$2 head=$3 tail=$4 mark="" headp=""
   [ -z "$marker" ] || mark="# $marker"$'\n'
   [ -z "$head" ] || headp="$head "
-  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
-  printf '%s%s\n/work/loadgen copy %s%s -prod-address %s -instance-prefix %s %s\n' \
-    "$mark" "$prefix" "$headp" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$tail"
+  printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$tail"
 }
 
 # copy_detached NAME TIMEOUT DESC SCRIPT: start SCRIPT as the runner job NAME, wait at most TIMEOUT
@@ -2586,119 +2772,119 @@ copy_detached() {
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
 }
 
-# copy_guard_self: the multiply copy's target guard, in the runner, from its own secretKeyRef env.
-# A refusal ends copy with the guard's message and exit 1, before any Dispatch is scaled above 0.
-copy_guard_self() {
-  local script
-  script=$(copy_script "" "$COPY_DSN_ENV_PREFIX" -check-target "-recovery-point $COPY_RECOVERY_POINT")
-  runner_check "copy: checking the multiply copy's target guard in the runner (loadgen copy -check-target, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
-    "copy: the multiply copy's target guard refused the clone" \
-    ", so no Dispatch was scaled above 0; its message is above" \
-    "$script"
-}
-
-# copy_guard_rank: the ranking copy's target guard, in the runner, from its Secret on standard
-# input. It runs before dispatch-rank is applied, so a ranking copy that still holds broker, or at
-# production's address or outside the prefix, never starts a Dispatch that would migrate it.
-copy_guard_rank() {
-  local vals script
-  vals=$(copy_rank_dsn_stdin)
-  script=$(copy_script rank-guard "$COPY_DSN_STDIN_PREFIX" -check-target "-recovery-point $COPY_RECOVERY_POINT")
-  RUNNER_CHECK_STDIN=$vals
-  runner_check "copy: checking the ranking copy's target guard in the runner (loadgen copy -check-target, Secret dispatch-copy-$RANK_SECRET, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
-    "copy: the ranking copy's target guard refused the clone" \
-    ", so no Dispatch was scaled above 0 and dispatch-rank was not applied; its message is above" \
-    "$script"
-  unset RUNNER_CHECK_STDIN
-}
-
-# copy_rank_clone_done: whether the clone's ranking is already in the step directory (copy --resume
-# does not rank it again). The runner tests the marker the clone-ranking call writes on success.
+# copy_rank_clone_done: whether the source's ranking is already in the step directory (copy
+# --resume does not rank it again). The runner tests the marker the ranking call writes on success.
 copy_rank_clone_done() {
   # shellcheck disable=SC2016 # expanded by the runner's sh
   kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test -e "$1"' sh "$COPY_DIR/rank-clone.done" >/dev/null 2>&1
 }
 
 # apply_dispatch_rank: the ranking Dispatch (dispatch-rank), rendered from the same dispatch.yaml as
-# the copy's Dispatch, with DISPATCH_NAME dispatch-rank and the ranking copy's DSN Secret name and
-# keys in place of the multiply copy's, applied server-side. The override values lead
-# manifest_values so render_manifest's first-match-wins substitution takes them over the standard
-# ones. It renders at 0 replicas (dispatch.yaml); copy scales it to 1.
+# the copy's Dispatch, with DISPATCH_NAME dispatch-rank and the ranking copy (RANK_DATABASE_URL of
+# the run's Secret for the Postgres pod, dbname dispatch_rank for a database outside it) in place
+# of dispatch, applied server-side. The override values lead manifest_values so render_manifest's
+# first-match-wins substitution takes them over the standard ones. It renders at 0 replicas
+# (dispatch.yaml); copy scales it to 1.
 apply_dispatch_rank() {
   local values=()
   mapfile -t values < <(manifest_values)
   render_manifest "$MANIFESTS/dispatch.yaml" \
-    "DISPATCH_NAME=dispatch-rank" "DISPATCH_ROLE=dispatch-rank" "DSN_SECRET_NAME=dispatch-copy-$RANK_SECRET" \
-    "DSN_HOST_KEY=$RANK_HOST_KEY" "DSN_PORT_KEY=$RANK_PORT_KEY" "DSN_USER_KEY=$RANK_USER_KEY" \
-    "DSN_PASSWORD_KEY=$RANK_PASSWORD_KEY" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
+    "DISPATCH_NAME=dispatch-rank" "DISPATCH_ROLE=dispatch-rank" "DSN_DBNAME=$COPY_RANK_DB" \
+    "DATABASE_URL_KEY=RANK_DATABASE_URL" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
     die "copy: applying dispatch-rank (the ranking Dispatch) failed"
 }
 
 # delete_dispatch_rank: every object the ranking render made -- the Deployment dispatch-rank and the
-# Services dispatch-rank, dispatch-rank-pprof and dispatch-rank-metrics -- removed once the clone's
-# ranking is done. Guarded by the lock, as every write of the copy is: a run the lock no longer
-# names keeps its objects.
+# Services dispatch-rank and dispatch-rank-pprof -- removed once the source's ranking is done.
+# Guarded by the lock, as every write of the copy is: a run the lock no longer names keeps its
+# objects.
 delete_dispatch_rank() {
   copy_is_ours "the ranking Dispatch dispatch-rank" ||
     die "copy: refusing to delete dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
-  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof dispatch-rank-metrics --ignore-not-found >/dev/null ||
+  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof --ignore-not-found >/dev/null ||
     die "copy: deleting dispatch-rank (its Deployment and Services) failed"
 }
 
-# copy_run MULTIPLE PRIVATE RESUME RECOVERY_POINT [WRITE_FROM WRITE_TO]: the five steps of
-# cluster.sh copy. A refused guard (step 1) ends it before any Dispatch is scaled above 0.
-# tenfold supplies the mix's write-target bounds; standalone copy keeps loadgen's default window.
-# The multiply copy runs one Dispatch, as the incluster path's start_copy raises.
+# copy_multiple_flags: the multiply's multiple flags from COPY_MULTIPLE and COPY_BASELINES: -multiple
+# M where the run gives one, else -multiple 0 with the three counts of 2026-12-01 the copy chooses
+# the smallest multiple from; and -max-multiple, the multiple the Postgres pod's claim was sized
+# for, so a chosen multiple the disk cannot hold is refused before the multiply.
+copy_multiple_flags() {
+  local flags claim b
+  if [ "$COPY_MULTIPLE" != 0 ]; then
+    flags="-multiple $COPY_MULTIPLE"
+  else
+    read -r -a b <<<"$COPY_BASELINES"
+    flags="-multiple 0 -baseline-documents ${b[0]} -baseline-comments ${b[1]} -baseline-asks ${b[2]}"
+  fi
+  claim=$(state '.postgres.claim_multiple // empty')
+  [ -z "$claim" ] || flags+=" -max-multiple $claim"
+  printf '%s\n' "$flags"
+}
+
+# copy_run MULTIPLE BASELINES PRIVATE RESUME SNAPSHOT RUN_START [WRITE_FROM WRITE_TO]: the steps of
+# cluster.sh copy. MULTIPLE 0 lets the copy choose the multiple from the three counts BASELINES
+# ("documents comments asks"). SNAPSHOT is the snapshot time of a source no restore loaded (a seed,
+# or a database outside the pod), empty for a restored dump, whose own record the copy reads;
+# RUN_START is the run's start, which a restored dump's snapshot is held to. A refused guard (step 1)
+# ends it before any Dispatch is scaled above 0. tenfold supplies the mix's write-target bounds;
+# standalone copy keeps loadgen's default window.
 copy_run() {
-  local multiple=$1 private=$2 resume=$3 recovery_point=$4 rc=0 vals script write_targets=""
-  [ -z "${5:-}" ] || write_targets=" -write-targets-from $5 -write-targets-to $6"
-  COPY_RECOVERY_POINT=$recovery_point
+  local private=$3 resume=$4 snapshot=$5 run_start=$6 rc=0 script tail write_targets="" source_flags
+  COPY_MULTIPLE=$1 COPY_BASELINES=$2
+  [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
+  source_flags="-run-start $run_start"
+  [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
   copy_load_state
   ensure_daemons
   put_loadgen
-  # The clone's recovery point (the operator's, given to INFRA-7289's make) names copy.json's copy
-  # id and census-<recovery point>.md; record it and pass it to every loadgen copy call.
-  # shellcheck disable=SC2016 # $rp is a jq variable
-  state_set '.copy = {recovery_point: $rp}' --arg rp "$recovery_point"
+  # shellcheck disable=SC2016 # $s, $r and $m are jq variables
+  state_set '.copy = {snapshot: (if $s == "" then null else $s end), run_start: $r, multiple: ($m | tonumber)}' \
+    --arg s "$snapshot" --arg r "$run_start" --arg m "$COPY_MULTIPLE"
 
-  # Step 1: the guard on the multiply copy (again, since copy may run in a later shell than up) and
-  # on the ranking copy, before anything opens either DSN.
-  copy_guard_self
-  copy_guard_rank
+  # Step 1: the guard on the run's database (again, since copy may run in a later shell than up),
+  # before anything opens it for a write. The copy's Dispatch is at zero from here to step 4: the
+  # ranking copy is a file copy, which Postgres makes of a database no session is connected to, and
+  # the multiply's writers take no owner lock, since no server may serve the copy while they run
+  # (api's item_writer_census_test.go, copyScratchException).
+  copy_guard copy ", so no Dispatch was scaled above 0; its message is above"
+  scale_to dispatch 0
 
-  # Step 2: the clone's ranking, through a Dispatch of the head's image on the ranking copy
-  # (dispatch-rank): apply it, wait until it serves, rank, then scale it to 0 and delete it.
+  # Step 2: the source's ranking, through a Dispatch of the head's image on the ranking copy: make
+  # it, guard it, apply dispatch-rank, wait until it serves, rank, then scale it to 0, delete it and
+  # drop the ranking copy, whose disk the multiply needs.
   if "$resume" && copy_rank_clone_done; then
-    note "copy --resume: the clone's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
+    note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
   else
-    note "copy: ranking the clone through dispatch-rank (loadgen copy -rank -rank-side clone)"
+    note "copy: making the ranking copy $COPY_RANK_DB of the source (loadgen copy -make-rank-copy)"
+    copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "")"
+    copy_guard copy ", so dispatch-rank was not applied; its message is above" "$COPY_RANK_DB"
+    note "copy: ranking the source through dispatch-rank (loadgen copy -rank -rank-side clone)"
     apply_dispatch_rank
     scale_to dispatch-rank 1
-    vals=$(copy_rank_dsn_stdin)
-    script=$(copy_script rank-clone "$COPY_DSN_STDIN_PREFIX" "-rank -rank-side clone" "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
-    runner_exec -t 7200 -i sh -c "$script" sh <<<"$vals" || rc=$?
-    ((rc == 0)) || die "copy: ranking the clone failed (exit $rc); dispatch-rank's logs say why"
+    script=$(copy_script rank-clone "$COPY_RANK_DB" "-rank -rank-side clone" "-server http://dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
+    runner_exec -t 7200 sh -c "$script" sh || rc=$?
+    ((rc == 0)) || die "copy: ranking the source failed (exit $rc); dispatch-rank's logs say why"
     scale_to dispatch-rank 0
     delete_dispatch_rank
+    copy_detached copy-rank-drop 3600 "loadgen copy -drop-rank-copy" "$(copy_script copy-rank-drop dispatch -drop-rank-copy "")"
   fi
 
-  # Step 3: the multiply, on the copy, with -multiple and -private-projects, resumable. The copy's
-  # Dispatch is at zero first: a resume after a failed step 4 or 5 finds it scaled up, and the
-  # multiply's writers take no owner lock, since no server may serve the copy while they run
-  # (api's item_writer_census_test.go, copyScratchException).
-  scale_to dispatch 0
-  note "copy: multiplying the copy by $multiple (loadgen copy -multiple $multiple -private-projects $private)"
-  script=$(copy_script copy-multiply "$COPY_DSN_ENV_PREFIX" "" "-recovery-point $COPY_RECOVERY_POINT -multiple $multiple -private-projects $private -out $COPY_DIR -copy-id $RUN$write_targets")
-  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$script"
+  # Step 3: the multiply, on the copy, at the run's multiple or the one the copy chooses, with
+  # -private-projects, resumable: -copy-id is the run id, stable across shells, so a resumed copy
+  # finds its rows of public.loadtest_copy_progress.
+  note "copy: multiplying the copy ($(copy_multiple_flags), -private-projects $private)"
+  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN $source_flags$write_targets"
+  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
 
-  # Step 4: scale the copy's Dispatch up (its replica count from up: one, as start_copy raises),
-  # wait until it serves, then write the probe projects and run seed-finish.
+  # Step 4: scale the copy's Dispatch up (one replica, as start_copy raises), wait until it serves,
+  # then write the probe projects and run seed-finish.
   github_fake_start
   scale_to dispatch 1
   wait_dispatch_healthy
   ci_revisions_seed_run
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
-  script=$(copy_script copy-probe "$COPY_DSN_ENV_PREFIX" -probe-projects "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
@@ -2707,9 +2893,9 @@ copy_run() {
 
   # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
-  script=$(copy_script copy-rank-copy "$COPY_DSN_ENV_PREFIX" "-rank -rank-side copy" "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
-  note "copy done: copy.json, census-<recovery point>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
+  note "copy done: copy.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
 
 # loadgen_mints BIN: die, naming BIN, when its oidc-mint -h lists no -sub <subject>=<file>. up runs
@@ -2878,9 +3064,9 @@ put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 # runner_exec, so no job of this run is started in a runner pod the lock gives another run. With
 # -c, the copy's three credentials go to the runner on the exec's standard input and are written
 # into DIR, the JOB_SECRETS endpoints gave CMD's -…-file flags, before CMD starts
-# (RUNNER_CREDENTIALS); with -C, the two API tokens go on standard input and the clone's DSN is
-# composed into DIR/pg-url from the runner's secretKeyRef env instead (REPLAY_RUN_CREDENTIALS, a
-# --database cloudsql run's loadgen run and pg-statements). The shell that waits on CMD removes DIR
+# (RUNNER_CREDENTIALS); with -C, the two API tokens go on standard input and the run's database's
+# DSN is composed into DIR/pg-url from the runner's secretKeyRef env instead (REPLAY_RUN_CREDENTIALS,
+# replay-mix's loadgen run and pg-statements). The shell that waits on CMD removes DIR
 # once CMD has ended, whatever ended it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone),
 # and on a HUP or TERM of its own (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so
 # no credential outlives the job that read it. A job started without -c or -C is given none.
@@ -4701,7 +4887,7 @@ resize_postgres() {
   local cpu=$1 gi=$2 tier got want
   tier=$(pg_tier "$cpu" "$gi")
   # shellcheck disable=SC2016 # $tier is jq's variable
-  state_set '.postgres = $tier + {volume: .postgres.volume}' --argjson tier "$tier"
+  state_set '.postgres = $tier + {volume: .postgres.volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
   # Dispatch and the listener hold Postgres connections; the next step's reset starts both again.
   stop_copy
   apply_manifest postgres.yaml
@@ -5283,7 +5469,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key github-fake github-fake-image" "ci-revisions-seed" "$@"
+  parse "$UP_VALUE_FLAGS" "ci-revisions-seed" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -5339,21 +5525,23 @@ resolve_runner_pod() {
   note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
 }
 
-# cloudsql_opts: --database and, for cloudsql, the clone's Secret flags. It sets DATABASE (incluster
-# or cloudsql) and, for cloudsql, DSN_SECRET, CS_PROD_ADDRESS and CS_INSTANCE_PREFIX (the guard's
-# inputs) and CS_HOST_KEY, CS_PORT_KEY, CS_USER_KEY, CS_PASSWORD_KEY, CS_INSTANCE_KEY (the Secret's
-# keys, default host/port/user/password/instance). INFRA-7289's own Job makes and deletes the
-# scratch copy and writes the clone's instance name and private address into the Secret, so up reads
-# nothing of Google: it takes the Secret's name, the address production uses (to refuse) and the
-# clone-name prefix, and the runner reads the instance and the address from the Secret. No private
-# name is a default. The incluster path refuses every cloudsql flag, so it stays today's.
+# UP_VALUE_FLAGS: up's value flags, which tenfold takes beside its own.
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image"
+
+# cloudsql_opts: --database and, for cloudsql, the database outside the pod that the run names by
+# address and login. It sets DATABASE (incluster or cloudsql) and, for cloudsql, CS_HOST and CS_PORT
+# (its address), CS_INSTANCE (its Cloud SQL instance, which the guard holds to --instance-prefix and
+# the judge reads Cloud Monitoring by), CS_LOGIN_SECRET (the Secret in the run's namespace whose
+# keys user and password are its login), and CS_PROD_ADDRESS and CS_INSTANCE_PREFIX (the guard's
+# inputs). up reads nothing of Google and no value of the Secret: Dispatch and the runner read the
+# login from it as secretKeyRef env. No private name is a default. The incluster path refuses every
+# cloudsql flag.
 cloudsql_opts() {
   DATABASE=${OPT[database]:-incluster}
   local f
   case $DATABASE in
     incluster)
-      for f in dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key \
-        dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key; do
+      for f in db-host db-port db-instance db-login-secret prod-address instance-prefix; do
         [ -z "${OPT[$f]:-}" ] || die "up: --$f is only for --database cloudsql"
       done
       return 0
@@ -5361,23 +5549,22 @@ cloudsql_opts() {
     cloudsql) ;;
     *) die "up: --database '$DATABASE' is not incluster or cloudsql" ;;
   esac
-  DSN_SECRET=${OPT[dsn-secret]:-}
+  CS_HOST=${OPT[db-host]:-} CS_PORT=${OPT[db-port]:-5432} CS_INSTANCE=${OPT[db-instance]:-}
+  CS_LOGIN_SECRET=${OPT[db-login-secret]:-}
   CS_PROD_ADDRESS=${OPT[prod-address]:-}
   CS_INSTANCE_PREFIX=${OPT[instance-prefix]:-}
-  CS_HOST_KEY=${OPT[dsn-secret-host-key]:-host}
-  CS_PORT_KEY=${OPT[dsn-secret-port-key]:-port}
-  CS_USER_KEY=${OPT[dsn-secret-user-key]:-user}
-  CS_PASSWORD_KEY=${OPT[dsn-secret-password-key]:-password}
-  CS_INSTANCE_KEY=${OPT[dsn-secret-instance-key]:-instance}
-  [ -n "$DSN_SECRET" ] || die "up --database cloudsql: --dsn-secret <name> is required: the copy's Secret dispatch-copy-<name>, which INFRA-7289's scratch-copy run makes in $NS"
-  valid gcpname "$DSN_SECRET" || die "up: --dsn-secret '$DSN_SECRET' is not a name (lowercase letters, digits and '-')"
+  [ -n "$CS_HOST" ] || die "up --database cloudsql: --db-host <ip> is required: the address of the database the run names"
+  valid ip "$CS_HOST" || die "up: --db-host '$CS_HOST' is not an IP address"
+  valid port "$CS_PORT" || die "up: --db-port '$CS_PORT' is not a port"
+  [ -n "$CS_INSTANCE" ] || die "up --database cloudsql: --db-instance <name> is required: the database's Cloud SQL instance, which the guard and the judge's Cloud Monitoring read name"
+  valid gcpname "$CS_INSTANCE" || die "up: --db-instance '$CS_INSTANCE' is not an instance name"
+  [ -n "$CS_LOGIN_SECRET" ] || die "up --database cloudsql: --db-login-secret <name> is required: the Secret in $NS whose keys user and password are the database's login"
+  valid pod "$CS_LOGIN_SECRET" || die "up: --db-login-secret '$CS_LOGIN_SECRET' is not a Secret name"
   [ -n "$CS_PROD_ADDRESS" ] || die "up --database cloudsql: --prod-address <ip> is required: production's Cloud SQL IP the guard refuses"
   valid ip "$CS_PROD_ADDRESS" || die "up: --prod-address '$CS_PROD_ADDRESS' is not an IP address"
-  [ -n "$CS_INSTANCE_PREFIX" ] || die "up --database cloudsql: --instance-prefix <prefix> is required: the clone-name prefix the guard requires"
-  valid gcpname "$CS_INSTANCE_PREFIX" || die "up: --instance-prefix '$CS_INSTANCE_PREFIX' is not a clone-name prefix"
-  for f in "$CS_HOST_KEY" "$CS_PORT_KEY" "$CS_USER_KEY" "$CS_PASSWORD_KEY" "$CS_INSTANCE_KEY"; do
-    valid secret_key "$f" || die "up: a --dsn-secret-*-key value '$f' is not a Secret data key"
-  done
+  [ "$CS_HOST" != "$CS_PROD_ADDRESS" ] || die "up: --db-host $CS_HOST is production's address (--prod-address)"
+  [ -n "$CS_INSTANCE_PREFIX" ] || die "up --database cloudsql: --instance-prefix <prefix> is required: the instance-name prefix the guard requires"
+  valid gcpname "$CS_INSTANCE_PREFIX" || die "up: --instance-prefix '$CS_INSTANCE_PREFIX' is not an instance-name prefix"
 }
 
 # github_fake_opts: --github-fake sample|0 names the GitHub fake of the run, with its delay, and
@@ -5396,7 +5583,6 @@ github_fake_opts() {
   valid latency "$GITHUB_FAKE_LATENCY" || die "up: --github-fake '$GITHUB_FAKE_LATENCY' is not sample or 0: the fake's delay"
   [ -n "$GITHUB_FAKE_IMAGE" ] || die "up: --github-fake-image <ref@sha256> is required with --github-fake: the loadtest image whose loadgen github-fake serves the copy's GitHub"
   valid image "$GITHUB_FAKE_IMAGE" || die "up: --github-fake-image '$GITHUB_FAKE_IMAGE' is not registry/repository@sha256:<digest>"
-  [ "$DATABASE" = cloudsql ] || die "up: --github-fake is only for --database cloudsql, whose copy and start seed the heads the fake serves"
   command -v openssl >/dev/null || die "up needs openssl on PATH to make the run's throwaway App key for the GitHub fake"
 }
 
@@ -5441,6 +5627,9 @@ up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
   local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
+  local pg_cpu=${OPT[pg-cpu]:-$PG_CPU_DEFAULT} pg_memory=${OPT[pg-memory]:-$PG_MEMORY_DEFAULT}
+  local pg_class=${OPT[pg-compute-class]:-$PG_COMPUTE_CLASS_DEFAULT}
+  [ "$pg_class" != none ] || pg_class=""
   PRODUCTION_REPO=${OPT[production-repo]:-}
   local tool tools=(kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64)
   # In-cluster mode runs on the pod's ServiceAccount token and builds nothing, so it needs no gh,
@@ -5451,10 +5640,31 @@ up_run() {
   done
   [ -n "$sc" ] || die "up: --storage-class is required (for GKE: premium-rwo)"
   valid storage_class "$sc" || die "up: --storage-class '$sc' is not a storage class name"
+  # The claim of a run at a multiple: --source-size-gib (the source's size on disk) and
+  # --claim-multiple (the largest multiple the copy may take) give the copy at that multiple with
+  # 30% free, ceil(size * multiple / PG_CLAIM_FILL) Gi, in place of --pg-volume; the copy refuses a
+  # chosen multiple above it (-max-multiple).
+  UP_CLAIM_MULTIPLE=""
+  if [ -n "${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}" ]; then
+    [ -z "${OPT[pg-volume]:-}" ] || die "up: --pg-volume and --source-size-gib/--claim-multiple both size the Postgres claim; give one or the other"
+    [ -n "${OPT[source-size-gib]:-}" ] && [ -n "${OPT[claim-multiple]:-}" ] ||
+      die "up: --source-size-gib and --claim-multiple size the claim together: the source's size on disk in GiB and the largest multiple the copy may take"
+    valid gib "${OPT[source-size-gib]}" || die "up: --source-size-gib '${OPT[source-size-gib]}' is not a number of GiB above 0 (for example 642.6)"
+    valid multiple "${OPT[claim-multiple]}" || die "up: --claim-multiple '${OPT[claim-multiple]}' is not a whole number from 1 to 100"
+    UP_CLAIM_MULTIPLE=${OPT[claim-multiple]}
+    pg_volume=$(awk -v s="${OPT[source-size-gib]}" -v m="$UP_CLAIM_MULTIPLE" -v f="$PG_CLAIM_FILL" \
+      'BEGIN { v = s * m / f; c = int(v); if (c < v) c++; printf "%dGi", c }')
+    ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
+      die "up: the claim for a ${OPT[source-size-gib]} GiB source at multiple $UP_CLAIM_MULTIPLE with 30% free is $pg_volume, more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which NATS's three claims take ${NATS_VOLUME_GI}Gi)"
+  fi
   valid volume "$pg_volume" ||
     die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
   ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
     die "up: --pg-volume $pg_volume is more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which NATS's three claims take ${NATS_VOLUME_GI}Gi)"
+  valid cpu "$pg_cpu" || die "up: --pg-cpu '$pg_cpu' is not a whole number of CPUs from 1 to 99 (default $PG_CPU_DEFAULT): the Postgres pod's tier"
+  valid memory "$pg_memory" || die "up: --pg-memory '$pg_memory' is not a whole number of Gi (default $PG_MEMORY_DEFAULT): the Postgres pod's tier"
+  [ -z "$pg_class" ] || valid label_value "$pg_class" ||
+    die "up: --pg-compute-class '$pg_class' is not a ComputeClass name, or none (default $PG_COMPUTE_CLASS_DEFAULT)"
   valid dispatch_memory "$dispatch_memory" ||
     die "up: --dispatch-memory '$dispatch_memory' is not a whole number of Gi from 1 to 96 (for example 21Gi; default $DISPATCH_MEMORY_DEFAULT): Dispatch's memory request and limit"
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
@@ -5572,8 +5782,9 @@ up_run() {
   # outside it, the cluster's own issuer among the rest (mint_identity, manifests/oidc-issuer.yaml).
   local oidc_issuer=http://oidc-issuer.$NS.svc:8080
   local tier
-  tier=$(pg_tier 16 60)
-  tier=$(jq -c --arg v "$pg_volume" '. + {volume: $v}' <<<"$tier")
+  tier=$(pg_tier "$pg_cpu" "${pg_memory%Gi}")
+  tier=$(jq -c --arg v "$pg_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
+    '. + {volume: $v, compute_class: (if $c == "" then null else $c end), claim_multiple: (if $m == "" then null else ($m | tonumber) end)}' <<<"$tier")
   # The four credentials are files jq reads (--rawfile from a pipe random_hex writes, which ends in
   # no newline), never arguments: an argument of jq is readable by every user of this pod while it
   # runs (/proc/<pid>/cmdline).
@@ -5582,18 +5793,16 @@ up_run() {
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg incluster "$IN_CLUSTER" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
     --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
-    --arg csn "${DSN_SECRET:-}" \
+    --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
-    --arg ckh "${CS_HOST_KEY:-}" --arg ckp "${CS_PORT_KEY:-}" --arg cku "${CS_USER_KEY:-}" --arg ckw "${CS_PASSWORD_KEY:-}" --arg cki "${CS_INSTANCE_KEY:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: (if $repo == "" then null else $repo end), in_cluster: ($incluster != ""), created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end), database: $database,
-      cloudsql: (if $database == "cloudsql" then {dsn_secret: $csn,
-        prod_address: $csa, instance_prefix: $csx,
-        keys: {host: $ckh, port: $ckp, user: $cku, password: $ckw, instance: $cki}} else null end),
+      cloudsql: (if $database == "cloudsql" then {host: $csh, port: $csp, instance: $csi, login_secret: $csl,
+        prod_address: $csa, instance_prefix: $csx} else null end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -5628,10 +5837,10 @@ up_run() {
   fi
 
   note "installing the copy in $NS"
-  # No Postgres pod for a Cloud SQL clone: postgres.yaml and its rollout wait are skipped. For either
-  # database render_manifest reads state.json's database and renders dispatch.yaml, runner.yaml and
-  # secrets.yaml.tmpl in the matching shape. Dispatch starts at 0 and up leaves it there; only
-  # cluster.sh copy scales it up after its own guard.
+  # No Postgres pod for a database outside the pod: postgres.yaml and its rollout wait are skipped.
+  # For either database render_manifest reads state.json's database and renders dispatch.yaml,
+  # runner.yaml and secrets.yaml.tmpl in the matching shape. Dispatch renders at 0; for a database
+  # outside the pod up leaves it there, and only cluster.sh copy scales it up after its own guard.
   apply_manifest secrets.yaml.tmpl
   [ "$DATABASE" = cloudsql ] || apply_manifest postgres.yaml
   apply_manifest nats.yaml
@@ -5652,9 +5861,9 @@ up_run() {
     put_loadgen
     [ -n "$IN_CLUSTER" ] || put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
     [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
-    cloudsql_guard
+    copy_guard "up --database cloudsql" ", so Dispatch was not started (it is still at 0 replicas); its message is above"
     start_daemon sampler
-    note "the copy is up: run $RUN, the database is the Cloud SQL clone (Secret dispatch-copy-$DSN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
+    note "the copy is up: run $RUN, the database is outside the pod at $CS_HOST:$CS_PORT (instance $CS_INSTANCE, login Secret $CS_LOGIN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
   else
     start_copy
     check_dispatch_identity
@@ -5735,8 +5944,7 @@ seed_run() {
   stop_copy
   # pg_stat_statements goes into the template, so every reset from dispatch_seed already holds it
   # and loadgen pg-statements reads it without a per-step create. shared_preload_libraries loads it
-  # (manifests/postgres.yaml); on the Cloud SQL clone loadgen copy creates it, which Cloud SQL
-  # preloads.
+  # (manifests/postgres.yaml).
   psql_write dispatch 'create extension if not exists pg_stat_statements' >/dev/null || die "create extension pg_stat_statements failed"
   psql_write postgres 'alter database dispatch rename to dispatch_seed' >/dev/null || die "renaming dispatch to dispatch_seed failed"
   jq -n --argjson migration "$migration" --arg commit "$(state .dispatch_commit)" --arg at "$started" \
@@ -5877,52 +6085,122 @@ replay_mix_check_opts() {
     [[ ${OPT[mix-change]} =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
       die "$cmd: --mix-change '${OPT[mix-change]}' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>'"
   fi
+  # The merges driver of loadgen run (-merges-per-day, -merge-views): merges of the copy's open heads
+  # at that rate while that many delivery views are open. Its heads are the ones the GitHub fake's
+  # run seeded, so a run without --github-fake has none (replay_mix_run refuses that).
+  if [ -n "${OPT[merges-per-day]:-}" ]; then
+    positive_number "${OPT[merges-per-day]}" || die "$cmd: --merges-per-day '${OPT[merges-per-day]}' is not a number above 0"
+  fi
+  if [ -n "${OPT[merge-views]:-}" ]; then
+    [ -n "${OPT[merges-per-day]:-}" ] || die "$cmd: --merge-views belongs to --merges-per-day: the views open while the merges are published"
+    valid count "${OPT[merge-views]}" || die "$cmd: --merge-views '${OPT[merge-views]}' is not a whole number above 0"
+  fi
 }
 
-# copy_check_opts CMD: validate the copy's own flags (--multiple, --private-projects,
-# --rank-dsn-secret, --recovery-point) from OPT, CMD naming the command. cmd_copy and (in its
-# non-reuse branch) cmd_tenfold share it.
+# copy_check_opts CMD DEFAULTS: validate the copy's own flags from OPT, CMD naming the command:
+# --multiple (a whole number >= 1, or absent for the multiple the copy chooses), the three counts of
+# 2026-12-01 the copy chooses it from (--baseline-documents, --baseline-comments, --baseline-asks:
+# required by name when the copy chooses, unless DEFAULTS is true, where the read of production's
+# counts, BASELINE_*_DEFAULT, stands in), --private-projects and --run-start (default now). It sets
+# COPY_MULTIPLE (0 to choose), COPY_BASELINES and COPY_RUN_START. cmd_copy and (in its non-reuse
+# branch) cmd_tenfold share it.
 copy_check_opts() {
-  local cmd=$1 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} key
-  [ -n "$multiple" ] || die "$cmd: --multiple <m> is required: the corpus multiple (>= 1)"
-  [[ $multiple =~ ^[1-9][0-9]*$ ]] || die "$cmd: --multiple '$multiple' is not a whole number >= 1"
+  local cmd=$1 defaults=$2 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} key flag v
+  local -A base=([documents]=$BASELINE_DOCUMENTS_DEFAULT [comments]=$BASELINE_COMMENTS_DEFAULT [asks]=$BASELINE_ASKS_DEFAULT)
+  COPY_MULTIPLE=0
+  if [ -n "$multiple" ]; then
+    [[ $multiple =~ ^[1-9][0-9]*$ ]] || die "$cmd: --multiple '$multiple' is not a whole number >= 1"
+    COPY_MULTIPLE=$multiple
+  fi
+  for flag in documents comments asks; do
+    v=${OPT[baseline-$flag]:-}
+    if [ -z "$v" ]; then
+      [ "$COPY_MULTIPLE" != 0 ] || "$defaults" ||
+        die "$cmd: --baseline-$flag <n> is required: the copy chooses its multiple from each kind's floor, ten times its count of 2026-12-01, and that count of $flag is read from production, so it has no default"
+      v=${base[$flag]}
+    fi
+    valid count "$v" || die "$cmd: --baseline-$flag '$v' is not a whole number above 0"
+    base[$flag]=$v
+  done
+  COPY_BASELINES="${base[documents]} ${base[comments]} ${base[asks]}"
   [ -n "$private" ] || die "$cmd: --private-projects <keys|none> is required: the private project keys to scrub, comma-separated, or 'none' for none"
   if [ "$private" != none ]; then
     for key in ${private//,/ }; do
       [[ $key =~ ^[A-Z][A-Z0-9]*$ ]] || die "$cmd: --private-projects '$private' holds '$key', which is not a project key (uppercase letters and digits, beginning with a letter) or 'none'"
     done
   fi
-  [ -n "${OPT[rank-dsn-secret]:-}" ] || die "$cmd: --rank-dsn-secret <name> is required: the Secret dispatch-copy-<name> of INFRA-7289's second (ranking) scratch copy in $NS"
-  [ -n "$recovery" ] || die "$cmd: --recovery-point <RFC3339 UTC> is required: the clone's recovery point, the point the operator gave INFRA-7289's make; it names census-<recovery point>.md and copy.json's copy"
-  valid rfc3339 "$recovery" || die "$cmd: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+  COPY_RUN_START=${OPT[run-start]:-$(utc_now)}
+  valid rfc3339 "$COPY_RUN_START" || die "$cmd: --run-start '$COPY_RUN_START' is not an RFC3339 UTC timestamp"
 }
 
-# copy: production's data at a multiple on INFRA-7289's multiply scratch copy, with the clone's and
-# the copy's rankings, the probe projects and seed-finish, every loadgen step run in the runner
-# (the copy). Only for --database cloudsql: it creates and deletes no instance or database
-# (INFRA-7289's own Job makes and deletes both scratch copies). A refused target guard ends it with
-# the guard's message, exit 1, and no Dispatch scaled above 0.
-cmd_copy() {
-  parse "namespace run multiple private-projects rank-dsn-secret recovery-point" "resume" "$@"
+# copy_snapshot CMD: the snapshot time of a source no restore loaded, --recovery-point, which the
+# copy records as its source's snapshot: required for such a source (a seed, or a database outside
+# the pod), and refused for a restored dump, whose own record the copy reads.
+copy_snapshot() {
+  local cmd=$1 snapshot=${OPT[recovery-point]:-} restore
+  restore=$(state '.restore // empty | if .snapshot then "done" else "unfinished since \(.started_at)" end')
+  case $restore in
+    done)
+      [ -z "$snapshot" ] || die "$cmd: run $RUN's database was restored from a dump, whose snapshot the copy reads; it takes no --recovery-point"
+      return 0
+      ;;
+    unfinished*)
+      die "$cmd: run $RUN's database holds a restore that did not finish ($restore); run cluster.sh restore again"
+      ;;
+  esac
+  [ -n "$snapshot" ] || die "$cmd: --recovery-point <RFC3339 UTC> is required: run $RUN's database was restored from no dump, so the run gives its source's snapshot time"
+  valid rfc3339 "$snapshot" || die "$cmd: --recovery-point '$snapshot' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+  printf '%s\n' "$snapshot"
+}
+
+# restore: a dump of production's dispatch database into the copy's Postgres pod (restore_run).
+# Only for a run whose database is the pod (--database incluster).
+cmd_restore() {
+  parse "namespace run dump-bucket dump-prefix restore-service-account run-start jobs" "" "$@"
   positional 0 "no positional arguments"
-  local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} resume=false
-  [ -z "${OPT[resume]:-}" ] || resume=true
-  copy_check_opts copy
+  local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT}
+  local run_start=${OPT[run-start]:-} jobs=${OPT[jobs]:-4}
+  [ -n "$bucket" ] || die "restore: --dump-bucket <bucket> is required: the bucket the dump Job writes (theorem-agent-infra-dispatch-copy)"
+  valid bucket "$bucket" || die "restore: --dump-bucket '$bucket' is not a bucket name"
+  [ -n "$prefix" ] || die "restore: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
+  valid dump_prefix "$prefix" || die "restore: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
+  valid pod "$sa" || die "restore: --restore-service-account '$sa' is not a ServiceAccount name"
+  [ -n "$run_start" ] || run_start=$(utc_now)
+  valid rfc3339 "$run_start" || die "restore: --run-start '$run_start' is not an RFC3339 UTC timestamp"
+  [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "restore: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   use_run
   require_own_issuer
-  [ "$(state '.database // "incluster"')" = cloudsql ] ||
-    die "copy: run $RUN's database is not the Cloud SQL clone (--database incluster); the copy runs only against --database cloudsql"
-  copy_run "$multiple" "$private" "$resume" "$recovery"
+  [ "$(state '.database // "incluster"')" = incluster ] ||
+    die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
+  restore_run "$bucket" "$prefix" "$sa" "$run_start" "$jobs"
 }
 
-# replay-mix: the saved day's mix replayed against the Cloud SQL copy, inside the run's Job (the
-# samplers, the arms and cluster.sh). Only for a --database cloudsql run whose copy is up. It
-# runs the per-process sampler, loadgen pg-statements and loadgen run -source mix, drains, stops each
-# Dispatch process for its final metrics lines, and runs loadgen judge-input and loadgen job-files in
-# the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
-# is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
+# copy: production's data at a multiple on the run's database -- the copy's Postgres pod, which
+# cluster.sh restore loaded, or the database outside the pod that up named -- with the source's and
+# the copy's rankings, the probe projects and seed-finish, every loadgen step run in the runner
+# (the copy). It creates and deletes no database but the ranking copy. A refused target guard ends
+# it with the guard's message, exit 1, and no Dispatch scaled above 0.
+cmd_copy() {
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start" "resume" "$@"
+  positional 0 "no positional arguments"
+  local private=${OPT[private-projects]:-} resume=false snapshot
+  [ -z "${OPT[resume]:-}" ] || resume=true
+  copy_check_opts copy false
+  use_run
+  require_own_issuer
+  snapshot=$(copy_snapshot copy)
+  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$COPY_RUN_START"
+}
+
+# replay-mix: the saved day's mix replayed against the copy, inside the run's Job (the samplers,
+# the arms and cluster.sh), once the copy is up. It runs the per-process sampler, loadgen
+# pg-statements and loadgen run -source mix, drains, stops each Dispatch process for its final
+# metrics lines, writes the database's CPU (db-cpu.json, from the Postgres pod's cgroup samples,
+# where the database is the pod), and runs loadgen judge-input and loadgen job-files in the runner
+# so the judge's input and the final metrics lines reach the Job's log; the judge itself is no
+# cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change" "" "$@"
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -5931,8 +6209,6 @@ cmd_replay_mix() {
   replay_mix_validate_arms
   use_run
   require_own_issuer
-  [ "$(state '.database // "incluster"')" = cloudsql ] ||
-    die "replay-mix: run $RUN's database is not the Cloud SQL clone (--database incluster); replay-mix runs only against --database cloudsql"
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
 
@@ -6208,8 +6484,8 @@ replay_collect() {
 
 # replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
 # assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
-# judge-input.json, meta.json and summary.json (and copy.json, the census and the rankings) to this
-# exec's standard output, which is the run's Job log, so loadgen
+# judge-input.json, meta.json and summary.json (and copy.json, the census, the rankings and the
+# database's CPU, db-cpu.json) to this exec's standard output, which is the run's Job log, so loadgen
 # judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) are not
 # shipped: judge-input already read their final metrics and request lines and wrote them into
 # judge-input.json, and the issue pod reads nothing else from them.
@@ -6220,8 +6496,25 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+# replay_db_cpu NAME DIR: the database's CPU over the step's window, db-cpu.json, where the database
+# is the copy's Postgres pod: loadgen pod-cpu reads the run's cgroup samples of the Postgres
+# container (the sampler's cgroup.jsonl here) over DIR's meta.json window, while the pod is still
+# there, and the file goes into the runner's step directory, which job-files ships. A database
+# outside the pod has no such samples: the judge reads its CPU from Cloud Monitoring. A reading that
+# fails is said, and the judge then finds the database's CPU unmeasured.
+replay_db_cpu() {
+  local name=$1 dir=$2
+  [ "$(state '.database // "incluster"')" = incluster ] || return 0
+  note "replay-mix $name: reading the Postgres pod's CPU over the window from the cgroup samples (loadgen pod-cpu)"
+  if loadgen_local pod-cpu -step "$dir" -samples "$RUN_DIR/cgroup.jsonl"; then
+    runner_put "$dir/db-cpu.json" "/work/steps/$name/db-cpu.json"
+  else
+    note "replay-mix $name: loadgen pod-cpu wrote no db-cpu.json; the judge finds the database's CPU unmeasured"
+  fi
 }
 
 # apply_dispatch_fleet NAME IMAGE: one --fleet build, rendered from the one dispatch.yaml with the
@@ -6294,6 +6587,9 @@ replay_mix_run() {
   ensure_daemons
   [ -n "$(find_pod dispatch || true)" ] ||
     die "replay-mix: no running Dispatch pod; cluster.sh copy (or start --reuse-copy) must bring the copy up first"
+  if [ -n "${OPT[merges-per-day]:-}" ] && [ -z "$(state '.github_fake // empty | .latency')" ]; then
+    die "replay-mix: --merges-per-day merges the open heads the GitHub fake's run seeded (seeded-heads.json), and run $RUN names no --github-fake"
+  fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
@@ -6338,6 +6634,11 @@ replay_mix_run() {
   # change (--mix-change) is the run's own change of the saved mix.
   [ -z "$(state '.github_fake // empty | .latency')" ] || probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
+  # The merges driver: merges of the copy's open heads, from the list loadgen pr-heads seeded.
+  if [ -n "${OPT[merges-per-day]:-}" ]; then
+    probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json")
+    [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
+  fi
   run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
@@ -6386,8 +6687,10 @@ replay_mix_run() {
   done
   replay_logs_stop
 
-  # The step's files collected, then judge-input and job-files run in the runner (the Job's log).
+  # The step's files collected, the database's CPU read from the Postgres pod's samples while the
+  # pod is there, then judge-input and job-files run in the runner (the Job's log).
   replay_collect "$name" "$dir"
+  replay_db_cpu "$name" "$dir"
   replay_judge "$name" "/work/steps/$name/$base"
 
   # --rollback-after-ddl: the older server of the named commit started on the head-migrated copy
@@ -6546,7 +6849,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
@@ -6755,12 +7058,11 @@ cmd_run_job() {
   jq -n --argjson items "$items_json" '{apiVersion: "v1", kind: "List", items: $items}'
 }
 
-# start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. Only for
-# a --database cloudsql run. It guards the target (the copy's own guard, from up's Secret), checks
-# that the copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
-# (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages that record
-# at /work/copy/copy.json for replay, and only then scales Dispatch up (one replica).
-# A refused check or failed transfer scales nothing.
+# start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. It
+# guards the target (the copy's own guard), checks that the copy.json's copy-id is a complete copy in
+# the run's database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
+# foreign or unfinished copy-id), stages that record at /work/copy/copy.json for replay, and only
+# then scales Dispatch up (one replica). A refused check or failed transfer scales nothing.
 cmd_start() {
   parse "namespace run reuse-copy" "" "$@"
   positional 0 "no positional arguments"
@@ -6769,8 +7071,6 @@ cmd_start() {
   [ -f "$file" ] || die "start: --reuse-copy '$file' is not a file"
   use_run
   require_own_issuer
-  [ "$(state '.database // "incluster"')" = cloudsql ] ||
-    die "start --reuse-copy: run $RUN's database is not the Cloud SQL clone (--database incluster); reuse runs only against --database cloudsql"
   reuse_copy_run "$file"
 }
 
@@ -6779,16 +7079,15 @@ reuse_copy_run() {
   local file=$1 file_copy_id
   file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
   [ -n "$file_copy_id" ] || die "start --reuse-copy: $file holds no copy_id; it is no copy.json of a finished copy"
-  cloudsql_load_state
   ensure_daemons
   put_loadgen
-  # Guard the target before anything opens the DSN or scales Dispatch (the copy's own guard, from
-  # up's Secret env in the runner); a refused guard scales nothing.
-  cloudsql_guard
+  # Guard the target before anything opens the DSN or scales Dispatch; a refused guard scales
+  # nothing.
+  copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
   reuse_check_complete "$file_copy_id"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
-  note "start --reuse-copy: copy $file_copy_id is complete on the clone; scaling the copy's Dispatch up (one replica)"
+  note "start --reuse-copy: copy $file_copy_id is complete on the run's database; scaling the copy's Dispatch up (one replica)"
   github_fake_start
   scale_to dispatch 1
   wait_dispatch_healthy
@@ -6796,44 +7095,76 @@ reuse_copy_run() {
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
 }
 
-# reuse_check_complete COPY_ID: loadgen copy -check-complete in the runner, from up's Secret env, so
-# it reads the clone's public.loadtest_copy_progress and exits 0 only when COPY_ID's rows are
-# complete. A non-zero exit (a foreign or unfinished copy-id) ends start before any scale.
+# reuse_check_complete COPY_ID: loadgen copy -check-complete in the runner, on the DSN the runner
+# composes, so it reads the run's database's public.loadtest_copy_progress and exits 0 only when
+# COPY_ID's rows are complete. A non-zero exit (a foreign or unfinished copy-id) ends start before
+# any scale.
 reuse_check_complete() {
   local copy_id=$1 script
-  script=$(copy_script "" "$COPY_DSN_ENV_PREFIX" -check-complete "-copy-id $copy_id")
-  runner_check "start --reuse-copy: checking copy $copy_id is complete on the clone (loadgen copy -check-complete)" \
-    "start --reuse-copy: copy $copy_id is not a complete copy on the clone" \
+  copy_load_state
+  script=$(copy_script "" dispatch -check-complete "-copy-id $copy_id")
+  runner_check "start --reuse-copy: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
+    "start --reuse-copy: copy $copy_id is not a complete copy on the run's database" \
     ": a foreign or unfinished copy is refused and no Dispatch is scaled up; its message is above" \
     "$script"
 }
 
-# tenfold: the ten-times run as one Job -- up, then copy (or start --reuse-copy), replay-mix, down,
-# leaving the judge's input and the final metrics lines in the Job's log; it runs no judge (loadgen
-# judge, in the issue pod, reads that log). It is the in-cluster run dispatch://INFRA-7159 names.
-# Any exit after up runs down. up's, copy's and replay-mix's flags all reach it; --reuse-copy takes
-# the place of copy's flags, and --name names the replay-mix step (default tenfold).
+# tenfold: the ten-times run as one Job -- up, then (on the copy's Postgres pod, the default) the
+# restore of the dump, then copy (or start --reuse-copy, on a database outside the pod), replay-mix
+# and down, leaving the judge's input and the final metrics lines in the Job's log; it runs no judge
+# (loadgen judge -floors tenfold, in the issue pod, reads that log). Any exit after up runs down.
+# up's, restore's, copy's and replay-mix's
+# flags all reach it; --reuse-copy takes the place of copy's flags, and --name names the replay-mix
+# step (default tenfold). On the pod, the claim defaults to the copy of production's size at
+# TENFOLD_CLAIM_MULTIPLE with 30% free, and the baselines to the read of production's counts.
 cmd_tenfold() {
-  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change github-fake github-fake-image" "ci-revisions-seed" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views" "ci-revisions-seed" "$@"
   positional 0 "no positional arguments"
-  local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} key
-  local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-}
+  local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
+  local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} snapshot
+  local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} jobs=${OPT[jobs]:-4}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
   local write_from="" write_to=""
-  [ "${OPT[database]:-cloudsql}" = cloudsql ] ||
-    die "tenfold: --database must be cloudsql (the ten-times run is against the Cloud SQL clone); omit it for the default"
-  OPT[database]=cloudsql
   valid step "$name" || die "tenfold: --name '$name' may hold only letters, digits, '.', '_' and '-'"
   # replay-mix's flags, validated as cmd_replay_mix validates them.
   replay_mix_check_opts tenfold
+  [ -z "${OPT[merges-per-day]:-}" ] || [ -n "${OPT[github-fake]:-}" ] ||
+    die "tenfold: --merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake"
+  case $database in
+    incluster)
+      # The copy's Postgres pod holds nothing until the restore, so the run restores the dump and
+      # copies it; no finished copy can be reused and no --recovery-point applies.
+      [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy on a database outside the pod; the copy's Postgres pod is new in every run"
+      [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
+      [ -n "$bucket" ] || die "tenfold: --dump-bucket <bucket> is required: the bucket the dump Job writes (theorem-agent-infra-dispatch-copy)"
+      valid bucket "$bucket" || die "tenfold: --dump-bucket '$bucket' is not a bucket name"
+      [ -n "$prefix" ] || die "tenfold: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
+      valid dump_prefix "$prefix" || die "tenfold: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
+      valid pod "$sa" || die "tenfold: --restore-service-account '$sa' is not a ServiceAccount name"
+      [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "tenfold: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
+      if [ -z "${OPT[pg-volume]:-}" ]; then
+        OPT[source-size-gib]=${OPT[source-size-gib]:-$SOURCE_SIZE_GIB_DEFAULT}
+        OPT[claim-multiple]=${OPT[claim-multiple]:-$TENFOLD_CLAIM_MULTIPLE}
+      fi
+      ;;
+    cloudsql)
+      [ -z "$bucket$prefix${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
+        die "tenfold: --dump-bucket, --dump-prefix, --restore-service-account and --jobs restore into the copy's Postgres pod; a database outside the pod is not restored"
+      ;;
+    *) die "tenfold: --database '$database' is not incluster (the copy's Postgres pod, the default) or cloudsql (a database outside the pod)" ;;
+  esac
   # The copy's flags, validated as cmd_copy validates them, unless --reuse-copy takes their place.
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
-    [ -z "$multiple$private$recovery${OPT[rank-dsn-secret]:-}" ] ||
-      die "tenfold: --reuse-copy takes the place of --multiple, --private-projects, --recovery-point and --rank-dsn-secret; give one or the other"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery${OPT[run-start]:-}" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point and --run-start; give one or the other"
   else
-    copy_check_opts tenfold
+    copy_check_opts tenfold true
+    if [ "$database" = cloudsql ]; then
+      [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required: a database outside the pod was restored from no dump, so the run gives its source's snapshot time"
+      valid rfc3339 "$recovery" || die "tenfold: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+    fi
     write_from=$(jq -er '.source.from' "$mix") || die "tenfold: --mix '$mix' holds no source.from"
     write_to=$(jq -er '.source.to' "$mix") || die "tenfold: --mix '$mix' holds no source.to"
     valid rfc3339 "$write_from" || die "tenfold: --mix '$mix' source.from is not an RFC3339 timestamp"
@@ -6842,13 +7173,16 @@ cmd_tenfold() {
   # replay-mix's arms (the fleet/rollout/rollback images among them) pass through tenfold, validated
   # and recorded before anything is applied, as cmd_replay_mix validates them.
   replay_mix_validate_arms
+  OPT[database]=$database
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   up_run
   if [ -n "$reuse" ]; then
     reuse_copy_run "$reuse"
   else
-    copy_run "$multiple" "$private" false "$recovery" "$write_from" "$write_to"
+    [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$COPY_RUN_START" "$jobs"
+    snapshot=$(copy_snapshot tenfold)
+    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$COPY_RUN_START" "$write_from" "$write_to"
   fi
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run
@@ -6881,6 +7215,7 @@ main() {
     db-size) cmd_db_size "$@" ;;
     redeploy) cmd_redeploy "$@" ;;
     rollout) cmd_rollout "$@" ;;
+    restore) cmd_restore "$@" ;;
     copy) cmd_copy "$@" ;;
     replay-mix) cmd_replay_mix "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;

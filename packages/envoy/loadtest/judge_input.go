@@ -57,9 +57,16 @@ import (
 //   - github-fake.json       the GitHub fake's counts at the window's start and end
 //                            (githubFakeWindow, loadgen run -github-fake); absent for a run that
 //                            named no fake, which has no per-read or budget measure.
+//   - merges.json            the merges driver's record (mergesRecord, loadgen run
+//                            -merges-per-day); absent for a run that published no merge, which has
+//                            no hub measure.
+//   - copy.json              the copy's record, of which judge-input keeps the multiple, the source's
+//                            snapshot and each side's open checks (copyFacts); absent for a run on
+//                            no copy.
 //
-// The CPU (cloudsql-cpu.json) is not assembled here: loadgen judge -job reads it from Cloud
-// Monitoring in the issue pod, over this file's window.
+// The CPU is not assembled here: loadgen judge reads the Postgres pod's db-cpu.json, which the
+// run's Job writes beside this file, or for a database outside the pod reads Cloud SQL's from
+// Cloud Monitoring in the issue pod (judge -job), over this file's window.
 
 // The step files judge-input assembles from.
 const (
@@ -175,7 +182,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	requestLineP95, err := readStepRequestLineP95(step)
+	requestLineP95, artifactsLargest, err := readStepRequestLines(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -184,6 +191,14 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		return judgeInputJSON{}, err
 	}
 	githubFake, found, err := readStepFile[githubFakeWindow](filepath.Join(step, githubFakeFile), "GitHub fake's counts", "a GitHub fake counts file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(step, mergesFile), "merges", "a merges record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	copyFacts, err := readStepCopyFacts(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -203,11 +218,20 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
+		ArtifactsLargestBytes: artifactsLargest,
 		Fleet:                 fleet,
+		Copy:                  copyFacts,
+		Load:                  loadFactsOf(meta, sum, mixDoc, ws, we),
 	}
-	j.ResultsMix = mixHoldsResults(mixDoc, sum)
+	j.ResultsMix = mixHolds(mixDoc, sum, keepResults)
+	j.DeployMix = mixHolds(mixDoc, sum, keepDeploys)
+	u := sum.UngrantedLocks
+	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS}
 	if found {
 		j.GitHubFake = &githubFake
+	}
+	if mergesFound {
+		j.Merges = &merges
 	}
 	return j, nil
 }
@@ -348,11 +372,11 @@ func mixFamiliesAndRouteDaily(doc mixDocument) ([]routeClass, map[string]int64) 
 	return families, daily
 }
 
-// mixHoldsResults is whether the mix the run replayed holds a results route: the saved mix's own,
-// or an entry the run sent it as, which a -mix-change adds.
-func mixHoldsResults(doc mixDocument, sum summary) bool {
+// mixHolds is whether the mix the run replayed holds a route keep accepts: the saved mix's own, or
+// an entry the run sent it as, which a -mix-change adds.
+func mixHolds(doc mixDocument, sum summary, keep func(map[string]string) bool) bool {
 	for _, r := range doc.Routes {
-		if keepResults(map[string]string{"method": r.Method, "route": r.Route}) {
+		if keep(map[string]string{"method": r.Method, "route": r.Route}) {
 			return true
 		}
 	}
@@ -362,11 +386,54 @@ func mixHoldsResults(doc mixDocument, sum summary) bool {
 	for _, e := range sum.Mix.Entries {
 		method, route, _ := strings.Cut(e.Name, " ")
 		route, _, _ = strings.Cut(route, "?")
-		if keepResults(map[string]string{"method": method, "route": route}) {
+		if keep(map[string]string{"method": method, "route": route}) {
 			return true
 		}
 	}
 	return false
+}
+
+// readStepCopyFacts is what the step's copy.json says of the copy's multiple, its source and its
+// open checks (copyFacts); nil for a step that holds none, as a run on no copy does.
+func readStepCopyFacts(step string) (*copyFacts, error) {
+	rec, found, err := readStepFile[copyRecord](filepath.Join(step, copyRecordFile), "copy record", "a copy record", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	facts := &copyFacts{Multiple: rec.Multiple}
+	if !rec.Source.SnapshotTime.IsZero() {
+		snapshot := rec.Source.SnapshotTime
+		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
+	}
+	if n, ok := rec.MultipleRule.SourceCounts[copyKindOpenChecks]; ok {
+		facts.SourceOpenChecks = &n
+	}
+	if n, ok := rec.MultipleRule.CopyCounts[copyKindOpenChecks]; ok {
+		facts.CopyOpenChecks = &n
+	}
+	return facts, nil
+}
+
+// loadFactsOf is what the load lines read of a run that drove a saved mix: the run's start, the
+// window's offered and sent requests and its length, the kept mix's daily total and the run's rate
+// multiple, and the sessions the run held beside those its schedule named; nil for a run that
+// drove no saved mix.
+func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) *loadFacts {
+	if sum.Mix == nil {
+		return nil
+	}
+	f := &loadFacts{
+		RunStart: meta.Start, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple,
+		SessionsHeld: sum.Sessions.Registered, SessionsScheduled: sum.Mix.Sessions,
+	}
+	for _, e := range sum.Mix.Entries {
+		f.Offered += e.Offered
+		f.Sent += e.Sent
+	}
+	for _, r := range doc.Routes {
+		f.MixDailyTotal += r.RequestsPerDay
+	}
+	return f
 }
 
 // readStepSummary reads summary.json, refused by name when it cannot be read or does not decode.
@@ -471,31 +538,32 @@ func readStepFleet(step string) (*reportFleet, error) {
 	return &fleet, nil
 }
 
-// readStepRequestLineP95 is the p95 of the copy's own request lines per family, read from the
-// Dispatch pods' logs the run followed (final-metrics-<pod>.log, which hold the pods' request lines
-// as well as their final metrics); nil when the step holds no such log. judge-input writes it into
-// judge-input.json so the Job need not ship those logs to the issue pod.
-func readStepRequestLineP95(step string) (map[routeFamily]float64, error) {
+// readStepRequestLines reads the copy's own request lines from the Dispatch pods' logs the run
+// followed (final-metrics-<pod>.log, which hold the pods' request lines as well as their final
+// metrics) into each family's p95 and the artifacts listing's largest answer; nil for each when
+// the step holds no such log. judge-input writes them into judge-input.json so the Job need not
+// ship those logs to the issue pod.
+func readStepRequestLines(step string) (map[routeFamily]float64, *int64, error) {
 	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(logs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	byFamily := map[routeFamily][]int64{}
+	rl := requestLines{byFamily: map[routeFamily][]int64{}}
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("the copy's request lines: %w", err)
+			return nil, nil, fmt.Errorf("the copy's request lines: %w", err)
 		}
-		err = requestLinesByFamily(f, byFamily)
+		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	return requestLineP95OfFamilies(byFamily), nil
+	return requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest, nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's

@@ -31,6 +31,12 @@ const (
 	copyKindResults          = "check_results"
 	copyKindSessionTitles    = "session_titles"
 	copyKindSessionOwners    = "session_owners"
+	// copyKindSearchWindows is the search index's windows of every kind together, as
+	// GET /api/v1/search/coverage totals them (copyCensus.SearchWindows holds them by kind).
+	copyKindSearchWindows = "search_windows"
+	// copyKindOpenChecks is the open issues that hold a live production or graph result, the
+	// population whose deploy writes the deploy measures need at the multiple.
+	copyKindOpenChecks = "open_checks"
 )
 
 // The probe projects and their readers (Part B step 6 and Part E of the plan).
@@ -86,6 +92,39 @@ type copyRecord struct {
 	// largest issues (checkCopyLargest) and its size distributions (checkCopySizes) hold the copy
 	// rule, so c-copy reads a result the command made rather than re-deriving the rule.
 	Checks *copyChecks `json:"checks,omitempty"`
+	// Source is the database the copy was made from: a restored dump, a seed, or a database
+	// outside the pod the run named.
+	Source copySource `json:"source"`
+	// MultipleRule says how Multiple was chosen, and from which counts.
+	MultipleRule copyMultipleRule `json:"multiple_rule"`
+}
+
+// The kinds of copySource.Kind.
+const (
+	copySourceDump    = "dump"
+	copySourceSeed    = "seed"
+	copySourceOutside = "outside"
+)
+
+// copySource is copy.json's source. For a restored dump the restore wrote it into the database
+// (restore.go), and the copy reads it from there; for a seed or a database outside the pod,
+// SnapshotTime is the time the run gives.
+type copySource struct {
+	Kind                 string     `json:"kind"`
+	SnapshotTime         time.Time  `json:"snapshot_time"`
+	DumpPrefix           string     `json:"dump_prefix,omitempty"`
+	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
+	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
+	RestoredAt           *time.Time `json:"restored_at,omitempty"`
+}
+
+// copyMultipleRule is copy.json's multiple_rule: the rule Multiple was chosen by, each kind's
+// floor, and each kind's count in the source and in the copy.
+type copyMultipleRule struct {
+	Rule         string           `json:"rule"`
+	Floors       map[string]int64 `json:"floors"`
+	SourceCounts map[string]int64 `json:"source_counts"`
+	CopyCounts   map[string]int64 `json:"copy_counts"`
 }
 
 // copyClone is the point-in-time clone the copy was made from.

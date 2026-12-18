@@ -1336,6 +1336,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id"},
 		TextCols:     []string{"body"},
 		MetaTextCols: []string{"phase", "author"},
+		IDCols:       []string{"step_session"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1821,5 +1822,187 @@ var copyRules = map[string]copyTableRule{
 	"text_tree_builds": {
 		Table: copyRuleOmit,
 		Why:   "process rows: each server build's text tree rebuild; the copy empties text_trees (its cache rule), which its own builds rebuild",
+	},
+	"answer_agreements": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		EventIDCols:  []string{"answer_event_id"},
+		IDCols:       []string{"session"},
+		MetaTextCols: []string{"login", "token_id"},
+		PKCols:       []string{"login", "answer_event_id"},
+		Why:          "a person's mark on an answer of an ask, named by the answer's ask.answered event; each replica of the ask holds its own answer event, so each holds its own mark",
+	},
+	"browser_principals": {
+		Table: copyRuleOmit,
+		Why:   "credentials: the browser sign-in binding of each address, whose run every principal cookie carries; the copy signs in by header identity and carries no production sign-in",
+	},
+	"check_state_serials": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		PKCols:      []string{"issue_key"},
+		Why:         "each issue's count of check.state_changed events; a replica holds its source issue's events, so it holds its count",
+	},
+	"check_state_sets": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"check_artifact_id"},
+		IDCols:       []string{"checks"},
+		MetaTextCols: []string{"repo", "head_sha"},
+		PKCols:       []string{"issue_key", "repo", "head_sha"},
+		Why:          "the checks and pull requests the last check.state_changed event named at each head of an issue; the settler compares its next states with them, so each replica keeps its source issue's",
+	},
+	"check_states": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"check_artifact_id"},
+		IDCols:       []string{"check_block_id"},
+		MetaTextCols: []string{"repo", "head_sha", "state", "reason", "roles", "ci_case"},
+		PKCols:       []string{"issue_key", "repo", "head_sha", "check_block_id"},
+		Why:          "the state the settler last published for each check of an issue at each head; each replica keeps its source issue's, as it keeps the event that published it",
+	},
+	"check_states_owed": {
+		Table: copyRuleOmit,
+		Why:   "the check-state settler's queue of marks; the copy writes with its triggers on, so check_states_owe marks each replica's issues again",
+	},
+	"ci_merged_head_runs": {
+		Table: copyRuleGlobal,
+		Why:   "the CI runs of each merged pull request's final head, by repo and head; a replica holds no pull request of its own",
+	},
+	"delivery_rank_issue_revisions": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		PKCols:      []string{"issue_key"},
+		Why:         "each issue's delivery-rank input revision, which the load's rank reads key on; each replica starts at its source issue's",
+	},
+	"delivery_rank_project_revisions": {
+		Table: copyRuleGlobal,
+		Why:   "each project's delivery-rank input revision, kept once per project as projects is",
+	},
+	"doc_guarded_ranges": {
+		Table: copyRuleGlobal,
+		Why:   "the held-back clock ranges of a clone document's stored room updates, kept for that room; a replica's room starts from its own seed and holds none",
+	},
+	"doc_refused_clients": {
+		Table: copyRuleGlobal,
+		Why:   "the Yjs clients a clone document's room refused, kept for that room; a replica's room starts from its own seed and refused none",
+	},
+	"github_connections": {
+		Table: copyRuleOmit,
+		Why:   "credentials: each person's GitHub connection with its sealed tokens; the copy carries no production credential",
+	},
+	"github_pending_links": {
+		Table: copyRuleOmit,
+		Why:   "credentials: the nonces of GitHub links people started; the copy carries none",
+	},
+	"github_read_claims": {
+		Table: copyRuleOmit,
+		Why:   "leases of live server processes on GitHub snippet reads",
+	},
+	"github_reader_proofs": {
+		Table: copyRuleOmit,
+		Why:   "the proofs that production's GitHub connections may read a repository; the copy omits those connections (github_connections)",
+	},
+	"github_repository_generations": {
+		Table: copyRuleGlobal,
+		Why:   "each GitHub repository's generation, by repository; a replica holds no repository of its own",
+	},
+	"github_repository_visibility": {
+		Table: copyRuleGlobal,
+		Why:   "each GitHub repository's visibility as last validated, by repository; a replica holds no repository of its own",
+	},
+	"github_snippet_files": {
+		Table: copyRuleOmit,
+		Why:   "a cache of repository files read through production's GitHub connections; the copy's server reads its own GitHub again on a miss",
+	},
+	"github_snippet_refs": {
+		Table: copyRuleOmit,
+		Why:   "a cache of the blobs repository paths resolved to through production's GitHub connections; the copy's server resolves them through its own GitHub again",
+	},
+	"issue_task_progress_rules": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"rule"},
+		PKCols:       []string{"issue_key"},
+		Why:          "the version and rule each issue's stored task count was read by; a replica holds its source issue's count and primary document versions, so it holds the row that marks the count current",
+	},
+	"meaning_vectors": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id", "owner_id"},
+		MetaTextCols:  []string{"kind", "author_kind", "model"},
+		PKCols:        []string{"project_key", "kind", "id"},
+		KeptBy:        "meaning_vectors_insert",
+	},
+	"meaning_vectors_default": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id", "owner_id"},
+		MetaTextCols:  []string{"kind", "author_kind", "model"},
+		PKCols:        []string{"project_key", "kind", "id"},
+		KeptBy:        "meaning_vectors_insert",
+		Why:           "the default partition of meaning_vectors, which the trigger's insert into meaning_vectors fills for a project with no partition of its own",
+	},
+	"meaning_vectors_fill": {
+		Table: copyRuleGlobal,
+		Why:   "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and every replica's vectors come from the embeddings triggers as the copy writes them",
+	},
+	"meaning_vectors_owner_repairs": {
+		Table: copyRuleOmit,
+		Why:   "a queue of meaning-vector owners to repair; the copy's writes, with the triggers on, queue the copy's own",
+	},
+	"merge_bot_staging_cancels": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's cancels of each staging's runs, by repo; a replica holds no pull request of its own",
+	},
+	"merge_bot_staging_claims": {
+		Table: copyRuleOmit,
+		Why:   "the pacing claim of the live server process that stages a repo's pull requests",
+	},
+	"merge_bot_staging_left": {
+		Table: copyRuleGlobal,
+		Why:   "the pull requests the merge bot left out of each staging, by repo; a replica holds no pull request of its own",
+	},
+	"merge_bot_staging_prefixes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's index of each staging's prefixes, by repo, which goes with merge_bot_stagings",
+	},
+	"merge_bot_staging_pushes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's pushes of each staging's refs, by repo; a replica holds no pull request of its own",
+	},
+	"merge_bot_stagings": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's stagings of each repo's pull requests; a replica holds no pull request of its own",
+	},
+	"merge_bot_tells": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's record of each pull request it told about a staging, by repo",
+	},
+	"merge_bot_tree_checks": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's tree checks of each repo's heads; a replica holds no pull request of its own",
+	},
+	"merge_bot_tree_claims": {
+		Table: copyRuleOmit,
+		Why:   "the pacing claim of the live server process that checks a repo's trees",
+	},
+	"merge_group_cancel_runs": {
+		Table: copyRuleOmit,
+		Why:   "the merge-group cancel's record of production's merge queue runs it chooses cancels from; the copy cancels none of production's runs",
+	},
+	"pull_request_former_heads": {
+		Table: copyRuleGlobal,
+		Why:   "the former heads of each open pull request, by repo and number, which goes with pull_request_heads; a replica holds no pull request of its own",
+	},
+	"server_process_rank_lock_order": {
+		Table: copyRuleOmit,
+		Why:   "process rows: each live server process's rank lock order",
 	},
 }

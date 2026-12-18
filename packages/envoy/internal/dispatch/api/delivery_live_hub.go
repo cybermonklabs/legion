@@ -232,6 +232,9 @@ type deliveryHub struct {
 	backoff                 func(attempt int) time.Duration
 	// observe, when set, is told of each recompute, connection and event; tests set it.
 	observe func(deliveryHubNote)
+	// series are the recomputes' dirty ages and times (registerDeliveryHubSeries), set before the
+	// first Subscribe; the zero value, a server's with no registry, observes nothing.
+	series deliveryHubSeries
 
 	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
 	// generation and no seed worker starts after. startLocked begins a generation's workers under

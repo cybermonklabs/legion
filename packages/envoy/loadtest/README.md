@@ -1,8 +1,9 @@
 # Dispatch load test
 
 This harness measures Dispatch and Envoy under load on an isolated stack.
-It drives API writes and reads, session notification delivery, and optionally dashboard streams and document editors.
-It can also replay captured traffic against a prepared database.
+It drives API writes and reads, session notification delivery, and optionally dashboard streams, document editors and open documents.
+It can replay captured traffic against a prepared database, and drive a saved day of production's requests at ten times its rate against a copy of production's data multiplied to ten times its counts.
+A judge holds each run to its limits and writes *REPORT.md* and *report.json*.
 Use the step reports to compare builds, find saturation, or check recovery after a restart.
 
 Choose the workflow that answers your question:
@@ -10,23 +11,28 @@ Choose the workflow that answers your question:
 | Workflow | Use it to |
 | --- | --- |
 | [Local stack](#local-stack) | Compare builds or isolate a failure mechanism on one Linux machine. |
+| [Polls run](#polls-run) | Hold Dispatch's question map and answers poll to their latency limits at a base and a head commit. |
+| [Open documents](#open-documents) | Hold a multiple of production's peak of open documents open and judge Dispatch's memory under it. |
 | [Replay](#replay) | Rerun captured project writes against a restored seed, with optional simulated reads. |
 | [Cluster copy](#cluster-copy) | Run a load series, soak, or replay on a Kubernetes copy with separate resource limits. |
 | [VM deployment](#vm-deployment) | Run the spec-loop workload against dedicated virtual machines and their database. |
-| [Ten-times run](#ten-times-run) | Replay a saved production request mix against a multiplied Cloud SQL scratch copy and judge it against the run's limits. |
+| [Ten-times run](#ten-times-run) | Replay a saved production request mix at ten times its rate on a multiplied copy of production and judge it against the run's limits. |
+| [Results check](#the-github-fake-and-the-results-check) | Judge the results reads and their GitHub calls against the GitHub fake, on one machine or at ten times. |
 
 For past results, see the dated readings in Dispatch: the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md) (seed timings, the 1x committed-rate spread, replay cores, connect timeouts, the sampler's cost, the quick profile's timing), the [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), and the [readings of closed issues](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md) (disk use, the proxy round trip, the loop-seed rehearsal, the replay's bytes and timings, the stored-order and typing runs, and the document-room steps).
-For flags, defaults, environment variables and output definitions, see [Command help](#command-help).
+For flags, defaults, environment variables, output files and their fields, see [Command help](#command-help): every command documents itself.
 
 ## Requirements
 
 - Use Linux and a quiet machine for local runs. The samplers read Linux process and cgroup data.
 
-- Install the Go toolchain, `uv`, `gcc`, `jq`, `curl`, and `flock`. The local setup installs Postgres and pgvector from the `pgserver` wheel and builds the `btree_gin` extension. It does not need Docker.
+- Install the Go toolchain, `jq`, `curl`, `flock` and GNU `find` 4.9 or later. `stack.sh setup` builds the binaries and `nats-server`.
+
+- Install a native PostgreSQL 18 whose bin directory holds `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore`, with the extensions `vector`, `btree_gin` and `pg_textsearch` 1.5.1. The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images; `LOADTEST_PG_BINDIR` selects another. The stack installs none of these files and needs no Docker, Python or `uv`.
 
 - Install `taskset` if you pin the server or generator to a CPU list. The runtime must enforce the affinity mask. `git` is optional for testing the current checkout, but required to build from another commit.
 
-- Allow disk space under `LOADTEST_ROOT` for binaries, Postgres data and templates, and the reports, logs and profiles for every step you keep. The root defaults to a directory named `dispatch-loadtest` under `TMPDIR` (or the system temporary directory).
+- Allow disk space under `LOADTEST_ROOT` for binaries, Postgres data and templates, and the reports, logs and profiles for every step you keep. The root defaults to a directory named `dispatch-loadtest` under `TMPDIR` (or the system temporary directory). Start PostgreSQL 18 on a fresh root: the stack refuses a root whose data an older major wrote (`stack.sh --help`).
 
 - Use one run at a time per `LOADTEST_ROOT`. All commands in one local comparison must use the same root. Stop the local stack when you are finished with it.
 
@@ -71,6 +77,7 @@ Interleave five or more runs of each build on the same machine in one session. C
 
 To vary load within one window, use the schedule option in `packages/envoy/loadtest/run-step.sh --help`.
 To restart Dispatch during load, use its restart options. To restart the listener, use `packages/envoy/loadtest/restart-step.sh --help`.
+To check the database before a step's window opens, give `run-step.sh` a `--before-window` script: where it exits non-zero, the step is refused before its window.
 
 ### Read a step
 
@@ -83,7 +90,30 @@ An unmeasured table cell is not a measured zero.
 ```bash
 packages/envoy/loadtest/stack.sh loadgen tables -h
 packages/envoy/loadtest/stack.sh loadgen step-check -h
+packages/envoy/loadtest/stack.sh loadgen server-latency -h
 ```
+
+`loadgen server-latency` judges the server's own time per route from a step's *dispatch.log* request lines: p95 at most 300 ms, p99 at most 1,000 ms and at most 1 answer in 1,000 a 5xx, and, with the step's *summary.json*, each listed route's 200s against its schedule.
+
+### Polls run
+
+`polls-limits.sh` measures Dispatch's two polls, the question map and the answers poll, at ten times production's mean rates (`routes-polls.txt`), at a base and a head commit on one seed, and a negative control.
+The seed is the stack's with the poll fixtures added (`stack.sh seed --polls`, which runs `loadgen seed-polls`); `polls-check.sh` checks the fixtures before each step's window, and `loadgen server-latency` judges each polls step.
+
+```bash
+packages/envoy/loadtest/polls-limits.sh "$base" "$head" "$out"
+packages/envoy/loadtest/polls-limits.sh "$base" "$head" "$out" --step control --control-src "$head_copy_with_change"
+```
+
+Run it from a checkout of the head. `polls-limits.sh --help` lists its steps, files and verdicts.
+
+### Open documents
+
+`loadgen open-docs` holds a whole-number multiple of a reading of production's peak of open documents open on a Dispatch, each document at its row's size with its row's sockets, every socket typing.
+The binary carries the reading of 2026-11-30 (`open-docs-2026-11-30.json`), which `loadgen open-docs-day` wrote from that day's access lines.
+`loadgen open-docs-series` turns a run of the drive into a series of each Dispatch process's memory and the documents open, and `loadgen open-docs-judge` judges it: every process below 80% of its memory limit, the documents at 95% of the target within the warm-up and through the window, no reading missing.
+On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job of its own, and `--open-docs M` runs it beside a step or a replay.
+Each command's `-h` gives its rules, files and fields.
 
 ## Replay
 
@@ -119,7 +149,7 @@ For replay in Kubernetes, prepare the same inputs with the cluster script after 
 
 ## Cluster copy
 
-Use a dedicated namespace with permissions to create, inspect and delete the copy's resources, including its workloads, Services, Secrets and volumes.
+Use a dedicated namespace with permissions to create, inspect and delete the copy's resources, including its workloads, Jobs, Services, Secrets and volumes.
 Check that the namespace quota fits the totals in `packages/envoy/loadtest/cluster/cluster.sh --help` and that the storage class can provision the volumes.
 From the worker, provide `kubectl`, `gh`, and read access to the deployment repository. The script's help lists the remaining tools and prebuilt-binary options.
 Supply the Dispatch commit whose image is available, and use the deployment's Postgres major version.
@@ -137,6 +167,9 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 `all` brings up the copy, seeds it, runs the series and soak, runs the replay phases when usable inputs are available, collects results and tears down the copy.
 Choose the full profile for the longer windows and refinement steps.
 The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
+Postgres gets production's database tier by default (`up --pg-cpu`, `--pg-memory`, on a node of `--pg-compute-class`), and Dispatch production's CPU and the memory `up --dispatch-memory` gives it.
+The Postgres claim is `--pg-volume`, or, for a run at a multiple, the source's size (`--source-size-gib`) times `--claim-multiple` with 30% free.
+With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
 To drive one step manually, bring up the copy with the same deployment flags. Then seed, run the step, collect, and tear down:
@@ -185,9 +218,21 @@ Collect reports under `LOADTEST_VM_ROOT` on the worker. `down` stops the contain
 ## Ten-times run
 
 This workflow separates copying the data, replaying the workload, and judging the run.
-The load-test Job writes only to dedicated scratch instances. It does not create or delete the Cloud SQL instances and must never target production.
-Use the approved scratch-copy process to create the multiply and ranking copies at the same recovery point and install their DSN Secrets in the test namespace.
-The cluster driver checks the targets before allowing Dispatch to start.
+
+**The copy.** A fenced CronJob in the deployment repository writes a dump of production's `dispatch` database to a bucket: one `pg_dump` at one snapshot, with every credential column masked, under a prefix of its own with a manifest of its parts, their order and their SHA-256 sums.
+`cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod, which has production's Postgres major version and the CPU and memory of production's database tier.
+Its Job runs as the ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the one account of the namespace that may read the bucket, with the dump's prefix alone mounted read-only through the Cloud Storage FUSE CSI driver.
+`loadgen restore` there refuses a manifest or part that differs from what the manifest names, and a dump whose snapshot is more than 24 hours before `--run-start` (default now), before it loads anything.
+`cluster.sh copy` then multiplies the restored data inside each project by `--multiple`, or by the smallest whole multiple at which every kind of stored item reaches ten times its count of 2026-12-01 (`--baseline-documents`, `--baseline-comments` and `--baseline-asks` give the counts read from production), holds the dump to the same 24 hours, scrubs the text production marks private, and ranks the source and the copy.
+*copy.json* records the dump it came from, the multiple and how it was chosen.
+On a database outside the pod, `copy` takes the source's snapshot time from `--recovery-point`, and `start --reuse-copy` brings a finished copy up again.
+`cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h` give the flags.
+
+**Where each run goes.** A run is a Job, never a developer's or an issue's pod.
+It runs `cluster.sh` in the namespace `dispatch-scratch` as the ServiceAccount `dispatch-scratch-runner`, which holds the copy's rights and no Google identity; only the restore Job reads the dump's bucket.
+A run holds production's data, so it never runs in a shared build namespace, and nothing of it goes to a shared build bucket.
+The deployment's controller submits each run from the manifest `cluster.sh run-job` prints.
+A check that runs on one machine and reads no copy of production, such as a `stack.sh` step, runs as a Job in the deployment's build namespace.
 
 1. Fetch a day's request mix with read-only access to the request log and monitoring data. This reads production telemetry, not the database or workload API. Run on a worker whose metadata service provides Google Application Default Credentials. The stack wrapper clears the caller's credential environment.
 
@@ -199,37 +244,83 @@ The cluster driver checks the targets before allowing Dispatch to start.
      -sessions-query "$sessions_query" -prometheus-api "$prometheus_api"
    ```
 
-2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Supply the scratch Secret names, the expected scratch instance prefix, and the production address to reject. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest, including the local mix file as a ConfigMap. Send it through the authorized Job submission process for the scratch namespace.
+2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest of the ten-times run, `tenfold`, including the local mix file as a ConfigMap.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down` in one process on the copy's Postgres pod by default, with the claim sized by `--source-size-gib` and `--claim-multiple` and the `--baseline-*` counts defaulting to the read of production's; with `--database cloudsql` it runs on the database outside the pod, from `--recovery-point` or `--reuse-copy` in place of the restore.
+   `cluster.sh tenfold --help` lists its flags.
 
    ```bash
    packages/envoy/loadtest/cluster/cluster.sh run-job \
-     --name "$job_name" --namespace "$test_namespace" --image "$loadtest_image" \
+     --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
      --active-deadline-seconds "$deadline_seconds" -- \
-     tenfold --namespace "$test_namespace" --database cloudsql --storage-class "$storage_class" \
-     --dispatch-commit "$dispatch_commit" --dispatch-image "$dispatch_image" \
-     --listener-image "$listener_image" --pg-major "$pg_major" \
-     --dsn-secret "$copy_secret" --rank-dsn-secret "$rank_secret" \
-     --prod-address "$production_address" --instance-prefix "$scratch_prefix" \
-     --recovery-point "$recovery_point" --private-projects "$private_project_keys" --multiple 10 \
+     tenfold --namespace dispatch-scratch <up's flags> \
+     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour peak --duration 1h \
      > "$job_manifest"
    ```
 
-   The Job brings up the copy, prepares the multiplied data, runs the mix, and tears down its Kubernetes resources.
-   To use an already completed copy, replace `--multiple`, `--private-projects`, `--rank-dsn-secret`, and `--recovery-point` with `--reuse-copy` and its copy record. The Job checks that the record matches a completed copy.
+   The Job brings up the copy, restores and multiplies the data, runs the mix, and tears down its Kubernetes resources.
+   `replay-mix` replays the mix against the copy and, on the pod, writes the database's CPU over the window to *db-cpu.json* from the Postgres container's samples (`loadgen pod-cpu`); `--merges-per-day` and `--merge-views` add the merges driver beside it, which needs `--github-fake`.
    The replay can include the access probe and, when required, failure or rollout scenarios. See `packages/envoy/loadtest/cluster/cluster.sh replay-mix --help`.
 
-3. After the Job ends, read its run ID and time bounds. Run the judge with access to the Job's log and the copy's Cloud SQL metrics. It verifies and reassembles the inputs from the log, reads the database CPU series, then writes *REPORT.md* and *report.json*.
+3. After the Job ends, read its run ID and time bounds. Run the judge with access to the Job's log. It verifies and reassembles the inputs from the log, reads the database's CPU (*db-cpu.json*, or, for a Cloud SQL database, Cloud Monitoring by `-instance`), then writes *REPORT.md* and *report.json*, and exits 0 when every gated measure passes, 1 naming each failure and 2 naming each unmeasured one. `-floors tenfold` gates the load lines.
 
    ```bash
-   packages/envoy/loadtest/stack.sh loadgen judge \
-     -step "$step_dir" -job "$job_name" -namespace "$test_namespace" \
-     -project "$cloud_project" -run "$run_id" -instance "$scratch_instance" \
-     -from "$job_start" -to "$job_end"
+   packages/envoy/loadtest/stack.sh loadgen judge -floors tenfold \
+     -step "$step_dir" -job "$job_name" -namespace dispatch-scratch \
+     -project "$cloud_project" -run "$run_id" -from "$job_start" -to "$job_end"
    ```
 
    Use `packages/envoy/loadtest/stack.sh loadgen job-files-fetch -h` to fetch the framed files without judging them. Use `packages/envoy/loadtest/stack.sh loadgen effects -h` for the write-effects verdict.
-   Once you have the reports, remove the scratch instances through the process that provisioned them.
+   The run's copy and its disk are deleted with the run.
+
+## The GitHub fake and the results check
+
+`loadgen github-fake` is the load stack's GitHub.
+It answers each call Dispatch makes at the delay of a sample of real GitHub reads, or at once, with one installation for each owner of the copy's repositories and the rate-limit headers of production's installation.
+It answers 501 for a path it has no route for, counts every request and each installation's two budgets, and serves the counts to the run, which reads them at the window's start and end.
+On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` runs it beside the copy and gives the copy's Dispatch a throwaway App that calls it.
+
+The copy keeps each pull request head once, so `loadgen pr-heads` writes each replica issue's heads as its source issue holds them, at the shas the fake answers, and lists every head in *seeded-heads.json*.
+With `--ci-revisions-seed`, `loadgen ci-revisions-seed` then publishes each head's CI revision with the check runs the fake answers, waits until Dispatch has taken every one, and reads the results of a sample of the heads' issues back.
+
+`results-load.sh` runs the results check on one machine: its own NATS, listener, token issuer, fake and the Dispatch binary named, a small project with heads and checks, the results route at a low rate with half its reads moved to the checks route, and the judge.
+At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fake-image`, `--ci-revisions-seed` and `loadgen run`'s `-mix-change`.
+`results-load.sh --help` gives both.
+
+The merges driver is three flags of `loadgen run`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each a closed-and-merged pull request envelope and the completed run of the deploy workflow on the notification stream; `-merge-heads` names *seeded-heads.json*, whose open heads of the copy's deploy repository it merges; and `-merge-views N` holds N delivery views open on `/ws/live` meanwhile.
+The run writes *merges.json*, and `loadgen run -h` gives the rest.
+
+## The limits the judge holds
+
+`loadgen judge` writes one line a measure: its value, its limit, and whether it is gated (it decides the verdict) or reported.
+A measure the run cannot read is *unmeasured*, never a pass.
+
+| Measures | Limit |
+| --- | --- |
+| `results.p95`, `results.p99` | At most 0.3 s and 1 s over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests. Each route's p95 and p99 are reported. |
+| `results.5xx_rate` | At most 1 answer in 1,000 a 5xx, gated, under the same floor. |
+| `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake. |
+| `github.<installation>.<core\|graphql>.calls_per_hour` | At most 50% of the installation's hourly limit, gated. |
+| `github.<installation>.<core\|graphql>.busiest_hour` | At most 80% of the limit, gated for a window of one hour and reported for any other. |
+| `github.<installation>.<core\|graphql>.f349` | At most 40% of the limit, reported. |
+| `github.app.calls_per_hour` | The App's own calls an hour, reported with no limit. |
+| `github.fake.unhandled` | At most 0 paths the fake had no route for, gated. |
+| `run.dump_age_hours` | At most 24 hours from the dump's snapshot to the run's start, gated under `-floors tenfold`. |
+| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests a second over the measured hour, 1,819 a second over the day, and 22,890 live sessions at their peak, gated under `-floors tenfold`. |
+| `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
+| `db.cpu.p95_1m`, `db.cpu.max_1m` | The database's CPU over its limit in 1-minute means: p95 at most 0.65 and the highest at most 0.85, from the Postgres pod's samples (*db-cpu.json*) or, for a database outside the pod, Cloud Monitoring (*cloudsql-cpu.json*); unmeasured with no sample. |
+| `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
+| `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |
+| `deploy.lock_wait.max` | At most 2 s for the longest run of 1 s samples in which one backend waits on the deploy lock, gated; unmeasured when over 5% of the lock sampler's reads failed. |
+| `hub.dirty_age.p99`, `hub.recompute.p95`, `hub.recompute.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, gated; each unmeasured under 100 observations. |
+| `hub.merges.unacked` | At most 0 merges the stream did not acknowledge, gated. |
+| `hub.views`, `hub.github_requests_per_changed_head` | The delivery views held, and the fake's requests in the window over the merges, reported. |
+| `open_docs.*` | The open-documents judge's measures, each in `loadgen open-docs-judge -h`. |
+
+The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
+Without `-floors tenfold` the load lines are reported and not gated.
+`GET /api/v1/projects/{key}/artifacts` is judged only with its family; its p95, p99 and largest answer are reported on one line.
+The judge's other lines (the four series of Dispatch's routes and pools, delivery and the access probe) and their limits are in each run's *REPORT.md*.
 
 ## Command help
 
@@ -243,6 +334,9 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 | run-step.sh | `packages/envoy/loadtest/run-step.sh --help` |
 | run-series.sh | `packages/envoy/loadtest/run-series.sh --help` |
 | restart-step.sh | `packages/envoy/loadtest/restart-step.sh --help` |
+| polls-limits.sh | `packages/envoy/loadtest/polls-limits.sh --help` |
+| polls-check.sh | `packages/envoy/loadtest/polls-check.sh --help` |
+| results-load.sh | `packages/envoy/loadtest/results-load.sh --help` |
 | answers-check.sh | `packages/envoy/loadtest/answers-check.sh --help` |
 | cluster/cluster.sh | `packages/envoy/loadtest/cluster/cluster.sh --help` |
 | cluster/render-nats.sh | `packages/envoy/loadtest/cluster/render-nats.sh --help` |
@@ -257,20 +351,27 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 | --- | --- |
 | [Baseline routes](routes-2026-10-26-1719Z.txt) | Weighted routes for the synthetic GET workload. |
 | [Spec-loop routes](routes-spec-loop-2026-11-03.txt) and [sensitivity routes](routes-spec-loop-sensitivity-2026-11-07.txt) | The loop's request mix and a variant using cheaper reads in place of meaning search. |
+| [Polls routes](routes-polls.txt) | The question map and the answers poll at ten times production's mean rates, for the polls run. |
+| [Open-documents reading](open-docs-2026-11-30.json) | Production's peak of open documents of 2026-11-30, each document's size and sockets, which `loadgen open-docs` holds by default. |
 | [Replay manifest](replay-2026-10-26.json) | Names and digests for the replay bundle and seed dump. |
 | [Replay residual](cluster/replay-residual.md) | Differences between the captured workload and what the cluster replay reproduces. |
 | [Outage buckets](outage-2026-10-26-buckets.csv) | Reference input for comparing code-path counts. |
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
+| [GitHub latency sample](githubfake/testdata/github-latency.json) | The real GitHub reads whose times and check-run counts the GitHub fake answers with. |
 | [Commit trigger](commit-trigger.sql) | Installs the load-test event commit rows on a test database. |
 | [VM configuration example](vm/deployment.example.json) | Placeholder deployment configuration for the VM driver. |
 | [Cluster manifests](cluster/manifests/) | Kubernetes templates for the cluster copy. |
 
 ## Differences from production
 
-- The local stack shares one host with its generator. Its single Dispatch process, NATS server and listener use local Postgres behind a latency proxy by default. The local stack runs PostgreSQL 16.2 (the `pgserver` wheel), while production Dispatch runs PostgreSQL 18 since 2026-10-28 (`POSTGRES_18`). Local runs compare before and after on one version; absolute numbers on PostgreSQL 18 come from the cluster load test. CPU limits, sandbox and network paths may also differ from production, so do not read local results as production capacity numbers.
+- The local stack shares one host with its generator. Its single Dispatch process, NATS server and listener use a local PostgreSQL 18 behind a latency proxy by default. CPU limits, sandbox and network paths may differ from production, so do not read local results as production capacity numbers.
 
-- The default seed is synthetic. A project replay restores a reconstructed seed, not a live production database. The cluster and VM copies isolate the services but do not reproduce every production dependency.
+- The default seed is synthetic. A project replay restores a reconstructed seed, not a live production database. The ten-times run's copy is production's data with its credential columns masked and its private text scrubbed, multiplied, so its largest issues and its spread of sizes are production's. The cluster and VM copies isolate the services but do not reproduce every production dependency.
+
+- The cluster copy's database is a Postgres pod at production's major version, CPU and memory, not Cloud SQL: it has none of Cloud SQL's storage layer or agents, and the report names its database as the pod.
+
+- The copy's GitHub is the fake: it answers at a sample's delays and does not hold GitHub's facts, only the shapes Dispatch decodes.
 
 - Test identities and session delivery approximate real clients. Simulated dashboard streams do not hold a browser's query cache. Document editors only run when requested and do not simulate formatting, deletions or awareness updates.
 
@@ -281,6 +382,7 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 ## Tests
 
 Run the tests from `packages/envoy`, as CI does. The cluster and VM tests run one part at a time; `--parts` lists them.
+`go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash
 cd packages/envoy

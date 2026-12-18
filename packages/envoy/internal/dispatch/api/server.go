@@ -1197,6 +1197,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
+	s.deliveryHub.series = registerDeliveryHubSeries(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}

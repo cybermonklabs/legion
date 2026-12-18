@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -273,7 +272,7 @@ func ciReadBack(ctx context.Context, client *http.Client, dispatch, token string
 }
 
 func runCIRevisionsSeed(args []string) error {
-	fs := flag.NewFlagSet("ci-revisions-seed", flag.ExitOnError)
+	fs := newCommandFlagSet("ci-revisions-seed", "", "")
 	natsURL := fs.String("nats", "", "the copy's NATS URL (required)")
 	headsPath := fs.String("heads", "", "seeded-heads.json of loadgen pr-heads: every head of the copy (required)")
 	replicas := fs.Int("replicas", 3, "the copy's replicas of the revisions stream and Dispatch's durable: 3 on the cluster copy's three NATS servers, 1 on one")
@@ -290,7 +289,7 @@ func runCIRevisionsSeed(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "Dispatch's durable took every one, and reads the results of a sample of the heads' issues from the copy.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	switch {

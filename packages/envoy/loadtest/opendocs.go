@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -179,9 +178,77 @@ func openDocsDriveRun(args []string) error {
 	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr})
 }
 
+// openDocsDefaultPeak is the peak of the reading the binary carries, as the help states it.
+func openDocsDefaultPeak() string {
+	mix, err := openDocsParseMix(openDocsDefaultMixName, openDocsDefaultMix)
+	if err != nil {
+		return "its peak is unreadable: " + err.Error()
+	}
+	return fmt.Sprintf("production's peak of %d documents open at %s, with %d sockets, in %d rows", mix.Peak.Documents, mix.Peak.At, mix.Peak.Sockets, len(mix.Rows))
+}
+
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
-	fs := flag.NewFlagSet("open-docs", flag.ExitOnError)
-	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port (required)")
+	fs := newCommandFlagSet("open-docs", "-url <Dispatch URL> -multiple <M> (-project <KEY> | -docs <file>) -token-file <file> -out <dir> [flags]",
+		`Holds a whole-number multiple of a reading's concurrently open documents open on one Dispatch:
+each copy of a row of the reading has that row's size and that row's count of sockets, and every
+socket types -updates-per-minute updates, open-loop Poisson. The drive chose that rate, and its
+report says so (rate_chosen_by_drive): a browser's edit goes over its socket and writes no access
+line, so production's rate of edits is not read. A room stays resident while one socket is in it.
+Without -mix the drive holds `+openDocsDefaultMixName+`, which the binary carries: `+openDocsDefaultPeak()+`.
+
+Copy c of row r is document c x R + r, where R is the reading's count of rows. With -docs seed the
+drive creates each document as an issue of -project, `+fmt.Sprint(openDocsSeedWorkers)+` at a time, as loadgen seed creates one as an
+agent: its spec is a heading and paragraphs of the seed's vocabulary of the row's size, with no
+table, and the 0-byte row's issue has no spec. It then reads each stored size and refuses, naming
+each row whose document is outside max(64 bytes, 2%) of the row, before any socket opens.
+-docs <file> takes the documents from a file of artifact ids, one a line: it reads each id's stored
+size once and gives each document an id within the same tolerance, each id once (the documents in
+order of their tolerance's upper end, each taking the smallest size not yet taken at or above its
+lower end), and refuses, naming each row short of documents, before any socket opens.
+
+Then it opens every socket, at most -dial-concurrency dials at a time. Socket k of document d is an
+editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k> by the X-Dispatch-User header
+alone, so the Dispatch at -url must take a person from that header, as the local stack's and the
+cluster copy's do. A socket whose dial fails, or that the server closes, dials again `+editorReconnectDelay.String()+` later;
+each connection is one record of the report. Each socket types one word an update after the first
+character of a paragraph of its copy that holds one text run; a copy with no such paragraph gets a
+new paragraph at its end. An update due while its socket is not connected and synced is not sent,
+and counts by its reason.
+
+Once every socket is synced it prints "open-docs: holding <n> documents, <k> sockets"; if that has
+not happened by the warm-up's end it prints "open-docs: holding <d> of <n> documents, <s> of <k>
+sockets at the warm-up's end". It holds for -warmup, -duration and `+openDocsHoldPastWindow.String()+` more from the first
+dial, so the window's last reading falls while every socket is open, then closes each socket with
+a close frame, waits at most `+openDocsCloseWait.String()+` for the room's close, and writes open-docs.json. A SIGINT or
+SIGTERM ends the hold early the same way. A refusal of the seed or of the pick writes the report
+with the documents the drive has, and exits 1.
+
+A Dispatch process refuses a document socket past its room and connection caps (maxLiveRooms and
+maxRoomConnections, internal/dispatch/docs/service.go): multiple M opens the reading's documents
+x M rooms and its sockets x M sockets, and the report counts each refused upgrade under
+connect_failures as "http 503". The drive's own memory grows with M, since each socket keeps its
+own copy of its document. cluster.sh open-docs, and --open-docs on its step and replay, run the
+drive in a Job of its own on the cluster copy.
+
+open-docs.json, times RFC 3339 in UTC with microseconds, null where the drive never reached one:
+  url, multiple, mix_file, mix_sha256   -url, -multiple, -mix (or the embedded file's name with
+                                        " (embedded)") and the reading file's sha256
+  rate_per_minute, rate_chosen_by_drive -updates-per-minute, and true
+  warmup_s, duration_s, person_prefix   -warmup and -duration in seconds, -person-prefix
+  seeding_started, seeded_at            the start and end of the seed, or of the pick
+  started, holding_at, ended            the first dial, the first time every socket was synced,
+                                        and the time every socket had closed
+  documents   each document held: id, row, target_bytes, stored_bytes (null when never read),
+              sockets
+  sockets     one record a connection: doc (the artifact id), caller, process (the
+              X-Dispatch-Process header of the upgrade answer, "" for none), opened, closed
+              ("" for one that never closed)
+  connects, connect_failures (by reason: "http <status>" or "dial"), closes (the closes the
+              server made, by close code, 1006 with no close frame, or "read error")
+  updates     sent, acknowledged and refused (the room's SyncStatus 1 and 0), and not_sent by
+              reason (disconnected, write failed)
+loadgen open-docs-series turns one run of the drive into series.json, which open-docs-judge judges.`)
+	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port or https://...; the sockets dial its ws:// or wss:// form (required)")
 	multiple := fs.Int("multiple", 0, "copies of each row of the mix to hold open, a whole number from 1 to 100 (required)")
 	mixPath := fs.String("mix", "", "the reading file whose rows the drive holds open (open-docs-day -mix-out); empty: the committed "+
 		openDocsDefaultMixName+", which the binary carries")
@@ -190,13 +257,13 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	project := fs.String("project", "", "the project the drive creates its issues in (required with -docs seed)")
 	tokenFile := fs.String("token-file", "", "file holding Dispatch's agent bearer, for the issue creates and size reads (required; never printed)")
 	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User)")
-	warmup := fs.Duration("warmup", 5*time.Minute, "the hold before the measured time, from the first dial")
-	duration := fs.Duration("duration", time.Hour, "the measured time, after the warm-up")
+	warmup := fs.Duration("warmup", 5*time.Minute, "the hold before the measured time, from the first dial; 0 or more")
+	duration := fs.Duration("duration", time.Hour, "the measured time, after the warm-up; more than 0")
 	perMinute := fs.Float64("updates-per-minute", 1, "each socket's typing rate, open-loop Poisson; 0 types nothing")
-	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most")
+	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most, 1 or more")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
