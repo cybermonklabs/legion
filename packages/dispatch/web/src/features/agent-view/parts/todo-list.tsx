@@ -92,7 +92,7 @@ function TodoItem({ entry }: { entry: AgentStreamPlanEntry }): ReactNode {
           className={`text-xs whitespace-nowrap ${entry.status === "blocked" ? inlineWarningText : textMutedOnCanvas}`}
         >
           {PLAN_STATUS_WORDS[entry.status]}
-        </span>
+        </span>{" "}
         {entry.status === "blocked" && entry.blocker !== undefined ? (
           <p className={`text-xs ${textMutedOnCanvas}`}>{entry.blocker}</p>
         ) : null}

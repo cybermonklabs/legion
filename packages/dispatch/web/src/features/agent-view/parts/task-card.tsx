@@ -110,9 +110,11 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
             </span>
           </>
         )}
-      </div>
+      </div>{" "}
       {ended || activity === undefined ? null : (
-        <p className={`truncate text-xs ${textMutedOnCanvas}`}>{activity}</p>
+        <>
+          <p className={`truncate text-xs ${textMutedOnCanvas}`}>{activity}</p>{" "}
+        </>
       )}
       {recentCalls === undefined || recentCalls.length === 0 ? null : (
         <ul className="flex flex-col gap-1">
@@ -127,7 +129,7 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
                   {" "}
                   <span className="shrink-0">{TOOL_STATUS_WORDS[call.status]}</span>
                 </>
-              )}
+              )}{" "}
             </li>
           ))}
         </ul>
