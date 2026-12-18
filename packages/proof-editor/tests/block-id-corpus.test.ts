@@ -295,7 +295,8 @@ function placeOf(doc: ProseMirrorNode, where: CorpusWhere, ids: Map<string, stri
 /**
  * Holds `doc` to the blocks `want` names: every one of them, in document order, with its path,
  * its type and its trimmed text, and with the id its case names - the id the named label held
- * before the change, or, for `new`, a non-empty id that is no label's. A block of the document
+ * before the change, or, for `new`, a non-empty id that is not in `named`, which holds each id a
+ * label held and each id the form's steps carry (carriedIds). A block of the document
  * the list does not name fails here too, since the two lists are compared whole. After a change,
  * `distinct` also holds every id of the document to naming one block, which is the rule itself.
  */
@@ -303,12 +304,12 @@ function readsAs(
   doc: ProseMirrorNode,
   want: readonly CorpusWant[],
   ids: Map<string, string>,
+  named: ReadonlySet<string>,
   where: string,
   distinct: boolean
 ): void {
   const found = everyBlock(doc);
   expect(found.map(shapeOf), `${where}: the blocks of the document`).toEqual(want.map(shapeOf));
-  const labelled = new Set(ids.values());
   const held = new Set<string>();
   found.forEach((block, index) => {
     const wanted = want[index];
@@ -320,13 +321,29 @@ function readsAs(
     }
     held.add(id);
     if (wanted.id === "new") {
-      expect(labelled.has(id), `${at} holds ${id}, an id the case names`).toBe(false);
+      expect(named.has(id), `${at} holds ${id}, an id the case names`).toBe(false);
       return;
     }
     const kept = ids.get(wanted.id);
     if (kept === undefined) throw new Error(`${at}: the case names no label ${wanted.id}`);
     expect(id, `${at} does not keep the id of ${wanted.id}`).toBe(kept);
   });
+}
+
+/** Every id the nodes a form's steps insert, paste or load carry: a block that keeps one keeps an
+ *  id the case wrote, as surely as a label's, so it is no `new` block. */
+function carriedIds(form: CorpusForm): Set<string> {
+  const carried = new Set<string>();
+  const read = (node: CorpusNode): void => {
+    const id = node.attrs?.[BLOCK_ID_ATTR];
+    if (typeof id === "string" && id !== "") carried.add(id);
+    node.children?.forEach(read);
+  };
+  for (const step of form.steps) {
+    if (step.node !== undefined) read(step.node);
+    step.nodes?.forEach(read);
+  }
+  return carried;
 }
 
 /** A case's `before` block read as its `after` list reads one: before the change each block holds
@@ -450,6 +467,7 @@ function pasteSelection(
  */
 async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> {
   const ids = idsByLabel(oneCase);
+  const named = new Set([...ids.values(), ...carriedIds(form)]);
   const idOf = (label: string | undefined): string => {
     const id = label === undefined ? undefined : ids.get(label);
     if (id === undefined) throw new Error(`the form names no block of the case: ${label}`);
@@ -460,6 +478,7 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
       editor.state.doc,
       oneCase.before.blocks.map(wantOfLabel),
       ids,
+      named,
       `${oneCase.name}: the document before the change`,
       false
     );
@@ -661,13 +680,14 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
           editor.state.doc,
           step.after_step,
           ids,
+          named,
           `${oneCase.name}: right after the ${step.op} step`,
           true
         );
       }
     }
     close();
-    readsAs(editor.state.doc, oneCase.after, ids, `${oneCase.name}: after the change`, true);
+    readsAs(editor.state.doc, oneCase.after, ids, named, `${oneCase.name}: after the change`, true);
   });
 }
 

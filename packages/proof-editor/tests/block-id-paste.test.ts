@@ -859,6 +859,23 @@ describe("a paste the editor puts off", () => {
     });
   });
 
+  test("two paragraphs pasted into a code block during a composition are pasted as its text", async () => {
+    await withEditor("Alpha.\n\nBeta gamma.\n\n```\nx\n```\n", async ({ view }) => {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 13)));
+      const copy = serializedSelection(view);
+      placeCaret(view, endOfText(view.state.doc, "x"));
+      inputOf(view).composing = true;
+      offerToTheDomHandlers(view, clipboardPasteEvent({ html: copy.html, text: copy.text }));
+      await endTheComposition(view);
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha."],
+        ["paragraph", "Beta gamma."],
+        ["code_block", "xAlpha.\n\nBeta\n"],
+      ]);
+    });
+  });
+
   test("a grid paste during a composition writes the same cells as one outside it", async () => {
     await withEditor("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n", async ({ view }) => {
       const cut = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
@@ -1017,6 +1034,32 @@ describe("a cut's paste and the edits between", () => {
       expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["callout", "Mine."]]);
       expect(idOf(view.state.doc, "Mine.")).toBe("k");
       expect(markedText(view.state.doc, id)).toBe("Mine");
+    });
+  });
+
+  test("a cut pasted over the blocks an undo restored takes new ids, since the restored blocks hold them", async () => {
+    await withEditor(`${DOCUMENT}\n${CALLOUT}`, ({ view, press }) => {
+      selectBlock(view, "Mine.");
+      const clipboard = cutSelection(view);
+      press("Mod-z");
+      expect(holdersOf(view.state.doc, "k")).toEqual(["Mine."]);
+      selectBlock(view, "Mine.");
+      pasteEvent(view, clipboard);
+
+      expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["callout", "Mine."]]);
+      expect(holdersOf(view.state.doc, "k")).toEqual([]);
+    });
+    await withEditor("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n", ({ view, press }) => {
+      const before = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
+      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+      const cut = cutSelection(view);
+      press("Mod-z");
+      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(view.state.doc.firstChild?.textContent).toBe("H1H2A1A2B1B2");
+      const after = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
+      after.forEach((id, index) => expect(id).not.toBe(before[index]));
     });
   });
 
