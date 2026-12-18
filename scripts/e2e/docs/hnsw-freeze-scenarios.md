@@ -53,6 +53,10 @@ The process tests reuse these cases with isolated `storetest` databases, `startD
 In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive` target that Bazel runs alone in its test leg with the Postgres its services start, on a pull request whose change reaches it as on every merge group and daily run.
 `dispatch_test` itself leaves them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
+Each case also waits, after the last burn before a pass it judges, until no transaction of any database on the server, a prepared one included, holds an xid as old as half the threshold (`freezetest.QuietWait`); while a running process's next pass is owed, the case holds the work lock, so that pass waits too.
+A snapshot's xmin is the oldest xid running in any database, and the pass's VACUUM freezes no further than the oldest xmin of its own database's sessions, so such an xid, held by another package's test binary on the same server, would leave the aged heap past the threshold for the next pass to vacuum again.
+A new table starts at that same oldest xid, so the inventory regression freezes its young table, a VACUUM that counts only its own database's sessions.
+`TestHNSWFreezeWaitsOutAnXidAnotherDatabaseHolds` runs case b, and the inventory regression its fixture, with a transaction of another database holding an xid.
 Case f remains in the regular `dispatch_test` target.
 
 The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their seven server binaries.
