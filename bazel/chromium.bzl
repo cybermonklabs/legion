@@ -8,16 +8,41 @@ headless shell, which Playwright launches for a headless Chromium page; and ffmp
 page's video. A test that names the repository's root in PLAYWRIGHT_BROWSERS_PATH launches them and
 downloads nothing. Beside them, host-runtime.json: the sha256 of each system library each program of
 `programs` loads from the host (ldd's closure, as bazel/deb/repositories.bzl keys its packages'
-programs), and of each file of the host's fontconfig configuration and font directories, from which
-Chromium draws text. The repository watches each of them, so a host whose libraries or fonts differ
-fetches it again and gives every test that holds it another key. A host that is not Linux x86_64
-cannot run them, and its host-runtime.json names the host and no digest: every test that holds them
-is an x86_64 test (the filegroup's target_compatible_with), which no such host runs.
+programs), of each library of `opened` the loader's cache names, which Chromium opens at run time
+with dlopen and ldd does not list, with that library's own closure, of each file of the host's
+fontconfig configuration and font directories, from which Chromium draws text, of each file of
+glibc's compiled locales and its locale aliases and conversion modules, of the zone files a process
+reads for its local time, and of the host files that choose what the browser loads: the loader's
+cache, the os-release Playwright names the host's platform from and the Vulkan loader's layer
+directories. The repository watches each of them, so a host whose libraries, fonts, locales, zones
+or those files differ fetches it again and gives every test that holds it another key. A host that
+is not Linux x86_64 cannot run them, and its host-runtime.json names the host and no digest: every
+test that holds them is an x86_64 test (the filegroup's target_compatible_with), which no such host
+runs.
 """
 
-# The host's fontconfig configuration and the font directories Ubuntu's fonts.conf names. The user
+# The host's fontconfig configuration, the font directories Ubuntu's fonts.conf names, and the
+# configuration files /etc/fonts/conf.d links into, whose directory fontconfig also reads. The user
 # directories it names too are under HOME, which a test's runner makes its own.
-_FONTS = ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts"]
+_FONTS = ["/etc/fonts", "/usr/share/fontconfig", "/usr/share/fonts", "/usr/local/share/fonts"]
+
+# glibc's compiled locales, the locale archive and each locale's own directory, from which a process
+# under the job's LANG and LC_ALL reads its character classes, collation and formats; the aliases
+# setlocale reads a locale's name through; and the cache of the conversion modules iconv loads.
+_LOCALES = [
+    "/usr/lib/locale",
+    "/usr/share/locale/locale.alias",
+    "/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache",
+]
+
+# The host files that choose what the browser loads, beside its libraries: the loader's cache, which
+# names the library dlopen opens for each soname; the os-release Playwright reads to name the host's
+# platform; and the directories the Vulkan loader Chromium starts lists for layers.
+_SYSTEM = ["/etc/ld.so.cache", "/etc/os-release", "/usr/lib/os-release", "/etc/vulkan"]
+
+# The zone files a process reads for its local time: /etc/localtime where TZ is unset, and glibc's
+# UTC zone where TZ=UTC, as packages/dispatch/e2e/embedder-run.sh and ask-card-run.sh set it.
+_ZONES = ["/etc/localtime", "/usr/share/zoneinfo/UTC"]
 
 _BUILD = """\
 exports_files(["host-runtime.json"], visibility = ["//visibility:public"])
@@ -70,24 +95,68 @@ def _libraries(rctx, program):
         fail("playwright_browsers: ldd resolved no system library for %s" % program)
     return libraries
 
-def _fonts(rctx):
-    """Every file under the font directories the host has, links followed, each tree watched. Each
-    root is watched before its existence is read, so a root created later refetches this
-    repository: path.exists watches nothing. A link that names nothing is no file fontconfig reads,
-    so find's complaint about it fails nothing; directories that hold no file at all fail the
-    fetch, since an empty list would key no font."""
-    for directory in _FONTS:
-        rctx.watch(directory)
-    present = [directory for directory in _FONTS if rctx.path(directory).exists]
-    for directory in present:
-        rctx.watch_tree(directory)
+def _opened(rctx, sonames):
+    """{soname: real path, or None where the host has none} of each library the loader's cache
+    (`ldconfig -p`) maps soname to for x86-64, the one dlopen loads; each found library is watched.
+    A library installed or removed later rewrites /etc/ld.so.cache, which _SYSTEM keys and watches."""
+    if not sonames:
+        return {}
+    ldconfig = rctx.which("ldconfig") or rctx.path("/sbin/ldconfig")
+    result = rctx.execute([ldconfig, "-p"], environment = {"LC_ALL": "C"})
+    if result.return_code != 0:
+        fail("playwright_browsers: cannot read the loader's cache with %s -p: %s" % (ldconfig, result.stderr))
+    cached = {}
+    for line in result.stdout.splitlines():
+        name, arrow, library = line.strip().partition(" => ")
+        soname, _, flags = name.partition(" ")
+        if arrow and "x86-64" in flags and soname not in cached:
+            cached[soname] = library
+    found = {}
+    for soname in sonames:
+        if soname not in cached:
+            found[soname] = None
+            continue
+        path = rctx.path(cached[soname])
+        rctx.watch(path)
+        rctx.watch(path.realpath)
+        found[soname] = str(path.realpath)
+    return found
+
+def _files(rctx, roots, what):
+    """Every file under the roots the host has, links followed, each directory's tree and each file
+    root watched. Each root is watched before its existence is read, so a root created later
+    refetches this repository: path.exists watches nothing. A link that names nothing is no file a
+    program reads, so find's complaint about it fails nothing; roots that hold no file at all fail
+    the fetch, since an empty list would key nothing of them."""
+    for root in roots:
+        rctx.watch(root)
+    present = [root for root in roots if rctx.path(root).exists]
+    for root in present:
+        path = rctx.path(root)
+        if path.is_dir:
+            rctx.watch_tree(path)
+        else:
+            rctx.watch(path.realpath)
     if not present:
         return []
     result = rctx.execute(["find", "-L"] + present + ["-type", "f"])
     paths = sorted([path for path in result.stdout.splitlines() if path])
     if not paths:
-        fail("playwright_browsers: find listed no file under %s (exit %d): %s" % (", ".join(present), result.return_code, result.stderr))
+        fail("playwright_browsers: find listed no file of the host's %s under %s (exit %d): %s" % (what, ", ".join(present), result.return_code, result.stderr))
     return paths
+
+def _zones(rctx):
+    """{zone path: sha256 of the file it names} of each zone file of _ZONES the host has, each path
+    and the file it names watched."""
+    zones = {}
+    for zone in _ZONES:
+        path = rctx.path(zone)
+        rctx.watch(path)
+        if not path.exists:
+            continue
+        rctx.watch(path.realpath)
+        zones[zone] = _hashes(rctx, [str(path.realpath)], "zones").values()[0]
+    return zones
 
 def _playwright_browsers_impl(rctx):
     for directory, archive in rctx.attr.archives.items():
@@ -104,18 +173,22 @@ def _playwright_browsers_impl(rctx):
         libraries = {}
         for program in programs:
             libraries.update(_libraries(rctx, program))
-
-        # A changed loader mapping resolves the libraries again.
-        cache = rctx.path("/etc/ld.so.cache")
-        if cache.exists:
-            rctx.watch(cache)
+        opened = _opened(rctx, rctx.attr.opened)
+        for library in opened.values():
+            if library:
+                libraries[library] = True
+                libraries.update(_libraries(rctx, library))
         runtime = {
-            "fonts": _hashes(rctx, _fonts(rctx), "fonts"),
+            "fonts": _hashes(rctx, _files(rctx, _FONTS, "fonts"), "fonts"),
             "libraries": _hashes(rctx, sorted(libraries.keys()), "libraries"),
-            "schema": 1,
+            "locales": _hashes(rctx, _files(rctx, _LOCALES, "locales"), "locales"),
+            "opened": opened,
+            "schema": 3,
+            "system": _hashes(rctx, _files(rctx, _SYSTEM, "system files"), "system files"),
+            "zones": _zones(rctx),
         }
     else:
-        runtime = {"host": "%s/%s" % (rctx.os.name, rctx.os.arch), "schema": 1}
+        runtime = {"host": "%s/%s" % (rctx.os.name, rctx.os.arch), "schema": 3}
     rctx.file("host-runtime.json", json.encode(runtime) + "\n", executable = False)
     directories = ["%s/**" % directory for directory in sorted(rctx.attr.archives.keys())]
     rctx.file("BUILD.bazel", _BUILD.format(directories = json.encode(directories)))
@@ -127,10 +200,13 @@ playwright_browsers = repository_rule(
             mandatory = True,
             doc = "Each directory Playwright's install gives a browser at its revision (playwright-core's browsers.json), with the sha256 of the zip archive extracted into it, then the addresses that serve it, tried in order.",
         ),
+        "opened": attr.string_list(
+            doc = "The libraries, by soname, the programs open at run time with dlopen, which ldd does not list: host-runtime.json holds the one the loader's cache names for each, with its own closure, or none where the host has none.",
+        ),
         "programs": attr.string_list(
             mandatory = True,
             doc = "The programs, from the repository's root, whose host libraries host-runtime.json holds.",
         ),
     },
-    doc = "Playwright's Chromium, laid out as its install lays it out, with the digests of the host libraries and fonts it reads.",
+    doc = "Playwright's Chromium, laid out as its install lays it out, with the digests of the host libraries, fonts, locales, zones and system files it reads.",
 )

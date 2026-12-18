@@ -603,6 +603,17 @@ playwright_browsers(
             "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
         ],
     },
+    # The libraries Chrome and its headless shell open with dlopen, which ldd does not list: libva
+    # and libva-drm, which the GPU process loads to probe for video decoding, libpci, which it
+    # loads to read the machine's GPU, and libwayland-client and libxcb-shm, which the bundled
+    # SwiftShader loads for its surfaces.
+    opened = [
+        "libpci.so.3",
+        "libva-drm.so.2",
+        "libva.so.2",
+        "libwayland-client.so.0",
+        "libxcb-shm.so.0",
+    ],
     programs = [
         "chromium-1248/chrome-linux64/chrome",
         "chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
