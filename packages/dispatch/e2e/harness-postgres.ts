@@ -740,7 +740,15 @@ export interface DatabaseCopies {
   dispose(): Promise<void>;
 }
 
-export function databaseCopies(url: string, kept: readonly string[] = []): DatabaseCopies {
+/** Runs `body` as a step titled `title` of the row's report (Playwright's `test.step`), which times
+ *  it; a caller with no report runs `body` bare. */
+export type Step = <T>(title: string, body: () => Promise<T>) => Promise<T>;
+
+export function databaseCopies(
+  url: string,
+  kept: readonly string[] = [],
+  step: Step = (_title, body) => body()
+): DatabaseCopies {
   for (const table of kept) harnessDatabase(table);
   const { admin, name } = databaseAt(url);
   const next = (template: string): string => harnessDatabase(`${template}_next`);
@@ -807,10 +815,11 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       makeBeside(copyOf(template));
     },
     snapshot: copyTo,
+    // Each part of a restore is a step of its own, so the row's report times each.
     async restore(template) {
-      await making;
-      await inSession(endServerBackends(name));
-      const sequences = await inSession(sequencesNow);
+      await step("beside", () => making);
+      await step("end", () => inSession(endServerBackends(name)));
+      const sequences = await step("sequences", () => inSession(sequencesNow));
       keptHere ??= inSession(
         "select coalesce(string_agg(relname, ',' order by relname), '') from pg_class " +
           `where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname = any(array[${kept.map((table) => `'${table}'`).join(", ")}]::text[])`
@@ -824,44 +833,50 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       const before =
         tables.length === 0
           ? ""
-          : (
-              await inSession(
-                [
-                  ...tables.map((table) => `\\copy public.${table} to '${file(table)}'`),
-                  `${keptCounts(tables)};`,
-                ].join("\n")
+          : await step("carry out", async () =>
+              (
+                await inSession(
+                  [
+                    ...tables.map((table) => `\\copy public.${table} to '${file(table)}'`),
+                    `${keptCounts(tables)};`,
+                  ].join("\n")
+                )
               )
-            )
-              .split("\n")
-              .at(-1);
-      await connect("postgres");
-      await inSession(
-        endServerBackends(name),
-        `alter database ${name} rename to ${old(template)}`,
-        `alter database ${next(template)} rename to ${name}`
+                .split("\n")
+                .at(-1)
+            );
+      await step("to postgres", () => connect("postgres"));
+      await step("rename", () =>
+        inSession(
+          endServerBackends(name),
+          `alter database ${name} rename to ${old(template)}`,
+          `alter database ${next(template)} rename to ${name}`
+        )
       );
-      await connect(name);
+      await step("back", () => connect(name));
       if (tables.length > 0) {
         // The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows.
-        const after = (
-          await inSession(
-            [
-              `set session_replication_role = replica; ${tables.map((table) => `delete from public.${table};`).join(" ")}`,
-              ...tables.map((table) => `\\copy public.${table} from '${file(table)}'`),
-              "reset session_replication_role;",
-              `${keptCounts(tables)};`,
-            ].join("\n")
+        const after = await step("carry in", async () =>
+          (
+            await inSession(
+              [
+                `set session_replication_role = replica; ${tables.map((table) => `delete from public.${table};`).join(" ")}`,
+                ...tables.map((table) => `\\copy public.${table} from '${file(table)}'`),
+                "reset session_replication_role;",
+                `${keptCounts(tables)};`,
+              ].join("\n")
+            )
           )
-        )
-          .split("\n")
-          .at(-1);
+            .split("\n")
+            .at(-1)
+        );
         if (after !== before) {
           throw new Error(
             `The restore of ${template} put back other rows of ${tables.join(", ")} than the database held: ${before} before, ${after} after.`
           );
         }
       }
-      await inSession(sequencesBackTo(sequences));
+      await step("sequences back", () => inSession(sequencesBackTo(sequences)));
       makeBeside([`drop database ${old(template)}`, ...copyOf(template)]);
     },
     async adopt(template) {

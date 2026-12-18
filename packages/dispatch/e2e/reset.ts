@@ -14,7 +14,7 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { type DatabaseCopies, databaseCopies } from "./harness-postgres";
+import { type DatabaseCopies, databaseCopies, type Step } from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
@@ -941,9 +941,10 @@ export interface BlockStateHarness {
   readonly afterCopy: () => Promise<void>;
   /** Runs `body` as a step of the row's report (Playwright's `test.step`): `lane-cost.ts` counts
    *  the requests of the step titled `blockState seed …` once, as the block's seed. Each part of a
-   *  copy is a step of its own inside that step (`quiesce`, `hold`, `copy`, `release`, `fakes`), so
-   *  the report times each. */
-  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
+   *  copy is a step of its own inside that step (`quiesce`, `hold`, `copy`, `release`, `fakes`),
+   *  and each part of a restore's `copy` one inside that (`DatabaseCopies.restore`), so the report
+   *  times each. */
+  readonly step: Step;
 }
 
 /** The worker's seeded states: `state(seed)` gives a row its block's state, seeding it first in
@@ -1012,7 +1013,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
   const seeded = new Map<string, SeededIds>();
   let copies: DatabaseCopies | undefined;
   const swapped = async (copy: (copies: DatabaseCopies) => Promise<void>): Promise<void> => {
-    copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
+    copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps, harness.step);
     const made = copies;
     await harness.step("quiesce", harness.quiesce);
     await harness.step("hold", harness.hold);
@@ -1033,7 +1034,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
       const { template, title } = blockKey(seed);
       const adopted = harness.adopted?.get(template);
       if (!seeded.has(template) && adopted !== undefined) {
-        copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
+        copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps, harness.step);
         await copies.adopt(template);
         seeded.set(template, adopted);
       }
