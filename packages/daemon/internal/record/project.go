@@ -2184,10 +2184,11 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // (liveRoots): a lifecycle that stands open says the tree once opened, not that this generation
 // of the root is running, and a root whose tree ran and ended queues again with that row still
 // standing until its cleanup confirms. It is read in one case only, which ran states: a root
-// whose members are still owed their return. The slot does not answer it
-// either: a root arriving from another tree in a phase that keeps a slot may carry the row it
-// held there while the tree of its own has still to be opened, which Waiting's queued-root loop
-// states at the skip it guards.
+// whose members are still owed their return. The slot does not answer it either: a root an
+// earlier release handed over from another tree in a phase that keeps a slot, and the run permit
+// cutover permitted, may carry the row it held there while the tree of its own has still to be
+// opened, which Waiting's queued-root loop states at the skip it guards. A hand-over this release
+// makes gives its row back.
 //
 // A root whose request for new work waits for its merge read (Issue.MergeReadWaits) is no queued
 // root either: its record stands at done with the status todo, which the read's apply keys on, and
@@ -2245,9 +2246,10 @@ func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 // AwaitsPromotion says whether root waits for the promotion that opens its tree: it is a queued
 // root (QueuedRoot, over lifecycle and gate, its tree's lifecycle and its own design gate), and
 // holds, whether it holds a slot row, names no row the daemon granted it in this tree. A queued
-// root holding such a row has been promoted already, while a root that arrived from another tree
-// (Issue.HandedOverFrom) may carry the row it held there and still wait; Waiting's queued-root
-// loop, which reads this, states why. Until that promotion nothing of the tree runs: the root's
+// root holding such a row has been promoted already, while a root an earlier release handed over
+// from another tree (Issue.HandedOverFrom), which the run permit cutover permitted, may carry the
+// row it held there and still wait; Waiting's queued-root loop, which reads this, states why.
+// Until that promotion nothing of the tree runs: the root's
 // carried phase, and each member a re-admission left mid-phase, start their runs there (admit's
 // returnOwedMembers), so the boot and the settle open and record no run of such a tree
 // (workflow's generationStarted).

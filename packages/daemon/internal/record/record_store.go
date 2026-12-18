@@ -223,9 +223,10 @@ type Store interface {
 	// (DispatchChildren reads them).
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
 	// WaitsEndedBy is each recorded run of project whose wait one of keys, the issues a fact wrote
-	// or mirrored (IssuesWritten, IssuesMirrored), can have ended, in one statement that reads no
-	// live records of the project (LiveIssues); Postgres.WaitsEndedBy states when a wait ends. The
-	// pass rule reads it (admit's Admission.Apply). No keys read nothing.
+	// or mirrored (IssuesWritten, IssuesMirrored), can have ended, in three statements that read no
+	// live records of the project (LiveIssues): the candidate runs, their children in the copy, and
+	// those children's records; Postgres.WaitsEndedBy states when a wait ends. The pass rule reads
+	// it (admit's Admission.Apply). No keys read nothing.
 	WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with

@@ -88,9 +88,9 @@ type recordFunction struct {
 // Admission reads again, by key, only the issues a fact's writes named (record.IssueRecordsSince,
 // admit's refreshWritten), so a writer of an issue's record that names no issue leaves admission
 // a stale record and raises no error. record's writerNamingTest runs each writer and wants the
-// issues it wrote named; this test fails each writer that no case names in its writer field and
-// runs, and each case whose write calls no function of the name its writer field holds
-// (writerCases). It reads record's non-test package with its types. A writer is each function whose
+// issues it wrote named; this test fails each writer that no case of it names in its writer field
+// (writerCases), so each writer has a case that names it. It reads record's non-test package with
+// its types. A writer is each function whose
 // SQL writes a table of an issue's record (issueRecordWrite): the string constants of its body,
 // each literal and each constant expression folded whole, and the initializers of the package's
 // variables it uses. A test runs an exported function, so an unexported writer is held by the case

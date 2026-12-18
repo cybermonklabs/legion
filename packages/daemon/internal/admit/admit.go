@@ -937,8 +937,8 @@ func (a *operation) oweWritten(ctx context.Context) {
 // passForEndedWait is the pass rule (Apply) for a fact that owes its pass for a record it wrote
 // (oweWritten, factRun.wrote), asked once every handler of the fact has written: whether one of
 // the issues the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored) ends a
-// recorded run's wait, which record.Store.WaitsEndedBy states and finds in one keyed read, with no
-// read of the project's live records, under the phases where the pass's own rule keeps a slot
+// recorded run's wait, which record.Store.WaitsEndedBy states and finds by key, with no read of
+// the project's live records, under the phases where the pass's own rule keeps a slot
 // (workflow.Engine.SlotRule). Where one does, Apply runs the pass in the fact's own transaction
 // and owes none, since nothing else in that fact gives the run its row back: the pass resumes an
 // answered root on its permit (promoteHolds), gives a run its row back (restoreContinuations),
