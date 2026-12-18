@@ -33,13 +33,13 @@ import (
 //
 // Every JetStream call of these rows takes the test's own context (testwait.Context). A call whose
 // context has no deadline (context.Background, t.Context, or testwait.Context under -timeout 0)
-// runs under nats.go's own default instead, five seconds (jetstream.go:1277-1280), which a publish,
+// runs under nats.go's own default instead, five seconds (jetstream.go:1277-1281), which a publish,
 // a consumer create or an acknowledgement on a three-member cluster passes on a loaded runner: on
 // 2026-12-17 the R3 topology of the replacement row failed in #8874's merge group with the bare line
-// "context deadline exceeded" (run 50010738902, job 154161324816), before the control's write was
-// held, and the group behind it was rebuilt. The bound a row needs instead is the test binary's,
-// which testwait gives. A read a server can leave unanswered is sent again (readConsumer) under a
-// window of the row's own.
+// "context deadline exceeded" (run 50010738902, job 154161324816), before the row logged the
+// control's held write, and the group behind it was rebuilt. The bound a row needs instead is the
+// test binary's, which testwait gives. A read a server can leave unanswered is sent again
+// (readConsumer) under a window of the row's own.
 
 const (
 	protocolMessages = 30
