@@ -237,7 +237,7 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 // other facts, as a ready or an idle claim is: the task it holds that no turn took (QueuedAt), and
 // the starts of that claim on their way. Ready, idle and working are the states of a claim whose
 // agent is up (supervise.SaidReady), where a task it holds while it is in no turn is one no turn
-// has taken yet. The task a suspended, failed or retired claim holds is no work under way: what
+// has taken yet. The task a failed or retired claim holds is no work under way: what
 // stops that claim is its own stop. A claim whose start has not reached its agent's ready
 // (supervise.IsStarting) adds the moment that start began (StartingSince), the moment the launch
 // it is was raised (StartOwedSince), which a relaunch paced before it was let out raised earlier,

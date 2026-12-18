@@ -53,7 +53,7 @@ legion config check --config legion.yaml
 | `advertise_host must be an IP address or a DNS name, …` or `advertise_host is not used when runtime is tmux: …` | `advertise_host` is the host alone (no scheme, port, path or brackets), and only `runtime: kubernetes` reads it. |
 | `<key> must be an IP address or an ASCII DNS name; it holds a character that is not ASCII` (for `advertise_host`, `bind` or an NFS volume's `server`; and for `daemon_url host`, `envoy_url host`, `dispatch_url host`, `nats_urls host` or `runtime.kubernetes.agent_secrets.url host`) | The value has a character outside ASCII; it is not printed, since a value written here whole can be a credential pasted in its place, a URL's host can be a password's tail (a password holding an unencoded `@` leaves its tail where the host goes), and a token written beside such a character would print with it. Write the name in ASCII letters, digits, hyphens and dots (an internationalized name in its `xn--` form), and percent-encode a password's `@` (`%40`). |
 | `<key> is required when runtime is kubernetes: …` | Add the key; the message says why a pod needs it. |
-| `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
+| `worker_stop_timeout_seconds must be at least 6 when runtime is kubernetes: …` | Raise it to 6 or more. A role's stop gives its agent 5 s to exit and drains its output for 1 s; a smaller grace would let the pod kill the shim before its agent's last output reached the daemon. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
 | `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
@@ -899,10 +899,13 @@ result ends it unless the newest report the daemon holds is another turn's provi
 after it), at a compaction of
 its session that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused
 or skipped resets nothing, since the session is as it was), and when the claim's recorded session
-is forgotten, by `legion claims retry --fresh-session` or the controller's `fresh_session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+is left behind, by `legion claims retry --fresh-session` or the controller's `fresh_session`.
+Only after one of those can another notice go. The architect's notice is the claim's own, so two
+claims of one issue each tell their architect. The controller is told once for each outage: a run
+that reaches six while another claim of the project stands at six or more is the same outage, so
+it tells the architect alone, and in a provider outage the controller gets one notice, not one per
+agent. Once no claim of the project stands at six, the next run that reaches six is a new outage,
+and the controller is told again.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

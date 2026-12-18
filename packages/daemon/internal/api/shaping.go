@@ -260,9 +260,8 @@ func recordedContractAtOrBelow(n int) int {
 // so one function shapes the issue a caller reads on its own and the issue it reads inside the
 // whole body, and the two cannot part company.
 //
-// Two more rows take keys off, below pauseContract, which added keys to two answers beside the
-// state and the record: the release records' row serves every resume without its `pause`
-// (withoutResumePauses), and the refusal's row serves a PauseFailure as its Failure alone, with
+// One more row takes keys off, below pauseContract, which added keys beside the state and the
+// record: the refusal's row serves a PauseFailure as its Failure alone, with
 // no `setting`, `pause` or `lastPause`. The refusal's row does the same below OwnerPlanContract
 // for a PlanRefusal, which loses its `reasons`. These follow strip, as every band of
 // stateNarrowings does, and placedByPod places the caller of each by its pod, so a band here
@@ -1215,12 +1214,12 @@ const repositoryAppsContract = 152
 
 // pauseContract is the daemon contract that added the project pause (version.go's 178,
 // dispatch://INFRA-3759). It added keys to three answers a plugin parses: `paused` and
-// `lastPause` to the state, `pause` to each resume of the release records (api.ResumeRecord),
+// `lastPause` to the state, `pause` to each resume of the release records,
 // and `setting`, `pause` and `lastPause` to a refusal (api.PauseFailure). It added two answers
 // whole with their routes, the controller's pause and resume (answers.go's AnswerProjectPause
 // and AnswerProjectResume), which no contract below it records. A plugin before it is served the
-// state without its two keys (withoutPause, its row of stateNarrowings), every resume without
-// its `pause` (withoutResumePauses) and a PauseFailure as the Failure it carries, those two in
+// state without its two keys (withoutPause, its row of stateNarrowings) and a PauseFailure as
+// the Failure it carries, those two in
 // their answers' rows of shapeAnswer: one built before sjawhar/legion#2788 reads the state with
 // a strict schema and would refuse the whole body for a key it does not name, and one built
 // after strips the key instead, so each band keeps the body its own contract's record describes.

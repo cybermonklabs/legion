@@ -109,7 +109,7 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 // `legion working-copy`" where the pod's `legion` lacks the command a wait's role runs, which the
 // outbox's wait of such a start waits for (workingCopyWaitsForItsPod); "before it could prepare
 // the recorded review commits of " the role of each wait for those commits
-// (podWaiter.reviewCommits); and, where the runtime read no lack of a wait (unownedPodWaiters), or
+// (podWaiter.reviewCommits); and, where the runtime read no lack of a wait, or
 // read the role alone of a wait the zero reading judged in a slot of another name
 // (podWaiter.unasked), whose role can be the plan's rather than the deployment's, "without a slot,
 // a role or a command this start needs", which names no cause the runtime or the reading did not

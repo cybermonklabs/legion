@@ -1,3 +1,4 @@
+<<<<<<< A
 package supervise
 
 import (
@@ -256,3 +257,5 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 		t.Fatalf("the claim records %q (abandoned %q because %q), want %s cleared at the controller's request", c.Session, c.Abandoned.Session, c.Abandoned.Why, session)
 	}
 }
+=======
+>>>>>>> A-target

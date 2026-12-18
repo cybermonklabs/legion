@@ -423,8 +423,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	// The daemon's suspension of the implementer leaves the pod no live claim, and holds no pod.
-	if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, Reason: "the test stops the implementer",
-		By: supervise.SuspendedByDaemon}); err != nil {
+	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token, Reason: "the test stops the implementer"}); err != nil {
 		t.Fatalf("suspend the implementer: %v", err)
 	}
 	rig.machine.Wait()
@@ -441,7 +440,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, owed, time.Now().UTC()))
 	resumes := len(rig.rt.CallsOf("Resume"))
 	suspended := func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByDaemon
+		return c.State == supervise.StateQueued
 	}
 
 	// The release marks over the start and checks the workspace through the pod's launcher.
@@ -473,8 +472,8 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	holdSlot(t, rig.pool, rig.issue.Key)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !suspended(got) || len(rig.rt.CallsOf("Resume")) != resumes || rig.implementerStarts(t) != 1 {
-		t.Fatalf("while the committed teardown waits for its retry the claim = %s by %s after %d resumes, with %d starts queued; want it suspended, resumed in no pod, and its start queued: the retry takes the pod",
-			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
+		t.Fatalf("while the committed teardown waits for its retry the claim = %s after %d resumes, with %d starts queued; want it suspended, resumed in no pod, and its start queued: the retry takes the pod",
+			got.State, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
 	}
 
 	// The retry asks the runtime again; at that ask, no start of the role has resumed it.
@@ -495,7 +494,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 		t.Fatalf("resumes when the teardown's retry asked the runtime = %d, want %d: the start resumed nothing before the release", at, resumes)
 	}
 	if got := rig.machine.Claim(); suspended(got) || len(rig.rt.CallsOf("Resume")) != resumes+1 || rig.implementerStarts(t) != 0 {
-		t.Fatalf("after the release the claim = %s by %s after %d resumes, with %d starts queued; want it resumed once, by its one start, and the start finished",
-			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
+		t.Fatalf("after the release the claim = %s after %d resumes, with %d starts queued; want it resumed once, by its one start, and the start finished",
+			got.State, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
 	}
 }

@@ -195,27 +195,27 @@ func (r *podUpdateRig) methodsOf(methods ...string) []string {
 	return of
 }
 
-// quietCalls is the runtime calls a quiet replacement makes: a save (which it never makes), the
-// read of the workspace, and the replacement.
-var quietCalls = []string{"SaveWorkspaceWork", "WorkspaceWork", "ReplacePod"}
+// quietCalls is the runtime calls a quiet replacement makes: the read of the workspace, and the
+// replacement.
+var quietCalls = []string{"WorkspaceWork", "ReplacePod"}
 
 // wantReadThenReplaced holds the rig to one read of the issue's workspace followed by one
-// replacement of the pod, no save, and no ask queued: a quiet replacement asks no role anything.
+// replacement of the pod, and no ask queued: a quiet replacement asks no role anything.
 func (r *podUpdateRig) wantReadThenReplaced(what string) {
 	r.t.Helper()
 	if got := r.methodsOf(quietCalls...); !slices.Equal(got, []string{"WorkspaceWork", "ReplacePod"}) {
-		r.t.Fatalf("%s: the runtime was called %v, want one read of the workspace, no save, and one replacement of the pod", what, got)
+		r.t.Fatalf("%s: the runtime was called %v, want one read of the workspace and one replacement of the pod", what, got)
 	}
 	if asks := r.asks(); len(asks) > 0 {
 		r.t.Fatalf("%s: the replacement queued %d update asks, want none: %+v", what, len(asks), asks)
 	}
 }
 
-// wantUntouched holds the rig to no read, no save and no replacement.
+// wantUntouched holds the rig to no read and no replacement.
 func (r *podUpdateRig) wantUntouched(what string) {
 	r.t.Helper()
 	if got := r.methodsOf(quietCalls...); len(got) > 0 {
-		r.t.Fatalf("%s: the runtime was called %v, want no read, no save and no replacement", what, got)
+		r.t.Fatalf("%s: the runtime was called %v, want no read and no replacement", what, got)
 	}
 }
 

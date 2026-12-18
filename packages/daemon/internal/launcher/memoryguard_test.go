@@ -826,28 +826,23 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	}
 }
 
-// The shim starts the CodeGraph warm-up during its agent's session load, beside the agent, and its
-// end ends no session, so the guard may end it and all it starts. In INFRA-2709's pod after its
-// relaunch at 23:42Z on 2026-11-22 one Oh My Pi held 1.34 GB and the warm-up 523 MB, and the pod
-// was killed twice with the guard able to end nothing: the classifier then spared every direct
-// child of the shim. The warm-up is told by its command, the image's `codegraph` script under its
-// shell before the script's exec and its bundled node on codegraph.js after it, never by an
-// agent's argument that only names the CodeGraph plugin, nor by a model the agent is started on
-// whose base name is codegraph.js: a deployment's role names its model, which the agent's command
-// line carries after `--model`, and the loader takes such a model. It stays the role's, and a
-// session process like every direct child of the shim, for the naming of a kill.
-func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
+// A session copy's CodeGraph build ends no session, so the guard may end it and all it starts: the
+// agent's `legion working-copy` starts it detached (`legion worker-shim host warm-codegraph-run`),
+// and once that command exits the role-init adopts it, beside the shim it is younger than. In
+// INFRA-2709's pod after its relaunch at 23:42Z on 2026-11-22 one Oh My Pi held 1.34 GB and a build
+// 523 MB, and the pod was killed twice with the guard able to end nothing. A direct child of the
+// shim is the agent, its start wrapper or a process the shim keeps, so an agent whose arguments
+// name the CodeGraph plugin or whose model is x/codegraph.js stays protected.
+func TestMemoryGuardMayEndASessionCopysCodeGraphBuild(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
 	const node = "/opt/codegraph/node"
-	const script = "/opt/codegraph/bin/codegraph"
 	const (
-		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
-		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
-		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
-		checkerNamespace                                                     = "pid:[4026532300]"
+		testerInit, testerShim, testerAgent, testerHelper, build, buildNode, buildGit = 730, 731, 732, 733, 734, 735, 736
+		checkerInit, checkerShim, checkerAgent                                        = 750, 751, 752
+		checkerNamespace                                                              = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
@@ -856,29 +851,26 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
 		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
-		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace, anon: 523 * guardMiB},
-		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
-		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
-		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
-		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
-		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		guardProcess{pid: build, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "host", "warm-codegraph-run", "/legion/workspaces/acme/widgets/demo-1.agent.tester-1"}, ns: testerNamespace},
+		guardProcess{pid: buildNode, ppid: build, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "init", "-i"}, ns: testerNamespace, anon: 523 * guardMiB},
+		guardProcess{pid: buildGit, ppid: buildNode, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
 		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
 		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
 		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
 	)
-	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
 	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
 		want memoryguard.Class
 		what string
 	}{
+		{testerShim, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the tester's shim, the role-init's oldest worker-shim"},
 		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
-		{warmUp, memoryguard.Class{Role: "tester", Session: true}, "the warm-up, node on codegraph.js"},
-		{warmUpGit, memoryguard.Class{Role: "tester"}, "a process the warm-up started"},
-		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
-		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true}, "the warm-up, the codegraph script under its shell"},
+		{build, memoryguard.Class{Role: "tester"}, "a session copy's build, which the role-init adopted"},
+		{buildNode, memoryguard.Class{Role: "tester"}, "the build's codegraph"},
+		{buildGit, memoryguard.Class{Role: "tester"}, "a process the build's codegraph started"},
 		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {

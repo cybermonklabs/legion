@@ -52,7 +52,7 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing
 	reviewed := r.member(reconcileChild, reconcileRoot, phase.Reviewing)
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
-	token := r.holder(reconcileChild, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	token := r.holder(reconcileChild, claim.RoleReviewer, supervise.StateIdle, 1)
 	const own = "Review the change. Issue: LEGION-601. Phase: reviewing."
 	round := reviewround.Sentences(roundNewsHead, 1)
 
@@ -94,7 +94,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
+			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 3)
 			r.inTx(func(tx pgx.Tx) error {
 				at := time.Now().UTC().Add(-time.Minute)
 				run, err := recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
@@ -144,7 +144,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
 			}
 
-			machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
+			machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 3)
 			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 				t.Fatalf("run the news-only start: %v", err)
 			}
@@ -188,8 +188,8 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			return err
 		}
 		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1)`,
 			string(token), reconcileRoot, string(reviewStepRole)); err != nil {
 			return err
 		}

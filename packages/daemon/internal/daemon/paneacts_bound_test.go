@@ -97,10 +97,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			_, err = newPaneActs(pane, nil, "").Unprovisioned(ctx, located)
 			return err
 		}},
-		{"the outbox warms the workspace's codegraph index", paneuser.OpWarmCodegraph, func(t *testing.T, pane *paneuser.Deployment) error {
-			state := boundRowState(t)
-			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
-		}},
 		// The act itself, which the fix-up under a pane user logs the failure of and goes on past
 		// (paneUserActs.ConfigureCloneCredential, TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails).
 		{"boot brings each shared clone to the credential helper", paneuser.OpConfigureCredential, func(t *testing.T, pane *paneuser.Deployment) error {

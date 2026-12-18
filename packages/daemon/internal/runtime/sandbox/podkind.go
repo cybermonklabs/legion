@@ -689,11 +689,21 @@ func roleHomesVolumes() []corev1.Volume {
 // agentEnv tells each agent its tree, issue and workspace (the issue workspace, which every role
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
+<<<<<<< A
 // stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
 // the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
 // pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
 // role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
 // credentials, and uv's directories on the issue's volume.
+<<<<<<< A
+=======
+=======
+// stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
+// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), and to a launch whose
+// issue a todo brought back from backlog, the restore of its saved work (shimwire.RestoreSavedWorkEnv);
+// then where its gh reads its credentials, and uv's directories on the issue's volume.
+>>>>>>> A-target
+>>>>>>> A-target
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
@@ -711,7 +721,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}, {Name: workspace.AgentEnv, Value: string(l.slot())}},
 		review,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{

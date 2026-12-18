@@ -21,66 +21,6 @@ import (
 // not come within its wait (stream's Conn.Prompt).
 var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer)
 
-// A failed branch-mark read writes no prompt. An unrelated turn under compaction must not
-// confirm the phase task, which the daemon's subsequent suspension retires.
-func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedUntilSuspension(t *testing.T) {
-	h := newHarness(t)
-	reading, read := make(chan struct{}, 1), make(chan struct{})
-	h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
-		select {
-		case reading <- struct{}{}:
-		default:
-		}
-		<-read
-		return false, errBoom
-	}
-	h.restart()
-	h.reach(StateReady)
-	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-reading:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the send never began reading the issue's mark")
-	}
-	release := h.conn.HoldCompact()
-	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	close(read) // the read fails, before any prompt is written
-	h.m.Wait()
-
-	owed := h.pending()
-	if !owed.ConfirmedAt.IsZero() {
-		t.Fatalf("after the read failed the claim holds %+v, want the task unconfirmed", owed)
-	}
-	h.wantPrompts(0)
-
-	h.must(StreamTurnStart{Claim: testToken})
-	h.must(StreamTurnEnd{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != owed.ID || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after an unrelated turn the claim holds %+v, want %s owed and unconfirmed: no prompt of it was sent", p, owed.ID)
-	}
-
-	release()
-	if err := <-compacted; err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	h.m.Wait()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.wantState(StateSuspended)
-
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("after the daemon's suspension the claim holds %+v, want the phase task retired", p)
-	}
-	if stored := h.store.load(h.token).Pending; stored != nil {
-		t.Fatalf("after the daemon's suspension the store holds %+v, want the phase task retired", stored)
-	}
-	h.wantPrompts(0)
-}
-
 // takeCompactionWithSendInFlight starts a ready claim's send of a task, holds it at a gated
 // connection, and takes the compaction with that send in flight, held at the connection too. It
 // answers the gated connection, the delivery id the send carries, the release of the compaction,

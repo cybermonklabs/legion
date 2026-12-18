@@ -71,7 +71,7 @@ func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, ok := decoded.(record.SuperviseRequest)
-		if !ok || got.Op != "suspend" {
+		if !ok || got.Op != "end_session" {
 			t.Fatalf("left pod stop %d = %+v, want suspend of claim %s", i, decoded, want.token)
 		}
 		assertClaimTarget(t, key, got, want.named, want.token)

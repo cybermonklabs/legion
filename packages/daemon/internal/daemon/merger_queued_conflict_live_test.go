@@ -18,7 +18,8 @@
 // path (sessionsRun.seed), on the pull request of one scenario of the stand-in
 // (merger_queued_conflict_github_live_test.go): conflict, ahead or group-failed, the recorded
 // cases of c-queued-live. Before the seed the run builds the scenario's repository, a bare origin
-// under the run's own temporary directory and the merger's workspace on it (buildQueuedRepo),
+// under the run's own temporary directory and the issue's shared clone of it (buildQueuedRepo),
+// with the issue's workspace and the merger's own working copy as workspaces of that clone,
 // and writes Dispatch's records of the task's steps, each passed, and of its retro, passed, so
 // `dispatch steps` shows the merger what its step 1 reads (queuedSeedSteps). The merger's task is
 // the one the daemon's move from retro into merging writes (queuedTask), and it names nothing of
@@ -110,6 +111,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The script's inputs to this driver. The key file is a path, never the key. The last three pick
@@ -278,7 +280,7 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 }
 
 // queuedRun is one run of scenario: the root issue on Dispatch in merging, the scenario's
-// repository in the merger's workspace, the step records, the merger's task, the gh stand-in, the
+// repository in the issue's shared clone and the merger's own working copy, the step records, the merger's task, the gh stand-in, the
 // trace of the merger's git processes and the jj observer, then the boot, the check of the
 // launched prompt against its arm's input (queuedCheckArm), the wait for the merger's turns
 // (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge), with whether
@@ -295,18 +297,45 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := r.rt.workDir(member.key)
+	// The issue's workspace and its shared clone stand where Provision puts them
+	// (workspace.Location), and the merger's own working copy of the issue's branch is a workspace of
+	// that clone at the directory its `legion working-copy --branch legion/<KEY>` names
+	// (workspace.CopyDir), as an implementer left it: the merger's task opens with that command, and
+	// the command finds the copy there and brings it up to date, which it can do only beside a
+	// workspace and clone of Provision's layout.
+	r.rt.canonicalWorkspaces(r.repo)
+	repo, err := ghrepo.Parse("the run's repository", r.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	located, err := workspace.Location(r.rt.stateDir, repo, member.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merger := r.token(member, claim.RoleMerger)
+	agent, _ := merger.Slot()
+	mergerCopy, err := workspace.CopyDir(located.Dir, claim.IssueBranch(member.key), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Clone), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	run := r.queuedRunner()
-	f := buildQueuedRepo(t, run, t.TempDir(), workspace, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
+	f := buildQueuedRepo(t, run, t.TempDir(), located.Clone, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
 	member.head, member.number = f.head, f.number
-	r.note("the %s scenario: pull request %s/%s#%d at head %s on %s, main's tip %s, the entry ahead #%d; origin %s, the merger's workspace %s",
-		scenario, f.owner, f.name, f.number, f.head, f.branch, f.baseTip, f.ahead, f.origin, workspace)
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(located.Clone, "jj", "workspace", "add", "-R", located.Clone, "--name", filepath.Base(located.Dir), "--revision", f.branch, "--sparse-patterns", "empty", located.Dir)
+	run.Run(located.Clone, "jj", "workspace", "add", "-R", located.Clone, "--name", filepath.Base(mergerCopy), "--revision", f.branch, mergerCopy)
+	r.note("the %s scenario: pull request %s/%s#%d at head %s on %s, main's tip %s, the entry ahead #%d; origin %s, the issue's workspace %s, the merger's own working copy %s",
+		scenario, f.owner, f.name, f.number, f.head, f.branch, f.baseTip, f.ahead, f.origin, located.Dir, mergerCopy)
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
 		return sessionsSetup, stopped, false
 	}
-	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
-	r.queuedLinkWorkspace(member, workspace)
-	merger := r.token(member, claim.RoleMerger)
+	member.tasks[claim.RoleMerger] = queuedTask(member, mergerCopy)
+	r.queuedLinkWorkspace(workspace.CopyName(member.key, agent), mergerCopy)
 	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
 	// The merger's session file, once its claim names one. The stand-in reads it from its own
@@ -470,31 +499,31 @@ func queuedTask(member *sessionsMember, workspace string) string {
 }
 
 // queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
-// sends (workflow.Engine.WorkingCopyAtSend, tmux.WorkspaceDir of the issue's repository) a link to
-// workspace, the merger's LEGION_WORKSPACE: the daemon writes that line again at each send, and
-// the local runtime runs the pane in the directory it names by the issue alone
-// (localRuntime.workDir), so either name the merger reads reaches its one workspace.
-func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace string) {
+// sends for the working copy name (workflow.Engine.WorkingCopyAtSend, tmux.WorkspaceDir of the
+// issue's repository, here the merger's own copy, <KEY>.agent.<agent>) a link to dir, the copy the
+// run made, where the two differ: the daemon writes that line again at each send, so either name
+// the merger reads reaches its one copy.
+func (r *sessionsRun) queuedLinkWorkspace(name, dir string) {
 	t := r.t
 	t.Helper()
 	repo, err := ghrepo.Parse("the run's repository", r.repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	named, err := tmux.WorkspaceDir(r.cfg.StateDir, repo, member.key)
+	named, err := tmux.WorkspaceDir(r.cfg.StateDir, repo, name)
 	if err != nil {
-		t.Fatalf("the daemon's workspace of %s on %s: %v", member.key, r.repo, err)
+		t.Fatalf("the daemon's working copy %s on %s: %v", name, r.repo, err)
 	}
-	if named == workspace {
+	if named == dir {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(named), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(workspace, named); err != nil {
-		t.Fatalf("link %s, the workspace a task's line names, to %s: %v", named, workspace, err)
+	if err := os.Symlink(dir, named); err != nil {
+		t.Fatalf("link %s, the working copy a task's line names, to %s: %v", named, dir, err)
 	}
-	r.note("%s, the workspace each task the daemon sends names, is a link to the merger's LEGION_WORKSPACE %s", named, workspace)
+	r.note("%s, the working copy each task the daemon sends names, is a link to the merger's own copy %s", named, dir)
 }
 
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,

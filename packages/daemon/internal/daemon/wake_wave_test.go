@@ -1165,7 +1165,7 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	// on a wait of its own, which falls while the wave is still waiting.
 	controller := claim.ControllerToken(project)
 	putClaim(t, cfg, supervise.Claim{
-		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateRetired,
+		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateQueued,
 	})
 	writePrompt(t, cfg, controller)
 
@@ -1290,7 +1290,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		if status != http.StatusOK {
 			t.Fatalf("the %s of a waiting claim = %d; body %s", each.route, status, body)
 		}
-		if c := d.claim(each.token); c.State != string(supervise.StateRetired) {
+		if c := d.claim(each.token); c.State != string(supervise.StateQueued) {
 			t.Fatalf("the %s left the waiting claim %s, want retired", each.route, c.State)
 		}
 	}
@@ -1410,10 +1410,10 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	if status != http.StatusOK {
 		t.Fatalf("the close of the tree of %s, whose worker %s waits its turn, = %d; body %s, want 200", architect, worker, status, body)
 	}
-	if c := d.claim(architect); c.State != string(supervise.StateRetired) {
+	if c := d.claim(architect); c.State != string(supervise.StateQueued) {
 		t.Fatalf("the closed root %s is %s, want retired", architect, c.State)
 	}
-	if c := d.claim(worker); c.State != string(supervise.StateRetired) {
+	if c := d.claim(worker); c.State != string(supervise.StateQueued) {
 		t.Fatalf("the worker %s of the closed tree is %s, want retired: the close stops every other claim of the tree, though no request named this one",
 			worker, c.State)
 	}
@@ -2132,24 +2132,22 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the wake is due at %s after two minutes of ticks, want the turn it already held, %s", still.At, wake.At)
 	}
 
-	// The suspend of that same claim: the machine decides it the moment the row runs, and the row
-	// finishes there. The claim records no process while its wake waits, so the suspension has no
-	// process to protect and nothing to wait for (holdSuspendUntilReady): it suspends the claim
-	// where it arrives — written, so a restart relaunches nothing — and takes the wake with it,
-	// rather than answering the wait every durable caller retries on and landing at a turn tens of
-	// minutes out.
-	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "suspend", Tree: tree.root.Tree,
+	// The end of that same claim's session: the machine decides it the moment the row runs, and the
+	// row finishes there. The claim records no process while its wake waits, so the end has no
+	// process to protect and nothing to wait for: it ends the claim's session where it arrives —
+	// written, so a restart relaunches nothing — and takes the wake with it, rather than answering
+	// the wait every durable caller retries on and landing at a turn tens of minutes out.
+	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "end_session", Tree: tree.root.Tree,
 		Role: claim.RoleArchitect, Generation: tree.root.Generation}, tree.clock.Now())
 	tree.commit(t, "architect-suspend", suspend)
 	testwait.Eventually(t, "the suspend row to finish with the claim whose wake waited", func() bool {
 		return outboxRows(t, tree.pool) == 0
 	})
-	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspensionHeld {
-		t.Fatalf("the claim whose wake waited is %s with suspensionHeld %v, want %s with nothing held",
-			c.State, c.SuspensionHeld, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the claim whose wake waited is %s, want %s", c.State, supervise.StateQueued)
 	}
 	if still := machine.View().WakeWaiting; still != nil {
-		t.Fatalf("the pacing holds %+v over the suspended claim, want the wake gone with the suspension", *still)
+		t.Fatalf("the pacing holds %+v over the queued claim, want the wake gone with the end", *still)
 	}
 
 	// The moment the wake would have had: its place went with the suspension, so the turn the
@@ -2159,8 +2157,8 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	if fired := tree.clock.fire(wake.At.Sub(reservedAt)); fired != 1 {
 		t.Fatalf("%d timers fired at the turn the dropped wake held, want the pacer's own turn alone: the suspension gave the wake's place up", fired)
 	}
-	if c := machine.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateQueued)
 	}
 	if spawned := spawnedRoles(tree.rt); len(spawned) != 0 {
 		t.Fatalf("the runtime launched %v at the suspended claim's turn, want nothing", spawned)

@@ -25,7 +25,7 @@ func TestAQuietPodOfAnAdmittedIssueKeepsItsWorkerAndItsPod(t *testing.T) {
 	rig.drain(t)
 
 	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Locator == nil || *got.Locator != *before.Locator {
-		t.Fatalf("the quiet implementer is %s by %q at %+v, want it idle in its process %+v", got.State, got.SuspendedBy, got.Locator, before.Locator)
+		t.Fatalf("the quiet implementer is %s at %+v, want it idle in its process %+v", got.State, got.Locator, before.Locator)
 	}
 	var state string
 	if err := rig.pool.QueryRow(context.Background(), `select state from claims where token = $1`, string(rig.token)).Scan(&state); err != nil {

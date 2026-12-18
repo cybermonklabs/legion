@@ -187,8 +187,8 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 		if err := machine.Handle(ctx, supervise.RequestStop{Claim: machine.Claim().Token, By: supervise.AskedByOperator}); err != nil {
 			t.Fatal(err)
 		}
-		if got := machine.Claim().State; got != supervise.StateRetired {
-			t.Fatalf("stopped custom review claim is %s, want retired", got)
+		if got := machine.Claim().State; got != supervise.StateQueued {
+			t.Fatalf("stopped custom review claim is %s, want queued, its session ended", got)
 		}
 	}
 	if err := runner.execute(ctx, row); err != nil || removals != 1 {

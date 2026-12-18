@@ -1,3 +1,4 @@
+<<<<<<< A
 package daemon
 
 import (
@@ -111,3 +112,5 @@ func TestTheBranchStartHooksReadAndRaiseTheIssuesMark(t *testing.T) {
 		}
 	}
 }
+=======
+>>>>>>> A-target

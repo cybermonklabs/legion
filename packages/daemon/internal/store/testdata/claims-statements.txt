@@ -54,7 +54,6 @@ internal/record parkedDecisions 1 token
 internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
 internal/store MarkClaimMessageTx 1 token
-internal/store PauseStoppedClaimsTx 1 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
 internal/store ReadPhaseCompletion 1 token

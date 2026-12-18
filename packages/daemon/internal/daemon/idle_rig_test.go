@@ -142,8 +142,8 @@ type idleRigIssue struct {
 // newIdleWakeRig readies every part, boots the daemon, and waits until every seeded issue's pod
 // runs its role, in order, with one issue per name given. Each issue is its own tree root, or a
 // child in the tree of the root idleRigOptions.Parents names, in the workflow at `implementing`
-// with its implementer's claim suspended by the daemon, a source the boot's resume by rule acts on
-// (supervise.SuspendSource.ByRule): the boot itself resumes each claim, and that launch is what
+// with its implementer's claim queued, its session ended by the daemon, which the boot's start of
+// each open step's owner acts on: the boot itself starts each claim, and that launch is what
 // makes the pod, its launcher and its role process, which can all start before the boot returns.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
@@ -389,7 +389,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		State: supervise.StateQueued,
 	}); err != nil {
 		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
 	}
@@ -761,8 +761,8 @@ func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
 		if c.Pending != nil {
 			task = c.Pending.ID
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s by %q, session %q, process %t, task %q",
-			c.Token, c.State, c.SuspendedBy, c.Session, c.Locator != nil, task))
+		lines = append(lines, fmt.Sprintf("%s: %s, session %q, process %t, task %q",
+			c.Token, c.State, c.Session, c.Locator != nil, task))
 	}
 	slices.Sort(lines)
 	return lines
@@ -922,7 +922,7 @@ const idleRigPoll = idleRigTick
 // once and fails, where a span of its own once failed one row and left the rest of the binary its
 // time. Each wait once carried such a span (150 s for a pod, a minute for a record), and on a
 // machine at load5 1,100 to 2,000 a pod whose role process registered late outlasted its span.
-// idleRigEventually and idleRigUntil are this wait, each at the pace its callers need.
+// idleRigEventually is this wait at the pace its callers need.
 func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, testwait.Remaining(t), pace, what, condition)

@@ -218,6 +218,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		counted bool
 	}
 	seeds := []seeded{
+<<<<<<< A
 		{issue: cfg.Project + "-1", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true},
 		{issue: cfg.Project + "-2", role: claim.RoleImplementer, state: supervise.StateReady, counted: true},
 		{issue: cfg.Project + "-3", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true},
@@ -227,6 +228,17 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
 			shape: func(c *supervise.Claim) {
+=======
+		{issue: cfg.Project + "-1", role: claim.RoleImplementer, state: supervise.StateIdle},
+		{issue: cfg.Project + "-2", role: claim.RoleImplementer, state: supervise.StateReady},
+		{issue: cfg.Project + "-3", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true, shape: inTurn(before)},
+		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered},
+		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateWorking,
+			shape: and(inTurn(before), func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() })},
+		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateQueued, shape: inTurn(before)},
+		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true,
+			shape: and(inTurn(before), func(c *supervise.Claim) {
+>>>>>>> A-target
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())
 			}},
 		{issue: cfg.Project + "-8", role: claim.RoleImplementer, state: supervise.StateIdle,

@@ -71,7 +71,7 @@ func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(issue, phase.Implementing)},
 		slots:  []string{issue},
-		claims: []supervise.Claim{previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended)},
+		claims: []supervise.Claim{previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateQueued)},
 	})
 	cfg.PostgresDSN = daemonDSN(t, pool, "legion-daemon-"+strings.ToLower(randomSuffix(t)))
 	return cfg

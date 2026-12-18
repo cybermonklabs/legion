@@ -122,8 +122,8 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		}, supervise.RuleInt4Fit},
 		{"a pause's stop of a claim it does not name", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStoppedTx(ctx, tx, pause, PauseStopClaim{Issue: implementer.Issue, Role: implementer.Role},
-					pausedAt.Add(time.Minute), false)
+				_, err := OpenPauseStopTx(ctx, tx, pause, PauseStopClaim{Issue: implementer.Issue, Role: implementer.Role},
+					pausedAt.Add(time.Minute))
 				return err
 			})
 		}, supervise.RulePauseStop},

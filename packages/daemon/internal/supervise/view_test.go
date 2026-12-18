@@ -123,7 +123,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		stopping bool
 	}{
 		{name: "the daemon's suspension", reach: StateIdle, stopping: true,
-			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}) }},
+			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
@@ -240,12 +240,11 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 
 // The claim the joint write publishes is the claim it writes: normalized, as the store takes it
 // (stored, NormalizeClaim). A publish made before that call would show a reader state a claim may
-// hold only while it records a compatible running process — a suspension source on a claim that
-// is not suspended, a death charged against a process that is gone — where the store holds
-// neither. The daemon's refresh pass reads the published claim and decides the lane's terms from
-// it (internal/daemon's refreshStalePlugins).
+// hold only while it records a compatible running process — a death charged against a process
+// that is gone — where the store holds none. The daemon's refresh pass reads the published claim
+// and decides the lane's terms from it (internal/daemon's refreshStalePlugins).
 //
-// The claim is given both of those to hold and the write is made under the machine's lock,
+// The claim is given that to hold and the write is made under the machine's lock,
 // which is where every caller makes it (confirmCarrying, settle, repair, retirePending): the
 // published claim is read inside that section, before the decision's end publishes again. The
 // control is the publish put back before the stored call: each field then reads as the claim held
@@ -260,9 +259,9 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 	// What only a claim recording a compatible running process may hold, on a claim that is ready
-	// and records none: the write takes neither, so neither may the publish.
+	// and records none: the write does not take it, so neither may the publish.
 	h.m.mu.Lock()
-	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByDaemon, true
+	h.m.claim.Locator, h.m.claim.DeathCharged = nil, true
 	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()
@@ -274,7 +273,6 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 		what             string
 		published, store bool
 	}{
-		{"a suspension source", published.SuspendedBy != "", stored.SuspendedBy != ""},
 		{"a death charged", published.DeathCharged, stored.DeathCharged},
 	} {
 		if held.store {

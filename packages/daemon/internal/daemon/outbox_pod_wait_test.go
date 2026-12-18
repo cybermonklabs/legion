@@ -414,7 +414,7 @@ func TestAPodWaitIsToldOnceForEachStartWrittenOverItsRow(t *testing.T) {
 		t.Helper()
 		runner, sup, _, issue := podWaitRunner(t, lacks)
 		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 			t.Fatal(err)
 		}
 		return runner, sup, issue
@@ -530,7 +530,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 	}
 	opened := time.Now().UTC()
 	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued,
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +593,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 			if tc.recorded {
 				c.Locator = podUpdateLocator(implementer, issue.Key, "pod-1")
 			} else {
-				c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
+				c.State = supervise.StateQueued
 			}
 			if err := sup.store.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
@@ -695,7 +695,7 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 		t.Fatal(err)
 	}
 	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
@@ -835,12 +835,12 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 				turned = now.Add(-tc.turned)
 			}
 			if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, LastTurnStart: turned}); err != nil {
+				TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: turned}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.retired != 0 {
 				if err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
-					TreeEpoch: 1, Generation: 1, State: supervise.StateRetired, LastTurnStart: now.Add(-tc.retired)}); err != nil {
+					TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: now.Add(-tc.retired)}); err != nil {
 					t.Fatal(err)
 				}
 			}

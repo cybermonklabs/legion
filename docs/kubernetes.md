@@ -71,7 +71,7 @@ It carries:
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
   — the `codegraph` tool each role's prompt says when to query.
   The part every role gets (`packages/daemon/internal/prompts/roles/core/common.md`) says what to do if the tool cannot answer.
-  After the patch, no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only the launcher's warm-up builds it ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) says why).
+  After the patch, no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only Legion builds it, each session's `legion working-copy` for the copy it makes ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) says why).
   Beyond the tool's own text, the patch filters the CLI's advice out of each answer, puts a CLI warning that a build runs before the output, and changes the runner, which spills each stream to a raw file, writes the filtered saved output after the CLI exits and saves none for a call that timed out or was aborted; that directory's `package.json` states the whole scope.
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](#the-deployments-capability-report));
 
@@ -1670,7 +1670,7 @@ On a fresh session the launcher writes `<transcript>.legion-saved` beside the tr
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
-This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.
@@ -1843,7 +1843,7 @@ No other process of the role passes the check:
 
 - An orphan that runs `legion worker-shim` is younger than the real shim, and the check takes the oldest.
 
-- The shim's other direct children (the secrets renewer, the CodeGraph warm-up) run other executables.
+- The shim's other direct child, the secrets renewer, runs another executable.
   Oh My Pi's own helpers are its children, not the shim's.
 
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
@@ -3912,7 +3912,7 @@ A release that raises no floor reaches each running issue pod when that pod is n
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
 The contract floor is the `stable-delivery-id` entry (id 20261214145907): a pod an earlier release made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
-The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary issue workspace that `LEGION_WORKSPACE` names, and review in their own working copy of the branch their task names, which their task's `legion working-copy` line makes.
 Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
 The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
@@ -5522,7 +5522,7 @@ The 3 s are `roleNamespaceDrain` and a second more, which the launcher passes th
 A session process that shows the sign before it leaves, as an agent that the kernel stopped does while it is a zombie its shim has not reaped, is named as any process is.
 Where a session process of its role, that process itself among them, has left by the time the pass that would name it looks for those processes, it is set aside instead, and its kill ends on the `killed unnamed` line, unless a pass names another process in its place within the rule's one limit, as above.
 
-The classifier counts every direct child of the shim as a session process, by its place in the tree: the agent, and the shim's other direct children, the secrets renewer and the CodeGraph warm-up, alike.
+The classifier counts every direct child of the shim as a session process, by its place in the tree: the agent, and the shim's other direct child, the secrets renewer, alike.
 Where one of those ends by itself, the watch names no process of its role for the rest of that wait either.
 That costs kills left unnamed, and a wrong name only within the rule's one limit ("What the sign does not show", below).
 
@@ -5599,8 +5599,8 @@ When the wait ends, the kills that the watch named no process for have one `kill
   The default `Cancel` sends SIGKILL to the shim's agent-secrets `keygen` at its timeout, and to that `keygen` and the secrets renewer at the end of the shim's loop, which every exit of the shim brings (`identity` and `startRenewer`, `packages/daemon/internal/shim/agentsecrets.go`);
   and to the launcher's test-database script at an `ensure`'s bound (`runTestPG` and `CheckTestPostgres`, `packages/daemon/internal/launcher/testpg.go`).
   A reset's bound has a `Cancel` of its own, which sends SIGKILL to the script's whole process group, its `flock`, `reset-locked`, `initdb` and `pg_ctl` among them, and not to the postmaster, which `pg_ctl` starts in a session of its own (`killGroupAtBound`, which `runTestPG` applies to the run `resetRun` makes).
-  `WaitDelay` sends it to the CodeGraph warm-up's `codegraph` (`runCodegraph`, `packages/daemon/internal/workspace/codegraph.go`) once the shim has stopped the warm-up, which it does while its agent still runs: that process is a direct child of the shim, so a session process, and it is named with the `kernel-protected` cause with no departure to set it aside.
-  The CodeGraph warm-up's memory cap sends it to the build's whole process group at its first read above the cap (`watchCodegraphMemory`, `packages/daemon/internal/workspace/codegraph.go`), which does not depend on the guard and so runs in a microVM pod too: the build's leader is a direct child of the shim, so its kill is named with the `kernel-protected` cause, as `WaitDelay`'s is.
+  `WaitDelay` sends it to a session copy's CodeGraph build's `codegraph` (`runCodegraph`, `packages/daemon/internal/workspace/codegraph.go`) when it outlives the build's 30-minute timeout by its grace.
+  The build's memory cap sends it to the build's whole process group at its first read above the cap (`watchCodegraphMemory`, `packages/daemon/internal/workspace/codegraph.go`), which does not depend on the guard and so runs in a microVM pod too.
 
 - A victim whose parent reaps it before the watch reads its `status`, at the wake or at the next scan, shows no sign, and its kill has the `killed unnamed` line, unless a pass names another process in its place (the first item above).
   On a real kernel (runc, Linux 6.12.110, with a test counter raised in place just before a real SIGKILL), the watch named a 1 GiB process that its parent reaps at once 10 times of 10, and a `sleep` reaped at once 5 times of 5, in a run on 2026-11-16 at `9ac8e5a8`, the head the review approved (pull request #4106).
@@ -6310,19 +6310,20 @@ Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-cont
 | `LEGION_CREDENTIAL_HELPER` | the runtime sets it in no container | — |
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
-| `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
+| `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role: the issue's workspace, which holds no file of the tree, beside which `legion working-copy` makes each agent session's own working copy | `agentEnv`, `podkind.go` |
+| `LEGION_AGENT` | the agent session the role is, the name its claim token ends in, for every issue role. A daemon of the release before tells it to no role, and the image reads a launch without it as that daemon's, after a rollback, in a live pod this release made: the shim checks the issue's workspace out whole before the agent starts, and `legion working-copy` works the copies every session shared (`workspace.ProvisionShared`) | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request where the role's agent runs no step, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
-| `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
+| `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches only the launcher, as its `--stop-grace` argument | `rolesDirLauncher`, `podkind.go` |
 | `ENVOY_TOKEN_FILE` (when the daemon has an Envoy bearer) | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
 | `LEGION_PRIVATE_NAME_RULES_FILE` | `/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` where the deployment names a private-name rule file, and in no container where it names none ([The deployment's private-name rules](#the-deployments-private-name-rules)) | `manifest.go`, over `launchSecrets`, `internal/daemon/launchsecrets.go` |
 
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
 The daemon-launched controller's container differs:
-of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout (`controllerPod.agentEnv`, `podkind.go`), and none of the reviewer's three, and its `GH_CONFIG_DIR` is its bundle's first owner's directory, because its launch names no repository: the default is then the bundle's first directory, sorted, which is usually an owner the review App is installed on whose lease the mint answered for, though a configured rename also puts the pair's `from` owner in the bundle as an alias directory, and such a name can sort first and be taken, and the bundle is one read-only directory per owner that App is installed on, with none for a repository (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
+of these seventeen names its agent carries no `LEGION_WORKSPACE` or `LEGION_AGENT`, because it is told no tree, issue or checkout (`controllerPod.agentEnv`, `podkind.go`), and none of the reviewer's three, and its `GH_CONFIG_DIR` is its bundle's first owner's directory, because its launch names no repository: the default is then the bundle's first directory, sorted, which is usually an owner the review App is installed on whose lease the mint answered for, though a configured rename also puts the pair's `from` owner in the bundle as an alias directory, and such a name can sort first and be taken, and the bundle is one read-only directory per owner that App is installed on, with none for a repository (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
 [Daemon-launched controller](#daemon-launched-controller) has the rest of it.
 
 The token behind `DISPATCH_TOKEN_FILE` is the daemon's own, not the role's.
@@ -6569,22 +6570,14 @@ So each `.venv` is a full copy of its packages on the pod's disk, beside the cac
 `uv cache clean` and `uv cache prune` remove cache entries under a lock that stops at the pod;
 the disk is the pod's own, or a kept volume that one pod mounts at a time, and no other pod uses uv on it, so either may run whenever the issue's roles are idle.
 
-Each role's shim is started with `--warm-codegraph`:
-once its Oh My Pi has written its first frame
-— its extensions loaded, its RPC loop serving
-— the shim builds the workspace's CodeGraph index in the background (`codegraph init`, or `codegraph index` to repair one an earlier build left partial or one another CLI version built, as `codegraph status --json` decides from `index.state` and from `index.builtWithVersion` against the CLI's own `version`).
-Nothing waits on it: not the launch, not the role's registration, not a prompt.
-The role shims of an issue, one for each of its roles, share one workspace, so the warm-up holds a lease at `.codegraph/legion-warm.lock` for its run
-— an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two shims that both read one stale lease never both build
-— and a shim that finds the lease held leaves the build to its holder.
-When a build finishes, the shim's warm-up logs one line in the `roles` container's log, prefixed `<role>: `, `codegraph warm-up for <workspace> built the index: codegraph init took
-<duration>, done <duration> after launch` — the build's own duration and the time since the role's launch (`codegraph index` in place of `init` for a repair).
-A stop mid-build — role-init's one SIGTERM to every process of the role, then its `kill(-1)` as a gVisor role's PID 1, or its SIGKILL to each process left in a microVM pod —
-ends Oh My Pi and the `codegraph` build together, the build in its own process group included, and the shim, which also ends the warm-up, exits only once the warm-up has released its lease:
-it waits for that release at least 3 s and at most what the pod's `terminationGracePeriodSeconds` (`worker_stop_timeout_seconds`, which the launcher passes the shim as `--stop-grace`) leaves once the agent's 5 s grace and the 1 s stdout drain are spent (4 s with the default 10 s).
-The whole stop fits inside the grace from 9 s up, so the daemon refuses a smaller `worker_stop_timeout_seconds` under `runtime: kubernetes` at configuration load (`legion config check` says so, quoting the key and the floor), and the relaunch is never told a live build holds the workspace;
-it runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
-A relaunch in a new pod finds no index and builds one, as the issue's first pod did, except on [a kept volume](#a-kept-volume-on-a-microvm-pod), where it finds the index that the earlier pod left.
+Each agent session's `legion working-copy` starts the build of the CodeGraph index of the copy it made (`codegraph init`, or `codegraph index` to repair one an earlier build left partial or one another CLI version built, as `codegraph status --json` decides from `index.state` and from `index.builtWithVersion` against the CLI's own `version`).
+The build runs detached, as `legion worker-shim host warm-codegraph-run <copy>`, in a session and process group of its own, with its log in the role's `TMPDIR`; nothing waits on it.
+The issue's own workspace, where every role starts, holds no file, and nothing builds an index of it.
+A session can run `legion working-copy` again while its first build runs, so the build holds a lease at `.codegraph/legion-warm.lock` for its run
+— an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two builds that both read one stale lease never both build
+— and a build that finds the lease held leaves the index to its holder.
+When a build finishes, it logs `codegraph warm-up for <copy> built the index: codegraph init took <duration>, done <duration> after launch` in its log file (`codegraph index` in place of `init` for a repair).
+A stop of the role ends the build with every other process of the role; the next `legion working-copy` of that copy runs it again, and `status` on the index the stop left answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
 An index that another CLI version built on a kept volume is rebuilt once, by the first warm-up that finds a version in its `index.builtWithVersion` other than the CLI's own `version`, and by no later one; an index with no version there, which a build that indexed no file leaves, counts as current.
 
 Each build runs in a process group of its own, with CodeGraph's parse pool at one worker (`CODEGRAPH_PARSE_WORKERS=1`), and the warm-up reads that group every 250 ms as the launcher's memory guard reads a process:
@@ -6606,7 +6599,7 @@ A build that died otherwise — at the cap, on a signal no stop of the role sent
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
 A warm-up that finds the index current removes the record, whoever built it.
 A new workspace (`.jj/legion-created` after the recorded build's start), or another CodeGraph version or cap in the image, allows one new attempt; an agent's own `codegraph index` is never held by the record.
-The cap, the parse-worker count and the record are the issue pod's: the daemon's warm-up of a tmux host's workspace keeps its build in the daemon's process group, lets CodeGraph pick its parse pool and keeps no record, since a host's workspace never gets a new disk.
+The cap, the parse-worker count and the record are the issue pod's: the build of a session copy on a tmux host lets CodeGraph pick its parse pool and keeps no record, since a host's copy never gets a new disk.
 
 The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer once `codegraph status --json` reports `index.state: "complete"`;
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
@@ -8193,7 +8186,7 @@ The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
 For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
-Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, a session copy's CodeGraph build, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
 The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
@@ -8246,7 +8239,7 @@ In each role it protects:
 
 - the role's shim, the oldest direct child of that `role-init` that is the launcher's own executable run as `worker-shim`;
 
-- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
+- every direct child of the shim: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
 
 - Oh My Pi's helpers, each reached from the agent through a chain of helpers:
   a process that runs the agent's own executable with a first argument that starts `__omp_worker_`, except `__omp_worker_js_eval_process`, the kernel of Oh My Pi's JavaScript eval tool, which runs the code the agent writes, and whose parent is the agent or another such helper.
@@ -8254,10 +8247,8 @@ In each role it protects:
 
 - for a role that runs Claude Code, `claude`, the child of `legion claude-bridge`, and Claude Code's MCP server, the child of `claude` whose first argument ends with `/claude-envoy/dist/envoy-channel.js`.
 
-Every other process may be ended: a command the agent ran and what that command started, a helper's name under such a command, which no chain of helpers reaches, what a helper runs that is no helper (`gopls`), a Python kernel, the JavaScript eval kernel wherever it runs and what it starts, a shell that `kubectl exec` started with what it runs, and the CodeGraph warm-up with all it starts.
-The shim starts the warm-up during its agent's session load, and its end ends no session: the next start runs it again or finds the index its last build left.
-The classifier tells it from the agent by its command, the image's `codegraph` script under its shell, or the script's bundled `node` on `codegraph.js` once the script has run `exec` (`codegraphWarmUp`, `packages/daemon/internal/launcher/memoryguard.go`).
-It still counts the warm-up, like every direct child of the shim, as a session process.
+Every other process may be ended: a command the agent ran and what that command started, a helper's name under such a command, which no chain of helpers reaches, what a helper runs that is no helper (`gopls`), a Python kernel, the JavaScript eval kernel wherever it runs and what it starts, a shell that `kubectl exec` started with what it runs, and a session copy's CodeGraph build with all it starts.
+The agent's `legion working-copy` starts that build detached (`legion worker-shim host warm-codegraph-run <copy>`), so once the command exits the `role-init` adopts it, beside the shim, which is older; its end ends no session, and the next `legion working-copy` of the copy runs it again or finds the index its last build left.
 A process is a role's when that role's `role-init` is its ancestor by the parent chain, and otherwise when it shares that `role-init`'s PID namespace; any other process is no role's, `role=none` in a line.
 The ancestor comes first because a process can make a PID namespace of its own inside a role, as a sandboxed Chromium does.
 In a microVM pod, whose guest watch asks this classifier ([Memory in a microVM pod](#memory-in-a-microvm-pod)), every `role-init` runs in the launcher's PID namespace, which the launcher's own processes, a `kubectl exec` shell and the orphans PID 1 adopts share with every role, so there no `role-init` names a role by its PID namespace and the ancestor alone decides: `role-init` is the child subreaper of its role's processes, so none leaves its subtree while it lives (`podClassifier.classify`, `packages/daemon/internal/launcher/memoryguard.go`).
@@ -9211,7 +9202,7 @@ A role launched while that pod is live, built with that role, and nothing above 
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;
 `TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt`).
 A role of the deployment that the live pod was built without, or an agent the issue's plan names whose slot the pod was built without, starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a resume, a retry or a delivery) is refused ``the issue's pod was built without a slot or role this launch needs, or before its `legion` could run `legion working-copy`, and only its update round or its release replaces it``, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
-A start whose task names a task's own branch, or the start of a next change's working copy at the issue's branch, waits the same way while the live pod was made by a daemon below contract entry `20261214113738` (working-copy-command) or records no maker, whatever image the pod runs: the role runs the `legion working-copy` line its task opens with, and an older pod's `legion` has no such command.
+Every start waits the same way while the live pod was made by a daemon below contract entry `20261215233108` (session-working-copies) or records no maker, whatever image the pod runs: each role runs the `legion working-copy` line its task opens with, in a working copy of its own session's, and an older pod tells its roles no `LEGION_AGENT`.
 In an issue's ordinary run that is every role but the first: the first launch creates the pod and the others start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](#selecting-the-store)).
@@ -9829,7 +9820,7 @@ What the daemon's own messages do:
 ### Pausing a project
 
 A project can be paused and resumed as a whole.
-While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's.
+While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's while the controller's own pause stands.
 Every other session stops with its conversation kept, and its pod stays.
 Each task, notice, start and wake that arrives meanwhile waits, and a resume lets the held work out through the wake pacing, so a resume starts no wave of sessions that each read their whole context again.
 A pause is not a drain: it cuts off no turn that runs when it begins.
@@ -9849,6 +9840,7 @@ Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
 When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
+An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
 The controller's own pause or resume sends it no notice.
 
 `start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
@@ -9861,17 +9853,18 @@ Four gates hold the project's work:
 
 - admission promotes no issue and sends no owed entry, and it tells nobody of a stalled tree or of a children-first wait (`promoteHolds` and `convergeEntries`, `internal/admit/admit.go`);
 
-- no role but the controller launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, the stall backstop, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`).
+- no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, the stall backstop, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under its own pause;
   The launch takes no token from the wake pacing and arms no retry;
 
-- no task leaves for a role but the controller, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
+- no task leaves for a role but the controller under its own pause, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
   These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
-The pause never stops the controller, and it holds none of the controller's tasks, notices or ticks: the controller is the session that resumes the project and answers people meanwhile.
+A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role (`store.Pause.HoldsController`). Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
+The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks: the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before: a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
 The reconcile of a tree's news of its approved design (`design_changes`) is such a row: it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.
@@ -9881,7 +9874,7 @@ A handoff, a review, a CI result or a merge moves its issue's phase as it does w
 `legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn, and so does the controller's `stop`, one of the actions on an agent (stop, retry, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
 
 **How each role stops.**
-The pause's transaction asks for the stop of each live role of the project but the controller: one stop record (`project_pause_stops`) and one `pause_stop` row in the outbox for each.
+The pause's transaction asks for the stop of each live role of the project, the controller's under an operator's pause alone: one stop record (`project_pause_stops`, whose stop of the controller names no issue) and one `pause_stop` row in the outbox for each.
 A live role is one whose claim is not `failed` or `retired`.
 A claim of another project's issue, which `legion claims spawn` makes under this daemon's own project, is part of the pause as every other claim is: the gates hold it, the pause stops it, and the resume launches it only for work that the pause held for it.
 Its `pause_stop` row is keyed by the project rather than by the claim's issue, because the daemon's outbox serves only the rows of its own project's keys, and the row names the claim's issue in its payload (`pause.StopKey`, `internal/pause/pause.go`).
@@ -9891,26 +9884,22 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - An idle or ready role stops at once.
 
-- A role in a turn stops when that turn ends, with no deadline.
-  The stop waits for the result of the turn's prompt, so a role whose turn a provider refused keeps its task and is owed a launch for it.
+- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and its `pause_stop` row asks again ten minutes later (`pauseStopWait`, `internal/daemon/pause.go`), so the role stops at the first ask after its turn ends, with no deadline.
+  A boot while the project is paused asks each such stop again at once.
 
-- A start still in flight is cancelled, and its claim is stopped at once.
-  A launch whose start has finished is stopped when its agent is ready, before it gets a task.
+- A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.
 
-- A launch that waits in the wake pacing with no process behind it is stopped at once.
-  So is a relaunch that waits there over a process that has died: the daemon stops what is left of that process and owes the role the launch.
+- A launch with no process behind it — a wake parked in the pacing, a launch at its issue pod's gate, or one waiting out the hour of its failed launches — has nothing to stop, and the stop takes that launch with it.
 
 - A launch that reaches the gate while the project is paused runs nothing.
-  The daemon stops its claim in that claim's next decision and owes the role the launch.
+  The gate holds it with no timer, and the claim's next decision ends the claim's session for the pause (`pauseGate` and `pauseStopDue`, `internal/supervise/pause.go`).
 
 Background work that a session still runs ends with its process.
-The daemon ends the session; when the desired state wants the agent again, it starts it, resuming its saved conversation where one is kept.
-The resume gives each phase owner its phase's work again (below).
-A park, a close or a linger takes the issue out of the workflow, so the resume does not start it (`store.Store.PauseStoppedClaims`).
-Each stop is one store transaction (`projectPause.stopped`, `internal/daemon/pause.go`).
-It writes the claim and the stop's record (`store.RecordPauseStoppedTx`), with whether the role is owed a launch, and arms nothing: it writes no `start` row, sets no timer and holds no pod.
-A role is owed a launch when it holds a task that no turn has taken, or when the stop met a launch of it: a wake parked in the pacing, a start that the stop cancelled, a launch held until its agent was ready, a relaunch waiting for its retry, or a launch that the gate held.
-The resume reads that debt for an operator's spawn alone, whose issue the daemon keeps no record of (below).
+A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
+The end retires the phase task the claim held, and the resume gives each phase owner its phase's work again (below).
+A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
+Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed or retired, and `cancelled` where the resume came first.
+A stop writes no `start` row, sets no timer and holds no pod.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
@@ -9937,19 +9926,16 @@ Then the daemon clears its flag and, in this order:
 - posts the end of the pause to every machine of the project (`supervise.ResumePause`), which lets a launch that the gate held into the wake pacing and sends a task that the claim held where it may now go;
 
 - applies the resume's fact (`intake.ProjectResumed`).
-  Its workflow handler queues the start of each phase owner of an issue in the workflow whose session the daemon ended, the ones the pause stopped among them, on its phase's work, the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
+  Its workflow handler queues the start of each queued owner of an open step in a running tree, the ones the pause stopped among them, on the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
+  No record of what the pause stopped decides what starts.
   An issue out of the workflow, `backlog` among them, has no phase owner, so the resume queues no start of its claims.
   Its admission handler runs one pass;
-
-- starts each claim the pause stopped that still stands as the pause left it and whose issue and tree root stand in the workflow, and each operator's spawn the pause stopped owing a launch, whose issue the daemon keeps no record of, so no `start` row can carry it (`store.Store.PauseStoppedClaims`).
-  It leaves a claim that already runs as it is;
 
 - wakes every outbox lane of the project with a row, so the starts just queued and the rows the pause held run now.
 
 Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set, so a resume launches each session it starts once, and never all of them at once.
 A role's held rows find it launching or live and are delivered to it.
-A `pause_stop` row that read its pause open before the resume, and whose stop the claim decides after the flag is cleared, stops nothing and finishes.
-A stop that the claim decided before the flag was cleared, and that commits after the resume, still stops the role: once it commits, the daemon applies the resume's fact again under a key of that late stop and starts the claims the pause stopped again (`resumeLateStop`).
+A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`).
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
 The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow before the role is back, a lingering tree and a backlog included.
@@ -9977,7 +9963,7 @@ The daemon logs four messages, each with the claim it is about where it has one:
 
 - `pause: the project is paused`, with the pause, who paused, the reason and the claims asked to stop;
 
-- `pause: a role stopped`, once for each stop, with the claim, the pause and whether the role is owed a launch (`launch_owed`);
+- `outbox pause stop ended its stop row`, once for each stop, with the row, the issue, the claim, the pause, how the stop ended and why;
 
 - `pause: the project is resumed`, with the pause, who ended it and how many rows it held;
 
@@ -10007,7 +9993,7 @@ The contract the caller states in its request decides that, or, where it states 
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.
 No second daemon of the project boots beside a live one ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)), so the sweep's read is for a pause or a resume that a daemon of an earlier release made during an upgrade: it holds or frees this daemon's launches within one sweep.
 The outbox's claim and the admission pass read the store each time they run, so they wait for no sweep.
-A boot while the project is paused launches no session but the controller's.
+A boot while the project is paused launches no session but the controller's, and the controller's only while its own pause stands.
 It asks the stop of each live role that the pause has not asked yet.
 It also asks again, at once, each stop that the pause still waits on, because the daemon that stopped held those stops in memory alone.
 A boot that cannot read the pause does not start.
@@ -11207,9 +11193,9 @@ each issue's pod (every role of it alike) and the image probe's.
   Only a boot whose time runs out on the failures fails.
 
 - An operator settles what the boot names; each `legion claims` command below also takes `--operator-token-file`.
-  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session and retries it with `legion claims retry --fresh-session --claim <token>`, as its state allows.
-  A queued one launches by itself; a failed controller is retried by the controller keeper whatever failed it; and a retired one, which was stopped on purpose, takes the fresh session only when it is to run again.
-  A claim launching uncertainly takes no forget until its launch settles.
+  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session and starts it in that session with `legion claims retry --fresh-session --claim <token>`, as its state allows.
+  A queued one launches by itself; a failed controller is retried by the controller keeper whatever failed it; and a retired one was stopped on purpose, so give it a fresh session only where it should run again, since the fresh session starts it.
+  A claim launching uncertainly takes no fresh session until its launch settles.
   A claim whose failure did not land is still live and takes no forget either: stop it with `legion claims stop --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
   A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; stop that other claim first, as the refusal says (above).
   A claim named only in a line's `abandoned` needs nothing: its current session is its own, and nothing resumes or enrolls the abandoned one.

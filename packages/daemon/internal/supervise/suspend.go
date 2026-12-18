@@ -1,3 +1,4 @@
+<<<<<<< A
 package supervise
 
 import (
@@ -625,3 +626,5 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 func (m *Machine) letProcessGoFor(ctx context.Context, request RequestSuspend, launch bool, stops suspensionStops) error {
 	return m.suspendedFor(ctx, request, launch || m.stopOwesLaunch(), stops)
 }
+=======
+>>>>>>> A-target

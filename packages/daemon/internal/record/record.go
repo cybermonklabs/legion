@@ -350,6 +350,27 @@ type Issue struct {
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
 	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
+<<<<<<< A
+=======
+	// Backlog is the pause a move to backlog made of the issue at its generation, nil where none
+<<<<<<< A
+	// stands (BacklogPause). Only the pause's own writes set it (Store.PauseForBacklog,
+	// EndBacklogPause): PutStanding keeps the stored value.
+	Backlog *BacklogPause
+	// AncestorStopped is whether an issue above the issue in its parent chain stops it
+	// (Issue.StopsBelow): a move to backlog, icebox or triage, or the legion label taken off a
+	// root, stops every issue below it as well, and a closed ancestor stops nothing (rule 2 of
+	// INFRA-6532's tree model, design row 31 of INFRA-3570). The store reads it from the ancestors'
+	// rows at each read (ancestorStoppedColumn), and nothing writes it.
+	AncestorStopped bool
+=======
+	// stands (BacklogPause), and SavedWorkGeneration the generation whose working copies the last
+	// save pushed to origin, 0 for none. Only the pause's own writes set them (Store.PauseForBacklog,
+	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
+	Backlog             *BacklogPause
+	SavedWorkGeneration uint64
+>>>>>>> A-target
+>>>>>>> A-target
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`
@@ -413,7 +434,7 @@ type Issue struct {
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
+	// release, the end of its sessions and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,
@@ -492,16 +513,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue in which a turn began of a task
-	// whose acknowledged prompt carried the start of the working copy at the issue's branch
-	// (StartAt, the `legion working-copy` line the send composes), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -4350,7 +4361,7 @@ type Store interface {
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
 	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
+	// does: a queued architect's session is still the session of its claim, and a write in
 	// Dispatch names that session.
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -5237,13 +5248,6 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
-	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch a role read (Issue.BranchStartedGeneration), its only
-	// writer: the supervisor marks it once a turn began of a task whose acknowledged prompt carried
-	// the `legion working-copy` line. It only raises the mark — a generation at or below the recorded one
-	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
-	// key with no record matches no row and writes nothing.
-	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.
@@ -5595,21 +5599,23 @@ type Store interface {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or before its `legion` could run `legion working-copy`,
-// which the start's role runs, and when that wait began: the oldest awaits_pod_since of the rows
-// that wait with that role, claim, branch and start at the branch
-// (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
+// claim runs in or the role of its step, or before it could tell its roles their agent session,
+// which a start of a phase needs to run `legion working-copy`, and when that wait began: the oldest
+// awaits_pod_since of the rows that wait with that role, claim, branch, start at the branch and
+// phase-ness (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
 // on, the claim its row names or the role's own, which the served state names it by; Slot is the
 // slot that claim runs in, by claim.ResolveSlot, a name no role need have (`implementer-2`), which
 // the walk and a launch ask the pod for; Branch is the start's task branch
 // (SuperviseRequest.Branch), "" for the issue's own; StartAt is whether the start names a start of
-// the issue's working copy at its branch (SuperviseRequest.StartAt).
+// the session's own working copy at its branch (SuperviseRequest.StartAt); Phase is whether the
+// start is of a phase (SuperviseRequest.Phase), whose task opens with `legion working-copy`.
 type WaitingStart struct {
 	Role    claim.Role
 	Token   claim.Token
 	Slot    claim.Agent
 	Branch  string
 	StartAt bool
+	Phase   bool
 	Since   time.Time
 }
 
@@ -5683,9 +5689,9 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
+// last failed it (failure_cause), the tree it is in, the
 // newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
+// (update_round), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
@@ -5711,7 +5717,6 @@ type RoleClaim struct {
 	Session        string
 	CompletedPhase supervise.PhaseCompletion
 	WorkRevision   supervise.WorkRevision
-	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
@@ -5753,14 +5758,6 @@ type RoleClaim struct {
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
-	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
-	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
-	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
-	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
-	// a claim that is not retired now, which is the only state that reader looks at.
-	RetiredAtWriteMark int64
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
 	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
@@ -5808,6 +5805,10 @@ type RoleClaim struct {
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
 }
+
+// RunsNothing is whether the claim has no process of its own, running or coming up: queued,
+// failed or retired (supervise.Claim.RunsNothing, read off the state alone).
+func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
 // GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role

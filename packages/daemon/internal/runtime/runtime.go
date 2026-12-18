@@ -1191,6 +1191,7 @@ func (k Known) Validate() error {
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
+<<<<<<< A
 // Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
 // its phase on Issue, which also says whether Role is a review role given ReviewHead and
 // ReviewBase (plan.ReviewWorker). internal/daemon's specs sets it for each worker's launch.
@@ -1198,6 +1199,15 @@ func (k Known) Validate() error {
 // builder gave none (the controller's launch, or a test builder's), and so writes one into every
 // spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
 // refuses a spec that carries none. Other runtimes do not read it.
+<<<<<<< A
+=======
+=======
+// Other runtimes carry none.
+// RestoreSavedWork is whether the launch puts each working copy back on the work a move to
+// backlog saved (shimwire.RestoreSavedWorkEnv): set for an issue brought back at the generation it
+// was saved at (internal/daemon's specs).
+>>>>>>> A-target
+>>>>>>> A-target
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1225,6 +1235,7 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+<<<<<<< A
 	PhaseCommits      PhaseCommits
 }
 
@@ -1233,6 +1244,9 @@ type SpawnSpec struct {
 type PhaseCommits struct {
 	Known   bool
 	Commits bool
+=======
+	RestoreSavedWork  bool
+>>>>>>> A-target
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

@@ -118,7 +118,7 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 // At the head before this end the row publishes to the role once first.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateQueued} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)

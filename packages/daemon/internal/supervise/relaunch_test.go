@@ -149,7 +149,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 			letGo: func(h *harness) string {
 				h.t.Helper()
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 				if p := h.claim().Pending; p != nil {
 					h.t.Fatalf("the stopped claim holds %+v, want the task its turn confirmed retired", p)
 				}
@@ -282,7 +282,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true}
 	h := newHarnessOf(t, c)
-	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: AskedByOperator})
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	h.wantEndedTold(true, "", "at the forget")
 	h.reach(StateReady)
 	h.wantPrompts(0)
@@ -543,7 +543,7 @@ func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 	ended := h.claim().EndedWork
 	prompts := h.prompts()
 	sent := prompts[len(prompts)-1]
-	if want := relaunchSentence(ended, true) + "\n\n" + p.ProviderErrorNote + "\n\n" + p.Task; sent.Message != want {
+	if want := sentAs(relaunchSentence(ended, true) + "\n\n" + p.ProviderErrorNote + "\n\n" + p.Task); sent.Message != want {
 		t.Fatalf("the task was re-sent as %q, want %q", sent.Message, want)
 	}
 	wantSays(t, sent.Message, "Each background job that you started stopped with that process.")
@@ -755,14 +755,6 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
-		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByDaemon),
-			end: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.advance(testStop)
-				h.wantState(StateSuspended)
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -823,10 +815,9 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 // (the INFRA-264 race), or once the send returned acknowledged and the prompt waits on its result.
 // Either way the turn may be an Envoy notice's, whose busy answer, at the send or as the prompt's
 // own answer, the let-go fences out. The turn is then cut off before that answer: the process dies
-// in it (died, which records the end before it takes the task back), a held suspension's deadline
-// stops it (suspendAtTimeout), or a stale address replaces its process (repoint, through
-// replaceProcess and replaceNow); the last two take the task back first and write launch 1's
-// record untold with it (interrupted). Each way launch 1's record goes back to untold, the let-go's
+// in it (died, which records the end before it takes the task back), or a stale address replaces
+// its process (repoint, through replaceProcess and replaceNow), which takes the task back first
+// and writes launch 1's record untold with it (interrupted). Each way launch 1's record goes back to untold, the let-go's
 // own record joins it (recordEnd, joined), and the task is sent again naming launch 1's subagent
 // beside the cut turn. The control is the same turn ended with the prompt's result, which settles
 // the task, and then a let-go of the idle process: launch 1's record stays told by that delivery
@@ -854,19 +845,6 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 			},
 			idle:   func(t *testing.T, h *harness) { h.observe(runtime.Gone) },
 			resend: func(t *testing.T, h *harness) { h.relaunched() }},
-		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByDaemon), takesBackFirst: true,
-			cut: func(t *testing.T, h *harness) {
-				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.clock.Advance(testStop)
-			},
-			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
-			resend: func(t *testing.T, h *harness) {
-				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
-				h.relaunched()
-			}},
 		{name: "a stale address replaces the turn's process", cause: endRepointed, takesBackFirst: true,
 			cut: func(t *testing.T, h *harness) {
 				stale := runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now()}

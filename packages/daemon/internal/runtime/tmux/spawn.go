@@ -66,7 +66,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, workspace.AgentEnv: true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
@@ -387,6 +387,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_SLACK_CHANNELS", "")
 	} else {
 		add("LEGION_WORKSPACE", in.Workspace)
+		if slot, ok := spec.Claim.Slot(); ok {
+			add(workspace.AgentEnv, string(slot))
+		}
 	}
 	if len(in.NATSURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(in.NATSURLs, ","))
@@ -516,7 +519,7 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // names: this runtime looks a session up by its id itself, on the daemon's host (launch), so it
 // never answers runtime.ErrSessionLookupUnavailable and no pane's agent resolves an id. Each of
 // these refusals comes before anything is touched. A nil prev means no previous incarnation is
-// known (a claim suspended across a daemon restart) and there is nothing to wait for; under
+// known (a claim whose session ended before a daemon restart) and there is nothing to wait for; under
 // runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
 // process this runtime cannot see, and without the key such a prev is refused, naming the key
 // (paneOf). The session is resumed where it is: at its recorded path, or, by its name, in another

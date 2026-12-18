@@ -71,12 +71,12 @@ const (
 // at any step where the claim records the ended launch working in a turn of its pending task,
 // confirmed, its pod read as ended or not (promptResult says why), after a restart too; the steps
 // of a process a running verdict found running (live): the end of its turn with an activity
-// report that says nothing runs, the turn start of the task sent again, a suspension held for that
-// turn, and an end of the process; and, once in a walk, a daemon suspension, held for the
-// turn where the claim is in one over a process the daemon does not hold gone (holdSuspension),
-// and landing where it arrives otherwise. An event the machine answers with an error is allowed.
-// The walk closes with the faults cleared, the replay still owed, one report read neither way, the
-// relaunch's turn, a RequestResume asked by the operator where the claim is suspended, and the
+// report that says nothing runs, the turn start of the task sent again, an end answered that the
+// claim is in that turn (ErrInTurn), and an end of the process; and, once in a walk, the daemon's
+// end of the session, answered so where the claim is in a turn over a process the daemon does not
+// hold gone, and landing where it arrives otherwise. An event the machine answers with an error is
+// allowed. The walk closes with the faults cleared, the replay still owed, one report read neither
+// way, the relaunch's turn, the operator's start where the claim stands queued, and the
 // relaunch's ready.
 //
 // After every step, with the seed and the steps walked in each failure:
@@ -816,21 +816,21 @@ func (w *outsideWalk) idleTurnEnd() {
 	})
 }
 
-// suspend is a step of a daemon suspension of the claim: held for the turn it is in where
-// its process is not one the daemon holds gone (holdSuspension), and an end of the process that
-// lands where it arrives otherwise.
+// suspend is a step of the daemon's end of the claim's session: answered that the claim is in a
+// turn (ErrInTurn) where its process is not one the daemon holds gone, and an end of the process
+// that lands where it arrives otherwise.
 func (w *outsideWalk) suspend() {
 	w.suspensions++
 	w.ending = true
 	w.step("a daemon suspension", func() error {
 		h := w.h
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+		err := h.handle(RequestEnd{Claim: h.token})
 		switch {
-		case errors.Is(err, ErrSuspendHeld):
+		case errors.Is(err, ErrInTurn):
 			w.held++
 			w.ending = false
 			return nil
-		case h.claim().State == StateSuspended:
+		case h.claim().State == StateQueued:
 			w.suspended++
 			w.alive = false
 		}
@@ -1033,16 +1033,16 @@ func (w *outsideWalk) replay() {
 // (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
-	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {
+	if c := h.claim(); c.Generation == w.generation && c.State != StateQueued {
 		if waiting := h.m.View().WakeWaiting; waiting == nil || waiting.Kind != WakeLaunch {
 			w.fail("the claim waits for %+v, want its relaunch waiting its turn", waiting)
 		}
 		w.ending = true
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
-	if h.claim().State == StateSuspended {
-		w.step("a RequestResume asked by the operator", func() error {
-			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
+	if h.claim().State == StateQueued {
+		w.step("the operator's start", func() error {
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

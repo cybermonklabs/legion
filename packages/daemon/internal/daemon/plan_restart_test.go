@@ -194,6 +194,7 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
+<<<<<<< A
 // The real boot: a task stopped at testing, whose tester the outbox has suspended
 // (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
@@ -204,6 +205,23 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
 // then starts the tester again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
+=======
+// The real boot: a parent held before its retro for the child beneath it. The daemon stops and a
+// second one boots on the same store: once its boot has applied its resume by rule, the parent has
+// no start queued and no launch, and its hold stands. The control puts the parent's task running
+<<<<<<< A
+// at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt),
+// its reviewer's approval taken away (the phases row's decision, verdict and completion, which the
+// task attestations migration clears the same way), and its reviewer's claim queued, whose session
+// the daemon ended, which the boot's resume by rule reads (the workflow's queuedPhaseOwners): a
+// held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
+=======
+// at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt):
+// a held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
+>>>>>>> A-target
+// resume by rule then starts the reviewer again.
+func TestABootResumesNoHeldParent(t *testing.T) {
+>>>>>>> A-target
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -238,7 +256,23 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 				if err != nil || issue == nil {
 					return fmt.Errorf("read %s: %v (recorded %t)", stopped, err, issue != nil)
 				}
+<<<<<<< A
 				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Testing)
+=======
+				issue.Hold = nil
+<<<<<<< A
+				if _, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(ctx, `update phases set verdict = '', summary = '', completed_at = '0001-01-01 00:00:00+00', decision = null
+					where issue = $1 and role = 'reviewer'`, parent); err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `update claims set state = 'queued' where token = $1`, string(r.tokenOf(parent, claim.RoleReviewer)))
+=======
+				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing)
+>>>>>>> A-target
+>>>>>>> A-target
 				return err
 			}); err != nil {
 				t.Fatalf("clear the stop of %s: %v", stopped, err)

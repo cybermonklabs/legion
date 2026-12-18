@@ -70,7 +70,7 @@ The launches are:
 5. `D-deployment-head`: issue D advances to its configured checker step on the head-built image during the second boot.
 
 The configuration defines `checker` with testing type, a real prompt file and the Claude backend, and gives its default task the steps `implementer checker`.
-A and C retain their suspended-implementer seed.
+A and C keep their seed of a queued implementer that holds no session.
 B and D start at step 1 of a stored configured default task; their real implementers register, answer ready and complete through the same-session handoff API.
 The production workflow advances the task to step 2 and starts checker, rather than the driver inserting or operator-spawning a checker claim.
 Checker uses its configured prompt without a per-claim prompt override.

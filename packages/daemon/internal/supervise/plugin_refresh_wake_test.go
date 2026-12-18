@@ -58,10 +58,15 @@ const (
 // ready has its registration accepted rather than refused for a contract this harness gives it
 // no way to speak.
 //
+<<<<<<< A
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
 // takes the shipped rate but one, which needs its turn to fall inside another bound of the
 // claim's (refreshWakeRate).
+=======
+// It parks at the rate these tests chose (wakeRate), so the turn comes one interval of it after
+// the burst is spent (pacedDeps), inside the harness's stop deadline (testStop, Timeouts.Stop).
+>>>>>>> A-target
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
@@ -152,6 +157,7 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
+<<<<<<< A
 // A suspension held over a claim whose refresh waits is ended at that wake's turn, as one held
 // over a waiting launch is (wakeNow, endHeld): the process the refresh would have replaced is
 // stopped by the suspension instead, and nothing is launched in its place. The claim's next
@@ -193,6 +199,8 @@ func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> A-target
 // A compaction asked for while the refresh's relaunch waits is a take that did not happen, as
 // one asked over a waiting launch is (compactStart): that relaunch lets the process go at its
 // turn, so there is nothing of its session worth ten minutes of a model. The claim is left
@@ -470,38 +478,44 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 // (commitPluginRelaunch, dispatch://INFRA-2712 R4), and the relaunch the lane still owes is not
 // lost by that: the next sweep reads the claim stale and posts it again (refreshStalePlugins).
 //
-// The refusal here is the tree's cleanup reserved, which suspends the claim for the daemon
-// (relaunchRefused), and the launch that follows is the daemon's own resume by rule once that
-// cleanup has cleared. An operator's resume is the same launch and reads the same, but it is
-// exempt from the pacing and so parks nothing (exemptWake): a paced one is taken here because
-// it parks a wake, and this case reads the kind of that wake as well as the kind of the line
-// its turn writes.
+// The refusal here is the tree's cleanup reserved, which ends the claim's session and leaves it
+// queued (relaunchRefused), and the launch that follows is the daemon's own start once that
+// cleanup has cleared. An operator's start is the same launch and reads the same, but it is
+// exempt from the pacing and so parks nothing (exemptWake): a paced one is taken here because it
+// parks a wake, and this case reads the kind of that wake as well as the kind of the line its turn
+// writes.
 //
+<<<<<<< A
 // The negative control is the intent left standing at the end of the decision (endRefreshLane's
 // last line removed): the resume's wake then parks under `plugin-refresh` and its line says the
 // lane ran a refresh it never raised.
+=======
+// The negative control is the intent left standing at the end of the decision (dropPluginIntent
+// removed from Machine.unlock): the start's wake then parks under `plugin-refresh` and its line
+// says the lane ran a refresh it never raised.
+>>>>>>> A-target
 func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *testing.T) {
 	h, _ := refreshRetryArmed(t)
 	// The tree's cleanup is reserved by the time the retry rechecks the lifecycle, which is the
-	// refusal that suspends the claim for the tree's close.
+	// refusal that ends the claim's session for the tree's close.
 	store := &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.m.deps.Store = store
 
 	h.advance(testProbe)
 
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon {
-		t.Fatalf("the refused retry left the claim %s suspended by %q, want %s by %q: the tree's close retires it",
-			c.State, c.SuspendedBy, StateSuspended, SuspendedByDaemon)
+	if c := h.claim(); c.State != StateQueued || c.Locator != nil {
+		t.Fatalf("the refused retry left the claim %s recording %+v, want %s with no process: the tree's close ends it",
+			c.State, c.Locator, StateQueued)
 	}
 	if intent := h.m.pluginRelaunch; intent != nil {
 		t.Fatalf("the machine holds the relaunch intent %+v after the refused retry, want none: nothing of this lane outlives the decision that held it", *intent)
 	}
 
-	// The cleanup clears and the claim is launched again, by the rule that says it owns its
-	// issue's phase, with a wave in the queue ahead of it so that this launch waits a turn.
+	// The cleanup clears and the claim is started again by the desired state, with a wave in the
+	// queue ahead of it so that this launch waits a turn.
 	store.refuse = false
 	queueAhead(h, 4)
-	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
+	h.must(RequestSpawn{Claim: h.token})
 
 	h.wantWaitingWake(WakeLaunch)
 
@@ -510,7 +524,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 	h.wantStarts(h.token, 2)
 	h.wantWakeLine(h.token, "kind=launch", "waited=true")
 	if lines := h.logs.lines(WakeRanMessage, "claim="+string(h.token), "kind=plugin-refresh"); len(lines) != 1 {
-		t.Fatalf("logged %v, want the one line of the refresh turn whose write failed: the resume's launch is none of this lane's", lines)
+		t.Fatalf("logged %v, want the one line of the refresh turn whose write failed: the start's launch is none of this lane's", lines)
 	}
 }
 

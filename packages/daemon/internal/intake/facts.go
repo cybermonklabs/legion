@@ -1589,9 +1589,7 @@ type CheckRun = record.AttemptRun
 // named (classify.ApplySettlement), so a context a settlement leaves out stays as it is kept.
 // StatusesUnread is a list the decoder could not read (decodeChecks): the rest of the settlement
 // stands, it names no status, and the pull request keeps the statuses it holds for the head, since
-// the merge keeps a context a settlement leaves out (classify.ApplySettlement). The flag's one
-// reader is the task of a role the settlement wakes, which names the failed ones of those kept
-// statuses (workflow's wakeOnSettlement).
+// the merge keeps a context a settlement leaves out (classify.ApplySettlement).
 //
 // Concluded is the settlement's concluded_runs: for a check whose latest run GitHub concluded
 // skipped, the newest run of that name the listener's record holds that concluded otherwise, each

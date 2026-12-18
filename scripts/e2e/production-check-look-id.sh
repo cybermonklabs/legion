@@ -53,8 +53,13 @@
 #                                  re-entered (part 8) stays open and takes the report of the look
 #                                  from the session of its turn, after that turn; it closes as not
 #                                  run at the next merge of the new run (part 9) and at a move to
+<<<<<<< A
 #                                  backlog (part 10, a child and then a root), queuing no issue
 #                                  close or suspension of its own; and the ready after a fresh
+=======
+#                                  icebox (part 10, a child and then a root), queuing no issue
+#                                  close or end_session row of its own; and the ready after a fresh
+>>>>>>> A-target
 #                                  session sends nothing of a look that ended (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon
 #                                  stopped, what a daemon of the release before leaves there, its

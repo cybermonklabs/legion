@@ -308,7 +308,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // stood so more than workflow.NoTurnBound since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
-// back, held by a claim that is suspended, failed or retired, when that task was first queued;
+// back, held by a claim that is queued, failed or retired, when that task was first queued;
 // and in every case no earlier than the end of the project's latest pause (floor). While the
 // claim's agent is not up, which is where a launch the wake pacing has parked stands, it counts
 // nothing. The pause keeps such a task unsent (supervise's sendPending), and stops at its ready
@@ -393,6 +393,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // confirming it raises the arm. A task first queued while the agent was up is counted from that
 // queueing, and one queued before a relaunch is counted from the relaunched agent's ready.
 //
+<<<<<<< A
 // In queued, launch_uncertain, launching, shim_connected and registered no agent is up to take a
 // prompt, so the task counts nothing. A launch the wake pacing has parked stands there
 // (supervise's waitOnMachine persists the claim launching), and the pacing lets launches out at
@@ -402,21 +403,34 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // would raise the arm before its agent was up, about a stall the resume's queue made, and spend
 // the arm's one mark for the run. A wave of wakes no pause held queues launches the same way, and
 // the rule is the same for it.
+=======
+// In launch_uncertain, launching, shim_connected and registered a launch is under way and no
+// agent is up to take a prompt yet, so the task counts nothing. A launch the wake pacing has
+// parked stands there (supervise's waitOnMachine persists the claim launching), and where a
+// deployment sets a rate (worker_wakes_per_minute) the pacing lets launches out at it. After a
+// pause, the resume lets
+// every launch the pause held out through it, so an architect near the back can wait past the
+// bound before its agent is up. Counting that wait would raise the arm about a stall the
+// resume's queue made and spend the arm's one mark for the run. A wave of wakes no pause held
+// queues launches the same way, and the rule is the same for it.
+>>>>>>> A-target
 //
 // A task a let-go took back from a turn (supervise.Delivery.Interrupted) is one a turn of the
 // architect did confirm. Every relaunch takes the claim's task back so (supervise's
-// Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint, the
-// stall backstop and a held suspension's deadline. The take-back keeps the task's id and its
+// Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint and
+// the stall backstop. The take-back keeps the task's id and its
 // QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
 // send it again, whose ready counts it again. The mark is never cleared, so a task a later refusal
 // takes back again is still counted from that ready, which is then the later moment anyway. In
-// suspended, failed and retired such a task counts nothing: a suspended claim has no process, and
-// its task waits for the resume, whose ready counts it again; a failed or a retired claim has no
-// process either, and no start reaches it without a relaunch, which is the second arm's reading.
+// a queued, a failed or a retired claim such a task counts nothing: none of them has a process,
+// and no start reaches it without a launch, whose ready counts it again or, for a failed or a
+// retired claim, the second arm's reading.
 //
-// A task no let-go took back, held by a suspended, failed or retired claim, is counted from the
+// A task no let-go took back, held by a queued, failed or retired claim, is counted from the
 // first queueing of its entry: no turn ever confirmed it, so the architect took nothing of it,
-// and a failed claim that holds it raises the second arm beside this one.
+// and a failed claim that holds it raises the second arm beside this one. A queued claim runs no
+// process and no launch of it is under way, which is where every end of a session leaves a claim
+// (a pause's, a backlog's), so its task stands untaken until something starts the claim.
 //
 // The first queueing of the entry is the moment rather than the task's own queueing where the
 // entry was queued before: a task retired unconfirmed puts its entry back (supervise's
@@ -432,7 +446,7 @@ func tookNothingSince(held record.RoleClaim, queued time.Time) (time.Time, bool)
 		return queued, true
 	case held.Pending.Interrupted:
 		return time.Time{}, false
-	case supervise.IsGone(held.State):
+	case supervise.IsGone(held.State), held.State == supervise.StateQueued:
 		return queued, true
 	}
 	return time.Time{}, false
@@ -503,7 +517,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		return ""
 	}
 	held := run.Claim
-	if held != nil && held.State != supervise.StateFailed && held.State != supervise.StateRetired {
+	if held != nil && held.State != supervise.StateFailed {
 		return ""
 	}
 	relaunch := workflow.ArchitectRelaunchOf(run, root, floor.at, now)

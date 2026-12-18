@@ -1,3 +1,4 @@
+<<<<<<< A
 package supervise
 
 import (
@@ -26,3 +27,5 @@ func TestADaemonSuspendDuringARuleResumeLaunchIsHeldUntilReady(t *testing.T) {
 		t.Fatalf("the claim records %q, want daemon", got)
 	}
 }
+=======
+>>>>>>> A-target

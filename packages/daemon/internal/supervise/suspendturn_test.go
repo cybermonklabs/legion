@@ -1,3 +1,4 @@
+<<<<<<< A
 package supervise
 
 import (
@@ -359,3 +360,5 @@ func TestASuspensionThatIsNeverHeldIsRefusedMidTurnAndHoldsNothing(t *testing.T)
 	h.wantState(StateIdle)
 	h.wantCalls("Suspend", 0)
 }
+=======
+>>>>>>> A-target

@@ -1422,8 +1422,13 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	t.Run("a child moved to backlog", func(t *testing.T) {
 		pool := migratedPool(t)
 		applyRefusingNothing(t, pool, closingTree(t, pool, ""), intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
+<<<<<<< A
 			Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		wantEachRole(t, superviseRequests(t, pool, "suspend"), "LEGION-209", "")
+=======
+			Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"})
+		wantEachRole(t, superviseRequests(t, pool, "end_session"), "LEGION-209", "")
+>>>>>>> A-target
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a move to backlog", closed)
 		}
@@ -1435,7 +1440,7 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 		applyRefusingNothing(t, pool, deploymentEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
+		wantEachRole(t, superviseRequests(t, pool, "end_session"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
 		}

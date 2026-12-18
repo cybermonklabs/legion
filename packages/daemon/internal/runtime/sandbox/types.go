@@ -183,7 +183,7 @@ type Store interface {
 	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
 	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
-	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
+	// daemon's orphan sweep still knows, queued and failed ones included. The sweep reads it under
 	// the controller's pod turn, since the known set it was handed was read before it listed.
 	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
 	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose

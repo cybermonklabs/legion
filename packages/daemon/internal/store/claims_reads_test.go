@@ -351,7 +351,7 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
+			(array['idle', 'working', 'queued', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
 	migrateThrough(t, st, claimsReadsVersion)
@@ -362,7 +362,7 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateRetired
+	c.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}

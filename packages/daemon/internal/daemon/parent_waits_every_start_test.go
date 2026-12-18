@@ -86,7 +86,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, starting no role", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := waitingParentRunner(t, publisher)
-		implementer := suspendedClaim(t, sup, claim.RoleImplementer)
+		implementer := queuedClaim(t, sup, claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", waitingParentsAsk, time.Now().Add(-time.Minute)))
 
 		drainAt(t, runner, 0, "the ask's attempt")
@@ -97,8 +97,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if lines := loggedLines(t, logs.String(), mergeForwardLeftLine); len(lines) != 1 || lines[0]["why"] != "the record holds no merge forward" {
 			t.Fatalf("the ask logged %v, want one line naming why: the record holds no merge forward", lines)
 		}
-		if held := implementer.Claim(); held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the implementer is %s by %s, want it still suspended by the daemon: the ask started no role", held.State, held.SuspendedBy)
+		if held := implementer.Claim(); held.State != supervise.StateQueued {
+			t.Fatalf("the implementer is %s, want it still queued: the ask started no role", held.State)
 		}
 	})
 }

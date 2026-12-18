@@ -34,7 +34,7 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	r.owesOpening(reconcileChild, record.AudienceHolder)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 3, To: 5}, "")
-	childToken := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	childToken := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	rootToken := mustClaimToken(t, reconcileRoot, claim.RoleArchitect)
 	childClaim := supervise.Claim{Token: childToken, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild, Role: claim.RoleImplementer}
 	rootClaim := supervise.Claim{Token: rootToken, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot, Role: claim.RoleArchitect}

@@ -159,8 +159,6 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 // issue is silent to each of them only past WaitSilenceBound.
 //
 // Terms the code does not show:
-//   - a suspension held for the agent's turn is not a term: no record carries it
-//     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
 func SilentPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
@@ -623,12 +621,12 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	return row
 }
 
-// suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
-// suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
-// own suspend, which the executor finds no claim for and finishes.
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
+// endSessions ends the session of every claim role holds on issue, for reason, which each claim
+// logs: a role can hold two claims (a second agent's numbered claim beside its own) — and each
+// gets an end_session row naming it (claimTargets, record.SuperviseRequest.Claim), which the
+// executor reads to end that claim's session (record.SuperviseRequest.ClaimOf). A role with no
+// claim enqueues the role's own end_session, which the executor finds no claim for and finishes.
+func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
 	targets, err := e.claimTargets(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -639,7 +637,7 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 			continue
 		}
 		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role,
 			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}
@@ -647,7 +645,7 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if found {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
@@ -1337,9 +1335,8 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
-// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule and of
-// the cutover's repair of a merger the `awaiting_merge` cutover left released (resume.go's
-// startSuspendedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
+// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule
+// (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
 // of the door the start comes through (startMarks). A mark names that door and not the task's
 // text, so what a claim behind its entry is sent is composed in one place however the start is
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
@@ -1351,7 +1348,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
 // sweep of its own each minute, its repair of a slot whose worker has no task, readyWorkerTask,
-// the boot's resume by rule, the cutover's repair and the silence repair. Each of them sends work the record already
+// the boot's resume by rule and the silence repair. Each of them sends work the record already
 // owes the role — the entry and its task were written by the fact that raised the number, and
 // that fact marked the issue moved where it wrote them (enter's two callers, start and
 // StartPromotedWorker, both come through started as news of the issue) — so the movement is the
@@ -1502,7 +1499,7 @@ type startMarks struct {
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
 	// mid-phase worker sets it (StartPromotedWorker), and so do the boot's resume and the silence
-	// repair of a claim level with the entry its run names (startSuspendedOwner, repairSilence).
+	// repair of a claim level with the entry its run names (startQueuedOwner, repairSilence).
 	resumeTask bool
 	// roundNamed says the task ends with the daemon's sentences of the round already
 	// (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three starts
@@ -1517,7 +1514,7 @@ type startMarks struct {
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
 	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
 	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startSuspendedOwner).
+	// (startQueuedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -1537,7 +1534,7 @@ type startMarks struct {
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
 	// the outbox never sees it. sendOwedEntry sets it on every start it writes, which is where
 	// the rule for the sends of an owed entry stands. The boot's resume by rule and the silence
-	// repair set it when they send a level claim the phase's resume task (startSuspendedOwner,
+	// repair set it when they send a level claim the phase's resume task (startQueuedOwner,
 	// repairSilence), since that resume is the same work sent again. The other starts are news of
 	// the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
@@ -1574,21 +1571,11 @@ type startMarks struct {
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
-// until the issue's mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
-// merged nothing in the issue's own repository names none at all.
-// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once a turn began of a task whose acknowledged prompt carried the start command
-// (record.Store.MarkBranchStarted), so a start written before it — the change's first start, a
-// retry or an owed send of an entry whose start no turn read, the return out of
-// awaiting_children of a parent whose start the pass ended or retired before its turn — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it composes the start command and carries
-// none where it stands, and `legion working-copy` changes nothing where the working copy already
-// stands at the branch's commit (workspace.StartAtBranch).
+// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): each agent
+// session starts its own working copy at it, and `legion working-copy` changes nothing where the
+// working copy already stands at the branch's commit (workspace.StartAtBranch). A change whose run
+// before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //
@@ -1597,7 +1584,7 @@ type startMarks struct {
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
 // names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
-// it (startSuspendedOwner), and which the silence repair calls for a silent claim standing below it
+// it (startQueuedOwner), and which the silence repair calls for a silent claim standing below it
 // (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
@@ -1646,22 +1633,23 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 	return nil
 }
 
-// startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge it starts from moved (nextChangeStartAt), for a start of an issue
-// on a next change whose start there has not run in its generation
-// (record.Issue.BranchStartedGeneration), and none otherwise, a change whose run before merged
-// nothing in the issue's own repository among them. The branch is legion/<KEY>, the issue's own,
-// and the merge is the newest merge of the run the change left in that repository
-// (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked merge of another
-// repository. So only a start on the issue's own working copy names it: a run with no plan rows,
-// which every next change is until a plan of its generation is registered, and a task of a plan
-// that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own starts
-// that branch from its needs' work (record.TaskBranch), in a working copy of its own, and names
-// none, so the start at the branch, the mark it raises and the head it fills
-// (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
+// startAtOf is where a start of s's step begins its worker's own working copy of the issue's
+// branch (started's rule): the issue's branch, which the merge it starts from moved
+// (nextChangeStartAt), for every start of an issue on a next change, and none otherwise, a change
+// whose run before merged nothing in the issue's own repository among them. Each agent session
+// works in a copy of its own, so each start of the generation names the start, and a session whose
+// copy already stands at the branch moves nothing (workspace.StartAtBranch). The branch is
+// legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
+// that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
+// merge of another repository. So only a start on the issue's own branch names it: a run with no
+// plan rows, which every next change is until a plan of its generation is registered, and a task of
+// a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
+// starts that branch from its needs' work (record.TaskBranch), in working copies of its own, and
+// names none, so the start at the branch and the head it fills
+// (record.Store.FillNextChangeStartHead) are the issue's own branch's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
-	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
 		return nil
 	}
 	return nextChangeStartAt(issue)
@@ -1858,8 +1846,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// and it is marked here rather than at each caller because this is where every start of a
 	// phase worker is written: every one of them is built by Engine.started, which a transition's
 	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
-	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
-	// repair's and the silence repair's) all go through. The moment
+	// owed entry and the two resumes of a claim level with its entry (the boot's and the silence
+	// repair's) all go through. The moment
 	// is the one the caller was handed, the fact's own, not a clock read again here.
 	//
 	// It is marked whether or not the row written takes out one the issue already owes: an issue
@@ -2457,7 +2445,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged

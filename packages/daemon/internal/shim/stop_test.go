@@ -159,7 +159,7 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		// subtract it would spend that span a second time after the grace, and the stop of an
 		// agent that ignores its SIGTERM would run past the floor the daemon's configuration
 		// refuses a worker_stop_timeout_seconds under (shim.MinStopGrace, which that refusal names)
-		// — the point at which the launcher SIGKILLs the shim, leaving the warm-up's lease behind.
+		// — the point at which the launcher SIGKILLs the shim.
 		span := procgroup.StopGrace + procgroup.WaitDelay
 		drain := clock.nextAny(t, "the drain of the commands the daemon asked for")
 		if left := max(span-ended, 0); drain.d >= span || drain.d > left {

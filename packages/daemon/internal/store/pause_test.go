@@ -19,10 +19,10 @@ import (
 var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
 // seedPauseClaims is project legion as a pause finds it: an idle implementer of LEGION-208 and a
-// working tester of LEGION-209, which the pause stops; the architect of LEGION-208 an idle release
-// left released, a failed reviewer and a retired merger, which run nothing to stop; the project's
-// controller, which the pause never stops; and an idle implementer of another project on the same
-// database, which is no claim of this one.
+// working tester of LEGION-209, which the pause stops; the architect of LEGION-208, whose session
+// an earlier end left queued, a failed reviewer and a retired merger, which run nothing to stop; the project's
+// idle controller, which an operator's pause stops and the controller's own pause does not; and an
+// idle implementer of another project on the same database, which is no claim of this one.
 func seedPauseClaims(t *testing.T, st *Store) {
 	t.Helper()
 	for _, c := range []supervise.Claim{
@@ -31,11 +31,11 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-legion-legion-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateWorking},
 		{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon},
+			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateQueued},
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
-			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
+			Role: claim.RoleMerger, Generation: 1, State: supervise.StateQueued},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
@@ -123,11 +123,12 @@ func openPauseStops(t *testing.T, st *Store, pause int64) []PauseStop {
 }
 
 // The pause's transaction writes one stop row and one pause_stop outbox row for each live claim
-// of the project, and for none of the rest: not a claim already released, failed or retired, not
-// the controller's, and not another project's on the same database. The operator's pause queues
-// the controller's notice under the project's key. A second pause is refused with the pause that
-// stands and writes nothing.
-func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T) {
+// of the project, and for none of the rest: not a claim already released, failed or retired, and
+// not another project's on the same database. An operator's pause stops the controller as well
+// (design row 32: a person stops the controller by pausing its project). The operator's pause
+// queues the controller's notice under the project's key. A second pause is refused with the
+// pause that stands and writes nothing.
+func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -137,7 +138,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	if pause.ID == 0 || pause.Project != "LEGION" || !pause.Since.Equal(pausedAt) || pause.By.Kind != PauseByOperator || pause.Ended() {
 		t.Fatalf("pause = %+v, want an open pause of LEGION by the operator at %s", pause, pausedAt)
 	}
-	want := []claim.Token{"legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}
+	want := []claim.Token{claim.ControllerToken("legion"), "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}
+	slices.Sort(want)
 	if len(stops) != len(want) {
 		t.Fatalf("the pause asked to stop %+v, want %v", stops, want)
 	}
@@ -147,8 +149,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 		}
 	}
 	open := openPauseStops(t, st, pause.ID)
-	if len(open) != 2 || open[0].Claim != want[0] || open[1].Claim != want[1] || !open[0].AskedAt.Equal(pausedAt) {
-		t.Fatalf("open stops = %+v, want the two live claims asked at %s", open, pausedAt)
+	if len(open) != len(want) || open[0].Claim != want[0] || open[1].Claim != want[1] || open[2].Claim != want[2] || !open[0].AskedAt.Equal(pausedAt) {
+		t.Fatalf("open stops = %+v, want the three live claims asked at %s", open, pausedAt)
 	}
 
 	rows, err := st.Pool().Query(ctx, `select issue, payload from outbox where kind = 'supervise' order by id`)
@@ -165,7 +167,7 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 		stopRows = append(stopRows, row)
 	}
 	rows.Close()
-	if len(stopRows) != 2 {
+	if len(stopRows) != len(want) {
 		t.Fatalf("supervise rows = %d, want one pause_stop row per live claim", len(stopRows))
 	}
 	for i, row := range stopRows {
@@ -174,8 +176,14 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 			t.Fatalf("decode the stop row of %s: %v", row.Issue, err)
 		}
 		request := payload.(record.SuperviseRequest)
-		if request.Op != "pause_stop" || request.Pause != pause.ID || row.Issue != stops[i].Issue || request.Role != stops[i].Role {
-			t.Fatalf("stop row %d = %s %+v, want the pause_stop of %s's %s for pause %d", i, row.Issue, request, stops[i].Issue, stops[i].Role, pause.ID)
+		// A claim of no issue of this project, the controller's, is keyed by the project
+		// (pauseStopRow, as the daemon's pause.StopKey keys it).
+		key := stops[i].Issue
+		if project, _, _ := strings.Cut(key, "-"); project != "LEGION" {
+			key = "LEGION"
+		}
+		if request.Op != "pause_stop" || request.Pause != pause.ID || row.Issue != key || request.Role != stops[i].Role {
+			t.Fatalf("stop row %d = %s %+v, want the pause_stop of %s's %s for pause %d", i, row.Issue, request, key, stops[i].Role, pause.ID)
 		}
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice' and issue = 'LEGION'
@@ -196,8 +204,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	if got := pauseCount(t, st, `select count(*) from project_pauses`); got != 1 {
 		t.Fatalf("pauses = %d after the refusal, want the one that stands", got)
 	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_stops`); got != 2 {
-		t.Fatalf("stops = %d after the refusal, want the first pause's two", got)
+	if got := pauseCount(t, st, `select count(*) from project_pause_stops`); got != 3 {
+		t.Fatalf("stops = %d after the refusal, want the first pause's three, the controller's among them", got)
 	}
 
 	read, found, err := st.OpenPause(ctx, "LEGION")
@@ -209,6 +217,45 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	}
 	if _, found, err := st.OpenPause(ctx, "INFRA"); err != nil || found {
 		t.Fatalf("OpenPause of another project = %t, %v; want none", found, err)
+	}
+}
+
+// Who made the pause decides whether it stops the controller (design row 32): an operator's pause
+// is a person stopping the project, the controller with it, so its transaction asks the
+// controller's live claim to stop as it asks every other; the controller's own pause leaves the
+// controller running, so that it can resume the project, and asks every other live claim alone.
+func TestAnOperatorsPauseStopsTheControllerAndTheControllersOwnPauseDoesNot(t *testing.T) {
+	t.Parallel()
+	controller := claim.ControllerToken("legion")
+	for _, tc := range []struct {
+		name      string
+		by        PauseActor
+		stopsCtrl bool
+	}{
+		{name: "an operator's pause", by: PauseActor{Kind: PauseByOperator}, stopsCtrl: true},
+		{name: "the controller's own pause", by: PauseActor{Kind: PauseByController, Session: "session-1"}, stopsCtrl: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seedPauseClaims(t, st)
+			pause, stops, err := st.Pause(context.Background(), PauseRequest{Project: "LEGION", By: tc.by,
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
+			if err != nil {
+				t.Fatalf("pause LEGION as %s: %v", tc.by.Kind, err)
+			}
+			if got := pause.HoldsController(); got != tc.stopsCtrl {
+				t.Fatalf("the pause by %s holds the controller = %t, want %t", tc.by.Kind, got, tc.stopsCtrl)
+			}
+			asked := slices.ContainsFunc(stops, func(stop PauseStopClaim) bool { return stop.Claim == controller })
+			open := slices.ContainsFunc(openPauseStops(t, st, pause.ID), func(stop PauseStop) bool { return stop.Claim == controller })
+			if asked != tc.stopsCtrl || open != tc.stopsCtrl {
+				t.Fatalf("the pause by %s asked the controller to stop = %t with an open stop = %t, want %t", tc.by.Kind, asked, open, tc.stopsCtrl)
+			}
+			if len(stops) != 2+map[bool]int{true: 1}[tc.stopsCtrl] {
+				t.Fatalf("the pause by %s asked %d claims to stop (%+v), want the implementer and the tester, and the controller only for an operator", tc.by.Kind, len(stops), stops)
+			}
+		})
 	}
 }
 
@@ -270,8 +317,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if resumed.Pause.ID != pause.ID || !resumed.Pause.EndedAt.Equal(resumedAt) || resumed.Pause.EndedBy != operator {
 		t.Fatalf("resumed pause = %+v, want pause %d ended at %s by the operator", resumed.Pause, pause.ID, resumedAt)
 	}
-	if resumed.DeletedStopRows != 1 {
-		t.Fatalf("deleted stop rows = %d, want the implementer's, which had not run", resumed.DeletedStopRows)
+	if resumed.DeletedStopRows != 2 {
+		t.Fatalf("deleted stop rows = %d, want the implementer's and the controller's, which had not run", resumed.DeletedStopRows)
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'pause_stop' and issue = $1`, tester.Issue); got != 1 {
 		t.Fatalf("the tester's running stop row: %d left, want it kept to run to its end", got)
@@ -279,8 +326,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and issue = $1`, implementer.Issue); got != 0 {
 		t.Fatalf("the implementer's unrun stop row: %d left, want it deleted", got)
 	}
-	if len(resumed.Cancelled) != 2 || resumed.Cancelled[0].End != PauseStopCancelled || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
-		t.Fatalf("cancelled stops = %+v, want both open stops cancelled at %s", resumed.Cancelled, resumedAt)
+	if len(resumed.Cancelled) != 3 || resumed.Cancelled[0].End != PauseStopCancelled || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
+		t.Fatalf("cancelled stops = %+v, want the three open stops cancelled at %s, the controller's among them", resumed.Cancelled, resumedAt)
 	}
 	if open := openPauseStops(t, st, pause.ID); len(open) != 0 {
 		t.Fatalf("open stops after the resume = %+v; want none", open)
@@ -303,102 +350,6 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	last, found, err := st.LastEndedPause(ctx, "LEGION")
 	if err != nil || !found || last.ID != pause.ID || !last.EndedAt.Equal(resumedAt) {
 		t.Fatalf("LastEndedPause = %+v, %t, %v; want pause %d", last, found, err, pause.ID)
-	}
-
-	// The tester's stop ends after the resume: its stop row, which the resume cancelled, ends
-	// stopped, with the launch it was owed.
-	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStoppedTx(ctx, tx, pause, tester, resumedAt.Add(time.Minute), true)
-		return err
-	}); err != nil {
-		t.Fatalf("record the tester's late stop: %v", err)
-	}
-	var end string
-	var owed bool
-	if err := st.Pool().QueryRow(ctx, `select ended_as, launch_owed from project_pause_stops where pause_id = $1 and claim = $2`,
-		pause.ID, string(tester.Claim)).Scan(&end, &owed); err != nil {
-		t.Fatalf("read the tester's stop: %v", err)
-	}
-	if end != string(PauseStopStopped) || !owed {
-		t.Fatalf("the tester's stop ended %s, owed %t; want stopped with its launch owed", end, owed)
-	}
-}
-
-// The resume starts each claim its pause stopped, and the store names them: a claim whose stop of
-// the pause, or a stop that ended while the pause stood, is `stopped` and that still stands
-// suspended by the daemon, where its issue stands in the workflow, or where the daemon records no
-// issue of it (an operator's spawn) and its stop was owed a launch; a spawn of another project's
-// issue, whose stop the pause records under its own project, among them, and so is such a spawn
-// whose issue another project's daemon records on the same database: that record is of another
-// project, so it is no record of this one's. Not a spawn whose stop was owed nothing, not a claim
-// that runs again, not a claim of an issue moved to backlog, and not a stop of an earlier pause
-// that ended before this one began.
-func TestTheResumeStartsTheClaimsItsPauseStopped(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	operator := PauseActor{Kind: PauseByOperator}
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1),
-			('LEGION-90', 'LEGION-90', 'LEGION', 'parked', 'implementing', 1, 'backlog', 'A', 1),
-			('OTHER-6', 'OTHER-6', 'OTHER', 'root', 'planning', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record LEGION-208, the backlogged LEGION-90 and OTHER's OTHER-6: %v", err)
-	}
-	stopOf := func(issue string, state supervise.ClaimState, by supervise.SuspendSource) PauseStopClaim {
-		t.Helper()
-		token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
-			Generation: 1, State: state, SuspendedBy: by}); err != nil {
-			t.Fatalf("seed the claim of %s: %v", issue, err)
-		}
-		return PauseStopClaim{Claim: token, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1}
-	}
-	suspended, daemon := supervise.StateSuspended, supervise.SuspendedByDaemon
-	stopped := func(pause Pause, stop PauseStopClaim, at time.Time, owed bool) {
-		t.Helper()
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := RecordPauseStoppedTx(ctx, tx, pause, stop, at, owed)
-			return err
-		}); err != nil {
-			t.Fatalf("record the stop of %s: %v", stop.Claim, err)
-		}
-	}
-
-	earlier, _ := pauseLegion(t, st, pausedAt.Add(-2*time.Hour))
-	stopped(earlier, stopOf("LEGION-81", suspended, daemon), pausedAt.Add(-90*time.Minute), true)
-	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: operator, At: pausedAt.Add(-time.Hour)}); err != nil {
-		t.Fatalf("resume the earlier pause: %v", err)
-	}
-	pause, _ := pauseLegion(t, st, pausedAt)
-	spawn := stopOf("LEGION-77", suspended, daemon)
-	stopped(pause, spawn, pausedAt.Add(time.Minute), true)
-	stopped(pause, stopOf("LEGION-78", suspended, daemon), pausedAt.Add(time.Minute), false)
-	inWorkflow := stopOf("LEGION-208", suspended, daemon)
-	stopped(pause, inWorkflow, pausedAt.Add(time.Minute), true)
-	stopped(pause, stopOf("LEGION-79", supervise.StateIdle, ""), pausedAt.Add(time.Minute), true)
-	stopped(pause, stopOf("LEGION-90", suspended, daemon), pausedAt.Add(time.Minute), true)
-	// A spawn of another project's issue, stopped under this project's pause, and one whose issue
-	// the OTHER project's daemon records.
-	foreign := stopOf("OTHER-5", suspended, daemon)
-	stopped(pause, foreign, pausedAt.Add(time.Minute), true)
-	recordedForeign := stopOf("OTHER-6", suspended, daemon)
-	stopped(pause, recordedForeign, pausedAt.Add(time.Minute), true)
-	late := stopOf("LEGION-82", suspended, daemon)
-	stopped(earlier, late, pausedAt.Add(10*time.Minute), true)
-	ended, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: operator, At: pausedAt.Add(time.Hour)})
-	if err != nil {
-		t.Fatalf("resume LEGION: %v", err)
-	}
-
-	resumed, err := st.PauseStoppedClaims(ctx, ended.Pause, []string{"backlog", "done", "canceled"})
-	if err != nil {
-		t.Fatalf("read the claims the pause stopped: %v", err)
-	}
-	if want := []claim.Token{inWorkflow.Claim, spawn.Claim, late.Claim, foreign.Claim, recordedForeign.Claim}; !slices.Equal(resumed, want) {
-		t.Fatalf("the claims pause %d stopped that its resume starts = %v, want %v", ended.Pause.ID, resumed, want)
 	}
 }
 
@@ -447,55 +398,5 @@ func TestTheLastPauseIsTheNewestTheResumeEnded(t *testing.T) {
 	third, _ := pauseLegion(t, st, pausedAt.Add(4*time.Hour))
 	if got := openOrLast(); got.ID != third.ID || !got.EndedAt.IsZero() {
 		t.Fatalf("OpenOrLastPauseTx while the third pause stands = pause %d ended %s; want the open pause %d", got.ID, got.EndedAt, third.ID)
-	}
-}
-
-// A pause's own stop of a role is recorded on the role's newest stop row of that pause
-// (RecordPauseStoppedTx): a stop the role's takeover ended stays as it ended, the stop the gate
-// records after it is a row of its own, and a later stop the pause's suspension makes of the role
-// only adds the launch it owes to that newest row, since the role is already stopped.
-//
-// The negative control is RecordPauseStoppedTx reading the pause's stops of the role oldest
-// first: the third record finds the taken-over row, writes a third row and answers that it
-// recorded a stop, where the role's newest row already says it stopped.
-func TestAPausesStopOfARoleIsRecordedOnItsNewestStopRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	seedPauseClaims(t, st)
-	pause, stops := pauseLegion(t, st, pausedAt)
-	var implementer PauseStopClaim
-	for _, stop := range stops {
-		if stop.Claim == "legion-legion-legion-208-implementer" {
-			implementer = stop
-		}
-	}
-	if implementer.Claim == "" {
-		t.Fatalf("the pause asked no stop of the implementer of LEGION-208: %+v", stops)
-	}
-	if ended, err := st.EndPauseStop(ctx, pause.ID, implementer.Claim, PauseStopTakenOver, pausedAt.Add(time.Minute)); err != nil || !ended {
-		t.Fatalf("end the implementer's stop as taken over = %t, %v; want it ended", ended, err)
-	}
-	recordStop := func(at time.Time, launchOwed bool) bool {
-		t.Helper()
-		var recorded bool
-		inTx(t, st, func(tx pgx.Tx) error {
-			var err error
-			recorded, err = RecordPauseStoppedTx(ctx, tx, pause, implementer, at, launchOwed)
-			return err
-		})
-		return recorded
-	}
-	if !recordStop(pausedAt.Add(2*time.Minute), false) {
-		t.Fatalf("the stop after the takeover answered that the role was already stopped; want a stop of its own recorded")
-	}
-	if recordStop(pausedAt.Add(3*time.Minute), true) {
-		t.Fatalf("the second stop answered that it recorded a stop; want the role's newest row, which already ended stopped, to stand")
-	}
-	rows := pauseCount(t, st, `select count(*) from project_pause_stops where pause_id = $1 and claim = $2`, pause.ID, string(implementer.Claim))
-	owed := pauseCount(t, st, `select count(*) from project_pause_stops where pause_id = $1 and claim = $2
-		and ended_as = 'stopped' and launch_owed and ended_at = $3`, pause.ID, string(implementer.Claim), pausedAt.Add(2*time.Minute))
-	if rows != 2 || owed != 1 {
-		t.Fatalf("the pause's stop rows of the implementer = %d, with %d stopped at the second record owing a launch; want 2 rows, the newest owing the launch", rows, owed)
 	}
 }

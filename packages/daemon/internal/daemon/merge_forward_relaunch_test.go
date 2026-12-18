@@ -85,13 +85,13 @@ func resumedWithTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *s
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
-	machine := recordedSuspendedClaim(t, runner, claim.RoleImplementer)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	// The listener resolves the role to the session the claim records, as it does once that
 	// session claimed its role.
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
-	if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: token, By: supervise.AskedByOperator}); err != nil {
-		t.Fatalf("RequestResume of the implementer: %v", err)
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+		t.Fatalf("the operator's start of the implementer: %v", err)
 	}
 	machine.Wait()
 	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation < 2 {
@@ -803,7 +803,7 @@ func TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch(t *testing.T) {
 func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 	r.t.Helper()
 	retired := r.machine.Claim()
-	if retired.State != supervise.StateRetired {
+	if retired.State != supervise.StateQueued {
 		r.t.Fatalf("after %s the implementer is %s, want retired", ended, retired.State)
 	}
 	if current, from := r.recordedPhase(); current != phase.Testing || from != "" {

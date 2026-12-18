@@ -138,7 +138,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	afterStopped = slices.DeleteFunc(afterStopped, func(w *pacingWake) bool { return w == fresh })
 	afterOperator = slices.DeleteFunc(afterOperator, func(w *pacingWake) bool { return w == fresh })
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
-	r.awaitClaimState(stopped.key.claim, supervise.StateRetired)
+	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
 	stopped.waiting = false
 	r.clock.advanceTo(r.origin.Add(3 * testWakeInterval / 6))
 	laterSecond := r.deathWake("Second join after both old launch places", live[501], true)
@@ -166,7 +166,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	// The operator restarts a stopped phase worker at its old place. Retrying a launch that
 	// still waits instead runs it immediately, without moving the clock or consuming a turn.
 	r.operatorAction(operatorStopped, "stop")
-	r.awaitClaimState(operatorStopped.key.claim, supervise.StateRetired)
+	r.awaitClaimState(operatorStopped.key.claim, supervise.StateQueued)
 	operatorStopped.waiting = false
 	r.checkpoint("after the operator's stop, before its retry")
 	r.operatorAction(operatorStopped, "retry")
@@ -215,7 +215,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		t.Fatalf("the stop did not pass the old turn with later First wakes still waiting: A=%+v H1=%+v H2=%+v H3=%+v",
 			charged.out, h1.out, h2.out, h3.out)
 	}
-	r.awaitClaimState(charged.key.claim, supervise.StateRetired)
+	r.awaitClaimState(charged.key.claim, supervise.StateQueued)
 	r.controllerAction(controller, "/legion/v1/agents/retry", charged)
 	charged.waiting, charged.kept, charged.entry = true, true, r.turn
 	returned := r.checkpoint("charged-death relaunch returned in First at its original position")
@@ -298,7 +298,7 @@ func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimSta
 func (r *pacingLive) stoppedByController(controller *p0StartLive, w *pacingWake) {
 	r.t.Helper()
 	r.controllerAction(controller, "/legion/v1/agents/stop", w)
-	r.awaitClaimState(w.key.claim, supervise.StateRetired)
+	r.awaitClaimState(w.key.claim, supervise.StateQueued)
 	w.waiting = false
 }
 

@@ -302,11 +302,11 @@ func TestPodUpdateBoundTellsNobodyOfARoundWhoseClaimsNeverAnswer(t *testing.T) {
 	wantNoRefusedNotice(t, rig)
 }
 
-// suspendedAfterTheSnapshot is a round over the implementer alone, and the snapshot a sweep took of
-// it just before the implementer was suspended by: no live claim records a process in the round's
-// pod, and the snapshot still does, so a sweep made on that snapshot reaches the round with no
-// process in its pod (roundWithNoProcessInItsPod) while its drift read of the pod answers.
-func suspendedAfterTheSnapshot(t *testing.T, by supervise.SuspendSource) (*podUpdateRig, []supervise.Claim) {
+// endedAfterTheSnapshot is a round over the implementer alone, and the snapshot a sweep took of
+// it just before the daemon ended the implementer's session: no live claim records a process in
+// the round's pod, and the snapshot still does, so a sweep made on that snapshot reaches the round
+// with no process in its pod (roundWithNoProcessInItsPod) while its drift read of the pod answers.
+func endedAfterTheSnapshot(t *testing.T) (*podUpdateRig, []supervise.Claim) {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -314,7 +314,7 @@ func suspendedAfterTheSnapshot(t *testing.T, by supervise.SuspendSource) (*podUp
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
 	group := rig.snapshot()
-	rig.suspendBy(claim.RoleImplementer, by)
+	rig.endSession(claim.RoleImplementer)
 	return rig, group
 }
 
@@ -334,7 +334,7 @@ func suspendedAfterTheSnapshot(t *testing.T, by supervise.SuspendSource) (*podUp
 func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 	t.Parallel()
 	t.Run("replaced by issue and told nothing", func(t *testing.T) {
-		rig, group := suspendedAfterTheSnapshot(t, supervise.SuspendedByDaemon)
+		rig, group := endedAfterTheSnapshot(t)
 		rig.clockAt(podUpdateBound.Add(-time.Minute))
 		rig.s.reconcilePodUpdates(rig.ctx, group)
 
@@ -366,7 +366,7 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 	})
 
 	t.Run("a refused replacement by issue is told once at the bound", func(t *testing.T) {
-		rig, group := suspendedAfterTheSnapshot(t, supervise.SuspendedByDaemon)
+		rig, group := endedAfterTheSnapshot(t)
 		refused := errors.New("the API server refused the Sandbox's suspension")
 		rig.rt.FailReplaceIssuePod(refused)
 
@@ -479,7 +479,7 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 	// and its read of the round's own pod, made once it finds no live claim recording a process
 	// there, fails.
 	withNoProcess := func(t *testing.T) (*podUpdateRig, func()) {
-		rig, group := suspendedAfterTheSnapshot(t, supervise.SuspendedByDaemon)
+		rig, group := endedAfterTheSnapshot(t)
 		return rig, func() {
 			rig.s.runtime = &podUnreadAfterTheDriftRead{Runtime: rig.rt, err: unread}
 			rig.s.reconcilePodUpdates(rig.ctx, group)
@@ -850,7 +850,7 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 // the read or later report that the bound stepped over an answer the tester had given.
 func TestPodUpdateReadsTheWorkspaceOverAnAnswerReadWhileItsMachineDecides(t *testing.T) {
 	t.Parallel()
-	rig := answeredBeforeTheBound(t, suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := answeredBeforeTheBound(t, queuedRole(claim.RolePlanner))
 	rig.clockAt(podUpdateBound)
 	release := rig.holdInDecision(claim.RoleTester)
 	rig.tick()
@@ -918,8 +918,8 @@ func TestPodUpdateAsksAClaimOnceItsAgentIsReady(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateSuspended, session: true,
-			contract: readyWorker(claim.RoleTester).contract, suspendedBy: supervise.SuspendedByDaemon},
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
+			contract: readyWorker(claim.RoleTester).contract},
 	)
 	rig.drifts(podUpdateDrift)
 	asksOf := func() map[claim.Role]int {

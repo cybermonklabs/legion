@@ -326,10 +326,10 @@ func (r *lacksRoleRig) implementer() claim.Token { return r.token(r.issue, claim
 
 // lacksRoleChecker is the checker's claim of the rig's issue in state, with no process and no
 // session, suspended or failed by by.
-func lacksRoleChecker(state supervise.ClaimState, by supervise.SuspendSource) func(*lacksRoleRig) supervise.Claim {
+func lacksRoleChecker(state supervise.ClaimState) func(*lacksRoleRig) supervise.Claim {
 	return func(r *lacksRoleRig) supervise.Claim {
 		return supervise.Claim{Token: r.checker(), Project: r.project, Tree: r.issue, Issue: r.issue, Role: checkerRole, Generation: 1,
-			ServingGeneration: 1, State: state, SuspendedBy: by, PluginContract: api.DaemonAPIVersion()}
+			ServingGeneration: 1, State: state, PluginContract: api.DaemonAPIVersion()}
 	}
 }
 
@@ -649,7 +649,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	})
 	t.Run("a retry", func(t *testing.T) {
 		t.Parallel()
-		r := newLacksRoleRig(t, lacksRoleChecker(supervise.StateFailed, ""))
+		r := newLacksRoleRig(t, lacksRoleChecker(supervise.StateFailed))
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/retry", nil)
 		r.wantCheckerWaits("the operator's retry")
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})

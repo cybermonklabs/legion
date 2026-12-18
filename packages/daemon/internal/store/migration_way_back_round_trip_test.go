@@ -12,8 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
+<<<<<<< A
 // sliceRoundTripVersions are the migrations the p-agents slice's (A) layer adds (20261214120300 to
 // 20261216063446) and, of the earlier migrations whose tests that slice's change moved, each whose
+=======
+// sliceRoundTripVersions are the migrations the p-agents slice adds (20261214120100 to
+// 20261217065353) and, of the earlier migrations whose tests that slice's change moved, each whose
+>>>>>>> A-target
 // header carries a way back that gives back the schema before it.
 // TestEachWayBackRestoresTheDatabaseBeforeItsMigration holds each of them to going up, back and up
 // again with nothing lost.
@@ -25,16 +30,40 @@ import (
 // run first, newest first, as a rollback does (runTheWaysBack), are held by those tests alone.
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
+<<<<<<< A
 	idleReleaseRemovedVersion, suspensionRemovedVersion, deliveryShimRecordVersion, backstopWakesRemovedVersion,
 	silenceDeadlinesVersion,
+=======
+	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
+	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion, claimSuspensionRemovedVersion,
+<<<<<<< A
+	stoppedTaskRemovedVersion, branchStartMarkRemovedVersion, chainStoppedVersion, silenceDeadlinesVersion,
+	pauseStopsOfTheControllerVersion, backlogSaveRemovedVersion, stopRuleMarksRemovedVersion,
+=======
+	pauseStopsOfTheControllerVersion,
+>>>>>>> A-target
+>>>>>>> A-target
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
 const (
+<<<<<<< A
 	suspensionRemovedVersion    = 20261214120400
 	deliveryShimRecordVersion   = 20261214120500
 	backstopWakesRemovedVersion = 20261215144843
 	silenceDeadlinesVersion     = 20261216063446
+=======
+	heldCatchUpsDroppedVersion     = 20261214120100
+	backlogPauseVersion            = 20261214120200
+	suspensionRemovedVersion       = 20261214120400
+	deliveryShimRecordVersion      = 20261214120500
+	stoppedTaskHoldsNothingVersion = 20261214120600
+	backstopWakesRemovedVersion    = 20261215144843
+	branchStartMarkRemovedVersion  = 20261215203724
+	chainStoppedVersion            = 20261216013105
+	silenceDeadlinesVersion        = 20261216063446
+	stopRuleMarksRemovedVersion    = 20261217205120
+>>>>>>> A-target
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape

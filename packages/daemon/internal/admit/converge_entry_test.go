@@ -45,11 +45,10 @@ type convergeRow struct {
 	lingers bool
 	// unslotted leaves the member holding none of the cap's slots.
 	unslotted bool
-	// claimed records a claim of the role, in state and suspended by suspendedBy. A row without
+	// claimed records a claim of the role, in state. A row without
 	// one is a role the daemon holds no claim of at all, which was given nothing.
-	claimed     bool
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	claimed bool
+	state   supervise.ClaimState
 	// given is the entry the claim was last queued a task of (record.RoleClaim.GivenEntry).
 	given int64
 	// holdsTask gives the claim a confirmed delivery of the member's own generation and phase:
@@ -88,13 +87,9 @@ func convergeRows() []convergeRow {
 			why: "the outbox held the start's task back because the claim already holds its phase's task and recorded the entry as given (supervise's EntryGiven), so the record says the work arrived and no second copy is sent",
 		},
 		{
-			name: "a retired claim", root: "LEGION-920", key: "LEGION-921", stands: phase.Testing,
-			flipRoot: "LEGION-922", flipKey: "LEGION-923",
-			flip: func(r *convergeRow) {
-				r.state, r.suspendedBy, r.started = supervise.StateSuspended, supervise.SuspendedByDaemon, true
-			},
-			claimed: true, state: supervise.StateRetired, given: seededEntry - 1,
-			why: "this row changes the claim's state alone, to the one a stop leaves: starting the phase again would hand the operator back the worker they stopped",
+			name: "a queued claim behind its entry", root: "LEGION-920", key: "LEGION-921", stands: phase.Testing,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1, started: true,
+			why: "a queued claim is a session the daemon ended, and its issue is still in the workflow: a person stops work by moving the issue to backlog or removing its label, so nothing holds this role back from its entry's work",
 		},
 		{
 			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
@@ -196,7 +191,7 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 		t.Fatalf("claim token of the %s of %s: %v", role, row.key, err)
 	}
 	if row.claimed {
-		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state, row.suspendedBy); seeded != token {
+		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state); seeded != token {
 			t.Fatalf("the claim of the %s of %s is %s, want the %s its phases row names", role, row.key, seeded, token)
 		}
 		if row.given != 0 {
@@ -315,11 +310,11 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 // phases row names the work of that entry, and leaves every other role alone. The difference it
 // closes is the record's own — the entry the transition raised against the entry the outbox
 // recorded as given — so the state of the claim is no part of the answer: a live claim, an idle
-// one and a role with no claim row at all are all behind their entry while they hold none of its
-// work, and all three are sent it.
+// one, a queued one and a role with no claim row at all are all behind their entry while they hold
+// none of its work, and all four are sent it.
 //
-// What is left alone is each of the shapes a start may not reach: a claim an operator stopped or
-// suspended, a released pod holding its own entry's work, a member of a tree that has left the
+// What is left alone is each of the shapes a start may not reach: a released pod holding its own
+// entry's work, a member of a tree that has left the
 // workflow, an issue no worker of which has work where it stands, a child's own sub-architect,
 // and an issue holding none of the cap's slots. Each of those rows is seeded twice — once as it
 // is, and once with the one field it names changed — so none of them is quiet for a reason the

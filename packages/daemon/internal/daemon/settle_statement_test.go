@@ -124,15 +124,14 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by the steps
-// docs/kubernetes.md gives, in its order: stop the claim the first run named, forget its session,
-// move the name to the rightful claim, and retry both. The forget comes before the move, while the
-// wrong claim still holds the name, so it
-// asks the listener nothing, and it empties that claim's machine of the hold it was answered
-// with: the wrong claim starts fresh, and only the rightful claim resumes the session.
+// A first settle run that names the wrong one of the line's claims is undone by these steps, in
+// their order: stop the claim the first run named, move the name to the rightful claim, retry the
+// rightful claim, and retry the wrong claim in a fresh session (retry --fresh-session). The fresh
+// session leaves the wrong claim's recorded session behind and empties its machine of the hold it
+// was answered with: the wrong claim starts fresh, and only the rightful claim resumes the session.
 //
-// The control (the pull request records the run): the undo without its forget; the wrong claim's
-// machine still answers the hold it cached, and it resumes the session the rightful claim
+// The control (the pull request records the run): the undo with a plain retry of the wrong claim;
+// its machine still answers the hold it cached, and it resumes the session the rightful claim
 // resumes too.
 func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	t.Parallel()
@@ -177,14 +176,13 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 
 	// The undo.
 	operator(wrong, "stop", nil)
-	operator(wrong, "forget-session", api.ForgetSessionRequest{Session: shared})
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
 		"' and kind = 'session' and name = '" + shared + "' and claim = '" + string(wrong) + "'"
 	if moved := operatorSQL(t, cfg.PostgresDSN, undo, ""); moved != 1 {
 		t.Fatalf("the undo's move answered %d rows, want 1", moved)
 	}
 	operator(rightful, "retry", nil)
-	operator(wrong, "retry", nil)
+	operator(wrong, "retry", api.RetryRequest{FreshSession: true})
 	testwait.Eventually(t, "the rightful claim to resume the session, and the wrong one to start", func() bool {
 		return resumes(rightful) == 1 && len(launchesOf(rt, wrong)) == 2
 	})

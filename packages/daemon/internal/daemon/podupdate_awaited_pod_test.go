@@ -104,7 +104,7 @@ func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("the %s is not supervised", role)
 	}
-	if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 	}
 	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -524,7 +524,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon),
+		queuedRole(claim.RolePlanner),
 	)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
@@ -553,7 +553,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantField(t, line, "notWaitedFor", claim.RolePlanner)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 
-	wantToldTaken(t, rig, "implementer (launching)", "planner (suspended)")
+	wantToldTaken(t, rig, "implementer (launching)", "planner (queued)")
 }
 
 // toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
@@ -596,7 +596,7 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	t.Parallel()
 	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
-		State: supervise.StateSuspended, Session: "ses_planner", UpdateRound: podUpdateRound}
+		State: supervise.StateQueued, Session: "ses_planner", UpdateRound: podUpdateRound}
 	for name, tc := range map[string]struct {
 		work   runtime.WorkspaceWork
 		failed error
@@ -607,7 +607,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
 				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
+			if want := toldTakenRoles + "planner (queued)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
 		})
@@ -668,7 +668,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 			group: []supervise.Claim{waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, "", true), runningIn(t, claim.RoleTester, podUpdatePod, "")}, split: true},
 		"no claim records a process or a pod": {
 			group: []supervise.Claim{{Token: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Issue: podUpdateIssue, Role: claim.RoleTester,
-				State: supervise.StateSuspended, Session: "ses_tester"}}},
+				State: supervise.StateQueued, Session: "ses_tester"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if pod, split := groupPod(tc.group); pod != tc.pod || split != tc.split {
@@ -731,10 +731,11 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	answeredIt := registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod)
 	signalled := podUpdateStart
 	answeredIt.UpdateSignalledAt = &signalled
-	// released is a claim the daemon suspended, with its session, before its pod was released.
+	// released is a claim whose session the daemon ended before its pod was released: queued after a
+	// launch, its session kept, no process (supervise's Claim.PassedOverByRound).
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 			Session: "ses_implementer", UpdateRound: round}, set)
 	}
 	queued := func(set supervise.RegisteredPods) supervise.Claim {
@@ -915,7 +916,7 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1007,7 +1008,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 		if !ok {
 			t.Fatalf("the %s is not supervised", role)
 		}
-		if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+		if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 			t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 		if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1107,7 +1108,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: implementer}); !errors.Is(err, runtime.ErrAwaitingPodRound) {

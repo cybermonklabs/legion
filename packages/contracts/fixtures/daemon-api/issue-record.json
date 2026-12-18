@@ -112,19 +112,7 @@
     "planner": {
       "claim": {
         "session": "ses_planner_208",
-        "state": "suspended",
-        "locator": {
-          "runtime": "sandbox",
-          "claim": "legion-legion-legion-208-planner",
-          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-          "sandbox": {
-            "namespace": "legion",
-            "name": "legion-legion-legion-208",
-            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-            "container": "roles",
-            "generation": 2
-          }
-        },
+        "state": "queued",
         "pluginContract": 46,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",

@@ -70,12 +70,12 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	h.register()
 	h.ready()
 	first := h.claim().Enrollment.ID
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 	if got := broker.revocations(); len(got) != 1 || got[0] != first {
 		t.Fatalf("the suspension revoked %v, want [%s]", got, first)
 	}
-	h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.wantState(StateLaunching)
 	h.helloWithIdentity()
 	enrollments := broker.enrolled()
@@ -95,7 +95,7 @@ func TestEveryEndOfAProcessRevokesItsEnrollment(t *testing.T) {
 	for name, end := range map[string]func(h *harness){
 		"found gone":           func(h *harness) { h.observe(runtime.Gone) },
 		"not the recorded pod": func(h *harness) { h.observe(runtime.NotRecordedProcess) },
-		"suspended":            func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
+		"suspended":            func(h *harness) { h.must(RequestEnd{Claim: h.token}) },
 		"stopped":              func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 		"the agent exited":     func(h *harness) { h.exit() },
 	} {

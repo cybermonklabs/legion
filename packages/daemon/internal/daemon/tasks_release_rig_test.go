@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -433,32 +434,39 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 	}
 }
 
-// onTheIssuesCopy fails the test unless every step the walk took told its agent the working copy
-// of the issue (issuesCopy), no task named a `legion working-copy` of a task's branch, and the pod
-// made no working copy of a task.
+// onTheIssuesCopy fails the test unless every step the walk took told its agent that session's own
+// working copy of the issue's branch (issuesCopy), no task named a `legion working-copy` of a task's
+// branch, and the pod made no working copy of a task's branch.
 func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
-	want := r.issuesCopy()
 	for _, step := range r.walked {
-		if step.copy() != want {
+		if want := r.issuesCopy(step.agent); step.copy() != want {
 			r.t.Fatalf("the %s step %d of task %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
 		}
 	}
 	r.pod.mu.Lock()
-	runs, copies := slices.Clone(r.pod.runs), len(r.pod.copies)
-	r.pod.mu.Unlock()
-	if len(runs) != 0 {
-		r.t.Fatalf("the agents ran `legion working-copy` %v: want no task to name one, each on the issue's own working copy", runs)
+	runs := slices.Clone(r.pod.runs)
+	var copies []string
+	for dir := range r.pod.copies {
+		copies = append(copies, filepath.Base(dir))
 	}
-	if copies != 0 {
-		r.t.Fatalf("the pod made %d working copies of a task's branch: want none beside the issue's", copies)
+	r.pod.mu.Unlock()
+	for _, run := range runs {
+		if !strings.Contains(run, fmt.Sprintf(" %q -> ", claim.IssueBranch(r.key))) {
+			r.t.Fatalf("the agents ran `legion working-copy` %v: want each run on the issue's own branch", runs)
+		}
+	}
+	for _, name := range copies {
+		if !strings.HasPrefix(name, strings.ToLower(r.key)+".agent.") {
+			r.t.Fatalf("the pod made the working copies %v: want only sessions' copies of the issue's own branch", copies)
+		}
 	}
 }
 
-// issuesCopy is the working copy of the issue a step of every role is told (copyFor of
-// legion/<KEY>).
-func (r *leftIssueRig) issuesCopy() toldCopy {
+// issuesCopy is agent's own working copy of the issue's branch, which a step of every role is
+// told (copyFor of legion/<KEY>).
+func (r *leftIssueRig) issuesCopy(agent claim.Agent) toldCopy {
 	r.t.Helper()
-	return r.copyFor(claim.IssueBranch(r.key))
+	return r.copyFor(claim.IssueBranch(r.key), agent)
 }

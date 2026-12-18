@@ -114,6 +114,7 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 	}
 }
 
+<<<<<<< A
 // A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
 // for its turn to end before it acts — no longer sends a stale process to its relaunch where it
 // stands. The relaunch waits for the turn as every other worker's does (holdStaleRelaunch), and
@@ -155,6 +156,55 @@ func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNot
 	if claim := h.claim(); claim.SuspensionHeld {
 		t.Fatalf("claim %+v after the turn's end, want the held suspension ended", claim)
 	}
+=======
+// A claim whose plugin speaks a contract below this daemon's own but at or above the floor is
+// served as it is: a post of the daemon's pass relaunches nothing, a task is sent to it, and its
+// registration is accepted. One below the floor is stale: its registration is relaunched and
+// refused, naming both contracts. The harness's floor is its own contract, 24; the daemon here
+// speaks 25, one entry later.
+func TestAPluginAtOrAboveTheFloorIsServedAndOneBelowItIsStale(t *testing.T) {
+	t.Run("at the floor", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = 25
+		h.m.deps.PluginRelaunchable = true
+
+		if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
+			t.Fatalf("StalePlugin at the floor = %v, want nil", err)
+		}
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
+
+		h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
+		h.wantPrompts(2)
+		h.wantCalls("Resume", 0)
+
+		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+			CapabilityHash: []byte("capability"), PluginContract: 24})
+		h.wantCalls("Resume", 0)
+		h.wantBudgets(Budgets{})
+	})
+	t.Run("below the floor", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = 25
+		h.m.deps.PluginRelaunchable = true
+		generation := h.generation()
+
+		err := h.handle(RequestRegister{Claim: h.token, Generation: generation, Session: session, SessionFile: sessionFile,
+			CapabilityHash: []byte("capability"), PluginContract: 23})
+		var refusal claim.Refusal
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(23, 25) {
+			t.Fatalf("a registration below the floor = %v, want the stale-plugin refusal naming 23 and 25", err)
+		}
+		h.wantState(StateLaunching)
+		h.wantCalls("Resume", 1)
+		h.wantBudgets(Budgets{})
+		if c := h.claim(); c.Generation != generation+1 || c.PluginRelaunchFor != 25 {
+			t.Fatalf("claim after the registration below the floor = %+v, want relaunched at generation %d for contract 25", c, generation+1)
+		}
+	})
+>>>>>>> A-target
 }
 
 // refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
@@ -238,8 +288,8 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 // the table row ignores it outright for every other state besides the four live states above.
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	for _, state := range []ClaimState{
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
-		StateSuspended, StateFailed, StateRetired,
+		StateQueued, StateLaunching, StateLaunching, StateShimConnected,
+		StateQueued, StateFailed, StateQueued,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, fixture(state))

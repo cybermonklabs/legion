@@ -2,6 +2,7 @@ package admit
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -105,6 +106,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	} {
 		assertHeld(t, pool, admission, want, key)
 	}
+<<<<<<< A
 	// The tree running under the root whose label is off is not stopped: its member keeps the
 	// record and the slot it was started on, and the only row the pass queues for it is the start
 	// that brings its role back — nothing suspends it, closes its tree or writes its status.
@@ -116,6 +118,26 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	if got := slots(t, pool); !reflect.DeepEqual(got, slotsBefore) {
 		t.Fatalf("slots after the pass = %#v, want %#v", got, slotsBefore)
+=======
+	// The tree running under the root whose label is off stops: its member is paused as a backlog
+	// pauses it, keeps its status and Dispatch is written nothing; its pod closes and its slot comes
+	// back in the same pass, since nothing saves first.
+	member := issue(t, pool, labelOffMember)
+	if member.Backlog == nil || !member.AncestorStopped || member.Status != atWork.Status {
+		t.Fatalf("%s under the label-off root = status %s, pause %+v, stopped %t; want it paused at %s", labelOffMember, member.Status, member.Backlog, member.AncestorStopped, atWork.Status)
+	}
+	closed := false
+	for _, row := range rowsOf(t, pool, labelOffMember) {
+		if _, ok := row.payload.(record.IssueSuspend); ok {
+			closed = true
+		}
+	}
+	if !closed {
+		t.Fatalf("the pass queued %#v for %s, want the close of its pod", rowsOf(t, pool, labelOffMember), labelOffMember)
+	}
+	if got := slots(t, pool); len(got) != len(slotsBefore)-1 || slices.ContainsFunc(got, func(slot record.Slot) bool { return slot.Issue == labelOffMember }) {
+		t.Fatalf("slots after the pass = %#v, want %#v without %s's: the pause gives its slot back at once", got, slotsBefore, labelOffMember)
+>>>>>>> A-target
 	}
 	assertWaiting(t, pool, nil)
 

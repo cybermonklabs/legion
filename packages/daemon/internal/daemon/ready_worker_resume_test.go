@@ -466,7 +466,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	rig := newReadyWorkerRig(t)
 	rig.workTheTask()
 	ctx := context.Background()
-	if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, By: supervise.SuspendedByDaemon, NeverHold: true}); err != nil {
+	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token}); err != nil {
 		t.Fatalf("suspend the tester: %v", err)
 	}
 	rig.machine.Wait()
@@ -486,7 +486,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 		}
 	}
 	saved, found, err := rig.st.ReadClaim(ctx, rig.token)
-	if err != nil || !found || saved.State != supervise.StateSuspended {
+	if err != nil || !found || saved.State != supervise.StateQueued {
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
 	rig.sup.stop()

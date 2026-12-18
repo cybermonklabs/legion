@@ -97,7 +97,7 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 		t.Fatal("replacement succeeded, want it to refuse reaping the legacy session volume")
 	}
 	for _, want := range []string{string(rootToken), "ses_unimported", IssueClaimName(workerToken),
-		"run legion sessions import first", "then run legion claims forget-session"} {
+		"run legion sessions import first", "then run legion claims retry --claim " + string(rootToken) + " --fresh-session"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("replacement refusal %q does not name %q", err, want)
 		}
@@ -125,8 +125,8 @@ func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
 		t.Fatal("replacement succeeded before the session was forgotten")
 	}
 
-	// This is the persisted claim transition RequestForgetSession makes after
-	// the operator has imported the session and stopped the claim.
+	// This is the persisted claim transition a fresh session makes (supervise's
+	// RequestFreshSession) after the operator has imported the session.
 	store.claims[0].Session, store.claims[0].SessionFile = "", ""
 	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err != nil {
 		t.Fatalf("replacement after the session was forgotten: %v", err)
