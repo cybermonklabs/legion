@@ -176,8 +176,9 @@ func outboxRecordOf(where string) string {
 // document's event keyed PUB, and PRIV's access change keyed PUB. Before those writes it counts no
 // row of any table, so each count is the rows written, and every other table's stays 0.
 //
-// Control: eventSubjectMismatch without its issue arm counts 1 row of events, not 2, and 1 of
-// outbox_role_copy_expiries, not 2.
+// Controls: eventSubjectMismatch without its issue arm counts 1 row of events, not 2, and 1 of
+// outbox_role_copy_expiries, not 2; without its document arm, 1 of outbox_role_copy_expiries; with
+// neither, 0.
 func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
