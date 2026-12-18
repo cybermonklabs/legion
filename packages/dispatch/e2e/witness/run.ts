@@ -59,6 +59,7 @@ import {
 } from "./record";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
+import { note, remaining, type Settling, settle } from "./settle";
 import {
   applyAndRead,
   containsUpdate,
@@ -108,11 +109,6 @@ export class WitnessError extends Error {
 /** The session the harness seeds the case as. */
 const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
 
-/** How long the frames must be quiet, the store and every read unchanged, for a room to count as
- *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
- *  settlement, its version and the catch-up of the other process. */
-const QUIET_MS = 1_500;
-
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -133,16 +129,11 @@ async function sourceCommit(): Promise<string | null> {
   }
 }
 
-/** What a run holds while it drives. */
-interface Driving {
+/** What a run holds while it drives: what settling reads (`Settling`), and the rest. */
+interface Driving extends Settling {
   readonly browser: Browser;
   readonly run: WitnessRun;
-  readonly record: WitnessRecord;
-  readonly deadline: number;
-  readonly processes: readonly DispatchProcess[];
   readonly contexts: BrowserContext[];
-  readonly probes: Map<DispatchProcess, RoomProbe>;
-  readonly pages: Map<"A" | "B", DocumentPage>;
   readonly readers: DocumentPage[];
   /** Each page writer's intended content updates, as its hold queued them. */
   readonly held: Map<"A" | "B", Uint8Array[]>;
@@ -152,19 +143,6 @@ interface Driving {
   seed: (StoredState & { doc: Y.Doc }) | undefined;
   /** When the seed was stored, in epoch milliseconds. */
   seededAt: number;
-}
-
-/** What is left of the run's deadline, at most `cap` and at least one second. */
-function remaining(driving: Driving, cap: number): number {
-  return Math.max(1_000, Math.min(cap, driving.deadline - Date.now()));
-}
-
-function note(driving: Driving, what: string, detail?: unknown): void {
-  driving.record.order.events.push({
-    at: Date.now(),
-    what,
-    ...(detail === undefined ? {} : { detail }),
-  });
 }
 
 /** Why `tree` does not show `step`, read from its words: a word it deletes still there, a word it
@@ -414,44 +392,6 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
     );
   }
   release(driving, "B", "in");
-}
-
-/** When the last sync frame of `frames` arrived, or 0 where none did. */
-function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { kind: string } }[]) {
-  return frames.filter((entry) => entry.frame.kind === "sync").at(-1)?.at ?? 0;
-}
-
-/** Waits until nothing moves: no sync frame on any wire or observer for `QUIET_MS`, and the store,
- *  each process's live text and each room the same on two reads in a row. */
-async function settle(driving: Driving, what: string): Promise<void> {
-  const wires = [...driving.pages.values()].map((page) => page.wire);
-  const probes = [...driving.probes.values()];
-  let last: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        const stored = await readStored(driving.artifactId);
-        const texts = await Promise.all(
-          driving.processes.map((target) => readText(driving.artifactId, target))
-        );
-        const rooms = probes.map((probe) => Buffer.from(probe.state()).toString("base64"));
-        const moved = Math.max(
-          0,
-          ...wires.map((wire) => lastSyncAt(wire.frames)),
-          ...probes.map((probe) => lastSyncAt(probe.frames))
-        );
-        const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms]);
-        const same = fingerprint === last;
-        last = fingerprint;
-        return same && Date.now() - moved >= QUIET_MS;
-      },
-      {
-        intervals: [100, 250],
-        message: `${what} settled: quiet frames, and the store, live text and rooms unchanged`,
-        timeout: remaining(driving, 90_000),
-      }
-    )
-    .toBe(true);
 }
 
 /** A page's admission on its current connection, its access and its tree, where it has one.

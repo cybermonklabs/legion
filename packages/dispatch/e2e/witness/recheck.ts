@@ -23,10 +23,22 @@ export interface RecheckRun {
 /** Each live window a process names, three times over: the wait's deadline. */
 const WINDOWS = 3;
 
-function revokedSince(closes: readonly WireClose[], since: number): readonly WireClose[] {
-  return closes.filter(
-    (close) => close.at >= since && close.code === DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE
+/** Whether `close` is how a re-check pass ends a socket, which the provider answers by
+ *  reconnecting (cmd/dispatch/README.md, "Two builds at once"): the server's close with `4412`
+ *  (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page was too slow to take that frame
+ *  inside the second the server waits, the end the page reads with `1006` or with no code. A close
+ *  the page made, whatever its code, is none. */
+function endedByRecheck(close: WireClose): boolean {
+  if (close.by !== "server") return false;
+  return (
+    close.code === undefined ||
+    close.code === 1006 ||
+    close.code === DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE
   );
+}
+
+function revokedSince(closes: readonly WireClose[], since: number): readonly WireClose[] {
+  return closes.filter((close) => close.at >= since && endedByRecheck(close));
 }
 
 /** Waits for one re-check pass on each of `processes` to end after this call begins. `writers` are
@@ -44,6 +56,7 @@ export async function awaitRecheck({
   readonly remaining: (cap: number) => number;
 }): Promise<RecheckRun> {
   const startedAt = Date.now();
+  const held = new Map(writers.map((wire) => [wire, wire.current()] as const));
   const before: Partial<Record<DispatchProcess, SchemaRechecks>> = {};
   for (const target of processes) before[target] = await schemaRechecks(target);
   const window = Math.max(...processes.map((target) => before[target]?.live_window_ms ?? 0));
@@ -83,9 +96,12 @@ export async function awaitRecheck({
     )
     .toBeGreaterThanOrEqual(closed);
   for (const wire of writers) {
-    const revoked = revokedSince(wire.closes, startedAt).at(-1);
-    if (revoked !== undefined && revoked.connection === wire.current()) {
-      await awaitAdmission(wire, remaining(60_000), revoked.connection);
+    const connection = held.get(wire);
+    if (
+      connection !== undefined &&
+      revokedSince(wire.closes, startedAt).some((close) => close.connection === connection)
+    ) {
+      await awaitAdmission(wire, remaining(60_000), connection);
     }
   }
   return { after, before };
