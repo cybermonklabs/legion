@@ -1572,7 +1572,7 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 // An architect's notice (record.Notice, deliverNotice) the listener refuses for the message itself,
 // its own 413 for a message past the max payload or its own 400 for a field it requires, ends at
 // that run (notify.ErrMessageRefused, permanentRefusal, finishRefused) whoever its architect is:
-// one that holds its role, and one whose claim retired, which will not hold the role again
+// one that holds its role, and one whose claim failed, which will not hold the role again
 // (architectEnded). The listener answers the same message the same way however often it is sent,
 // so no wait for the architect (noticeAnswered) and no copy (reholdNotice) can get it delivered.
 // Each notice is queued on Postgres as notice_exceptions_test.go queues one (queueNotice), claimed
@@ -1582,7 +1582,7 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 //
 // The controls are the listener's other answers, each keeping its own rule: its 404 for a role
 // nobody holds is a wait for an architect whose claim relaunches, which can hold the role again
-// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim retired
+// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim failed
 // finishes the row undelivered, the run returning nil; and its 504 receipt_timeout for the
 // architect that holds its role queues a copy of the notice and finishes the row it copies.
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
@@ -1602,13 +1602,13 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
 		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live",
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateQueued, "",
+		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateFailed, "",
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateQueued, "",
+		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateFailed, "",
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
 		{"control: an architect that relaunches, answered the listener's 404", supervise.StateLaunching, "",
 			http.StatusNotFound, listenerNoHolder, "waits"},
-		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateQueued, "",
+		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateFailed, "",
 			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
 		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
 			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
@@ -3635,7 +3635,9 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 }
 
 // A production check has no later wake after the role that works it exhausts a failed launch. The
-// architect receives the launch failure immediately instead of waiting for the look's bound.
+// architect receives the launch failure immediately instead of waiting for the look's bound. The
+// implementer's claim is queued over the session it kept, so the check start provisions its
+// workspace before it relaunches it (outbox's supervise), as every start of such a claim does.
 func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3650,7 +3652,10 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	sup.OnDurableState(active.claimDurableState)
 	_, _ = queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
+		}}}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err == nil {
 		t.Fatal("check start succeeded after the implementer's launch failed")
