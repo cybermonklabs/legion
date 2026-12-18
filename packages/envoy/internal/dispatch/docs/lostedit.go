@@ -87,9 +87,11 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 
 // recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
 // calling transaction's live write what that update inserted and where. since is the clock that
-// write had reached beforehand (authoredClock, taken outside the Yjs transaction). Outside a
-// transaction there is no fork and no window: the mutation reaches the room inside its own apply,
-// with no later merge to survive, so there is nothing to record.
+// write had reached beforehand (authoredClock, taken outside the Yjs transaction). suggestion is
+// the mark id of the suggestion an accept or a reject decides, "" for a batch of operations, and
+// rejected says the write is that reject. Outside a transaction there is no fork and no window:
+// the mutation reaches the room inside its own apply, with no later merge to survive, so there is
+// nothing to record.
 //
 // The Yjs update decides which blocks are in play, and only then does blocks say which operation
 // wrote each of them - a batch that inserted nothing asks nothing of the tree at all. The walk is
