@@ -834,9 +834,12 @@ func (r *answerRun) waiting(ctx context.Context, until time.Time) {
 }
 
 // held joins the pacer's wait for an HTTP attempt of the model call in flight (Answerer.paced) to
-// the run's steps, ending now, so the model call starts after it.
+// the run's steps, ending now, so the model call starts after it. The pacer counts its own lock in
+// the wait (modelpace.Reservation.Waited), so an attempt it served at once still reads some
+// microseconds; a wait shorter than the millisecond the log line counts in held nothing, and adds
+// no step.
 func (r *answerRun) held(waited time.Duration) {
-	if waited > 0 {
+	if waited >= time.Millisecond {
 		r.steps.paced(waited, time.Now())
 	}
 }
