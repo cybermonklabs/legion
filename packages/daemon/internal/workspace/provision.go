@@ -136,7 +136,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		// default branch written: it becomes the issue's, and only the files the issue's start
 		// changes are written (adoptWarmWorkspace), in place of an added workspace and a checkout
 		// of every file.
-		warm, base, ok, err := warmWorkspace(ctx, run, request.StateDir, workspace)
+		warm, base, ok, err := warmWorkspace(ctx, run, request.StateDir, workspace, request.Log)
 		if err != nil {
 			return Workspace{}, err
 		}

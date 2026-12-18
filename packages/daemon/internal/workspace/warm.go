@@ -60,7 +60,13 @@ func jjVersion(ctx context.Context, run Runner, warm Workspace) (string, error) 
 // whole (Unprovisioned answers ""), its warm fill stamped it with the jj that runs here
 // (warmStampFile), and its working-copy commit is empty with one parent, the commit its files are.
 // The warm workspace itself and a task's working copy take none.
-func warmWorkspace(ctx context.Context, run Runner, stateDir string, workspace Workspace) (Workspace, string, bool, error) {
+//
+// A warm workspace that is there but fails any of those, or whose state cannot be read, is logged
+// with the reason, removed (discardWarmWorkspace) and not adopted: the issue's workspace is then
+// added and checked out whole, as on a volume that holds no warm workspace, so a fault of the warm
+// volume costs time and never the provision, and the volume does not hold two copies of the tree.
+// Only Location's refusal of the issue's own layout is an error.
+func warmWorkspace(ctx context.Context, run Runner, stateDir string, workspace Workspace, log func(string)) (Workspace, string, bool, error) {
 	if workspace.TaskCopy || workspace.Bookmark == Bookmark(WarmIssue) {
 		return Workspace{}, "", false, nil
 	}
@@ -68,37 +74,79 @@ func warmWorkspace(ctx context.Context, run Runner, stateDir string, workspace W
 	if err != nil {
 		return Workspace{}, "", false, err
 	}
-	if exists, err := pathExists(warm.Dir); err != nil || !exists {
-		return Workspace{}, "", false, err
+	exists, err := pathExists(warm.Dir)
+	if err == nil && !exists {
+		return Workspace{}, "", false, nil
 	}
-	if why, err := Unprovisioned(ctx, run, warm); err != nil || why != "" {
-		return Workspace{}, "", false, err
+	pass := func(why string) (Workspace, string, bool, error) {
+		log(fmt.Sprintf("The volume holds the warm workspace %s; it is not adopted (%s), so it is removed and workspace %s is checked out whole", warm.Dir, why, workspace.Dir))
+		discardWarmWorkspace(ctx, run, warm, log)
+		return Workspace{}, "", false, nil
+	}
+	if err != nil {
+		return pass(err.Error())
+	}
+	if why, err := Unprovisioned(ctx, run, warm); err != nil {
+		return pass(err.Error())
+	} else if why != "" {
+		return pass(why)
 	}
 	stamp, err := os.ReadFile(filepath.Join(warm.Dir, ".jj", warmStampFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return Workspace{}, "", false, nil
+		return pass("no warm fill stamped it")
 	}
 	if err != nil {
-		return Workspace{}, "", false, err
+		return pass(err.Error())
 	}
 	version, err := jjVersion(ctx, run, warm)
 	if err != nil {
-		return Workspace{}, "", false, err
+		return pass(err.Error())
 	}
-	if strings.TrimSpace(string(stamp)) != version {
-		return Workspace{}, "", false, nil
+	if got := strings.TrimSpace(string(stamp)); got != version {
+		return pass(fmt.Sprintf("%s wrote its working-copy state, and %s runs here", got, version))
 	}
 	name := filepath.Base(warm.Dir)
 	parents, err := runCheckedOnClone(ctx, run, warm.Clone, "log", "--no-graph", "-r", name+"@ & empty()", "-T", `parents.map(|c| c.commit_id()).join(" ") ++ "\n"`)
 	if err != nil {
-		return Workspace{}, "", false, err
+		return pass(err.Error())
 	}
 	lines := nonEmptyLines(parents.Stdout)
 	if len(lines) != 1 || !commitID.MatchString(lines[0]) {
-		return Workspace{}, "", false, nil
+		return pass(fmt.Sprintf("its working-copy commit is not an empty commit with one parent: %q", parents.Stdout))
 	}
 	warm.DefaultBranch = workspace.DefaultBranch
 	return warm, lines[0], true, nil
+}
+
+// discardWarmWorkspace removes a warm workspace provisioning does not adopt: its registration in
+// the clone, its git worktree entry, its directory and its bookmark. Each step that fails is logged
+// and the next one runs: what is left costs only room on the volume.
+func discardWarmWorkspace(ctx context.Context, run Runner, warm Workspace, log func(string)) {
+	if _, err := runCheckedOnClone(ctx, run, warm.Clone, "workspace", "forget", filepath.Base(warm.Dir)); err != nil {
+		log(fmt.Sprintf("Forget the warm workspace %s: %v", warm.Dir, err))
+	}
+	if err := removeGitWorktree(warm.Clone, warm.Dir); err != nil {
+		log(fmt.Sprintf("Remove the git worktree entry of the warm workspace %s: %v", warm.Dir, err))
+	}
+	if err := rolefile.RemoveTree(warm.Dir); err != nil {
+		log(fmt.Sprintf("Remove the warm workspace %s: %v", warm.Dir, err))
+	}
+	if err := deleteWarmBookmark(ctx, run, warm); err != nil {
+		log(fmt.Sprintf("Delete the bookmark %s: %v", warm.Bookmark, err))
+	}
+}
+
+// deleteWarmBookmark deletes the warm workspace's bookmark from the clone where it is there.
+func deleteWarmBookmark(ctx context.Context, run Runner, warm Workspace) error {
+	rows, err := readBookmark(ctx, run, warm, warm.Bookmark)
+	if err != nil {
+		return err
+	}
+	if !rows.local.present && !rows.local.conflict {
+		return nil
+	}
+	_, err = runCheckedOnClone(ctx, run, warm.Clone, "bookmark", "delete", exactName(warm.Bookmark))
+	return err
 }
 
 // adoptWarmWorkspace makes the files of the warm workspace on the volume the issue's own, in place
@@ -158,14 +206,8 @@ func adoptWarmWorkspace(ctx context.Context, run Runner, workspace, warm Workspa
 	if err := rolefile.RemoveTree(warm.Dir); err != nil {
 		return fmt.Errorf("remove warm workspace %s: %w", warm.Dir, err)
 	}
-	rows, err := readBookmark(ctx, run, workspace, warm.Bookmark)
-	if err != nil {
+	if err := deleteWarmBookmark(ctx, run, warm); err != nil {
 		return err
-	}
-	if rows.local.present || rows.local.conflict {
-		if _, err := runCheckedOnClone(ctx, run, workspace.Clone, "bookmark", "delete", exactName(warm.Bookmark)); err != nil {
-			return err
-		}
 	}
 	if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "new", byCommitID(revision), "--ignore-working-copy"}); err != nil {
 		return err
