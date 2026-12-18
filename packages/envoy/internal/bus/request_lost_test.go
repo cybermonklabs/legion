@@ -1002,7 +1002,10 @@ type heldFlushLink struct {
 // heldFlushRelay drops the selected request and holds its following PING on the same link. The
 // PING's arrival proves FlushWithContext registered its pending flush before the link is cut.
 // forward passes the selected request on instead of dropping it, so its reply can come before the
-// cut; refuse closes every link the client dials, so a reconnect cannot finish.
+// cut; refuse closes every link the client dials, so a reconnect cannot finish. replied reports
+// the selected request's reply once the relay has written it to the client, with how many messages
+// (MSG and HMSG) it had written on that link by then, the reply included: the relay knows the reply
+// by the request's reply subject, whatever else the server sends the client.
 type heldFlushRelay struct {
 	url      string
 	subject  string
@@ -1011,8 +1014,13 @@ type heldFlushRelay struct {
 	refuse   atomic.Bool
 	sends    atomic.Int64
 	pending  chan heldFlushLink
+	replied  chan uint64
 	stop     chan struct{}
 	stopOnce sync.Once
+
+	mu        sync.Mutex
+	reply     string
+	replyOnce sync.Once
 }
 
 func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
@@ -1031,6 +1039,7 @@ func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
 		url:     relayed.String(),
 		subject: subject,
 		pending: make(chan heldFlushLink, 1),
+		replied: make(chan uint64, 1),
 		stop:    make(chan struct{}),
 	}
 	t.Cleanup(func() {
@@ -1062,7 +1071,7 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 	defer client.Close()
 	defer server.Close()
 	go func() {
-		_, _ = io.Copy(client, server)
+		r.down(client, server)
 		_ = client.Close()
 	}()
 	reader := bufio.NewReader(client)
@@ -1089,6 +1098,7 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 					if !r.forward.Load() {
 						continue
 					}
+					r.noteReply(fields)
 				}
 			}
 		}
@@ -1108,6 +1118,60 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 			if _, err := server.Write(payload); err != nil {
 				return
 			}
+		}
+	}
+}
+
+// noteReply notes the reply subject of the selected request it forwards, from its PUB or HPUB line
+// (fields), before the request reaches the server, so no reply can come first.
+func (r *heldFlushRelay) noteReply(fields []string) {
+	if (fields[0] == "PUB" && len(fields) == 4) || (fields[0] == "HPUB" && len(fields) == 5) {
+		r.mu.Lock()
+		r.reply = fields[2]
+		r.mu.Unlock()
+	}
+}
+
+// down relays what the server sends to client, a protocol line at a time, counting the messages
+// (MSG and HMSG) it writes, and reports the selected request's reply through replied once written.
+func (r *heldFlushRelay) down(client, server net.Conn) {
+	reader := bufio.NewReader(server)
+	var msgs uint64
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		isMsg := len(fields) >= 4 && (fields[0] == "MSG" || fields[0] == "HMSG")
+		var payload []byte
+		if isMsg {
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil {
+				return
+			}
+			payload = make([]byte, size+2)
+			if _, err := io.ReadFull(reader, payload); err != nil {
+				return
+			}
+		}
+		if _, err := io.WriteString(client, line); err != nil {
+			return
+		}
+		if len(payload) != 0 {
+			if _, err := client.Write(payload); err != nil {
+				return
+			}
+		}
+		if !isMsg {
+			continue
+		}
+		msgs++
+		r.mu.Lock()
+		reply := r.reply
+		r.mu.Unlock()
+		if reply != "" && fields[1] == reply {
+			r.replyOnce.Do(func() { r.replied <- msgs })
 		}
 	}
 }
@@ -1190,7 +1254,6 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
 			before := conn.Stats().Reconnects
-			incomingBefore := conn.Stats().InMsgs
 			subscriptionsBefore := conn.NumSubscriptions()
 			connected := conn.StatusChanged(nats.CONNECTED)
 			defer conn.RemoveStatusListener(connected)
@@ -1222,11 +1285,16 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
 					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
 				}
-				// The reply is the only message this connection can receive. Its read loop must
-				// finish enqueueing it before it processes EOF and reconnects after the cut.
-				testwait.Until(t, "the response to reach the request connection", func() (uint64, bool) {
+				// The relay counts the messages it writes to this connection, which it dialed once,
+				// and names how many it had written once it wrote the reply; once the connection's
+				// read loop has taken that many, it is handing the reply to the request's
+				// subscription, which it finishes before it processes EOF and reconnects after the cut.
+				// A count alone would not do: a late answer to the client's connect-time read of the
+				// stream's subjects can reach its response subscription in the same window.
+				replyAt := testwait.Receive(t, "the relay to write the request's reply to the client", relay.replied)
+				testwait.Until(t, "the request connection to take the reply (the last read is the messages it took)", func() (uint64, bool) {
 					in := conn.Stats().InMsgs
-					return in, in > incomingBefore
+					return in, in >= replyAt
 				})
 			}
 			relay.refuse.Store(row.refuse)

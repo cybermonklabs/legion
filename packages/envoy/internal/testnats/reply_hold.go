@@ -22,9 +22,10 @@ import (
 // reconnect until Restore, as Proxy.Cut does, so a test can see what the client does while it is
 // disconnected, however long the box takes. It can hold a flush's PONG the same way (HoldFlush), so
 // a flush waits on a PONG that never comes, which is what it sees of a flush whose PONG the drop
-// lost. Holds apply across every connection until Release, Drop or Cut ends them. Release leaves
-// the connections as they are. Every other protocol line is relayed as it is, so the connection is
-// a real one on a real server.
+// lost. It can also hold nothing and report when it has forwarded a request's reply (WatchReply).
+// Holds and the watch apply across every connection until Release, Drop or Cut ends them. Release
+// leaves the connections as they are. Every other protocol line is relayed as it is, so the
+// connection is a real one on a real server.
 type ReplyHold struct {
 	listener net.Listener
 	target   string
@@ -318,9 +319,9 @@ func (h *ReplyHold) serve() {
 }
 
 // relay joins client to the server, a protocol line at a time each way: what the client sends is
-// relayed as it is, noting the replies of the requests to hold, the publishes whose flush to hold
-// and counting its PINGs, and what the server sends is relayed but for each held reply and its
-// payload and each held flush's PONG. Both ends are out of the hold's map once the relay ends.
+// relayed as it is, noting the replies of the requests to hold or watch, the publishes whose flush
+// to hold and counting its PINGs, and what the server sends is relayed but for each held reply and
+// its payload and each held flush's PONG. Both ends are out of the hold's map once the relay ends.
 func (h *ReplyHold) relay(client net.Conn) {
 	h.mu.Lock()
 	cut := h.cut
