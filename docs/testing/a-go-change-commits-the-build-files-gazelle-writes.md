@@ -10,6 +10,9 @@ It prints the difference and the command that fixes it: `bazel run //:gazelle`.
 Run Gazelle before you push so your pull request's own run passes.
 `.github/ci-notes/ci-job-lint.md`, "The full-tree Gazelle check", describes the check.
 
+A package whose Go files carry a build tag other than a platform's declares that tag in its own `BUILD.bazel`, as `# gazelle:build_tags <tag>`, one line per tag above the rules.
+Without it Gazelle leaves each file of that tag out of its target's `srcs`, and `//:gazelle_test` fails.
+
 Tests that read files from another package need explicit `data` dependencies.
 For one file, use that package's `exports_files` with visibility limited to the test's package.
 Use a kept `filegroup` for a set of files.
