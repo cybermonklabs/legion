@@ -1,5 +1,0 @@
-kind: Changed
-body: 'The legion-pr-state skill reads a required `merge-bot` check with no run, or a failed one, as no red job: Dispatch''s merge bot posts it only in the moment before it merges the head, so a role asks no one about it.'
-time: 2026-12-18T18:28:28.742121055Z
-custom:
-    Issue: pr10469
