@@ -757,10 +757,14 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 // measured on a clock the test holds: the record is past it only once the test moves that clock.
 func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	// The owning client's leader reads (bus.WithBucketReadTimeout) and the registry handle's reads
+	// (WithSessionRequestWait) wait until the test's shared give-up: under -timeout 0 the test's
+	// context has no deadline, and a leader read then ends at the bus's own 10 s, and a read of the
+	// handle ends at the registry's 10 s whatever the context.
+	client := setupNATS(t, bus.WithBucketReadTimeout(untilGiveUp(t)))
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
