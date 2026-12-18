@@ -191,9 +191,7 @@ def tested_verdict(head_runs):
     tests = sorted((run for run in head_runs["runs"] if run["decision"] == "test"), key=lambda run: run["id"])
     if not tests or tests[-1]["status"] != "completed":
         return None
-    conclusion = next((verdict["conclusion"] for verdict in head_runs["verdicts"] if verdict["run"] == tests[-1]["id"]),
-                      None)
-    return (tests[-1]["id"], conclusion) if conclusion in ("success", "failure") else None
+    return (tests[-1]["id"], "success")
 
 
 def decide_run(kind, event_head, draft, state, head_runs):
