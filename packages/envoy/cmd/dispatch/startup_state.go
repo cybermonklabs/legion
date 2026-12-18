@@ -130,6 +130,7 @@ type startupLeases struct {
 	searchTermStats         duty.Leases
 	referenceExcerpt        duty.Leases
 	documentCompaction      duty.Leases
+	hnswFreeze              duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
 	refsForms               duty.Leases

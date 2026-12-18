@@ -22,13 +22,14 @@ import (
 // as bytes, which is the order rank.Between builds a key in. The `collate "C"` is there because
 // the key is read out of `attributes`, a jsonb column, and text taken out of jsonb carries no
 // collation of its own, so a comparison or an `order by` on it falls to the database's default
-// collation — ICU en-US on this deployment's server and on its test databases, where `a` sorts
-// before `Z`. Left to that collation, lastRank answers `Z` once the seventh key (`a`, the one
-// rank.Between writes after `Z`) is written, so the eighth create and every create after it
-// takes `a` again and the listing's order is not the key's. The issue board's own key needs no
-// clause of this kind only because its column is declared with one (`issues.rank`,
-// store/migrations/0049_issue_rank_c_collation.up.sql). Take the clause out and the duplicate
-// keys come back: TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt reads them.
+// collation — glibc's en_US (en_US.UTF8) on this deployment's server and on CI's and the pod's
+// test servers, where `a` sorts before `Z`. Left to that collation, lastRank answers `Z` once the
+// seventh key (`a`, the one rank.Between writes after `Z`) is written, so the eighth create and
+// every create after it takes `a` again and the listing's order is not the key's. The issue
+// board's own key needs no clause of this kind only because its column is declared with one
+// (`issues.rank`, store/migrations/0049_issue_rank_c_collation.up.sql). Take the clause out and the
+// duplicate keys come back: TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt reads
+// them.
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
 // RankAt answers the order key one priority takes between two of its neighbours, and takes the
