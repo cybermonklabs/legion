@@ -280,7 +280,7 @@ def _external_inherit(env, env_inherit):
     holds the job's tools, unless its env fixes PATH. It takes none of JOB_URLS: a Go test takes its
     servers from its own services, never a job's."""
     kept = [key for key in env_inherit if key not in env]
-    return kept + [key for key in ["PATH"] if key not in env and key not in kept]
+    return kept + [key for key in ["PATH", "LEGION_TEST_PG_DSN"] if key not in env and key not in kept]
 
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, outside_sandbox = False):
     """Declare one public test; its inner Go test is never independently selected."""
