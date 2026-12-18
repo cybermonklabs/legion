@@ -81,7 +81,7 @@ const MAX_LINE_BYTES = 64 * 1024;
 
 /** `$HOME/.config/agent-secrets/config` of `env`, or "" where `env` names no HOME. */
 export function settingsFilePath(env: Readonly<Record<string, string | undefined>>): string {
-  const home = env.HOME ?? "";
+  const home = env["HOME"] ?? "";
   return home === "" ? "" : join(home, ".config", "agent-secrets", "config");
 }
 

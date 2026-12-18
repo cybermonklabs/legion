@@ -285,7 +285,7 @@ test("an environment that names no sign-in client takes the settings file's, who
   );
   // An environment that names a whole client reads no file: its issuer is its own or the default,
   // and a settings file the rules refuse stops nothing that renewed without it.
-  await writeFile(settings, "not a setting\n", { mode: 0o600 });
+  await writeFile(settings, `${fixtureSecret("noequals")}\n`, { mode: 0o600 });
   expect(
     await signInFlow({
       HOME: home,

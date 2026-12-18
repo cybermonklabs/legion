@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
 import { newDpopKey } from "@legion/cipher-client/dpop";
@@ -19,8 +18,13 @@ import {
   deviceLoginCommand,
   TokenClientClosedError,
 } from "@legion/cipher-client/token-errors";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { brokerTokenFor } from "../broker-credential";
 import { tradeFailureReason } from "../nats-credential";
+
+/** Directories this file's rows make, each removed after its row, so the run leaves none in
+ *  TMPDIR. */
+const makeDirectory = temporaryDirectories("trade-reason");
 
 // What the NATS line prints of a failed trade for the session's token (`tradeFailureReason`). A
 // peer at AGENT_SECRETS_URL can put the subject token it was sent in its refusal's text, so the
@@ -167,7 +171,7 @@ describe("tradeFailureReason", () => {
   // of which a secret pasted into it would be.
   test("a sign-in with no client to renew it, or a refused settings file, prints whole and holds no value it read", async () => {
     const canary = `canary${randomBytes(9).toString("hex")}`;
-    const home = join(mkdtempSync(join(tmpdir(), "trade-reason-")), canary);
+    const home = join(makeDirectory(), canary);
     const signins = join(home, "signins");
     await writeSignIn(signins, await signedIn(`${canary}@example.com`));
     const refusal = await brokerTokenClient({
