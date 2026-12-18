@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/subscribers",
 	Auth:        authAny,
-	Description: "Sessions subscribed to an issue's topics. Any credential that can read the issue's project may call it; an issue of a project the caller cannot read answers 404 NOT_FOUND, as an issue that does not exist does.",
+	Description: "Sessions subscribed to an issue's topics, for every authenticated caller that sees the issue's project; an issue that does not exist, or is of a project the caller does not see, is 404 ISSUE_NOT_FOUND.",
 	Handler:     (*server).listIssueSubscribers,
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/subscribers"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

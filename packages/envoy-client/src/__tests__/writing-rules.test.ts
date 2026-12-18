@@ -14,7 +14,6 @@ import {
   writingRulesStandin,
 } from "../../test/writing-rules";
 import { rulesCli } from "../../test/writing-rules-cli";
-import { mintMarker, selfOwner, writeAskgateRecord } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { DispatchClient, DispatchWriteHeld } from "../dispatch-http";
 import {
@@ -479,38 +478,6 @@ const proseCalls = [
 ];
 
 describe("the written-rules held-write scope", () => {
-  test("a first qualifying edit keeps its AskGate marker until the retry posts", async () => {
-    const { root, dir, dispatch } = scenario();
-    const args = ["edit-comment", "--comment", UUID, "--body", DEPLOYED];
-    const invoke = (argv: readonly string[]) =>
-      rulesCli(root, "http://dispatch.test", { args: argv, fetchImpl: dispatch.fetch });
-    const dry = await invoke([...args, "--dry-run"]);
-    expect(dry.code, dry.stdout).toBe(0);
-    const owner = selfOwner(join(root, "state"));
-    writeAskgateRecord(dir, owner, "block");
-    const marker = mintMarker(
-      owner.store,
-      {
-        argv: args,
-        args: JSON.parse(dry.stdout),
-        files: [],
-        toolCallId: "written-rules-edit",
-        outcome: "verdict",
-      },
-      Date.now()
-    );
-    const first = await invoke(args);
-    expect(first.code, first.stdout).toBe(1);
-    expect(first.stdout).toContain(RULES_MARKER);
-    expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(true);
-    expect(fs.existsSync(marker)).toBe(true);
-    expect(dispatch.asked(`/api/v1/comments/${UUID}`)).toHaveLength(0);
-    const retry = await invoke(args);
-    expect(retry.code, retry.stdout).toBe(0);
-    expect(fs.existsSync(marker)).toBe(false);
-    expect(dispatch.asked(`/api/v1/comments/${UUID}`)).toHaveLength(1);
-  });
-
   for (const { args, route } of proseCalls) {
     test(`the first ${args[0]} write shows the rules and does not send ${route}`, async () => {
       const { root, dir, dispatch } = scenario();

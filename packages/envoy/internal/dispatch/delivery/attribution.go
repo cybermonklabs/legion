@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -70,11 +71,14 @@ import (
 // on its row. Sources 1 and 2 also read Dispatch's external links, which change whenever someone
 // links an issue, every source reads whether the issue it names exists, and the holding reads
 // where that issue sits — a reparent, or a change of its project's default repository, moves it —
-// so a stored row's issue is resolved again from the database alone (AttributePullRequests), a
+// so a stored row's issue is judged again from the database alone (AttributePullRequests), a
 // batch of rows a pass, the rows checked longest ago first: an issue that links a pull request
-// tomorrow credits it within one walk of the table, with no GitHub call. Nothing in the schema
-// says which rows a change could affect (a link carries no time, and adding or removing one
-// leaves its issue's updated_at alone), so the walk visits them all in turn.
+// tomorrow credits it within one walk of the table, with no GitHub call, and the walk moves the
+// pull request's head row with it and appends the move. A row whose inputs wait for a read of
+// GitHub (attributionInputsUnread: a row stored before 20261215043907 among them) is judged only
+// after the backfill has read them (reconcileAttributionInputs). Nothing in the schema says which
+// rows a change could affect (a link carries no time, and adding or removing one leaves its issue's
+// updated_at alone), so the walk visits them all in turn.
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue, and of that source's issues the first whose issue resolves
@@ -103,11 +107,19 @@ import (
 // body must not outrank a commit's own statement of its issue.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
-// a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), and a
-// merged row is written once more at most — so a change made without raising it leaves every
-// pull request judged before it by the rule of its day until its next event, and a merged one for
-// good.
+// the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
+// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), a
+// merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
+// judges only the delivery population's merged pull requests, from their stored inputs — so a
+// change made without raising it leaves every other pull request judged before it by the rule of
+// its day until its next event, and a merged one for good.
+//
+// A change that alters the keys a merged row stores (what attributionInputsFrom takes from the
+// title, body, branch and commits) must also mark those stored inputs unread, as migration
+// 20261128154633 did for the trailer keys and 20261215043907 for the head repository
+// (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
+// moves it, with its events, and the walk then judges the old stored keys and moves it back, with
+// its own; the head row now carries the new rule, so nothing reads it again.
 const AttributionRuleVersion = 14
 
 // attributionSource names the source a pull request's issue came from.
@@ -142,6 +154,13 @@ const (
 // and of those the keys the body's and the commits' `Dispatch:` trailer lines name
 // (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
 // before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
+//
+// HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
+// none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
+// the two writers of a delivery row's inputs set it from their read (completePullRequest,
+// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
+// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
+// AttributePullRequests).
 type AttributionInputs struct {
 	TitleKeys         []string
 	CitedIssues       []string
@@ -149,6 +168,7 @@ type AttributionInputs struct {
 	CommitKeys        []string
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
+	HeadRepo          *string
 }
 
 // dispatchTrailer matches a `Dispatch:` trailer line, whatever its case and its indentation, and
@@ -284,10 +304,10 @@ func isHostByte(b byte) bool {
 	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
 }
 
-func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
+func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return AttributionInputs{
 		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
-		CitedIssues:       citedIssues(a.renames, facts.Repo, citebody.New(facts.Body, nil)),
+		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
 		CommitKeys:        uniqueKeys(facts.CommitMessages...),
 		BodyTrailerKeys:   trailerKeys(facts.Body),
@@ -304,15 +324,13 @@ func uniqueKeys(texts ...string) []string {
 }
 
 // citedIssues is every GitHub issue body cites, as https://github.com/<owner>/<repo>/issues/<n>,
-// in the order the citations appear; a bare #N names an issue of repo. Each URL is under its
-// repository's new name where a rename pair renames it away (refs.Renames.CanonicalURL), as every
-// stored URL is, so a citation of an old name and one of the new name are one URL here, kept once.
-// It reaches the body only through citebody's counted reads, so the cost tests can count every
-// byte it reads (citebody.Reads); its production caller wraps the body with no counter, which
-// counts nothing. Each path's decision gets the body from citationReach bytes before the path to
-// the path's end, the most it reads, so its cost is bounded per path whatever the body holds
-// before it.
-func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string {
+// in the order the citations appear; a bare #N names an issue of repo. A URL cited twice is kept
+// once. It reaches the body only through citebody's counted reads, so the cost tests can count
+// every byte it reads (citebody.Reads); its production caller wraps the body with no counter,
+// which counts nothing. Each path's decision gets the body from citationReach bytes before the
+// path to the path's end, the most it reads, so its cost is bounded per path whatever the body
+// holds before it.
+func citedIssues(repo string, body citebody.Body) []string {
 	type citation struct {
 		at  int
 		url string
@@ -331,7 +349,7 @@ func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string
 	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
 	urls := distinct.New()
 	for _, c := range citations {
-		urls.Add(renames.CanonicalURL(c.url))
+		urls.Add(c.url)
 	}
 	return urls.List()
 }
@@ -381,22 +399,20 @@ const attributionCandidateBound = 25
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
 // (issue_external_links_url_lower serves the comparison).
 //
-// The link source compares a link with every spelling of the URL it looks for: the URL itself,
-// and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
-// a link stored under a repository's old name still credits a pull request on the new name, and
-// a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves. The
-// citations' term compares the same spellings, each as a row of its own (attributionCitedHeld).
+// The link source compares a link with the URL it looks for in lower case, as
+// `lower(l.url) = any(array[lower(…)])`, which issue_external_links_url_lower serves. The
+// citations' term compares each cited URL the same way, as a row of its own
+// (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
 // pull request's two arrays CitedKeys and CitedNs, so a citation of any other issue names nothing
 // and the walk goes on to the next source.
-func attributionCandidates(renames refs.Renames, c attributionColumns) string {
+func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -434,16 +450,16 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // arm reads only its own two arrays: the statements over stored rows join the term to the batch
 // by the pull request (attributionRowTerms), and the statement of one pull request reads the
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
-// a cost that grew with the batch times the issues the term held. Each spelling of a cited URL
+// a cost that grew with the batch times the issues the term held. Each cited URL, in lower case,
 // is a row of its own (s), so the lookup of the links is an equality, which the planner can hash
 // or serve from issue_external_links_url_lower; over a small table it compared every link with
 // every citation for `lower(l.url) = any(…)`.
-func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
+func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
-				cross join lateral unnest(` + refs.URLSpellingsSQL(renames, "u.url") + `) s(spelling)
+				cross join lateral unnest(array[lower(u.url)]) s(spelling)
 				join issue_external_links l on lower(l.url) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
@@ -452,7 +468,7 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld(renames, "c.pr_repo") + `
+		where ` + attributionHeld("c.pr_repo") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -465,16 +481,9 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 // it as a plain boolean and a `where` over it drops exactly the candidates that are not held. The
 // comparison is lowercased on both sides because GitHub spells an owner and a repository as their
 // owners do (`Acme/Widgets`), and a stored repository may be spelled either way.
-//
-// Both sides go through the server's one repository-renaming rule first
-// (refs.CanonicalRepoSQL over renames), so one repository under two names is one repository
-// here: an issue recorded under a name that was renamed away is held to a pull request on the
-// new name, and an issue recorded under the new name to a pull request Dispatch stored under the
-// old one. A repository with no rename pair is its own canonical name, so it is compared by that
-// name alone.
-func attributionHeld(renames refs.Renames, repo string) string {
+func attributionHeld(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
-		` and lower(` + refs.CanonicalRepoSQL(renames, refs.IssueRepoResolved) + `) = lower(` + refs.CanonicalRepoSQL(renames, repo) + `), false)`
+		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
 // attributionOneColumns are the bound parameters one pull request's candidates are read from:
@@ -511,11 +520,11 @@ const attributionSubjects = `subjects as (
 // NewAttributor builds the text once, rather than each read: the concatenation is work a read
 // would repeat for a statement that never differs within a process, and pgx caches a prepared
 // plan per statement text.
-func attributionCandidatesQuery(renames refs.Renames) string {
-	return `with recursive ` + attributionCitedHeld(renames, attributionOneColumns) + `, candidates as (
-	` + attributionCandidates(renames, attributionOneColumns) + `
+func attributionCandidatesQuery() string {
+	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, candidates as (
+	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionHeld(renames, attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -536,58 +545,117 @@ var attributionRowColumns = attributionColumns{
 // (attributionBatchQuery, resolvedCandidatesQuery): cited_held over the batch's citations
 // (attributionCitedHeld); `candidates`, each batch row's (src) candidates read from its own columns
 // and its row of cited_held (h, attributionRowColumns), with the row's repository and number
-// (pr_repo, pr_number); then attributionSubjects and the repository walk over their keys
-// (refs.IssueRepoTerms). One text, for attributionSubjects' reason: the two statements must
-// resolve the same candidates alike.
-func attributionRowTerms(renames refs.Renames) string {
-	return attributionCitedHeld(renames, attributionRowColumns) + `, candidates as (
-			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
+// (pr_repo, pr_number) and each candidate's source, rank and place; then attributionSubjects and
+// the repository walk over their keys (refs.IssueRepoTerms). One text, for attributionSubjects'
+// reason: the two statements must resolve the same candidates alike.
+func attributionRowTerms() string {
+	return attributionCitedHeld(attributionRowColumns) + `, candidates as (
+			select src.repo as pr_repo, src.number as pr_number, f.key, f.source, f.rank, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
-			left join lateral (` + attributionCandidates(renames, attributionRowColumns) + `) f on true
+			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
-// attributionBatchQuery is the statement AttributePullRequests resolves a whole batch of stored
+// attributionBatchQuery is the statement AttributePullRequests judges a whole batch of stored
 // rows with: the same five sources, the same first source and the same holding as
 // attributionCandidatesQuery above, read from each row's own columns instead of bound
-// parameters, with the batch's size the one parameter. NewAttributor builds it once, for that
-// statement's reason: the concatenation never differs between passes, and pgx caches a prepared
-// plan per statement text.
-func attributionBatchQuery(renames refs.Renames) string {
+// parameters, with the batch's size the one parameter. It answers one row per stored row, with
+// what the pass decides from: the row's issue, whether its inputs are unread
+// (attributionInputsUnread) and the head repository they were read with, the first held candidate
+// (picked), the first candidate whether held or not (passed, which a move to nobody names), the
+// head row the row follows (followedHeadJoin), and the owner row of that head row, or of the pull
+// request where it has none (ownerRowJoin), the one row whose stored inputs move it. Its rows come
+// in pull request order, each pull request's rows in byte order of the repository
+// (spellingOrder). It writes nothing: AttributePullRequests locks what it moves, then writes.
+// NewAttributor builds it once, for that statement's reason: the concatenation never differs
+// between passes, and pgx caches a prepared plan per statement text.
+func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
-			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
+			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys
+				attribution_commit_trailer_keys, attribution_head_repo, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms(renames) + `, held as (
-			select c.pr_repo, c.pr_number, c.key, c.n
+		), ` + attributionRowTerms() + `, judged as (
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeld("c.pr_repo") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
-			where ` + attributionHeld(renames, "c.pr_repo") + `
+			where c.key is not null
 		), picked as (
-			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
-			from held order by pr_repo, pr_number, n, key collate "C"
-		), resolved as (
-			select src.repo, src.number, p.key, src.issue_key is distinct from p.key as changed
-			from batch src
-			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
-		), written as (
-			update delivery_pull_requests pr
-			set issue_key = resolved.key,
-				updated_at = case when resolved.changed then now() else pr.updated_at end,
-				attribution_checked_at = now()
-			from resolved
-			where pr.repo = resolved.repo and pr.number = resolved.number
-			returning resolved.changed
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, source, rank, n
+			from judged where held order by pr_repo, pr_number, n, key collate "C"
+		), passed as (
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, rank, n
+			from judged order by pr_repo, pr_number, n, key collate "C"
 		)
-		select count(*) filter (where changed) from written
+		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
+			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
+		from batch src
+			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
+			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
+			` + followedHeadJoin("src") + `
+			` + ownerRowJoin("src") + `
+		order by lower(src.repo), src.number, ` + spellingOrder("src.repo", "") + `
 	`
+}
+
+// spellingOrder is the one order among the rows of one pull request that hold its repository in
+// different spellings: both tables store GitHub's spelling, which an owner may change between two
+// writes, so one pull request can, rarely, have two rows in either. The row under anchor's
+// spelling comes first where anchor is given, then byte order (collate "C"), which no locale moves.
+func spellingOrder(column, anchor string) string {
+	if anchor == "" {
+		return column + ` collate "C"`
+	}
+	return column + ` = ` + anchor + ` desc, ` + column + ` collate "C"`
+}
+
+// followedHeadJoin attaches, as h, the head row the delivery row aliased alias follows: of the
+// head rows of its number whose repository is the row's own compared without case, as
+// LeaveLinkedHeadsUnread compares them, the first by spellingOrder anchored on the row's own
+// spelling. The delivery row follows that one, the same one at every read
+// (storeCompletedPullRequest, attributionBatchQuery, followHeadIssue, lockStoredPullRequests).
+// The merge's completion follows that row's issue whatever write left it, and the walk where the
+// head row is merged or a read of every source decided it (attribution_complete, wants): an open
+// head row an incomplete write left holds an issue no full read chose, or none.
+func followedHeadJoin(alias string) string {
+	return `left join lateral (
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
+				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
+				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
+			) h on true`
+}
+
+// ownerRowJoin attaches, as r, the owner row of the head row the delivery row aliased alias
+// follows, or of its pull request where it follows none: of the pull request's delivery rows, the
+// repository compared without case, the first by spellingOrder anchored on the head row's own
+// spelling, which is the mirror of followedHeadJoin's anchor, and on nothing where the pull
+// request has no head row. followedHeadJoin must be spliced before this join, since this one reads
+// its h.
+//
+// The owner row is the one row whose stored inputs move the pull request: it moves the head row
+// it follows (AttributePullRequests), or, where there is none, itself, and every other row of the
+// pull request takes the issue it holds. Two delivery rows of one pull request hold the repository
+// in two spellings and can hold different inputs, since the backfill's re-read names one spelling
+// (StoreAttributionInputs), while an edit's stale mark reaches every spelling
+// (ForgetAttributionInputs); without one owner they would move the head row to their own verdicts
+// in turn, each move with its events, at every pass. Where the pull request has no head row, h.repo
+// is null, every row's comparison with it is null, and the rows fall to byte order alone. Only a
+// row whose inputs have been read can own: the walk judges no other (attributionBatchQuery), so a
+// partial row that never completes would otherwise hold the pull request where it stands for good.
+func ownerRowJoin(alias string) string {
+	return `left join lateral (
+				select d.repo, d.issue_key from delivery_pull_requests d
+				where lower(d.repo) = lower(` + alias + `.repo) and d.number = ` + alias + `.number
+					and d.attribution_title_keys is not null
+				order by ` + spellingOrder("d.repo", "h.repo") + ` limit 1
+			) r on true`
 }
 
 // resolvedCandidatesQuery is the statement ResolvedCandidates reads named stored rows' candidates
@@ -597,13 +665,12 @@ func attributionBatchQuery(renames refs.Renames) string {
 // candidate to the live default of its issue's project, this answers what that holding is made
 // of, so a reader can hold the candidates to the defaults it reads by: for each candidate, best
 // first, its issue's project, the repository its own chain names (repo.owned of
-// refs.IssueRepoTerms) under its canonical name, whether that repository is the pull request's,
-// compared as attributionHeld compares them (both canonical, without case), and whether the walk
-// ran out of depth. A row whose five sources name nothing answers one row of no key, the
-// lateral's null row, so a reader can tell a row whose inputs name no issue from one whose inputs
-// are not stored, which answers no row. NewAttributor builds it once, for the batch's reason.
-func resolvedCandidatesQuery(renames refs.Renames) string {
-	owned := refs.CanonicalRepoSQL(renames, "repo.owned")
+// refs.IssueRepoTerms), whether that repository is the pull request's, compared as
+// attributionHeld compares them (without case), and whether the walk ran out of depth. A row
+// whose five sources name nothing answers one row of no key, the lateral's null row, so a reader
+// can tell a row whose inputs name no issue from one whose inputs are not stored, which answers
+// no row. NewAttributor builds it once, for the batch's reason.
+func resolvedCandidatesQuery() string {
 	return `
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
@@ -612,9 +679,9 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(renames) + `
-		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(` + owned + `, ''),
-			coalesce(lower(` + owned + `) = lower(` + refs.CanonicalRepoSQL(renames, "c.pr_repo") + `), false),
+		), ` + attributionRowTerms() + `
+		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
+			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
 			` + refs.IssueRepoTooDeep + `
 		from candidates c
 			left join issues i on i.key = c.key
@@ -622,45 +689,39 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues by the rename pairs this process read at boot
-// (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs, and loads the merge
-// window's snapshot, whose linking issues it reads by them too (LoadWindowSnapshot).
-// NewAttributor builds its statements once from those pairs. cmd/dispatch's main builds one
-// Attributor and gives it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and
-// the merge window (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API
-// builds its own from the same pairs (api.NewDeps). No package variable holds the pairs, so a test
-// builds an Attributor from pairs of its own. mergeWindow is the repositories the merge window
-// runs for (WithMergeWindow), none by default, and approvalCheck the window's approval check
-// (WithApprovalCheck), none by default.
+// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
+// heads an issue's results are compared with, its linked pull requests' included
+// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
+// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
+// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
+// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
+// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
+// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
+// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
+// real clock by default.
 type Attributor struct {
-	renames            refs.Renames
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
-	linkedQuery        string
 	headQuery          string
 	windowQuery        string
-	headsRead          headsStatement
 	mergeInRead        headsStatement
+	waits              pageClock
 }
 
-// NewAttributor is the Attributor of renames.
-func NewAttributor(renames refs.Renames) *Attributor {
+// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
+func NewAttributor() *Attributor {
 	return &Attributor{
-		renames:         renames,
-		candidatesQuery: attributionCandidatesQuery(renames),
-		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
-		linkedQuery:     linkedPullRequestsQuery(renames),
-		headQuery:       headAttributedQuery(renames),
-		windowQuery:     windowPullRequestsQuery(windowLinkedFrom(renames)),
-		headsRead:       headsAttributedRead(renames),
-		mergeInRead:     mergeInRead(renames),
+		candidatesQuery: attributionCandidatesQuery(),
+		batchQuery:      attributionBatchQuery(),
+		resolvedQuery:   resolvedCandidatesQuery(),
+		headQuery:       headAttributedQuery(),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
+		mergeInRead:     mergeInRead(),
+		waits:           clock.Real(),
 	}
 }
 
@@ -671,6 +732,17 @@ func NewAttributor(renames refs.Renames) *Attributor {
 // same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
+// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
+// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
+// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
+// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
+// its tries rather than their seconds; the waits themselves are held by delivery's own tests
+// (askGitHubPage). waits is a clock, never nil. It answers a.
+func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
+	a.waits = waits
 	return a
 }
 
@@ -690,11 +762,6 @@ func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attribu
 func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
 	a.mergeableReadSince = since
 	return a
-}
-
-// canonical is repo under the name it is called today (refs.Renames.Canonical).
-func (a *Attributor) canonical(repo string) string {
-	return a.renames.Canonical(repo)
 }
 
 // attributionCandidate is one issue the first source that names an issue names: the key, the
@@ -735,37 +802,19 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.
 	return candidates, nil
 }
 
-// resolveStoredIssueKey is the issue a pull request's stored inputs name: the first candidate of
-// the first source that names an issue held to repo, the repository the pull request is in, and
-// nobody with the source "none" when that source names none (firstHeldCandidate). Its callers
-// hand over the repository they already hold — completePullRequest its repoFull,
-// readAttributionInputs its row's own repo.
-func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) (*string, attributionSource, error) {
-	candidates, err := a.resolveAttributionCandidates(ctx, pool, repo, url, inputs)
-	if err != nil {
-		return nil, sourceNone, err
-	}
-	if i := firstHeldCandidate(candidates); i >= 0 {
-		key := candidates[i].key
-		return &key, candidates[i].source, nil
-	}
-	return nil, sourceNone, nil
-}
-
 // firstHeldCandidate is the index of the first candidate held to the pull request's own
-// repository, -1 when none is: the pick made over one pull request's ranked list, which both
-// readers of that list share — resolveStoredIssueKey and headAttribution
-// (pull_request_heads.go), the second of which also needs the index to name what it passed
-// over — so the two cannot come to answer one list differently. The list holds the first source
-// that names an issue alone (attributionCandidates), so a later source is never reached.
+// repository, -1 when none is: the pick made over one pull request's ranked list, which
+// headAttribution makes (pull_request_heads.go) and which also names what it passed over. The list
+// holds the first source that names an issue alone (attributionCandidates), so a later source is
+// never reached.
 //
 // The pick is made in two places, not one: a whole batch of stored rows is picked for in SQL
 // instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … n, key`
-// over its `held` term, since resolving a batch row by row would pay for a repository walk per
-// row (AttributePullRequests). The two are one rule because they read one ranked list and one
-// holding: attributionCandidates ranks and keeps the first source that names an issue,
-// attributionHeld holds, attributionSubjects names the keys the walk resolves, and all three are
-// spliced into both statements.
+// over the held candidates of its `judged` term, since resolving a batch row by row would pay for
+// a repository walk per row (AttributePullRequests). The two are one rule because they read one
+// ranked list and one holding: attributionCandidates ranks and keeps the first source that names
+// an issue, attributionHeld holds, attributionSubjects names the keys the walk resolves, and all
+// three are spliced into both statements.
 func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
@@ -776,27 +825,6 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 // handful of passes at today's size.
 const AttributionResolveBatch = 1000
 
-// AttributePullRequests resolves again, from the database alone, the issue of up to limit stored
-// pull requests whose inputs have been read, those checked longest ago first, and writes each
-// one that changed: an issue that links a pull request, or cites one of its GitHub issues,
-// credits it here; one that no longer does, and one that has moved to another repository,
-// uncredits it. Every row it reads is marked checked now, so the next pass takes the rows after
-// it. Answers how many rows it changed.
-//
-// One statement and one set-based update, whatever the batch's size: the candidates of every row
-// are collected first, then one repository walk resolves all of their issues together
-// (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
-// held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
-// AttributionResolveBatch of them a pass.
-func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, limit int) (int64, error) {
-	var changed int64
-	err := pool.QueryRow(ctx, a.batchQuery, limit).Scan(&changed)
-	if err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-	}
-	return changed, nil
-}
-
 // PullRequestKey names one stored pull request: its repository and its number.
 type PullRequestKey struct {
 	Repo   string
@@ -806,7 +834,7 @@ type PullRequestKey struct {
 // ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
 // answers it: the issue's key and its project ("" where no issue row holds the key); the
 // repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), under its canonical name, "" where none does,
+// nearest ancestor of its project that names one), as it is stored, "" where none does,
 // so the issue resolves to its project's default repository; whether that repository is the pull
 // request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
 // which every reader of a resolved repository refuses.

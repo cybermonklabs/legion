@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -53,7 +54,7 @@ const (
 // noticeReholdDelays is how long each copy of a notice whose forward failed waits: the nth copy
 // waits the nth delay after the report of the one before it, except that a copy goes at once when
 // copyDueAtOnce says so. The first catches a quick relaunch, the second one heartbeat later, and
-// the last is sent once the clean stop of a stopped session's registration (daemon.go,
+// the last is sent once the clean stop of a stopped session's registration (daemon_sessions.go,
 // cleanSessionStop) has had time to land, past both durations with a minute to spare. A holder
 // that is only unresponsive keeps the row on the outbox's backoff instead. That copy then either
 // reaches the relaunched session or is refused (notify.ErrNoHolder) and held by the executor
@@ -369,7 +370,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 		return nil
 	}
 	reported := false
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err = treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -408,7 +409,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 	if !ok {
 		return nil
 	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.noReaderRecordEndedTx(ctx, tx, issue, observed, recipient, mark, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
@@ -420,7 +421,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 // the lifecycle serializer before updating the record (store.EndNoReaderNoticeTx). A delivery
 // records this run's moment; an undelivered ending records none. A re-hold's mark is processed
 // first in the same transaction, and a duplicate mark writes nothing. A missing record is logged
-// only once the transaction commits (noReaderUnrecorded, store.OnCommit).
+// only once the transaction commits (noReaderUnrecorded, pg.OnCommit).
 func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue string, observed int64, recipient store.NoReaderRecipient, mark, outcome string) error {
 	if mark != "" {
 		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
@@ -433,7 +434,7 @@ func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue str
 		return err
 	}
 	if !recorded {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.noReaderUnrecorded(issue, observed, recipient, outcome)
 		})
 	}
@@ -572,9 +573,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	superseded := false
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
-	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
+	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
@@ -588,7 +589,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
@@ -705,8 +706,10 @@ type reportedNotice struct {
 // dedupe key names a row) to the role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. ok is false for a report about anything else, a lane of another project
-// among them.
+// is that notice. The lane's token is an architect's where the agent it ends in is the architect
+// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
+// and its token ends as an architect's does. ok is false for a report about anything else, a lane
+// of another project among them.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -717,7 +720,10 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 		return reportedNotice{}, false
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
-	if (!legacy && project != r.dispatchProject) || !strings.HasPrefix(token, "legion-"+r.project+"-") || !strings.HasSuffix(token, "-"+string(claim.RoleArchitect)) {
+	architect := claim.Token(token)
+	_, agent, _ := architect.Cut()
+	ours, _ := architect.Project()
+	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false
 	}
 	var notice record.Notice
@@ -730,7 +736,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, architect: claim.Token(token)}, true
+	return reportedNotice{issue: issue, notice: notice, row: row, architect: architect}, true
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of
@@ -738,7 +744,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // prompted (supervise.SaidReady), having booted or taken its Envoy role back. A boot's ready comes
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
-// backoff (record.RetryBackoff, one second doubling to a cap of 64) until the name is taken. What
+// backoff (fault.Backoff, one second doubling to a cap of 64) until the name is taken. What
 // the release ends is the wait for the architect, not the wait for the role. That covers a copy
 // waiting out its re-send delay, whichever session it failed on (a Go relaunch resumes the
 // claim's session file, so the relaunched agent registers the very session id the stopped one
@@ -794,7 +800,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 		return nil
 	}
 	// The release is its own transaction, so it owns the commit hooks the expedites register
-	// (projectRecords, store.OnCommit), each released notice's lane woken once they commit, and the
+	// (projectRecords, pg.OnCommit), each released notice's lane woken once they commit, and the
 	// hook that logs the release.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range released {
@@ -802,7 +808,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 				return err
 			}
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			ids := make([]int64, len(released))
 			for i, row := range released {
 				ids[i] = row.ID

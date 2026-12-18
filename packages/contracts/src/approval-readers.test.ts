@@ -203,10 +203,10 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
  * version whose document declares it. The inventory reads them through the two documents the route
  * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and envoy-go-build's
- * `go run ./cmd/dispatch openapi --check` fail while a committed document is not what the route
- * table writes; and G15's own test fails while a committed document lacks one of these routes or
- * answers its 201 with anything but the review this build writes, or while G15's anchors are not
+ * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and the `dispatch openapi --check` of
+ * `//packages/envoy/cmd/dispatch:openapi_check` fail while a committed document is not what the
+ * route table writes; and G15's own test fails while a committed document lacks one of these routes
+ * or answers its 201 with anything but the review this build writes, or while G15's anchors are not
  * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [
@@ -454,6 +454,7 @@ describe("the inventory is complete", () => {
         "MyReplyRow",
         "OutgoingReference",
         "ReferenceMember",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v1/agents/{session_id}/artifacts 200",
@@ -471,10 +472,12 @@ describe("the inventory is complete", () => {
         "GET /api/v1/projects/{key}/artifacts/{slug} 200",
         "PATCH /api/v1/artifacts/{id} 200",
         "POST /api/v1/agents/{session_id}/artifacts 201",
+        "POST /api/v1/artifacts/{id}/_test/stored-version 200",
         "POST /api/v1/artifacts/{id}/approval-requests 200",
         "POST /api/v1/artifacts/{id}/approval-requests 201",
         "POST /api/v1/artifacts/{id}/edits 200",
         "POST /api/v1/artifacts/{id}/plan-reviews 201",
+        "POST /api/v1/artifacts/{id}/restores 200",
         "POST /api/v1/artifacts/{id}/reviews 201",
         "POST /api/v1/artifacts/{id}/versions 201",
         "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
@@ -489,6 +492,7 @@ describe("the inventory is complete", () => {
     expect(answering(V2, V2_SHAPES)).toEqual({
       wrappers: [
         "ApprovalRequestV2",
+        "Artifact",
         "ArtifactReferenceV2",
         "ArtifactUploadV2",
         "ArtifactUploadV2WithDocumentWriteAdvice",
@@ -503,6 +507,7 @@ describe("the inventory is complete", () => {
         "PageOfReferenceRowV2",
         "PageOfVersion",
         "ReferenceRowV2",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v2/agents/{session_id}/artifacts 200",
@@ -515,11 +520,13 @@ describe("the inventory is complete", () => {
         "GET /api/v2/issues/{key}/references 200",
         "GET /api/v2/projects/{key}/artifacts 200",
         "PATCH /api/v2/artifacts/{id} 200",
+        "POST /api/v2/_test/artifacts/{id}/stored-version 200",
         "POST /api/v2/agents/{session_id}/artifacts 201",
         "POST /api/v2/artifacts/{id}/approval-requests 200",
         "POST /api/v2/artifacts/{id}/approval-requests 201",
         "POST /api/v2/artifacts/{id}/edits 200",
         "POST /api/v2/artifacts/{id}/plan-reviews 201",
+        "POST /api/v2/artifacts/{id}/restores 200",
         "POST /api/v2/artifacts/{id}/reviews 201",
         "POST /api/v2/artifacts/{id}/versions 201",
         "POST /api/v2/issues/{key}/artifacts 201",

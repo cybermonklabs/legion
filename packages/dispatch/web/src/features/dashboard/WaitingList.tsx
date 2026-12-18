@@ -21,7 +21,7 @@ import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { useSetFocusedNode } from "../issue-page/focused-node";
+import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -83,8 +83,10 @@ function AskItem({
     });
   // The focus leaving the item hands the page back to the issue itself, as the outline does
   // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
+  // ask's facts, or stays inside the item. A switch that keeps Dashboard hidden blurs the item
+  // (`stage.tsx`'s `KeptSlot`), which keeps the ask, as the outline keeps its node.
   const release = (event: FocusEvent<HTMLDivElement>) => {
+    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
     if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;

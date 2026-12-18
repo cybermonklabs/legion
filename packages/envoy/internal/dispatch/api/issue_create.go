@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -100,7 +101,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+	input.Project = strings.TrimSpace(input.Project)
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -129,7 +131,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	input.Project = strings.TrimSpace(input.Project)
 	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
 	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
 	// the issue stores.
@@ -158,12 +159,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The one write whose project its address does not name, so withinProjectScope leaves it
 	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
 	// before the external ref is resolved to an issue already imported. Nothing is written before
-	// this point. A credential that names one project creates an issue in every project that
-	// access.CredentialCovers covers. The one exception is a private project it does not name,
-	// whose visibility one statement reads here (projectVisibility). Such a caller gets here the
-	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
-	// project that no row holds. The checks before this one read no project, so the two get one
-	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
+	// this point. A credential that names one project cannot create in a private project it does
+	// not name, whose visibility one statement reads here (projectVisibility). Such a caller gets
+	// here the 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and
+	// for a project that no row holds. The checks before this one read no project, so the two get
+	// one answer whatever else the body holds, and the caller cannot tell them apart. It is refused
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
@@ -272,7 +272,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	repo = s.renamedRepo(repo)
 	dueDate, _, err := parseIssueDueDate(input.DueDate)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -345,13 +344,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	// Whether the credential is a person's, for the check of a create under a parent
-	// (refuseSpecWriter), read before the transaction opens (specWriterOf). A create under no
-	// parent is not checked and reads nothing for it.
-	var writer specWriter
-	if parentKey != "" {
-		writer = s.specWriterOf(r, actor)
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -397,10 +389,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if parentKey != "" {
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
 		// dependency lock that every write of a priority or a parent takes, so the chain above
-		// the parent is the one this create commits under: this is the check that decides. Like
-		// the first check, on the pool, it comes before the check of who writes an issue Legion
-		// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
-		// refusal.
+		// the parent is the one this create commits under: this is the check that decides.
 		if priority == nil {
 			p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
 			if err != nil {
@@ -418,16 +407,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			boardParent = parentKey
 		}
 		if err := refuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// The check of who writes the spec of an issue Legion runs, on the new row as the create
-		// leaves it: its labels, and its parent's chain, whose architects pass. A parent of another
-		// project ends that chain at the new row, so the check judges the new issue as a root of
-		// its own project, which it does not judge. This runs before the first write.
-		if err := refuseSpecWriter(r.Context(), tx, writer, specWrite{
-			act: specWriteCreate, under: parentKey, labels: labels, project: input.Project,
-		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -541,12 +520,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if assignee == nil && !input.Unassigned {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 
-	issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
+	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -613,11 +592,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		// The link is stored under the repository's new name where a rename pair renames it
-		// away, as every write of a stored URL is (refs.Renames.CanonicalURL).
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, s.deps.Renames.CanonicalURL(externalURL(externalRepo, externalNumber))); err != nil {
+		`, key, externalURL(externalRepo, externalNumber)); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return

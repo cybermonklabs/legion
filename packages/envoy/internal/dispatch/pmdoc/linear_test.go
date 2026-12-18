@@ -608,7 +608,7 @@ func searchSnippetShapes() []countedShape {
 		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 			headline, source := row.build(size)
 			return size, len(source), func() countedResult {
-				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest).Markdown
 				if !strings.Contains(snippet, snippetStart+"zqai"+snippetStop) {
 					t.Fatalf("the snippet %q of a source of %d characters marks no zqai", snippet, size)
 				}

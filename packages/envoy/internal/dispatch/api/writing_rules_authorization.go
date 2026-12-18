@@ -124,7 +124,6 @@ const (
 	rulesDocumentWrite rulesTargetKind = "document_write"
 	rulesOpenDocument  rulesTargetKind = "open_document"
 	rulesRebuild       rulesTargetKind = "rebuild"
-	rulesIssueUpload   rulesTargetKind = "issue_upload"
 )
 
 type rulesTargetCheck struct {
@@ -172,8 +171,8 @@ var writingRulesTargetChecks = map[string]rulesTargetCheck{
 	"POST /api/v2/issues":                                   {rulesNewIssue, ""},
 	"PATCH /api/v1/issues/{key}":                            {rulesIssuePatch, ""},
 	"PATCH /api/v2/issues/{key}":                            {rulesIssuePatch, ""},
-	"POST /api/v1/issues/{key}/artifacts":                   {rulesIssueUpload, ""},
-	"POST /api/v2/issues/{key}/artifacts":                   {rulesIssueUpload, ""},
+	"POST /api/v1/issues/{key}/artifacts":                   {rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"},
+	"POST /api/v2/issues/{key}/artifacts":                   {rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"},
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      {rulesDocumentWrite, ""},
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {rulesDocumentWrite, ""},
 	"POST /api/v1/issues/{key}/asks":                        {rulesNewAsk, ""},
@@ -188,8 +187,8 @@ var writingRulesTargetChecks = map[string]rulesTargetCheck{
 	"PATCH /api/v2/messages/{id}":                           {rulesMessageEdit, ""},
 	"POST /api/v1/messages/{id}/reply":                      {rulesMessageReply, ""},
 	"POST /api/v2/messages/{id}/replies":                    {rulesMessageReply, ""},
-	"POST /api/v1/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no issue's spec-writer or closed-owner check"},
-	"POST /api/v2/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no issue's spec-writer or closed-owner check"},
+	"POST /api/v1/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no closed-owner check"},
+	"POST /api/v2/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no closed-owner check"},
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":    {rulesDocumentWrite, ""},
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {rulesDocumentWrite, ""},
 	"POST /api/v1/results/{id}/retract":                     {rulesResult, ""},
@@ -214,7 +213,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 	switch decision.kind {
 	case rulesNewIssue:
 		input, _ := fields.(createIssueInput)
-		return s.writingRulesIssueCreate(r, actor, input)
+		return s.writingRulesIssueCreate(r, input)
 	case rulesNewAsk:
 		owner := issueOwner(r.PathValue("key"))
 		if r.PathValue("key") == "" {
@@ -287,17 +286,8 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		if err := s.refuseOwnerBeforeResolving(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil || operation == "asked_of" {
 			return err
 		}
-		if _, err := askRewordActor(&ask, actor, nil); err != nil {
-			return err
-		}
-		if ask.BlockID == nil {
-			return nil
-		}
-		artifact, err := blockArtifactOf(ask)
-		if err != nil {
-			return err
-		}
-		return refuseSpecWriterOfDocuments(ctx, pool, s.specWriterOf(r, actor), artifact)
+		_, err = askRewordActor(&ask, actor, nil)
+		return err
 	case rulesAskReply:
 		ask, err := s.loadAsk(ctx, pool, r.PathValue("id"))
 		if err != nil {
@@ -319,11 +309,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			}
 			return nil
 		case "resolved", "retracted":
-			writer := s.specWriterOf(r, actor)
-			if err := approvalResolutionRefusal(&ask, actor, writer.person); err != nil {
-				return err
-			}
-			return s.refuseSpecWriterOfAskCopies(ctx, pool, writer, ask, s.deps.Docs.ReadCopiesOf)
+			return approvalResolutionRefusal(&ask, actor, s.callerHoldsScope(r, model.ScopePerson))
 		default:
 			// Declines are the person's act. Their scope was checked by writingRulesActor.
 			return nil
@@ -363,9 +349,6 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		if err != nil {
 			return err
 		}
-		if err := refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact); err != nil {
-			return err
-		}
 		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
 	case rulesOpenDocument:
 		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
@@ -383,39 +366,13 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
-	case rulesIssueUpload:
-		var input struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(body, &input); err != nil {
-			return err
-		}
-		// jsonUploadInput trims this name before the target looks up its artifact. Decode
-		// only the name here, without copying the document content into an upload.
-		input.Name = strings.TrimSpace(input.Name)
-		key := r.PathValue("key")
-		target := artifactTarget{IssueKey: &key}
-		artifact, err := lookupArtifactByNameOrSlug(ctx, pool, target, input.Name)
-		if errors.Is(err, pgx.ErrNoRows) {
-			slug, err := s.nextArtifactSlug(ctx, pool, target, input.Name)
-			if err != nil {
-				return err
-			}
-			artifact = model.Artifact{IssueKey: &key, Slug: slug, Name: input.Name, Kind: "doc"}
-			if role := documentRole(target, "doc", slug); role != nil {
-				artifact.Role = *role
-			}
-		} else if err != nil {
-			return err
-		}
-		return refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact)
 	}
 	return errorf(apicode.InvalidBody, "route %q has an unsupported writing-rules access decision", route.Method+" "+route.Pattern)
 }
 
 // writingRulesIssueCreate keeps the create's access checks ahead of external resolution. An
-// already-imported issue creates nothing, so only a new issue needs P0 and spec-writer authority.
-func (s *server) writingRulesIssueCreate(r *http.Request, actor model.Actor, input createIssueInput) error {
+// already-imported issue creates nothing, so only a new issue needs the priority-zero checks.
+func (s *server) writingRulesIssueCreate(r *http.Request, input createIssueInput) error {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
 		return err
@@ -492,13 +449,6 @@ func (s *server) writingRulesIssueCreate(r *http.Request, actor model.Actor, inp
 		if _, _, err := readCreateParent(ctx, pool, writer.callerProject, parent); err != nil {
 			return err
 		}
-		labels, err := normalizeIssueLabels(input.Labels)
-		if err != nil {
-			return err
-		}
-		return refuseSpecWriter(ctx, pool, s.specWriterOf(r, actor), specWrite{
-			act: specWriteCreate, under: parent, labels: labels, project: project,
-		})
 	}
 	return nil
 }
@@ -534,31 +484,8 @@ func (s *server) writingRulesIssuePatch(r *http.Request, input *updateIssueInput
 	if err := s.refuseP0BeforeSettlement(ctx, writer, r.PathValue("key"), p0); err != nil {
 		return err
 	}
-	before, err := s.loadIssue(ctx, pool, r.PathValue("key"))
-	if err != nil {
-		return err
-	}
-	status := input.Status
-	if status != nil {
-		normalized := strings.TrimSpace(*status)
-		status = &normalized
-	}
-	var additions []string
-	if input.LabelsAdd != nil {
-		additions, err = normalizeIssueLabels(*input.LabelsAdd)
-		if err != nil {
-			return err
-		}
-	}
-	labels, err := issueLabelsAfterPatch(&before, input, additions)
-	if err != nil && input.Labels != nil {
-		return err
-	}
-	plan := issueWritePlanOfPatch(before, status, parentProvided, parent, labels)
-	if err := refuseLegionStatusWrite(ctx, pool, s.deps.LegionStatusScope, writer, plan); err != nil {
-		return err
-	}
-	return refuseSpecWriterOfIssueWrite(ctx, pool, writer.specWriter(), plan.steps[0])
+	_, err = s.loadIssue(ctx, pool, r.PathValue("key"))
+	return err
 }
 
 // writingRulesStatusChange uses the target's decoded options and read-only plan checks. The

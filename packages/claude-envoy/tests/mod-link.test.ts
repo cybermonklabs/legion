@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs"
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { createServer, type Server } from "node:net"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, timeLeft } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -267,6 +267,48 @@ test("binds the path the mod computes, answers the liveness marker, and keeps th
   // The socket is only as private as the directory it sits in: another user who can write that
   // directory binds the path first and reads the conversation (INFRA-1026 review).
   expect((await stat(dirname(link.socketPath))).mode & 0o777).toBe(0o700)
+})
+
+// A Legion pane under tmux names `<state_dir>/claude/<claim token>` as its CLAUDE_CONFIG_DIR, and
+// gets no run directory under a pane user: once its state directory and claim token together pass
+// 54 bytes, the socket path under it passes the bound, and the link must still bind where the mod
+// will look.
+test("a configuration directory too deep for its socket links under the home's .claude, says where, and carries the mod's rows", async () => {
+  const home = await modSocketScratch("home-", "HOME")
+  scratch.push(home)
+  const env = { CLAUDE_CONFIG_DIR: join(home, "c".repeat(100)), HOME: home }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "deep", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(home, ".claude", "claude-envoy"))
+  expect(modSocketPath("deep", env)).toBe(link.socketPath)
+  const passedOver = join(env.CLAUDE_CONFIG_DIR, "claude-envoy", basename(link.socketPath))
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(link.socketPath)
+  expect(warned[0]).toContain(`${passedOver} (${Buffer.byteLength(passedOver)} bytes)`)
+  const row: ModEvent = {
+    kind: "append",
+    uuid: "row-deep",
+    door: "prompt",
+    origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+    message: { type: "user", role: "user", content: [{ type: "text", text: "a person's Send" }] },
+  }
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [row] })).toEqual({
+    status: 200,
+    body: { ok: true },
+  })
+  expect(await readEvents(link, 1)).toEqual([row])
+})
+
+test("a configuration directory whose socket fits keeps it there, and says nothing", async () => {
+  const config = await directory()
+  const env = { CLAUDE_CONFIG_DIR: config, HOME: "/home/kim" }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "fits", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(config, "claude-envoy"))
+  expect(modSocketPath("fits", env)).toBe(link.socketPath)
+  expect(warned).toEqual([])
 })
 
 test("refuses a socket directory another user could use, rather than binding in it", async () => {
@@ -663,13 +705,25 @@ function wrote(request: ModRequest): ModResult {
 test("a card no mod answered is written once, by its resend, when the mod finally polls", async () => {
   const dir = await directory()
   const link = await start(dir, "s23")
-  const session = sessionOn(link, 300)
+  // The first card's show bound is short only so the row does not wait a live session's 30 s for
+  // a frame no mod answers.
+  const stopped = sessionOn(link, 300)
 
   await expect(
-    session.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
+    stopped.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
   ).rejects.toBeInstanceOf(ModRequestNotSentError)
 
-  const showing = session.show({ content: BLOCKS, eventId: "evt-1", text: CARD })
+  // The resend waits for the mod's poll and its answer as long as the row has left, as a live
+  // session's show waits its 30 s: on a loaded runner a 300 ms bound here ran out before the poll
+  // below reached the link, or before its answer came back. Its outcome is read as it is made, so
+  // a row that fails before it reads `showing` leaves no rejection behind.
+  const showing = outcome(
+    modSession({ link, showMs: Math.floor(timeLeft()), warn: () => undefined }).show({
+      content: BLOCKS,
+      eventId: "evt-1",
+      text: CARD,
+    }),
+  )
   const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
   expect(requests.map((request) => request.call)).toEqual(["session.message"])
   const asked = requests[0]
@@ -680,7 +734,7 @@ test("a card no mod answered is written once, by its resend, when the mod finall
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [wrote(asked)],
   })
-  await showing
+  unwrap(await showing)
 
   const next = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
   const model = link.request("session.model", undefined)
@@ -732,7 +786,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     // A connected check can precede a close. The request still uses the real closed link.
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

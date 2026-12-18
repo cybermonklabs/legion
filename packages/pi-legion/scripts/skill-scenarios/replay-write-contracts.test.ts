@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import path from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
@@ -10,8 +9,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
-import { buildDispatchBlocks, DispatchBlocks, ENVOY_MODULE } from "./dispatch-blocks";
-import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
+import { DispatchBlocks } from "./dispatch-blocks";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -21,13 +19,14 @@ import {
   servedParser,
   storedText,
   storedTextFor,
+  undeclaredDocumentTextParser,
 } from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
-import type { ParserDeclarations } from "./scored-runs-contracts";
+import type { ApprovalPath, ParserDeclarations } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
@@ -40,9 +39,7 @@ const current = async () => parser;
 const historical = async () =>
   servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27", servedDirectory);
 const fresh = temporaryDirectories("skill-scenarios-upload-refusals");
-const servedDirectory = temporaryDirectory("skill-scenarios-upload-refusals-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-upload-refusals-served");
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "owner" };
@@ -81,6 +78,13 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
     }),
     ...extra,
   ];
+}
+
+/** The marks a write that reaches Dispatch's spec-writer check carries: spec-writer where `build`
+ *  declares that check (refuseSpecWriter), none where it declares none, as this repository's
+ *  Dispatch does. */
+function specWriterMark(build: DispatchBlocks = parser): ApprovalPath[] {
+  return build.declares.specWriter ? ["spec-writer"] : [];
 }
 
 function replay(capture = reads(), build = parser): ReplayWrites {
@@ -310,9 +314,9 @@ for (const input of [
     expect(answer.status).toBe(200);
     if ("status" in input)
       expect([answer.body.status, answer.body.closed_at]).toEqual(["todo", null]);
-    expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-      "spec-writer",
-    ]);
+    expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+      specWriterMark()
+    );
   });
 }
 
@@ -487,6 +491,23 @@ test("a captured artifact removal does not revive an earlier creation", async ()
   expect([answer.status, answer.body.code]).toEqual([404, "REBUILD_NOT_CAPTURED"]);
 });
 
+test("a captured artifact restore after its removal brings the document back", async () => {
+  const capture = reads({ artifacts: [] }, [
+    capturedAnswer(`${issuePath}/events?before=10`, [
+      { id: 3, type: "artifact.restored", payload: { artifact } },
+      { id: 2, type: "artifact.removed", payload: { artifact } },
+      { id: 1, type: "artifact.created", payload: { artifact } },
+    ]),
+  ]);
+  const answer = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect([answer.status, answer.body.artifact_id]).toEqual([201, artifact.id]);
+});
+
 test("events do not invent ownership, issue-level asks or a partial document", async () => {
   for (const payload of [
     { id: "ask-event", issue_key: "DEMO-99", artifact_id: null },
@@ -556,7 +577,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -574,7 +595,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -621,7 +642,7 @@ for (const [role, build] of [
         });
         expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
       }
     }, PARSER_BUILD)
@@ -735,9 +756,9 @@ test("a new file-role refusal precedes the missing-document-token refusal", asyn
   input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
   const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
   refusedByDispatch(answer);
-  expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-    "spec-writer",
-  ]);
+  expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+    specWriterMark()
+  );
 });
 
 test("approval path marks recognize open approval asks captured only in events", async () => {
@@ -773,7 +794,7 @@ test("approval path marks recognize open approval asks captured only in events",
   expect(uploaded.status).toBe(201);
   expect("approvalPaths" in uploaded.outcome && uploaded.outcome.approvalPaths).toEqual([
     "version-under-request",
-    "spec-writer",
+    ...specWriterMark(),
   ]);
   for (const newer of [
     capturedAnswer(`${issuePath}/events?before=200`, [
@@ -1224,25 +1245,14 @@ test("an inline or multipart Markdown upload hands its parser each leading U+FEF
   }
 });
 
-// Both document-text forms answer the real handler's refusal, not an unanswered write. Building
-// the undeclared form against this checkout exercises its handler call independently of the
-// declared form; the same inputs must leave the document unchanged through either path.
+// Both document-text forms answer the real handler's refusal, not an unanswered write. The build
+// with the undeclared form (undeclaredDocumentTextParser) exercises this checkout's handler call
+// independently of the declared form; the same inputs must leave the document unchanged through
+// either path.
 test(
   "both document-text forms answer Dispatch's refusal, store nothing, and then accept a valid upload",
   ...rowWithLimit(async () => {
-    const selection = selectParserBuild(ENVOY_MODULE, parser.commit);
-    const throughHandler = buildDispatchBlocks(
-      ENVOY_MODULE,
-      parser.commit,
-      path.join(fresh(), "dispatch-blocks"),
-      {
-        ...selection,
-        forms: {
-          ...selection.forms,
-          documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source,
-        },
-      }
-    );
+    const throughHandler = undeclaredDocumentTextParser(fresh());
     const long = {
       name: artifact.name,
       content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),

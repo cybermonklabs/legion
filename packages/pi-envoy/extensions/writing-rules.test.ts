@@ -33,7 +33,7 @@ async function started(row: string, refusal: "on" | "off" = "on") {
   delete process.env.DISPATCH_PERSON_TYPED;
   const file = process.env.ENVOY_CONFIG_FILE;
   if (file === undefined) throw new Error("the extension harness supplied no configuration file");
-  writeFileSync(file, JSON.stringify({ askgate: { enabled: false } }));
+  writeFileSync(file, JSON.stringify({}));
   globalThis.fetch = dispatch.fetch;
   // Each row needs fresh module-scoped session state and its own load-time configuration.
   const { default: extension }: EnvoyModule = await import(`./envoy.ts?written-rules-${row}`);

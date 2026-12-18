@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Ledger is what the document operations joined to one database transaction produce until it
@@ -97,9 +98,10 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
-	// copies are the documents showing a copy of an ask this transaction answered or resolved,
-	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
-	copies []string
+	// owedSettlements are the documents whose settlement this transaction marked owed, which
+	// Commit arms once it has committed: each document showing a copy of an ask this transaction
+	// answered or resolved (SettleCopiesOf).
+	owedSettlements []string
 	// announced is, for each document this transaction appended to, the last version it appended,
 	// in the order it first appended to each: what its commit announces to every process, once
 	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
@@ -622,12 +624,15 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; recovered, the ceiling of an interrupted prune
+// exact: head is the version the history stands at; deletes, the document's count of deletes
+// (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
+// and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
 // whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
 // says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
 // appends and a rebuild's seed, and changed says one of them changed the document's content.
 type pendingRoom struct {
 	head      int64
+	deletes   int64
 	recovered *int64
 	rebuilt   bool
 	appended  int64
@@ -1291,8 +1296,8 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	l.storeVersionTrees(ctx)
-	for _, copy := range l.copies {
-		l.service.scheduleSettle(copy)
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
 	}
 	return nil
 }
@@ -1318,7 +1323,7 @@ func (l *Ledger) publishEvents() {
 // why a caller still holding a pooled connection stores nothing; the texts are gathered only
 // where there is something to store, so that caller builds no slice either.
 func (l *Ledger) storeVersionTrees(ctx context.Context) {
-	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
+	if len(l.versionTexts) == 0 || poolguard.HoldsPooledConnection(ctx) {
 		return
 	}
 	written := l.versionTexts

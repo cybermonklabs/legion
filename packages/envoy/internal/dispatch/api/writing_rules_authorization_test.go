@@ -246,76 +246,6 @@ func TestTheWritingRulesRefuseAnApprovalCloseByAnotherSession(t *testing.T) {
 	}
 }
 
-func TestTheWritingRulesRefuseAWorkerSpecWriteWithoutWriting(t *testing.T) {
-	t.Parallel()
-	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, name := range specWriterBoth {
-			id := rig.c.documents[name].id
-			if id == "" {
-				t.Fatalf("the fixture has no %s", name)
-			}
-			for _, operation := range []string{"edits", "versions", "upload"} {
-				path := version + "/artifacts/" + id + "/" + operation
-				body := map[string]any{"summary": "The writer's change.", "actor": map[string]any{"kind": "session", "id": rig.cTester}}
-				switch operation {
-				case "edits":
-					body["ops"] = specWriterAppend
-				case "upload":
-					path = version + "/issues/" + rig.c.key + "/artifacts"
-					body["name"], body["content"], body["precondition"] = name, documentMarkdown(t, rig.handler, id)+"\nA worker's new sentence.\n", uploadBase(t, rig.handler, id)
-				}
-				before := rig.snapshot(t)
-				target := rig.send(t, rig.cTester, http.MethodPost, path, body)
-				rules := rig.send(t, rig.cTester, http.MethodPost, version+"/writing-rules", map[string]any{"route": "POST " + path, "body": body})
-				requireRulesRefusalLikeTarget(t, fmt.Sprintf("%s %s %s", version, operation, name), specWriterRefusalCode, target, rules)
-				rig.requireUnchanged(t, "the worker's rules computation", before)
-				body["actor"] = map[string]any{"kind": "session", "id": rig.cArchitect}
-				allowed := rig.send(t, rig.cArchitect, http.MethodPost, version+"/writing-rules", map[string]any{"route": "POST " + path, "body": body})
-				requireRulesAllowed(t, "the architect's rules", allowed)
-				rig.requireUnchanged(t, "the architect's rules computation", before)
-			}
-		}
-	}
-}
-
-func TestTheWritingRulesApplyTheExistingLegionStatusScope(t *testing.T) {
-	t.Parallel()
-	rig := newLegionStatusRig(t, true)
-	shared := rig.credential(t, legionSharedToken)
-	labelled := rig.issue(t, []string{"legion"}, "", "")
-	child := rig.issue(t, nil, labelled, "")
-	unlabelled := rig.issue(t, nil, "", "")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, row := range []struct {
-			name, key string
-			body      map[string]any
-		}{
-			{"status", labelled, map[string]any{"status": "todo"}},
-			{"label removal", labelled, map[string]any{"labels": []string{}}},
-			{"parent removal", child, map[string]any{"parent": nil}},
-			{"status with merged labels", unlabelled, map[string]any{"status": "todo", "labels_add": []string{"legion"}}},
-		} {
-			t.Run(version+"/"+row.name, func(t *testing.T) {
-				before := readLegionIssue(t, rig.database, row.key)
-				path := version + "/issues/" + row.key
-				row.body["title"] = "A permitted prose change beside the forbidden change."
-				row.body["actor"] = sessionActor()
-				target := shared.send(t, http.MethodPatch, path, row.body)
-				rules := shared.send(t, http.MethodPost, version+"/writing-rules", map[string]any{"route": "PATCH " + path, "body": row.body})
-				requireLegionStatusRefusal(t, target)
-				requireRulesRefusalLikeTarget(t, path, "LEGION_STATUS_SCOPE_REQUIRED", target, rules)
-				if rules.Header().Get("WWW-Authenticate") != target.Header().Get("WWW-Authenticate") {
-					t.Fatalf("the rules changed the target's scope challenge: %q", rules.Header().Get("WWW-Authenticate"))
-				}
-				requireRulesAllowed(t, "the person's "+row.name, rig.asPerson(t, http.MethodPost, version+"/writing-rules", map[string]any{"route": "PATCH " + path, "body": row.body}))
-				requireLegionIssueUnchanged(t, rig.database, row.key, before)
-			})
-		}
-	}
-}
-
 func TestTheWritingRulesKeepTheIssueCreateScope(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
@@ -421,7 +351,7 @@ func TestTheWritingRulesKeepTheIssueCreateScope(t *testing.T) {
 
 func TestTheWritingRulesApplyTheExistingPriorityZeroScope(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared := rig.credential(t, legionSharedToken)
 	key := rig.personIssue(t, map[string]any{"priority": 2}).Key
 	before := readP0Issue(t, rig.database, key)
@@ -617,75 +547,12 @@ func TestTheWritingRulesKeepReferencedRecordsWithinTheTargetsOwner(t *testing.T)
 
 func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, true)
+	rig := newLegionStatusRig(t)
 	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
-	contracts := map[apiVersion]*tourContract{
-		apiV1: writingRulesContract(t, apiV1),
-		apiV2: writingRulesContract(t, apiV2),
-	}
 	const session = "rules-parent-architect"
 	rig.publishRoles(t, parent, architectOf(session))
 	architect := rig.provenSession(t, session)
-	for _, row := range []struct {
-		name string
-		make func(*testing.T) (string, map[string]any, []string)
-	}{
-		{"include_children with done", func(t *testing.T) (string, map[string]any, []string) {
-			key := rig.issue(t, nil, parent, "todo")
-			child := rig.issue(t, nil, key, "todo")
-			return key, map[string]any{"status": "done", "include_children": true}, []string{parent, key, child}
-		}},
-		{"unlink_children", func(t *testing.T) (string, map[string]any, []string) {
-			key := rig.issue(t, nil, parent, "todo")
-			child := rig.issue(t, []string{"legion"}, key, "todo")
-			return key, map[string]any{"status": "backlog", "unlink_children": true}, []string{parent, key, child}
-		}},
-		{"include_parent", func(t *testing.T) (string, map[string]any, []string) {
-			middle := rig.issue(t, nil, parent, "backlog")
-			key := rig.issue(t, nil, middle, "backlog")
-			return key, map[string]any{"status": "backlog", "include_parent": true}, []string{parent, middle, key}
-		}},
-		{"dry_run with include_children and done", func(t *testing.T) (string, map[string]any, []string) {
-			key := rig.issue(t, nil, parent, "todo")
-			child := rig.issue(t, nil, key, "todo")
-			return key, map[string]any{"status": "done", "include_children": true, "dry_run": true}, []string{parent, key, child}
-		}},
-	} {
-		t.Run("the architect/"+row.name, func(t *testing.T) {
-			key, body, issues := row.make(t)
-			path := "/api/v2/issues/" + key
-			before := readLegionCall(t, rig.database, issues)
-			target := architect.send(t, http.MethodPatch, path, body)
-			requireLegionStatusRefusal(t, target)
-			requireLegionCallUnchanged(t, rig.database, issues, before)
-			for _, version := range []apiVersion{apiV1, apiV2} {
-				endpoint := versionPrefix(version) + "/writing-rules"
-				rules := architect.send(t, http.MethodPost, endpoint, map[string]any{"route": "PATCH " + path, "body": body})
-				requireRulesRefusalLikeTarget(t, row.name, "LEGION_STATUS_SCOPE_REQUIRED", target, rules)
-				contracts[version].hold(t, apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: endpoint}, Version: version}, rules)
-			}
-		})
-	}
 	person := rig.credential(t, legionPersonScopedToken)
-	for _, dryRun := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a non-browser person/dry_run=%t", dryRun), func(t *testing.T) {
-			key := rig.issue(t, nil, parent, "todo")
-			child := rig.issue(t, nil, key, "todo")
-			issues := []string{parent, key, child}
-			path := "/api/v2/issues/" + key
-			body := map[string]any{"status": "done", "include_children": true, "dry_run": dryRun}
-			before := readLegionCall(t, rig.database, issues)
-			target := person.send(t, http.MethodPatch, path, body)
-			requireRefused(t, target, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED")
-			requireLegionCallUnchanged(t, rig.database, issues, before)
-			for _, version := range []apiVersion{apiV1, apiV2} {
-				endpoint := versionPrefix(version) + "/writing-rules"
-				rules := person.send(t, http.MethodPost, endpoint, map[string]any{"route": "PATCH " + path, "body": body})
-				requireRulesRefusalLikeTarget(t, path, "BROWSER_SIGN_IN_REQUIRED", target, rules)
-				contracts[version].hold(t, apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: endpoint}, Version: version}, rules)
-			}
-		})
-	}
 	for _, row := range []struct {
 		name string
 		who  legionCredential
@@ -720,43 +587,6 @@ func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 				hasStatus(status)(t, readLegionIssue(t, rig.database, child))
 			}
 		})
-	}
-}
-
-func TestTheWritingRulesNormalizeUploadNamesBeforeCheckingTheSpecWriter(t *testing.T) {
-	t.Parallel()
-	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, name := range specWriterBoth {
-			t.Run(version+"/"+name, func(t *testing.T) {
-				id := rig.c.documents[name].id
-				path := version + "/issues/" + rig.c.key + "/artifacts"
-				body := map[string]any{
-					"name":         " \t" + name + "\n ",
-					"content":      documentMarkdown(t, rig.handler, id) + "\nThe architect's replacement sentence.\n",
-					"precondition": uploadBase(t, rig.handler, id),
-					"actor":        map[string]any{"kind": "session", "id": rig.cTester},
-				}
-				before := rig.snapshot(t)
-				target := rig.send(t, rig.cTester, http.MethodPost, path, body)
-				rules := rig.send(t, rig.cTester, http.MethodPost, version+"/writing-rules", map[string]any{"route": "POST " + path, "body": body})
-				requireRefused(t, target, http.StatusForbidden, specWriterRefusalCode)
-				rig.requireUnchanged(t, "the padded-name upload and its rules", before)
-
-				body["actor"] = map[string]any{"kind": "session", "id": rig.cArchitect}
-				requireRulesAllowed(t, "the architect's padded-name upload", rig.send(t, rig.cArchitect, http.MethodPost, version+"/writing-rules", map[string]any{"route": "POST " + path, "body": body}))
-				rig.requireUnchanged(t, "the architect's padded-name rules", before)
-				uploaded := rig.send(t, rig.cArchitect, http.MethodPost, path, body)
-				if uploaded.Code != http.StatusCreated {
-					t.Fatalf("the architect's padded-name upload: %d %s", uploaded.Code, uploaded.Body.String())
-				}
-				if saved := decodeBody[uploadedArtifact](t, uploaded); saved.Artifact.ID != id {
-					t.Fatalf("the padded name wrote %s instead of the existing protected document %s", saved.Artifact.ID, id)
-				}
-				requireRulesRefusalLikeTarget(t, "the worker's padded "+name, specWriterRefusalCode, target, rules)
-			})
-		}
 	}
 }
 

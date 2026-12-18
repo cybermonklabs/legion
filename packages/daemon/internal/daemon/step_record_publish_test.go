@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -106,6 +107,11 @@ func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold ch
 		return nil
 	}
 	return answer(n)
+}
+
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *stepRecordDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
@@ -200,7 +206,7 @@ func (r *stepRecordRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("drain the outbox: %v", err)
 	}
-	r.clock.advance(2 * record.RetryBackoffMost)
+	r.clock.advance(2 * fault.BackoffMost)
 }
 
 // left is how many rows the issue has left.

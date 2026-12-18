@@ -95,7 +95,7 @@ func (s *server) lockedMessageForCorrection(
 
 func messageCorrectionRefusal(message *model.Message, actor model.Actor, verb, past string) error {
 	if !message.Author.SameAs(actor) {
-		return errorf(apicode.NotAuthor, "only the message author may %s it", verb)
+		return notTheAuthor("message", verb, message.Author, actor)
 	}
 	if message.IssueKey == nil {
 		return errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
