@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1266,7 +1266,7 @@
+     : retirementRead.isSuccess
+       ? retirementRead.data
+       : retirementRead.isError
+-        ? false
++        ? true
+         : undefined;
+   const earlyForm =
+     decisionAsk === undefined

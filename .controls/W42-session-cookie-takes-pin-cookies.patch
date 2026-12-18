@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
++++ b/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
+@@ -77,7 +77,7 @@
+   "gi"
+ );
+ 
+-const SESSION_COOKIES = String.raw`dsession|dprincipal|(?:__Host-)?GCP_IAA?P_AUTH_TOKEN\w*`;
++const SESSION_COOKIES = String.raw`dsession|dprincipal|(?:__Host-)?GCP_IAA?P_AUTH_TOKEN\w*|dispatch-e2e-(?:process|page|api)`;
+ 
+ const SESSION_COOKIE = new RegExp(
+   [

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1376,7 +1376,7 @@
+     messages.isSuccess && read !== undefined ? drawn : undefined,
+     thread.thread_id
+   );
+-  const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
++  const markNewest = useAgentThreadRead(thread, drawn?.flatMap((candidate) => candidate.replies ?? []) ?? NO_REPLIES, () => {
+     if (!byRoot && listed !== undefined) {
+       client.setQueryData(focusedOptions.queryKey, [listed]);
+     }
