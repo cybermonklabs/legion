@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: an input method's key, which user-event cannot mark
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -10,7 +11,8 @@ import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 // adds a line, a ready choice sends its own words, Escape or the focus leaving closes it, and it
 // refuses an empty send and one past 2,000 characters.
 
-/** The box as its host holds it: what the field holds, kept across closings. */
+/** The box as its host holds it (`useAskRewrite`): what the field holds, kept across closings,
+ *  and the selection it opens with, which the first change ends. */
 function Host({
   initial = "",
   onClose = () => {},
@@ -22,15 +24,15 @@ function Host({
   onSend: (instructions: string) => void;
   selectAll?: boolean;
 }): ReactNode {
-  const [text, setText] = useState(initial);
+  const [held, setHeld] = useState({ selectAll, text: initial });
   return (
     <div>
       <RewriteInstructionsBox
         onClose={onClose}
         onSend={onSend}
-        onTextChange={setText}
-        selectAll={selectAll}
-        text={text}
+        onTextChange={(text) => setHeld({ selectAll: false, text })}
+        selectAll={held.selectAll}
+        text={held.text}
       />
       <button type="button">Elsewhere</button>
     </div>
@@ -195,5 +197,43 @@ test("a box opened with its text selected selects all of it, and one opened with
     expect([node.selectionStart, node.selectionEnd]).toEqual(["shorter".length, "shorter".length]);
   } finally {
     kept.unmount();
+  }
+});
+
+// The box mounts afresh at each opening and selects what it opened with once: the first change
+// ends the host's selection, and the caret the person moved before it stays where they put it.
+test("in a box opened with its text selected, typing where the person put the caret keeps the caret there", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host initial="change the labels" onSend={() => {}} selectAll />);
+  try {
+    const node = field() as HTMLTextAreaElement;
+    act(() => node.setSelectionRange(0, 0));
+    await user.keyboard("Do not ");
+    expect(node).toHaveValue("Do not change the labels");
+  } finally {
+    view.unmount();
+  }
+});
+
+// Safari sends the Enter and the Escape that end an input method's composition after its
+// `compositionend`, with `isComposing` false and keyCode 229: they confirm a word, or drop a
+// candidate, and neither sends nor closes the box (`inputMethodKey`).
+test("an input method's Enter sends nothing and its Escape closes nothing", async () => {
+  const user = userEvent.setup();
+  const onSend = mock((_instructions: string) => {});
+  const onClose = mock(() => {});
+  const view = render(<Host onClose={onClose} onSend={onSend} />);
+  try {
+    await user.keyboard("短く");
+    for (const key of ["Enter", "Escape"]) {
+      fireEvent.keyDown(field(), { isComposing: false, key, keyCode: 229 });
+      fireEvent.keyDown(field(), { isComposing: true, key });
+    }
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(onSend.mock.calls).toEqual([["短く"]]);
+  } finally {
+    view.unmount();
   }
 });

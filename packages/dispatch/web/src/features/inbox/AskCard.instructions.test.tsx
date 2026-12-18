@@ -81,6 +81,40 @@ test("Shift+R opens the instructions box above the question, and Enter sends the
   }
 });
 
+// Safari focuses no button a pointer press lands on: unless the page prevents the press's default,
+// it moves the focus to the first element above the button that takes one, or to the body. The
+// press here is a click whose `mousedown` does that where the page left its default, as WebKit's
+// walk does; the box then loses the focus before the choice's click. A ready choice pressed so
+// still sends its words.
+test("a ready choice pressed as Safari presses it sends its instructions", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue(startedRun(ask));
+  const safariPress = (event: MouseEvent) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur();
+  };
+  const { view } = renderCard(keyedCard(ask));
+  document.addEventListener("mousedown", safariPress);
+  try {
+    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    expect(await card().findByRole("textbox", { name: "Rewrite with instructions" })).toHaveFocus();
+    await user.click(card().getByRole("button", { name: "Shorter" }));
+    await waitFor(() =>
+      expect(rewriteAsk.mock.calls).toEqual([[ask.id, keyedAttempt, "Make it shorter."]])
+    );
+    expect(instructionsBox()).toBeNull();
+  } finally {
+    document.removeEventListener("mousedown", safariPress);
+    view.unmount();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
 // The menu's item opens the same box. Escape closes it and sends nothing, and the box opens again
 // with what it held; `r` stays today's Rewrite, which sends no instructions at all.
 test("the menu's Rewrite with instructions… opens the box, Escape closes it with its text kept, and r sends none", async () => {
