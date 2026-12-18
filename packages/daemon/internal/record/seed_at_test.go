@@ -27,8 +27,9 @@ import (
 // outbox_awaits_pod_test.go (queuedAgainMark; its queueWaitingChecker, which owed_lease_test.go of
 // record_test calls too, seeds here), pass_chain_test.go (chainOf, byKey, openBeneathIn),
 // root_ancestors_test.go (chainOf, byKey) and verifying_beneath_test.go (retroHoldsOf, passChain).
-// This copy holds recordtest.SeedAt's rule, every branch and every refusal of it, statement for
-// statement, and that function's doc comment states the rule: change the two together.
+// This copy holds recordtest.SeedAt's rule, every branch and every refusal of it, with the writes
+// recordtest.PutTasks makes for the one task SeedAt places, and that function's doc comment states
+// the rule: change the two together.
 func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -317,8 +318,8 @@ func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, erro
 	return issue, nil
 }
 
-// seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's
-// placeTask).
+// seedTask puts the one task of stored, issue's plan, where s says, by the writes recordtest.PutTasks
+// makes for it, with its runs (recordtest's placeTask).
 func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored *StoredPlan, s seedStanding) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
@@ -360,6 +361,11 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 			return err
 		}
 		if attempt > 0 {
+			// The join's end of a run that takes task attestations writes the head the join left,
+			// which no standing names, so PutTasks refuses it (JoinedHead).
+			if stored.TaskAttestations {
+				return errors.New("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
+			}
 			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, JoinEnd{}); err != nil {
 				return err
 			}
