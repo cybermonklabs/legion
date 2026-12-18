@@ -23,7 +23,7 @@ import (
 // runner gives up on 0077 after three attempts rather than go on for production's three minutes
 // (pgmigrate.LockTimeoutRetryBudget).
 //
-// The store runs under production's Timeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
+// The store runs under pgmigrate.LockTimeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
 // says why: the reading of what the runner holds while it waits, and the read of issues and
 // schema_migrations under a lock_timeout of 1 ms (readWhileTheRunnerWaits), must land inside that
 // wait, and the runner's pauses run on the fake clock, which the test moves past each. Once the
@@ -36,7 +36,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 72)
 	store.locking = threeAttempts
-	fake := underLocking(store, 0)
+	fake := underLocking(store, pgmigrate.LockTimeout)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)

@@ -61,8 +61,11 @@ func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 			t.Errorf("store limit %q = %q, want %q", name, got[name], value)
 		}
 	}
-	if len(got) != len(want) {
-		t.Errorf("store has %d rows, want %d: %v", len(got), len(want), got)
+	if timeout := MigrationLockTimeout.String(); got["MigrationLockTimeout"] != timeout {
+		t.Errorf("store limit %q = %q, want %q", "MigrationLockTimeout", got["MigrationLockTimeout"], timeout)
+	}
+	if len(got) != len(want)+1 {
+		t.Errorf("store has %d rows, want %d: %v", len(got), len(want)+1, got)
 	}
 }
 

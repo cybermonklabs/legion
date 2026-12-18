@@ -131,7 +131,7 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 }
 
 // threeAttempts is the Locking a test of the runner's give-up sets on its Store before it runs the
-// Store on a fake clock (underLocking, which keeps its RetryBudget): production's bounds with a
+// Store on a fake clock (underLocking, which keeps its RetryBudget): the zero Locking's bounds with a
 // RetryBudget of 10 s. On a fake clock only the test's moves spend the budget: the pauses it moves
 // past (2 s after the first attempt, then 4 s, doubling from pgmigrate.LockTimeoutRetryPause), and
 // the moves to the lock watch's tick inside each attempt (a 25th of the lock_timeout, 200 ms at
@@ -157,7 +157,7 @@ const runnerGivesUpAfter = threeAttemptCount*pgmigrate.LockTimeout + ((1<<(three
 // write of the table queues behind its request for that long. The Store retries under
 // threeAttempts, so it gives up after three attempts.
 //
-// The store runs under production's Timeout, 5 s, on a fake clock: the error's lock and holder are
+// The store runs under pgmigrate.LockTimeout, 5 s, on a fake clock: the error's lock and holder are
 // what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under
 // a shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter
 // lock_timeout after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and
@@ -180,7 +180,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	store.locking = threeAttempts
-	fake := underLocking(store, 0)
+	fake := underLocking(store, pgmigrate.LockTimeout)
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}

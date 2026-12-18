@@ -271,7 +271,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	}
 	holder := holdLock(t, database, "projects", "exclusive")
 
-	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
+	// The runner gives up on a lock wait after MigrationLockTimeout (500 ms), or after
 	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and tries a migration again
 	// within pgmigrate.LockTimeoutRetryBudget (3 min), pausing 2 s, 4 s, 8 s and then 10 s between
 	// attempts: a migration that sets no lock_timeout of its own, as neither text of these does,
