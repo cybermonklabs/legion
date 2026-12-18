@@ -20,10 +20,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -38,37 +40,51 @@ import (
 // hold clock.
 const heldElsewhereFor = time.Hour
 
-// renewedHoldLeft is how long the holder's renewal in
-// TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold gives the hold from the
-// moment it lands: longer than the heldElsewhereFor the standby's read found, so the hold is still
-// live once the row has moved the database's clock to the lapse that read found.
-const renewedHoldLeft = 2 * heldElsewhereFor
-
-// soleTimerPoll is how often the standby of
+// renewsPoll is how often the standby of
 // TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold polls
-// (heldDurable.bindEvery): past the lapse its first read finds, and past the one its lapse timer's
-// read then finds, so its one try after its first is its lapse timer's.
-const soleTimerPoll = 2 * renewedHoldLeft
+// (heldDurable.bindEvery): one poll comes between its first read, which finds heldElsewhereFor
+// left, and the lapse that read found, and the next poll comes past that lapse.
+const renewsPoll = 40 * time.Minute
+
+// renewalLead is how long before the lapse the standby's first read found the holder's renewal of
+// TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold lands, on the database's
+// clock: less than intakeHoldTTL, so the expiry the renewal writes carries the hold past that lapse.
+// The renewal writes its expiry on Postgres's now(), so the row's own steps from that renewal to the
+// timer's read must take less than intakeHoldTTL less renewalLead of the wall clock; the row checks
+// the database's expiry before it fires the timer, and fails as not arranged where they took longer.
+const renewalLead = 2 * time.Second
+
+// expiryReadSlack is how far a hold's time left as duty.HoldToken reads it, in whole microseconds,
+// may stand from the bounds a row reads off the hold's row (readHold, in float seconds) around it:
+// the rounding of the two units, never time passing.
+const expiryReadSlack = time.Millisecond
 
 // A holder whose renewal lands between a standby's read of its hold and the moment the lapse timer
 // that read armed fires keeps its hold. The timer fires and the standby attempts: the attempt reads
 // the hold again, finds it live with the time the renewal gave it, stands by, and arms to that.
 // One process holds the hold throughout, and it is the holder: no statement of the standby's
-// takes the hold, the hold's row names the holder with its token unchanged, the holder's delivery
-// is the one it bound and its hold still covers it, the durable still delivers to the holder's
-// subject, and the holder handles a message published afterwards.
+// takes the hold, the hold's row names the holder with its token unchanged, the holder's own
+// renewal affected its row and moved its loss deadline on, so its hold still covers its delivery
+// once its hold clock has passed the loss deadline it had before, the durable still delivers to
+// the holder's subject, and the holder handles a message published afterwards.
 //
-// The ordering is set on clocks the row moves. The holder's hold clock is a fake the row never
-// moves after the holder's first try, which takes the durable over, so the holder renews nothing
-// and its hold never reaches its loss deadline; the row writes the hold's row as its renewals
-// would (setHoldRowLeft), live heldElsewhereFor as the standby starts. The standby polls only every
-// soleTimerPoll, so its one try after its first is its lapse timer's. Its first try reads the hold
-// live and arms the timer to the lapse that read found. The holder's renewal then lands: the row
-// sets the hold's row renewedHoldLeft past the database's now(). The row then moves both clocks to
-// that lapse together: the database's by passing the hold's row that much nearer its lapse
-// (passHoldRowTime), and the standby's by setting it there, which fires the timer. Without the
-// renewal, the timer's read would find the hold lapsed at that moment, and the standby would take
-// it. The row fails rather than prove nothing when its arrangement missed.
+// The ordering is set on clocks the row moves. Each process's hold clock is a fake only the row
+// moves (holdTries); the database's now() is not, so the row moves the hold's row with the
+// standby's clock (passHoldRowTime). The holder takes the durable over at its first try, and the
+// row writes its hold's row live heldElsewhereFor on, as the standby starts. The standby's first
+// try reads the hold live and arms its timer to the lapse that read found; the time it found is
+// held to the database's expiry read just before and just after it. Its next poll comes
+// renewsPoll later, before that lapse, and the row fails that poll's read (holdReads.failWhile),
+// as a read Postgres does not answer fails: the timer must stay armed at the lapse the read before
+// it found. The row then moves both clocks to renewalLead before that lapse and moves the holder's
+// clock to its next renewal, which goes to Postgres: the row requires that it affected the
+// holder's row, that it gave the hold no more than intakeHoldTTL from its landing, and that it
+// moved the holder's loss deadline on, and then moves the holder's clock to the loss deadline it
+// had before. The row then moves both clocks on to the lapse, which fires the timer, and holds the
+// time the timer's read found to the database's expiry read around it. The timer's attempt comes
+// at the lapse, before the standby's next poll. Without the renewal, the timer's read would find
+// the hold lapsed at that moment, and the standby would take it. The row fails rather than prove
+// nothing when its arrangement missed.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
 // in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
@@ -84,6 +100,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	holderTries := newHoldTries()
 	holder := newTakeOverProcess(t, pool, natsURL)
 	holderTries.on(holder.intake)
+	renewals := &holdRenewals{DurableLeases: holder.intake.leases}
+	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
 	if !holderTries.first(t, "the holder's try as it started") {
 		t.Fatalf("the row is not arranged: the holder did not take the durable over at its try as it started: %s", consumerState(publisher))
@@ -96,6 +114,12 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	if delivering == nil {
 		t.Fatal("the row is not arranged: the holder bound the durable with no delivery of its own")
 	}
+	// The hold was taken, and the holder's run began, at the moment its hold clock stands at: its
+	// renewals and its checks of the durable fall intakeHoldRenew apart from there.
+	taken := delivering.hold.Deadline().Add(-(intakeHoldTTL - intakeHoldMargin))
+	if now := holderTries.clock.Now(); !now.Equal(taken) {
+		t.Fatalf("the row is not arranged: the holder's hold clock moved to %s while it took the durable over, from %s where it took the hold", now, taken)
+	}
 	// The take-over records the holder's subject as the hold's token after it has bound the
 	// durable (heldDurable.recordBound).
 	owner := holdOwner{holder: holder.intake.holder.String(), token: held.Config.DeliverSubject}
@@ -107,31 +131,94 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standbyTries := newHoldTries()
 	standby := newTakeOverProcess(t, pool, natsURL)
 	standbyTries.on(standby.intake)
-	standby.intake.bindEvery = soleTimerPoll
+	standby.intake.bindEvery = renewsPoll
 	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
+	var failing atomic.Bool
+	reads.failWhile(func(time.Time) bool { return failing.Load() })
+	var attemptsMu sync.Mutex
+	var attempts []time.Time
+	standby.intake.attemptHook = func() {
+		attemptsMu.Lock()
+		defer attemptsMu.Unlock()
+		attempts = append(attempts, standbyTries.clock.Now())
+	}
+	started := standbyTries.clock.Now()
+	leftBefore := readHold(t, ctx, pool).left
 	startIntake(t, standby.intake)
 	if standbyTries.first(t, "the standby's try as it started") {
 		t.Fatalf("two holders: the standby took the durable over at its try as it started, while the holder held the hold live: the hold's row names %+v, the holder is %s; %s",
 			readHoldOwner(t, ctx, pool), holder.intake.holder, consumerState(publisher))
 	}
+	leftAfter := readHold(t, ctx, pool).left
 	lapse := lapseArmedBy(t, standbyTries, reads, "the standby's try as it started")
-	armedLeft := lapse.Sub(standbyTries.clock.Now())
+	armedLeft := lapse.Sub(started)
+	if armedLeft > leftBefore+expiryReadSlack || armedLeft < leftAfter-expiryReadSlack {
+		t.Fatalf("the standby's first read found the hold with %s left, where the hold's row on the database's clock had %s left just before that read and %s just after it",
+			armedLeft, leftBefore, leftAfter)
+	}
 
-	setHoldRowLeft(t, pool, holder.intake.holder, renewedHoldLeft)
-	passHoldRowTime(t, pool, armedLeft)
-	before, _ := reads.noted()
+	failing.Store(true)
+	passHoldRowTime(t, pool, renewsPoll)
+	standbyTries.clock.Advance(renewsPoll)
+	if standbyTries.ended(t, "the standby's poll between its first read and the lapse that read found") {
+		t.Fatalf("two holders: the standby's poll, whose read the row failed, took the durable over from the holder: %s", consumerState(publisher))
+	}
+	failing.Store(false)
+	noted, _ := reads.noted()
+	if poll := noted[len(noted)-1]; len(noted) != 2 || poll.err != errCutOff {
+		t.Fatalf("the row is not arranged: the standby's poll between its first read and the lapse did not read the hold once and fail: its reads %s",
+			readsFrom(noted, noted[0].sent))
+	}
+	if armed := standbyTries.clock.Armed(); !slices.Contains(armed, lapse) {
+		t.Fatalf("the standby's poll, whose read failed, left no lapse timer armed at %s, the lapse its first read found: armed %v", lapse, armed)
+	}
+
+	passHoldRowTime(t, pool, lapse.Add(-renewalLead).Sub(standbyTries.clock.Now()))
+	standbyTries.clock.Set(lapse.Add(-renewalLead))
+	beforeRenewal := delivering.hold.Deadline()
+	expiresBefore := readHold(t, ctx, pool).expires
+	renewal := renewals.next(t, holderTries, taken.Add(intakeHoldRenew), taken.Add(2*intakeHoldRenew), "the holder's renewal after the standby's poll")
+	if renewal.err != nil || renewal.rows != 1 {
+		t.Fatalf("the holder's renewal affected %d rows (error %v), want the holder's own row", renewal.rows, renewal.err)
+	}
+	if after := delivering.hold.Deadline(); !after.After(beforeRenewal) {
+		t.Fatalf("the holder's renewal affected its row, and its loss deadline stayed at %s, not past %s, where it stood before the renewal", after, beforeRenewal)
+	}
+	renewed := readHold(t, ctx, pool)
+	if !renewed.expires.After(expiresBefore) || renewed.left <= 0 || renewed.left > intakeHoldTTL {
+		t.Fatalf("the holder's renewal left the hold's row expiring at %s with %s left, where it expired at %s before; want it later, live, and no more than intakeHoldTTL (%s) on",
+			renewed.expires, renewed.left, expiresBefore, intakeHoldTTL)
+	}
+	// Past the loss deadline the hold had before the renewal, which only the renewal moved on. The
+	// move passes the holder's next renewal too, which the row lets land before it reads the hold.
+	if again := renewals.next(t, holderTries, beforeRenewal, taken.Add((beforeRenewal.Sub(taken)/intakeHoldRenew+1)*intakeHoldRenew),
+		"the holder's renewal on the way to the loss deadline it had before the first"); again.err != nil || again.rows != 1 {
+		t.Fatalf("the holder's second renewal affected %d rows (error %v), want the holder's own row", again.rows, again.err)
+	}
+	if !delivering.holdCovers() {
+		t.Fatalf("the holder's hold no longer covers its delivery at %s on its hold clock, the loss deadline it had before its renewal: its loss deadline is %s",
+			holderTries.clock.Now(), delivering.hold.Deadline())
+	}
+
+	leftPre := readHold(t, ctx, pool).left
+	if leftPre <= renewalLead {
+		t.Fatalf("the row is not arranged: the renewed hold had %s left on the database's clock before the standby's timer, %s before the lapse; the steps since the renewal took longer than its intakeHoldTTL (%s) allows",
+			leftPre, renewalLead, intakeHoldTTL)
+	}
+	passHoldRowTime(t, pool, renewalLead)
 	standbyTries.clock.Set(lapse)
 	if standbyTries.ended(t, "the standby's lapse timer's try") {
 		t.Fatalf("two holders: the standby's lapse timer took the durable over from the holder, whose renewal landed after the standby's read: the hold's row names %+v, the holder is %s; %s",
 			readHoldOwner(t, ctx, pool), holder.intake.holder, consumerState(publisher))
 	}
+	leftPost := readHold(t, ctx, pool).left
 	noted, execs := reads.noted()
-	if len(noted) != len(before)+1 {
+	if len(noted) != 3 {
 		t.Fatalf("the standby read the hold %d times as its lapse timer fired, want once: its reads since it started %s",
-			len(noted)-len(before), readsFrom(noted, noted[0].sent))
+			len(noted)-2, readsFrom(noted, noted[0].sent))
 	}
-	fired := noted[len(before)]
+	fired := noted[2]
 	for _, exec := range execs {
 		if exec.rows > 0 {
 			t.Fatalf("two holders: a statement of the standby's affected %d rows: it took the hold from the holder; the hold's row now names %+v, the holder is %s",
@@ -141,14 +228,22 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	if now := readHoldOwner(t, ctx, pool); now != owner {
 		t.Fatalf("the hold was displaced: its row names %+v, want the holder's %+v", now, owner)
 	}
-	if fired.err != nil || fired.left <= 0 {
-		t.Fatalf("the standby's lapse timer's read found the hold with %s left (error %v), want it live with the time the holder's renewal gave it",
-			fired.left, fired.err)
+	if fired.err != nil || fired.left > leftPre-renewalLead+expiryReadSlack || fired.left < leftPost-expiryReadSlack {
+		t.Fatalf("the standby's lapse timer's read found the hold with %s left (error %v), want the time the holder's renewal gave it: the hold's row on the database's clock had %s left just before that read and %s just after it",
+			fired.left, fired.err, leftPre-renewalLead, leftPost)
 	}
 	rearmed := lapse.Add(fired.left)
 	if armed := standbyTries.clock.Armed(); !slices.Contains(armed, rearmed) {
 		t.Fatalf("the standby's lapse timer's read found the hold live until %s on its hold clock, and the standby armed no lapse timer there: armed %v",
 			rearmed, armed)
+	}
+	attemptsMu.Lock()
+	made := slices.Clone(attempts)
+	attemptsMu.Unlock()
+	nextPoll := started.Add(2 * renewsPoll)
+	if want := []time.Time{started, started.Add(renewsPoll), lapse}; !slices.EqualFunc(made, want, time.Time.Equal) || !lapse.Before(nextPoll) {
+		t.Fatalf("the standby attempted at %v on its hold clock, want at its start, at its poll and at the lapse its first read found, %v, before its next poll at %s",
+			made, want, nextPoll)
 	}
 	if subscribedDelivery(standby.intake) != nil {
 		t.Fatal("the standby subscribed to the durable the holder holds")
@@ -168,8 +263,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}, func() string {
 		return "the holder did not handle a message published once the standby's timer had fired: " + consumerState(publisher)
 	})
-	t.Logf("the standby's first read found the hold live with %s left and armed its lapse timer there; the holder's renewal then gave the hold %s; at the lapse the timer's read found %s left, and the standby stood by and armed its timer again %s on, sending %d statements through Exec, none of which affected a row",
-		armedLeft, renewedHoldLeft, fired.left, fired.left, len(execs))
+	t.Logf("the standby's first read found the hold live with %s left (%s to %s on the database's clock) and armed its lapse timer there; its poll %s later failed its read and left the timer armed; the holder's renewal, %s before the lapse, affected its row and moved its loss deadline from %s to %s; at the lapse the timer's read found %s left (%s to %s on the database's clock), and the standby stood by and armed its timer again, sending %d statements through Exec, none of which affected a row",
+		armedLeft, leftAfter, leftBefore, renewsPoll, renewalLead, beforeRenewal, delivering.hold.Deadline(), fired.left, leftPost, leftPre-renewalLead, len(execs))
 }
 
 // A standby that stops leaves no lapse timer to fire: it found the hold held live, armed its timer
@@ -215,17 +310,21 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 }
 
 // A standby whose poll takes the hold before the lapse timer it armed fires leaves no timer to
-// fire: once the hold is its own, nothing is armed on its hold clock at the lapse its earlier read
-// found, so no attempt of its comes there. Another process holds the hold live, the standby's
-// first read finds it so and arms the timer, and the other process then lets the hold go, so the
-// standby's next poll takes it. The durable is bound by a process of the build before holds, which
-// the standby, holding the hold, waits for (heldDurable.boundElsewhere): it delivers nothing, so it
-// would make an attempt at the lapse were the timer still armed there. A standby that delivered
-// would show nothing either way, since run attempts nothing while the intake delivers.
+// fire: once the hold is its own, no lapse timer of its is armed at all, at the lapse its earlier
+// read found or anywhere else, so no attempt of its comes off its polls. Another process holds the
+// hold live, the standby's first read finds it so and arms the timer, and the other process then
+// lets the hold go, so the standby's next poll takes it. The durable is bound by a process of the
+// build before holds, which the standby, holding the hold, waits for (heldDurable.boundElsewhere):
+// it delivers nothing, so it would make an attempt whenever a lapse timer left armed fired. A
+// standby that delivered would show nothing either way, since run attempts nothing while the intake
+// delivers.
 //
 // The standby's hold clock is a fake only the row moves (holdTries), so the row reads what the
-// standby armed on it (clocktest.Fake.Armed) rather than when on the wall clock its attempts came.
-// The row fails rather than prove nothing when its arrangement missed.
+// standby armed on it (clocktest.Fake.Armed) rather than when on the wall clock its attempts came:
+// after the take, exactly the timers of a standby that holds the hold and delivers nothing, its
+// next poll and its next check of the durable (heldDurable.run) and its hold's first renewal and
+// loss deadline (duty.Hold), and nothing beside them. The row fails rather than prove nothing when
+// its arrangement missed.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -239,6 +338,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
+	started := tries.clock.Now()
 	startIntake(t, standby.intake)
 	tries.standBy(t, "the standby, while another process held the hold live", 0)
 	lapse := lapseArmedBy(t, tries, reads, "the standby's try as it started")
@@ -253,13 +353,24 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	if owner := readHoldOwner(t, ctx, pool); owner.holder != standby.intake.holder.String() {
 		t.Fatalf("the hold's row names %+v, want the standby %s that took it", owner, standby.intake.holder)
 	}
-	armed := tries.clock.Armed()
-	if slices.Contains(armed, lapse) {
-		t.Fatalf("the standby's poll took the hold and left its lapse timer armed at %s, the lapse its first read found, %s on: armed %v",
-			lapse, lapse.Sub(tries.clock.Now()), armed)
+	took := tries.clock.Now()
+	want := []time.Time{
+		took.Add(durableBindInterval),              // the next poll (heldDurable.run's ticker)
+		started.Add(intakeHoldRenew),               // the next check of the durable, on the grid run began at
+		took.Add(intakeHoldRenew),                  // the hold's first renewal (duty.Hold.renew)
+		took.Add(intakeHoldTTL - intakeHoldMargin), // the hold's loss deadline (duty.Hold.Deadline)
+	}
+	slices.SortFunc(want, time.Time.Compare)
+	// The hold's renewal arms its ticker on a goroutine of its own, which may come after the try.
+	armed := tries.clock.AwaitArmedWhere(t, "the timers of a standby that holds the hold and delivers nothing", func(armed []time.Time) bool {
+		return !slices.ContainsFunc(want, func(at time.Time) bool { return !slices.ContainsFunc(armed, at.Equal) })
+	})
+	if !slices.EqualFunc(armed, want, time.Time.Equal) {
+		t.Fatalf("the standby's poll took the hold and left %v armed on its hold clock, want exactly its next poll, its next check, its hold's first renewal and its loss deadline, %v: a lapse timer left armed, here at the lapse its first read found (%s) %t, would fire an attempt off its polls",
+			armed, want, lapse, slices.ContainsFunc(armed, lapse.Equal))
 	}
 	t.Logf("the standby's first read found the other process's hold live until %s on its hold clock and armed its lapse timer there; its poll took the hold at %s, after which its hold clock holds %v",
-		lapse, tries.clock.Now(), armed)
+		lapse, took, armed)
 }
 
 // lapseArmedBy is the lapse that the try of tries' intake which ended last armed its lapse timer
@@ -285,10 +396,9 @@ func lapseArmedBy(t *testing.T, tries *holdTries, reads *holdReads, what string)
 }
 
 // setHoldRowLeft sets the delivery durable's hold row, which names holder, to lapse left past the
-// database's now(), as a renewal of the holder's that landed then would (duty.Hold's renewal sets
-// its TTL past now()): the test's own statement, on the test's own pool. A holder whose hold runs
-// on a fake hold clock the row does not move through a renewal renews nothing, so the row writes
-// its renewals so.
+// database's now(): the test's own statement, on the test's own pool, which places the hold's lapse
+// on the database's clock where the row needs it. It renews nothing: the holder's loss deadline
+// stays where its take or its last renewal left it (duty.Hold.Deadline).
 func setHoldRowLeft(t *testing.T, pool *store.Pool, holder uuid.UUID, left time.Duration) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder = $2`,
@@ -316,6 +426,60 @@ func passHoldRowTime(t *testing.T, pool *store.Pool, d time.Duration) {
 	if tag.RowsAffected() != 1 {
 		t.Fatal("control: the delivery durable has no hold row to pass time on")
 	}
+}
+
+// holdRenewals is a holder's lease pool that notes each renewal of the delivery durable's hold the
+// holder sends (duty.Hold.renew's statement, holdRenewal) and what it affected, in the order of
+// their answers. Every other statement goes through as it came.
+type holdRenewals struct {
+	DurableLeases
+
+	mu      sync.Mutex
+	renewed []leaseExec
+}
+
+func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
+	if strings.HasPrefix(sql, holdRenewal) && len(arguments) > 0 && arguments[0] == intakeHold {
+		r.mu.Lock()
+		r.renewed = append(r.renewed, leaseExec{rows: tag.RowsAffected(), err: err})
+		r.mu.Unlock()
+	}
+	return tag, err
+}
+
+// next moves the holder's hold clock (tries) to at, which brings the hold's next renewal, and
+// answers that renewal once the hold's renewal loop has armed the one after it, at following. The
+// hold was taken as the holder's run began, so its renewals tick on the grid of the run's checks of
+// the durable, and the loop is done once two ticks wait at following: a check's bound of its read of
+// the durable, which falls there too, is ended before the check's own tick is armed, so it never
+// counts with that tick. A renewal that failed, or found the row another's, ends the wait at once,
+// since the loop arms nothing more after the latter. what names the renewal for the wait's give-up.
+func (r *holdRenewals) next(t *testing.T, tries *holdTries, at, following time.Time, what string) leaseExec {
+	t.Helper()
+	r.mu.Lock()
+	landed := len(r.renewed)
+	r.mu.Unlock()
+	tries.clock.Set(at)
+	return testwait.Until(t, what+" to land, and the hold's renewal loop to arm the renewal after it (duty.Hold.renew)", func() (leaseExec, bool) {
+		r.mu.Lock()
+		renewed := slices.Clone(r.renewed)
+		r.mu.Unlock()
+		if len(renewed) <= landed {
+			return leaseExec{}, false
+		}
+		renewal := renewed[landed]
+		if renewal.err != nil || renewal.rows != 1 {
+			return renewal, true
+		}
+		ticks := 0
+		for _, armed := range tries.clock.Armed() {
+			if armed.Equal(following) {
+				ticks++
+			}
+		}
+		return renewal, ticks >= 2
+	})
 }
 
 // holdOwner is the holder and token the delivery durable's hold's row records.
