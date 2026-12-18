@@ -27,6 +27,7 @@ def openGateCase : Stepping :=
         { (default : Task) with
           id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation,
           passedHead := "h", joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }],
+          readComparedKnown := true,
           line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] }],
       rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, commit := "h", completed := 1 }] },
     effects := [], «at» := 0 }

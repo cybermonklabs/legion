@@ -119,9 +119,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.CloseHeld, err = c.flow.CloseHeld(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Evidence, err = c.evidence(ctx, tx, *issue); err != nil {
+	attestations, err := c.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
 		return workflow.State{}, err
 	}
+	s.Evidence = evidenceOf(attestations)
+	readCompared(stored, attestations, s.Tasks)
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -369,13 +372,9 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 	return nil
 }
 
-// evidence is each attestation of the issue's generation (task_attestations), by task, attester and
-// position.
-func (c Core) evidence(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Attestation, error) {
-	stored, err := c.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
+// evidenceOf is stored, each attestation of the issue's generation (task_attestations), by task,
+// attester and position.
+func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	var evidence []workflow.Attestation
 	for _, a := range stored {
 		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
@@ -384,7 +383,29 @@ func (c Core) evidence(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
 	})
-	return evidence, nil
+	return evidence
+}
+
+// readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
+// contract of the core's readStands): where the task's read:<task> is main's digest of the inputs an
+// ancestry read of its own head compares at load (record.ReadInputsDigest of
+// record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
+// inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
+// read that compared other inputs or a record with no such key, they are none and false. The record
+// keeps only the digest (cybermonklabs/legion#9982, record/attestations.go:152-188 at 22fa0ba1), so
+// the loader compares it here, and the core compares ReadCompared with the inputs the task needs at
+// each point of the step.
+func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
+	for i := range tasks {
+		row, ok := stored.TaskOf(tasks[i].ID)
+		if !ok {
+			continue
+		}
+		inputs, ready := stored.ReadInputs(row.Task, evidence)
+		if ready && row.JoinedInputs[record.ReadInputsKey(row.Task)] == record.ReadInputsDigest(inputs) {
+			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = inputsOf(inputs), true
+		}
+	}
 }
 
 // toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an

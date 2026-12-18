@@ -129,6 +129,10 @@ type LateReview struct {
 
 // FailedInput is why an attesting step's failure returns an input's work to it: the attesting
 // Task and its step's Place, the failed Input at its passed Head, and the review's head and body.
+// Where the settle returns a task whose own head's read lacks inputs, Lacking is each input that read
+// compared that the head does not contain, in key order (main's lackingInputs); where it returns a
+// task no read can serve, Unread says its step has no run in this generation. The runner names them
+// in the start, in main's words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
 type FailedInput struct {
 	Task       string
 	Place      int64
@@ -136,6 +140,8 @@ type FailedInput struct {
 	Head       string
 	ReviewHead string
 	ReviewBody string
+	Lacking    []Input
+	Unread     bool
 }
 
 // ReadInputs is the ancestry read of a passed task's head that its attestation waits for
@@ -348,13 +354,18 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 }
 
 // completionInputs is the heads a completion of the step at place of t must have read: for a task
-// that implements, the join that started its work, so later repairs of an input do not move it;
-// for one that only attests, the inputs' latest passes; and each attested input's passed head.
+// that implements, the join that started its work, so later repairs of an input do not move it, but
+// the keys of what was read of it: an attestation head (attestation:), the head its own read covered
+// (head:) and the digest of the inputs that read compared (read:), as main's
+// record.StoredPlan.CompletionInputs leaves them out (cybermonklabs/legion#9982, 22fa0ba1,
+// record/attestations.go:121) and the completion route's proof does (api/attestation.go); for one
+// that only attests, the inputs' latest passes; and each attested input's passed head.
 func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 	var inputs []Input
 	if implements(t) {
 		for _, in := range t.JoinedInputs {
-			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") {
+			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") &&
+				!strings.HasPrefix(in.Key, "read:") {
 				inputs = append(inputs, in)
 			}
 		}
@@ -768,20 +779,20 @@ func merges(t Task) bool {
 }
 
 // mergeAttested is the attestation gate of the move of the task at index ti into its retro and
-// merge: each task whose attestation is complete is done first (finishAttested) and, unless the
-// task's own pull request merged to main, the ancestry read the task's attestation waits for is
-// asked (queueAttestationRead, doc.go "To settle the attestations": the read is asked wherever the
-// gate is read, also where another task keeps it shut); then every other task must be done, and the
-// task's work on main (onMain: the task stands as merged at its gate, also where the read of its own
-// head lacks an input, so its merge moves the issue to verifying; LEGION's decision of 2026-12-17
-// 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested. A merged
-// gate asks no read (main's #9982 rule 7b, workflow/attestation.go:863-871 at 22fa0ba1): its merge
-// is taken at the move, and a read asked first would run its carrier's starts before the merge's
-// take, so the take would find no move to claim and the settle would fail.
+// merge: each task whose attestation is complete is done first (finishAttested) and, for a task whose
+// work is not on main, the ancestry read the task's attestation waits for is asked
+// (queueAttestationRead, doc.go "To settle the attestations": the read is asked wherever the gate of
+// such a task is read, also where another task keeps it shut); then every other task must be done,
+// and the task's work on main (onMain: the task stands as merged at its gate, also where the read of
+// its own head lacks an input, so its merge moves the issue to verifying; LEGION's decision of
+// 2026-12-17 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
+// No read of a task whose work is on main is asked at its gate: no read of its head can send merged
+// work back (main's mergeAttested, workflow/attestation.go:867-871 at cybermonklabs/legion#9982's
+// 22fa0ba1, read through onMain).
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
-	if !onMainByOwnPullRequest(t) {
+	if !onMain(t) {
 		st.queueAttestationRead(st.s, t)
 	}
 	for _, u := range st.s.Tasks {
@@ -792,7 +803,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
+	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
@@ -832,7 +843,10 @@ func (st *stepping) waitAttestation(ti int) {
 // returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
 // An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
 // since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). A failure that holds
+// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
+// failed input are told its failed head only where it can go back: an input whose work is on main is
+// told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
+// 22fa0ba1). A failure that holds
 // no failed input of its run's entry and join attempt claims nothing (false): it falls to
 // returnPlace, which enters the step the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
@@ -850,6 +864,9 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
+		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
+			continue
+		}
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
@@ -1046,7 +1063,7 @@ func (st *stepping) finishAttested() {
 			}
 			st.queueAttestationRead(round, t)
 			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
-				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(t) {
+				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}
 			done := st.s.Tasks[i]
@@ -1070,12 +1087,13 @@ func doneTasks(tasks []Task) int {
 }
 
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
-// and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
-// head is read once: a read that stands answers for it, whether it found every input or lacks one
-// (readLacksInput). The read names the entry of t's run at its place; where the current generation
-// holds none, no read is asked (unreadable).
+// and no read of its own current head stands for the inputs it needs now (readStands), unless this
+// step asked it already. A head is read once for those inputs: a read that stands answers for them,
+// whether it found every one or lacks one (readLacksInput). The read names the entry of t's run at
+// its place; where the current generation holds none, no read is asked (unreadable). Main's
+// queueAttestationRead, workflow/attestation.go:1003-1027 at cybermonklabs/legion#9982's 22fa0ba1.
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
+	if !inputsDone(s.Tasks, t) || readStands(s, t) {
 		return
 	}
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
@@ -1147,12 +1165,6 @@ func ownHeadCovered(t Task) bool {
 	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
-// passedHeadCurrent says whether t's final head, the head of its last own pass, is where its pull
-// request stands and a read of it stands.
-func passedHeadCurrent(t Task) bool {
-	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t)
-}
-
 // attesterCovered says whether every input every attesting step of t reads passed at its input's
 // passed head.
 func attesterCovered(s State, t Task) bool {
@@ -1222,30 +1234,100 @@ func containsAttestationHeads(s State, t Task) bool {
 	return true
 }
 
-// readLacksInput says whether t implements, its needs are done and its join is ready, a read of its
-// own current head stands (ownHeadCovered), and that read lacks an input t's attesters need: one its
-// join takes now (joinedCurrent), or the head at which an input was attested by an attester that
-// does not read t (containsAttestationHeads). The head cannot change, so no read of it says
-// otherwise: the settle returns t to its last implementation step (returnLacking), unless it stands
-// as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570).
+// neededAttestationHeads is the heads at which t's implementation inputs passed their attestation by
+// an attester that does not read t, each under its key attestation:<input>:<attester>:<position>, in
+// key order: the inputs whose heads containsAttestationHeads asks t's join to hold (main's
+// record.StoredPlan.NeededAttestationHeads, record/attestations.go:207-224 at 22fa0ba1).
+func neededAttestationHeads(s State, t Task) []Input {
+	inputs := implementationInputs(s.Tasks, t)
+	var heads []Input
+	for _, a := range s.Evidence {
+		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass || reads(s.Tasks, a.Attester, t.ID) {
+			continue
+		}
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
+			continue
+		}
+		heads = putInput(heads, Input{Key: fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position), Head: a.ReadHead})
+	}
+	return heads
+}
+
+// readInputs is what an ancestry read of t's own head compares with it: the inputs its join takes now
+// and the heads at which its inputs were attested (neededAttestationHeads), in key order; not ready
+// while an input is running (main's record.StoredPlan.ReadInputs, record/attestations.go:166-176 at
+// 22fa0ba1).
+func readInputs(s State, t Task) ([]Input, bool) {
+	inputs, ready := joinInputs(s.Tasks, t)
+	if !ready {
+		return nil, false
+	}
+	for _, in := range neededAttestationHeads(s, t) {
+		inputs = putInput(inputs, in)
+	}
+	return inputs, true
+}
+
+// readStands says whether a read of t's own current head stands for the inputs t needs now: the read
+// covered the joined head (ownHeadCovered), and the inputs it compared (ReadCompared, main's
+// read:<task>) are the inputs t needs now (readInputs), which are ready. A read answers only for the
+// inputs it compared: where they change, an input passed again or an attestation added, the read no
+// longer stands, and the head is read again (queueAttestationRead); no task is finished
+// (passedHeadCurrent) or returned (readLacksInput) on the old answer (main's
+// record.StoredPlan.ReadStands, record/attestations.go:178-188, and workflow/attestation.go:220-229,
+// :246-253 and :1009-1012 at cybermonklabs/legion#9982's 22fa0ba1).
+func readStands(s State, t Task) bool {
+	inputs, ready := readInputs(s, t)
+	return ready && ownHeadCovered(t) && t.ReadComparedKnown && slices.Equal(t.ReadCompared, inputs)
+}
+
+// passedHeadCurrent says whether t's final head, the head of its last own pass, is current: a read
+// of it stands for the inputs t needs now (readStands), and its pull request, where it has one,
+// stands at that head (main's workflow/attestation.go:246-253 at 22fa0ba1).
+func passedHeadCurrent(s State, t Task) bool {
+	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && readStands(s, t)
+}
+
+// lackingInputs is each input t's read compares (readInputs) that its head does not contain, neither
+// its joined head nor held under its key, in key order: what the start of a returned task names for
+// its implementer to merge (main's lackingInputs, workflow/attestation.go:830-840 at 22fa0ba1).
+func lackingInputs(s State, t Task) []Input {
+	inputs, _ := readInputs(s, t)
+	var lacking []Input
+	for _, in := range inputs {
+		if headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head {
+			lacking = append(lacking, in)
+		}
+	}
+	return lacking
+}
+
+// readLacksInput says whether t implements, its needs are done, a read of its own current head stands
+// for the inputs it needs now (readStands), and that read lacks one of them: one its join takes now
+// (joinedCurrent), or the head at which an input was attested by an attester that does not read t
+// (containsAttestationHeads). The head cannot change, so no read of it says otherwise: the settle
+// returns t to its last implementation step (returnLacking), unless it stands as on main (LEGION's
+// decision of 2026-12-16 22:36Z, INFRA-3570; main's workflow/attestation.go:216-229 at 22fa0ba1).
 func readLacksInput(s State, t Task) bool {
-	_, ready := joinInputs(s.Tasks, t)
-	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
+	return implements(t) && inputsDone(s.Tasks, t) && readStands(s, t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
-// unreadable says whether the read of t's head is due but can never be asked: its needs are done, no
-// read of its own current head stands (ownHeadCovered), and no run of t at its place stands
-// (latestRunAt). Runs holds the runs of the issue's current generation alone, so a task a
-// re-admission carried into a new generation, its place and joined head with it, has none, and the
-// read of its head names that run's entry (queueAttestationRead). The settle's last pass returns such
-// a task that implements, passed or waiting for attestation at the merge's gate, to its last
-// implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and
-// 08:05Z), and rejoins such a passed task that implements nothing (rejoinAttester, 08:05Z), unless it
-// stands as on main (returnLacking). INFRA-3570.
+// unreadable says whether the read of t's head is due but can never be asked: its needs are done and
+// its join is ready (readInputs), no read of its own current head stands for the inputs it needs now
+// (readStands), and no run of t at its place stands (latestRunAt). Runs holds the runs of the issue's
+// current generation alone, so a task a re-admission carried into a new generation, its place and
+// joined head with it, has none, and the read of its head names that run's entry
+// (queueAttestationRead). While an input t reads through an attester still runs, its join is not
+// ready and t waits. The settle's last pass returns such a task that implements, passed or waiting for
+// attestation at the merge's gate, to its last implementation step through the ordinary start
+// (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such a task that implements
+// nothing, passed or waiting at the gate (rejoinAttester, 08:05Z; main's workflow/attestation.go:800-804
+// at 22fa0ba1), unless it stands as on main (returnLacking). Main's unreadable, :1037-1054. INFRA-3570.
 func unreadable(s State, t Task) bool {
+	_, ready := readInputs(s, t)
 	_, ran := latestRunAt(s.Runs, t.ID, t.At)
-	return inputsDone(s.Tasks, t) && !ownHeadCovered(t) && !ran
+	return inputsDone(s.Tasks, t) && ready && !readStands(s, t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

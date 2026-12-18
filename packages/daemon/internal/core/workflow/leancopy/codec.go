@@ -502,6 +502,8 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
 	w.Bool(t.PassedHeadOnMain)
+	leancodec.List(w, t.ReadCompared, PutInput)
+	w.Bool(t.ReadComparedKnown)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -512,7 +514,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool()}
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
+		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool()}
 	return t
 }
 
@@ -1043,11 +1046,17 @@ func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {
 	w.String(f.Head)
 	w.String(f.ReviewHead)
 	w.String(f.ReviewBody)
+	// The copy's lacking and unread (Mark p+7, p+8, main's #9982), which this FailedInput does not hold yet.
+	leancodec.List(w, []workflow.Input(nil), PutInput)
+	w.Bool(false)
 }
 
 func GetFailedInput(r *leancodec.Reader) workflow.FailedInput {
-	return workflow.FailedInput{Task: r.String(), Place: r.Int64(), Input: r.String(), Head: r.String(),
+	f := workflow.FailedInput{Task: r.String(), Place: r.Int64(), Input: r.String(), Head: r.String(),
 		ReviewHead: r.String(), ReviewBody: r.String()}
+	leancodec.ReadList(r, GetInput) // lacking, which this FailedInput does not hold (PutFailedInput)
+	r.Bool()                        // unread, likewise
+	return f
 }
 
 func MarkFailedInput(at int64, f workflow.FailedInput) workflow.FailedInput {

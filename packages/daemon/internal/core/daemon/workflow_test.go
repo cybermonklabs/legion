@@ -134,9 +134,9 @@ func TestStepWorkflow(t *testing.T) {
 			if f.Part == daemon.PartWorkflow && f.Issue != wfIssue {
 				t.Fatalf("the core's effect %+v names issue %q, want %q", f, f.Issue, wfIssue)
 			}
-			if f.Part == daemon.PartWorkflow && coreEffects[slices.IndexFunc(coreEffects, func(c workflow.Effect) bool {
+			if f.Part == daemon.PartWorkflow && !reflect.DeepEqual(coreEffects[slices.IndexFunc(coreEffects, func(c workflow.Effect) bool {
 				return c.ID == f.Workflow.ID
-			})] != f.Workflow {
+			})], f.Workflow) {
 				t.Fatalf("the core's effect %+v passed changed", f.Workflow)
 			}
 		}

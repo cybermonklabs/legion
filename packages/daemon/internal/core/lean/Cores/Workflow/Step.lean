@@ -353,7 +353,9 @@ attestation and each revocable failed input goes back to its last implementation
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). -/
+by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
+need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
+told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -366,7 +368,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   if failed.length == 0 then
     return (false, st)
   st := waitAttestation st ti
-  for id in failed do
+  for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   st := returnInputs st failed { (default : FailedInput) with
@@ -901,15 +903,26 @@ def returnsLacking (s : State) (t : Task) : Bool :=
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
-2026-12-17 08:05Z). INFRA-3570. -/
+main and holds no task), `t` passed, or merges and waits for attestation at the merge's gate, implements nothing, and
+cannot be read (`unreadable`; LEGION's decision of 2026-12-17 08:05Z; main's `returnLacking`,
+`workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at
+its gate too). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && unreadable s t
 
-/-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
-task `u` the stepping holds of its id. -/
-def lackingWhy (t u : Task) : FailedInput :=
-  { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
+/-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
+its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
+22fa0ba1). Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
+contain (`lackingInputs`), which the start names for its implementer to merge; else no read can serve it
+(`unreadable`): its passed head, marked as having no run in this generation (`unread`). -/
+def lackingWhy (s : State) (t u : Task) : FailedInput :=
+  if readLacksInput s t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead,
+                                   lacking := lackingInputs s t }
+  else
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
@@ -927,7 +940,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st

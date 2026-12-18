@@ -171,6 +171,18 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge (R7). The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
+	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
+	// loader can name them (ReadComparedKnown). Main's engine (cybermonklabs/legion#9982, 22fa0ba1)
+	// writes beside a read's answer the key read:<task>, the digest of the inputs that read compared
+	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
+	// attested), and a read stands only while that digest names the inputs the task needs now
+	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
+	// where the record's read:<task> is the digest of the task's ReadInputs at load, it sets these to
+	// those inputs and ReadComparedKnown; otherwise to none and not known. The core compares them
+	// with the inputs the task needs at each point of the step (readStands).
+	ReadCompared []Input
+	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
+	ReadComparedKnown bool
 }
 
 type LineStep struct {
