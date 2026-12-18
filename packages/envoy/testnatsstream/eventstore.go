@@ -22,11 +22,11 @@ const (
 	CIFilter             = "notifications.ci.>"
 )
 
-// NotificationsFilters are the subjects NotificationsDurable is declared with, and the subjects the
-// event store's NATS table subscribes with: the subjects each owner publishes its own facts on, not
-// the copies the listener fans out to recipients. nats-server 2.15 takes a filter its stream does
-// not capture, so the durable carries all five whatever the stream carries; a lane the stream
-// does not capture yet reaches no reader until it does.
+// NotificationsFilters are the subjects NotificationsDurable is declared with, which the event
+// store's reader reads through it: the subjects each owner publishes its own facts on, not the
+// copies the listener fans out to recipients. nats-server 2.15 takes a filter its stream does not
+// capture, so the durable carries all five whatever the stream carries; a lane the stream does not
+// capture yet reaches no reader until it does.
 var NotificationsFilters = []string{
 	bus.DispatchTopicPrefix + ">",
 	"notifications.legion.*.state",

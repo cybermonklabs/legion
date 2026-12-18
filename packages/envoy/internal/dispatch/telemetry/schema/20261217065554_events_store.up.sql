@@ -528,9 +528,11 @@ WHERE project_key != ''
         HAVING argMax(visibility, event_id) = 'private');
 
 -- The store's freshness: for each stream, lane (the subject's second part, the one lane each typed
--- table's view reads) and minute, how many typed rows were written and the newest written_at,
--- with no body. A Dispatch-sourced row is counted as the views above keep it; any other row is
--- counted unless the project it names is marked private.
+-- table's view reads) and minute, how many typed rows were written and the newest written_at. It
+-- carries no subject and no body, only those counts and times, so it leaves out a Dispatch-sourced
+-- row as the views above do, a row of no project included, and any other row whose project is
+-- marked private, and counts the rows of the GitHub, CI and listener lanes, which name no project:
+-- a count of a stream, lane and minute says nothing of a private project.
 CREATE VIEW IF NOT EXISTS events.bus_freshness
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH private_projects AS (

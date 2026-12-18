@@ -43,8 +43,8 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 
 The private rule: a Dispatch-sourced row reaches `legion_reader` only when its `project_key` is not empty and `events.project_visibility` does not mark the project private, by the visibility of the project's newest event that states one.
 A row of no project is left out, since nothing in it says who may read it.
-A project the store has seen no visibility of reads as public.
-`events.bus_freshness` counts a Dispatch-sourced row by the same rule, and any other row unless the project it names is marked private.
+A project the store has seen no visibility of reads as public. Dispatch's one-time history fill writes every existing project's current visibility into `events.project_visibility`, so a project made private before the store read the bus reads as private from the fill on.
+`events.bus_freshness` leaves out a Dispatch-sourced row by the same rule, a row of no project included, and any other row whose project is marked private. It counts the rows of the GitHub, CI and listener lanes, which name no project, because it carries no subject and no body, only counts and times for each stream, lane and minute: such a row's count says nothing of a private project.
 
 ## What a deployment must provide
 
@@ -53,7 +53,6 @@ A project the store has seen no visibility of reads as public.
 - The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with, on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE and CREATE SETTINGS PROFILE; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It is the definer of every view, so it keeps those grants for as long as the store runs.
 - A user of `legion_bus_writer` for the reader, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
 - The users of `legion_reader` and `legion_dispatch_reader`.
-- A row of `events.project_visibility` for each project that is private when the store is first applied (`event_id` 0): Dispatch's events that made it private were published before the store read the bus, so nothing else marks it, and its rows would read as public until its visibility next changes.
 
 ## Tables
 
@@ -296,7 +295,7 @@ It is a ReplacingMergeTree on the project keeping the row of the newest event id
 | --- | --- | --- |
 | `project_key` | `String` | The project's key. |
 | `visibility` | `LowCardinality(String)` | `public` or `private`. |
-| `event_id` | `UInt64` | Dispatch's id of the event that stated it; 0 for a row the deployment wrote. |
+| `event_id` | `UInt64` | Dispatch's id of the event that stated it; the newest one decides. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row. |
 
 ## Views
@@ -345,7 +344,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.bus_freshness
 
-How fresh the store is, with no body: one row for each stream, lane and minute that typed rows were written in. It reads the typed tables, each of which keeps its bus row's `written_at`, and counts a Dispatch-sourced row under the private rule and any other row unless the project it names is marked private. A copy the bus delivered twice counts twice until ClickHouse merges it.
+How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It reads the typed tables, each of which keeps its bus row's `written_at`. It leaves out a Dispatch-sourced row under the private rule, a row of no project included, and any other row whose project is marked private; a row of the GitHub, CI or listener lanes, which name no project, is counted, since a count of a stream, lane and minute says nothing of a private project. A copy the bus delivered twice counts twice until ClickHouse merges it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
