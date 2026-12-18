@@ -97,6 +97,19 @@ func send(t *testing.T, client *http.Client, url string, header http.Header, cal
 	if caller != "" {
 		ctx = WithCaller(ctx, caller)
 	}
+	return sendIn(t, client, ctx, url, header)
+}
+
+// callIn is call within ctx, for a request whose context carries more than a caller kind.
+func callIn(t *testing.T, client *http.Client, ctx context.Context, url, authorization string) http.Header {
+	t.Helper()
+	return sendIn(t, client, ctx, url, http.Header{"Authorization": {authorization}})
+}
+
+// sendIn sends GET url through client within ctx with every header of header, and reads the
+// answer whole.
+func sendIn(t *testing.T, client *http.Client, ctx context.Context, url string, header http.Header) http.Header {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)

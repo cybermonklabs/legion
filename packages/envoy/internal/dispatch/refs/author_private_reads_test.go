@@ -267,7 +267,7 @@ func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	reserveForAuthor(t, tx, "block", documentKey+"#"+privateBlock)
 
 	resolve := func(who model.Actor, kind string, scope Scope, prefix string) (Candidate, error) {
-		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true})
+		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true, Projects: everyProject})
 	}
 	if got, err := resolve(privateReader, "comment", Scope{}, shared); err != nil || got.ID != publicID {
 		t.Errorf("another person's comment prefix %q = %#v, %v; want the public comment alone", shared, got, err)
@@ -337,7 +337,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{privateAuthor, map[int]string{1: privateID, 2: privateBlock, 3: privateBlock}, []int{0}},
 	} {
 		who := read.who
-		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, ids, text.Origins{})
+		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, Viewer{Projects: everyProject}, ids)
 		if err != nil {
 			t.Fatalf("ResolvePrefixes as %s: %v", who.ID, err)
 		}
@@ -350,7 +350,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
 			// The same id through ResolvePrefix, as the same reader, names the same item.
-			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true})
+			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true, Projects: everyProject})
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:

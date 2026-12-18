@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/config/stage3.go
++++ b/packages/daemon/internal/config/stage3.go
+@@ -1051,6 +1051,4 @@
+ 	case k == nil:
+ 		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+-	case k.Pod.ControllerServiceAccount == "":
+-		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+ 	case k.Pod.ControllerServiceAccount == cmp.Or(k.Pod.ServiceAccount, defaultServiceAccount):
+ 		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account, the account the issue pods run as (the namespace's default while it is unset): the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, so one account would put the controller and the issue pods on one broker entry")

@@ -66,7 +66,9 @@ type contractEntry struct {
 	standIns []standIn
 	// answers are whole rows of Answers, the answers the entry adds; answerRoutes are routes it
 	// adds to an answer older than it; identityAnswers are answers shapeAnswer serves the same to
-	// every contract (identityAnswer), each an answer no case of shapeAnswer names.
+	// every contract (identityAnswer), each an answer no case of shapeAnswer named when the entry
+	// merged. A later entry that adds a key to one of them adds a case of shapeAnswer for it, which
+	// shapeAnswer reads before the identity answers, and leaves the merged entry's row as it is.
 	answers         []Answer
 	answerRoutes    []answerRoutes
 	identityAnswers []AnswerID
