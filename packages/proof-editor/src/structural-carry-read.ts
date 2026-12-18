@@ -521,8 +521,7 @@ export function targetTokens(
     if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
     if (type instanceof Y.XmlText) {
-      const later = fresh && writtenLater(reading.transaction, child);
-      offset = targetText(reading, type, offset, tokens, replacer, later, proven);
+      offset = targetText(reading, type, offset, tokens, replacer, proven);
     } else if (type instanceof Y.XmlElement) {
       const live = !child.deleted;
       tokens.push({
@@ -560,7 +559,10 @@ const NOTHING_PROVEN = (_item: Y.Item): boolean => false;
  * before its own, or no origin as the first child, when its element's item is the one before it.
  * `twin`'s own item, which the frame wrote and which may have a right origin, is the root.
  * Anything else stops a chain unproven: another writer's item, a clock gap, a right origin, a
- * reused element, a struct Yjs collected.
+ * reused element, a struct Yjs collected. A second copy in one frame, written from a first she
+ * typed into after it, is proven though it copies her later letter: the proof holds on the live
+ * paths, where the room collects a first copy in the frame before it encodes, so the planner reads
+ * no members against it (`collectedArrived`).
  */
 function copyRunProof(
   transaction: Y.Transaction,
@@ -669,8 +671,8 @@ function copyRunProof(
  * live value of any other may be her later edit's, another writer's, or the absence of hers that
  * another writer deleted. A token whose live look a format item of another writer than
  * `replacer` sets, one this transaction added or one that stood before it, is `foreign`. Each
- * item of a fresh text the replacer wrote `textLater` (`writtenLater`) is `later` too, and a
- * letter `proven` holds is `copyRun`.
+ * item of a fresh text written later (`writtenLater`) is `later` too, and a letter `proven` holds
+ * is `copyRun`.
  */
 function targetText(
   reading: Reading,
@@ -678,10 +680,12 @@ function targetText(
   from: number,
   tokens: TargetToken[],
   replacer: number | undefined,
-  textLater: boolean,
   proven: (item: Y.Item) => boolean
 ): number {
   const { transaction } = reading;
+  const textItem = text._item;
+  const textLater =
+    textItem !== null && addedBy(transaction, textItem) && writtenLater(transaction, textItem);
   let offset = from;
   const current = new Map<string, unknown>();
   let marks = marksKey({});

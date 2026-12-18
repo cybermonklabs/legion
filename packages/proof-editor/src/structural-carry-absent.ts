@@ -39,7 +39,10 @@ function nodeName(key: string): string {
  * A proven copy token copies an item of the replaced element, so this rests, as every reading of
  * the copy against the members does, on causal delivery and on the members holding every such
  * item. A frame that brings structs its sender had collected breaks the latter: the copy may hold
- * what they held, anywhere, and the planner reads no members then.
+ * what they held, anywhere, and the planner reads no members then. A second copy in one frame,
+ * written from a first she typed into after it, is proven too, though it copies her later letter,
+ * which no member holds: the proof holds on the live paths, where the room collects a first copy
+ * in the frame before it encodes, so that frame brings collected structs.
  */
 export function absentNodes(
   target: readonly TargetToken[],

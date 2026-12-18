@@ -3764,6 +3764,41 @@ function targetTokensReading(
   }
 }
 
+/**
+ * Runs `run` with `lostRuns` checking the boundary before its absent branch, so that it skips
+ * every token of the page's at or below the boundary at its first check. Once `explainLogged`,
+ * which reads a unit after its alignment and before `lostRuns`, has read it, each inline node of
+ * the page's that nothing matched and that lies at or below the boundary the planner hands it
+ * reads as no token of the page's. Answers whether a unit was read so.
+ */
+function boundaryFirst(run: () => void): boolean {
+  const explain = alignment.explainLogged;
+  let reached = false;
+  const spy = spyOn(alignment, "explainLogged").mockImplementation((...args) => {
+    const explained = explain(...args);
+    const [unit, , matches, , , , , boundary] = args;
+    const tokens = unit as alignment.UnitToken[];
+    tokens.forEach((token, at) => {
+      if (
+        token.own &&
+        alignment.isInlineKey(token.key) &&
+        matches[at] < 0 &&
+        token.clock <= boundary(token.client)
+      ) {
+        tokens[at] = { ...token, own: false };
+      }
+    });
+    reached = true;
+    return explained;
+  });
+  try {
+    run();
+  } finally {
+    spy.mockRestore();
+  }
+  return reached;
+}
+
 describe("an inline node of the page's beside a letter the replacer appended to a text after her copy", () => {
   type Appends =
     | "nothing"
@@ -4183,14 +4218,16 @@ describe("an inline node of the page's beside a letter the replacer appended to 
   });
 });
 
+/** A hard break as the carry writes one. */
+const HARD_BREAK: CarriedNode = {
+  attributes: { isInline: false },
+  children: [],
+  kind: "element",
+  nodeName: "hardbreak",
+};
+
 describe("an inline node of the page's that the copy cannot hold, below the boundary another of its nodes raises", () => {
-  const hardbreak: CarriedNode = {
-    attributes: { isInline: false },
-    children: [],
-    kind: "element",
-    nodeName: "hardbreak",
-  };
-  const firstBreak = [{ content: [hardbreak], offset: 0 }];
+  const firstBreak = [{ content: [HARD_BREAK], offset: 0 }];
 
   /**
    * In bc, a break and d, Bob deletes d and then the break, which his Undo keeps, puts a break at
@@ -4240,35 +4277,21 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
     }
     const frames = alice.flush();
     return {
-      breaks,
       deliver: () => page.receiveMerged(frames),
       texts: () => textsOf(resultDocs(page, watch, [alice]), unit),
       watch,
     };
   }
 
-  test("Bob's first break, which no way of Alice's copy holds, is carried at its one place, the start, once, though the boundary her pairing of his second break raises lies past it", () => {
+  test("Bob's first break, which no way of Alice's copy holds, is carried at its one place, the start, once, though the boundary her pairing of his second break raises lies past it; with the boundary checked before the absent branch, his first break is lost", () => {
     const row = breaksAroundStaleCopy(false);
-    const aligned = spyOn(alignment, "alignTokens");
-    try {
-      row.deliver();
-      // The control: the alignment pairs Bob's second break, so the boundary of what Alice saw of
-      // his reaches its clock, past his first break's.
-      const paired = aligned.mock.calls.flatMap(([tokens], call) =>
-        tokens.flatMap((token, at) =>
-          token.client === PAGE &&
-          token.clock === row.breaks[1].clock &&
-          (aligned.mock.results[call].value as Int32Array)[at] >= 0
-            ? [token.clock]
-            : []
-        )
-      );
-      expect(paired).toEqual([row.breaks[1].clock]);
-    } finally {
-      aligned.mockRestore();
-    }
+    row.deliver();
     expect(onlyPlan(row.watch).plan.units.flatMap(({ runs }) => runs)).toEqual(firstBreak);
     expect(row.texts()).toEqual(["<hardbreak>bc<hardbreak>", "<hardbreak>bc<hardbreak>"]);
+    const control = breaksAroundStaleCopy(false);
+    expect(boundaryFirst(control.deliver)).toBe(true);
+    expect(onlyPlan(control.watch).plan.units).toEqual([]);
+    expect(control.texts()).toEqual(["bc<hardbreak>", "bc<hardbreak>"]);
   });
 
   test("where Alice also bolds her copy and types in it in the frame of her Tab, Bob's first break is still carried once at the start; under the guard of the twin's whole subtree, her edits leave her copy unproven, and his first break is lost", () => {
@@ -4279,5 +4302,82 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
     const control = breaksAroundStaleCopy(true);
     targetTokensReading(wholeSubtreeGuard, control.deliver);
     expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([1, 1]);
+  });
+});
+
+describe("a delete of the page's break that reaches it in one frame with the copy", () => {
+  const afterB = [{ content: [HARD_BREAK], offset: 3 }];
+  const back = "a<hardbreak>b<hardbreak>x";
+
+  /**
+   * In a, the seed's break and b, Bob types his break after b and x after his break, and Alice
+   * sees both. `deleter` deletes his break: Alice herself, or Carol, whose delete Alice has before
+   * she Tabs unless `unseen`. Alice then Tabs, and Bob gets the delete and the Tab in one frame or,
+   * `apart`, the delete in a frame before the Tab. Her copy's x matches his, which he wrote after
+   * his break, so the boundary of what she saw of his lies past his break. Where her copy lacks
+   * his break, her only break is the seed's, so no way of her copy into his element holds his
+   * break, and every way leaves it right after b.
+   */
+  function deletedBreak(
+    deleter: "Alice" | "Carol",
+    { apart = false, unseen = false }: { readonly apart?: boolean; readonly unseen?: boolean } = {}
+  ) {
+    const list = seed("- first\n- a\\\n  b\n");
+    const unit = textblockId(list.doc, "a\nb");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    writeRaw(page, (doc) => {
+      const paragraph = elementById(doc, unit);
+      paragraph.insert(paragraph.length, [rawBreak(), new Y.XmlText("x")]);
+    });
+    const typed = page.flush();
+    alice.receive(typed);
+    carol.receive(typed);
+    const writer = deleter === "Alice" ? alice : carol;
+    writeRaw(writer, (doc) => {
+      const paragraph = elementById(doc, unit);
+      if (!(paragraph.get(3) instanceof Y.XmlElement)) throw new Error("Bob's break is not fourth");
+      paragraph.delete(3, 1);
+    });
+    const deleted = writer.flush();
+    if (deleter === "Carol" && !unseen) alice.receive(deleted);
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    return {
+      deliver: () => {
+        if (apart) page.receiveMerged(deleted).receiveMerged(tabbed);
+        else page.receiveMerged([...deleted, ...tabbed]);
+      },
+      texts: () => textsOf(resultDocs(page, watch, [alice, carol]), unit),
+      watch,
+    };
+  }
+
+  for (const deleter of ["Alice", "Carol"] as const) {
+    const who =
+      deleter === "Alice"
+        ? "Alice deletes Bob's break, which she saw, and Tabs"
+        : "Carol deletes Bob's break, Alice has her delete and Tabs";
+    test(`${who}: with the delete and the Tab in one frame, his break comes back at its one place, right after b, though the boundary her match of his x raises lies past it; with the delete in a frame before the Tab, it stays deleted`, () => {
+      const row = deletedBreak(deleter);
+      row.deliver();
+      expect(onlyPlan(row.watch).plan.units.flatMap(({ runs }) => runs)).toEqual(afterB);
+      expect(row.texts()).toEqual([back, back, back]);
+      const control = deletedBreak(deleter, { apart: true });
+      control.deliver();
+      expect(control.watch.plans).toEqual([]);
+      const gone = "a<hardbreak>bx";
+      expect(control.texts()).toEqual([gone, gone, gone]);
+    });
+  }
+
+  test("Carol deletes Bob's break, and Alice, who has his break but not her delete, Tabs: the carry writes nothing, since Alice's copy holds his break, and that copy is his break come back, whether Carol's delete reaches him in one frame with the Tab or in a frame before it", () => {
+    for (const apart of [false, true]) {
+      const row = deletedBreak("Carol", { apart, unseen: true });
+      row.deliver();
+      expect(row.watch.plans).toEqual([]);
+      expect(row.texts()).toEqual([back, back, back]);
+    }
   });
 });

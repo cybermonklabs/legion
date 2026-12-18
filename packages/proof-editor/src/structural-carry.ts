@@ -581,9 +581,13 @@ class Carry {
    * (`keepSurplus`).
    * A page's own inline node its copy cannot hold (`MatchedUnit.absent`) goes at the one place the
    * copy's ways into the replaced element leave it, where that place lies between the counterparts
-   * of the matched tokens around it, whatever the boundary: the copy cannot hold it, so its writer
-   * never had it, and another of the page's tokens she paired says nothing of it. Where it has no
-   * such place, it is not carried.
+   * of the matched tokens around it, whatever the boundary: another of the page's tokens she
+   * paired shows that she held its clock, not that she kept it. Where it has no such place, it is
+   * not carried. She may have held it and deleted it: where that delete reaches the page in the
+   * frame of the copy, the page still reads it as its own and live, as it reads a character above
+   * the boundary, so characters or inline nodes of the typist, deleted by the replacing writer or
+   * by another writer in a way she saw, where that delete reaches the page in one frame with the
+   * copy, can come back.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
