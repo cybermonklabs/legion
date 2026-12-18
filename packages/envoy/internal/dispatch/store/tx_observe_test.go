@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -207,6 +208,50 @@ func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testi
 	}
 	if after := censusSessions(); after != before-1 {
 		t.Errorf("the database lists %d sessions of a census as Release returns, want %d: the %d before it less the sampler's", after, before-1, before)
+	}
+}
+
+// The census dials its own connection to the server itself, not through the observed connection's
+// dialer, which a test can wrap to cut the connections it makes (commitfaulttest): once that
+// dialer cut every connection it made, Release still ends the census's session as it ends any.
+func TestACutOfTheObservedConnectionsDialerLeavesTheCensussConnection(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := t.Context()
+	config := database.Pool.Config().ConnConfig
+	config.Tracer = nil
+	var mu sync.Mutex
+	var made []net.Conn
+	dial := config.DialFunc
+	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err == nil {
+			mu.Lock()
+			made = append(made, conn)
+			mu.Unlock()
+		}
+		return conn, err
+	}
+	observed, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect the observed connection: %v", err)
+	}
+	defer observed.Close(context.Background())
+	sampler := newSampler(t)
+	if _, _, err := sampler.Sample(ctx, observed); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+	mu.Lock()
+	for _, conn := range made {
+		_ = conn.Close()
+	}
+	cut := len(made)
+	mu.Unlock()
+	if cut != 1 {
+		t.Errorf("the observed connection's dialer made %d connections, want its own one", cut)
+	}
+	if err := sampler.Release(observed.Config()); err != nil {
+		t.Errorf("release after the observed connection's dialer cut its connections: %v", err)
 	}
 }
 

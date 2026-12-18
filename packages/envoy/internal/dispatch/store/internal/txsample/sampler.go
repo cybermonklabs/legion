@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -107,6 +109,9 @@ func (c *sampleConn) sample(ctx context.Context, config *pgx.ConnConfig, pid int
 		// The observed connection's settings, without its hooks and under a name of its own: the
 		// census's statements are no store's, so no store tracer counts them, no notice handler
 		// reads them, and a count of sessions by the store's application_name leaves this one out.
+		// It dials the server itself, not through the observed connection's dialer, which a test
+		// can wrap to cut its own connections (commitfaulttest): a cut there must not end the census's.
+		config.DialFunc = dialServer
 		config.Tracer = nil
 		config.OnNotice = nil
 		config.OnNotification = nil
@@ -176,27 +181,47 @@ func (c *sampleConn) close() error {
 	return closeAndWait(c.conn)
 }
 
+// dialServer dials as pgconn's default dialer does.
+var dialServer = (&net.Dialer{}).DialContext
+
 // closeAndWait ends conn and returns once the server has closed its end. pgx's Close sends
 // Terminate and closes the socket at once, and the backend ends a moment later, while a copy of
-// the database, a drop of it, or a check of its sessions can already be reading it. A backend that
-// reads Terminate leaves pg_stat_activity and the proc array before it closes its socket
-// (proc_exit runs the shared-memory exits before the process exits), so the end of the stream is
-// the moment no session of the census's is connected there any longer.
+// the database, a drop of it, or a check of its sessions can already be reading it.
 func closeAndWait(conn *pgx.Conn) error {
 	hijacked, err := conn.PgConn().Hijack()
 	if err != nil {
 		return conn.Close(context.Background())
 	}
-	defer hijacked.Conn.Close()
-	if err := hijacked.Conn.SetDeadline(time.Now().Add(closeBound)); err != nil {
+	return terminate(hijacked.Conn, closeBound)
+}
+
+// terminate sends Terminate on conn, returns once the server has closed its end or within bound,
+// and closes conn. A backend that reads Terminate leaves pg_stat_activity and the proc array before
+// it closes its socket (proc_exit runs the shared-memory exits before the process exits), so the
+// end of the stream is the moment no session of the census's is connected there any longer. A
+// reset, on the write or on the read after it, is the same moment come earlier: the server's end
+// was closed before it read Terminate, as a drop of the database with force or a terminated backend
+// leaves it, and a backend closes its socket only as it exits.
+func terminate(conn net.Conn, bound time.Duration) error {
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(bound)); err != nil {
 		return err
 	}
 	// The Terminate message: its type byte, and its length, which counts only itself.
-	if _, err := hijacked.Conn.Write([]byte{'X', 0, 0, 0, 4}); err != nil {
+	if _, err := conn.Write([]byte{'X', 0, 0, 0, 4}); err != nil {
+		if serverReset(err) {
+			return nil
+		}
 		return fmt.Errorf("send Terminate on the census's own connection: %w", err)
 	}
-	if _, err := io.Copy(io.Discard, hijacked.Conn); err != nil {
+	if _, err := io.Copy(io.Discard, conn); err != nil && !serverReset(err) {
 		return fmt.Errorf("wait for the server to end the census's own connection: %w", err)
 	}
 	return nil
+}
+
+// serverReset reports whether err is the peer's reset of the connection: ECONNRESET, or EPIPE on a
+// write after one.
+func serverReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }

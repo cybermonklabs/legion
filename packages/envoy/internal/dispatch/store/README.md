@@ -142,7 +142,8 @@ The store records committed writes, commits whose answer it lost, bare writes, a
 For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.
 The census reads each statement's backend from a connection of its own, by the backend's pid (`internal/txsample`), and sends nothing on the statement's connection, so a test's own `statement_timeout` meets no statement of the census's.
-It holds one such connection to each database it observes, and a pool's `Close` closes it and waits for its backend to end, since Postgres neither copies nor drops a database a session is connected to.
+It holds one such connection to each database it observes, dialed to the server itself rather than through the pool's dialer, which a test can wrap to cut its own connections; a pool's `Close` closes it and waits for its backend to end, since Postgres neither copies nor drops a database a session is connected to.
+A reset of that connection is its end come earlier: the server closed it, as a drop with force or a terminated backend does, and a backend closes its socket only as it exits.
 That connection cannot read a relation the observed transaction created and has not committed, so a lock on one is marked unresolved, with its OID in the lock's identity, and `classcorpus` labels a statement that holds such a `RowExclusiveLock` Write.
 For a batch it samples, the census sends the items one at a time, in the transaction the pipeline would use, and takes each sample while no item runs.
 It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch other than a self-contained one that holds an item which is neither a read nor runs alike in a transaction, which goes out as a pipeline.
