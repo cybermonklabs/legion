@@ -888,7 +888,6 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	})
 }
 
-// attemptText is attempt as an error names it, "unknown" where GitHub named none.
 func attemptText(attempt *int) string {
 	if attempt == nil {
 		return "unknown"
