@@ -34,8 +34,8 @@ Each provider is two things, and nothing else in the module names it:
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
-   the others, and name it in the `envoy-go/skips` pattern set of
-   `.github/ci/configurations.json`. Each of these targets runs
+   the others: CI runs it as it runs every test target a change reaches, with nothing to add
+   elsewhere. Each of these targets runs
    `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`, `./cmd/cipher/`, `./cmd/cipher-helper/`,
    `./internal/cipher/...` and `./internal/cipherclient/...`. Such a build reads none of that
    provider's variables, so a value set for one is ignored, and an account of that kind in a
@@ -46,8 +46,10 @@ Each provider is two things, and nothing else in the module names it:
 
 `internal/cipher/config` imports no provider package outside its tests. It holds the registry's
 `boot.Settings` and asks it: `Settings.Serves`, `Settings.Check`, and `boot.ParseAccount` for an
-account a setting names. A test that needs one provider's settings reads them with
-`boot.ConfigOf`.
+account a setting names. A setting or a decision that admits only a pod's account (a
+proof-frontier entry of `BROKER_NATS_SERVICES`, in `config` and `natscallout`) asks
+`boot.IsPodKind` of the account's kind, which is false for every kind in a build with no pod
+provider. A test that needs one provider's settings reads them with `boot.ConfigOf`.
 
 ## What holds this
 

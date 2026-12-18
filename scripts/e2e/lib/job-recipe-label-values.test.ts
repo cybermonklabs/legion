@@ -63,7 +63,7 @@ esac
     // Refusing the captured create keeps the sequence from waiting for a pod that never comes.
     env.CREATE_REFUSED = "1";
     command = between(
-      read("docs/kubernetes.md"),
+      read("docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md"),
       "cat > \"$sequence\" <<'SEQUENCE'\n",
       "\nSEQUENCE\n"
     )
