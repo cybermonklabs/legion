@@ -563,24 +563,6 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	}
 }
 
-// requireConditionFirstByCtid holds a plan of the bm25 read of a query that writes a condition to
-// reading the condition-first rows of each kind of kinds by ctid from the condition's candidates
-// alone (searchBM25CandidatesOf).
-func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
-	tb.Helper()
-	runs := bm25ConditionRuns(tb, plan)
-	for index, kind := range searchIndexedKinds {
-		if kinds&(1<<index) != 0 {
-			continue
-		}
-		if run := runs[kind]; !run.cte || run.tidScans != 1 || len(run.other) > 0 {
-			tb.Errorf("%s reads %s's condition-first rows (CTE held %v) by %d reads by ctid and by %v, "+
-				"want one read by ctid and no other read:\n%s", name, kind, run.cte, run.tidScans, run.other,
-				explaintest.Outline(tb, plan))
-		}
-	}
-}
-
 // requireTheSameReadsOutsideConditions holds plan to reading every relation outside its
 // condition-first CTEs as other does (bm25ReadsOutsideConditions).
 func requireTheSameReadsOutsideConditions(tb testing.TB, name string, plan, other json.RawMessage) {
@@ -718,28 +700,37 @@ func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing
 	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25ProductionDepths.withCandidates(limit))
 	before := bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths.withCandidates(limit))
 
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
-	runs := bm25ConditionRuns(t, plan)
-	for _, kind := range kinds.ranked() {
-		requireOrderedBody(t, "the read at a candidate limit of 10", plan, kind)
-		if run := runs[kind]; run.tidRuns != 0 {
-			t.Errorf("the read at a candidate limit of 10 read %s's condition-first rows %v times, want none", kind, run.tidRuns)
-		}
-	}
+	plan := requireTheOrderedScansAnswer(t, "the read at a candidate limit of 10", ctx, w.database, read, before, parameters)
 	if got := bm25ConditionCandidatesRead(t, plan); got != limit+1 {
 		t.Errorf("the read at a candidate limit of 10 read %v candidates, want one past the limit, %d", got, limit+1)
-	}
-	got := bm25ReadAnswerOf(t, ctx, w.database, read, searchBM25Narrow, parameters)
-	want := bm25ReadAnswerOf(t, ctx, w.database, before, searchBM25Narrow, parameters)
-	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) || !slices.Equal(got.ids, want.ids) {
-		t.Errorf("the read at a candidate limit of 10 answers %v %v %v, want the read without condition-first rows' %v %v %v",
-			got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
 	}
 
 	control := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOn(parameters, searchBM25Narrow), searchBM25Narrow, parameters)
 	explaintest.RequireControlFails(t, "the read at searchBM25ConditionCandidateLimit", "the control",
 		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })
+}
+
+// requireTheOrderedScansAnswer holds read, a narrow bm25 read of parameters, to taking each kind's
+// ordered scan, reading no kind's condition-first rows, and answering what before, the read without
+// condition-first rows, answers. It returns read's analyzed plan.
+func requireTheOrderedScansAnswer(t *testing.T, name string, ctx context.Context, database *store.Store, read, before string, parameters searchParameters) json.RawMessage {
+	t.Helper()
+	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
+	runs := bm25ConditionRuns(t, plan)
+	for _, kind := range parameters.kinds.candidateKinds().ranked() {
+		requireOrderedBody(t, name, plan, kind)
+		if run := runs[kind]; run.tidRuns != 0 {
+			t.Errorf("%s read %s's condition-first rows %v times, want none", name, kind, run.tidRuns)
+		}
+	}
+	got := bm25ReadAnswerOf(t, ctx, database, read, searchBM25Narrow, parameters)
+	want := bm25ReadAnswerOf(t, ctx, database, before, searchBM25Narrow, parameters)
+	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) || !slices.Equal(got.ids, want.ids) {
+		t.Errorf("%s answers %v %v %v, want the read without condition-first rows' %v %v %v",
+			name, got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
+	}
+	return plan
 }
 
 // bm25ConditionCandidatesRead is how many rows the CTE condition_candidates of an analyzed plan of a

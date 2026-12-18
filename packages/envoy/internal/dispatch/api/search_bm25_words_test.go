@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -100,6 +99,24 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	}
 }
 
+// requireConditionFirstByCtid holds a plan of the bm25 read of a query that writes a condition to
+// reading the condition-first rows of each kind of kinds by ctid from the condition's candidates
+// alone (searchBM25CandidatesOf).
+func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
+	tb.Helper()
+	runs := bm25ConditionRuns(tb, plan)
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) != 0 {
+			continue
+		}
+		if run := runs[kind]; !run.cte || run.tidScans != 1 || len(run.other) > 0 {
+			tb.Errorf("%s reads %s's condition-first rows (CTE held %v) by %d reads by ctid and by %v, "+
+				"want one read by ctid and no other read:\n%s", name, kind, run.cte, run.tidScans, run.other,
+				explaintest.Outline(tb, plan))
+		}
+	}
+}
+
 // requireWordsReadByTheFunction holds plan, a plan of a narrow bm25 read of a query that writes a
 // condition, to reading its condition's candidates through the words function alone: the CTE of the
 // candidates holds one scan of searchConditionWordsFunction and no read of search_items.
@@ -146,12 +163,7 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	t.Parallel()
 	w := newConditionWorld(t, "CONDWORDS", 3)
 	ctx := context.Background()
-	if _, err := w.database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}', 'the keeper ' || n || ' lit a lantern ' || md5(n::text)
-		  from generate_series(1, 5000) n`, w.issue); err != nil {
-		t.Fatalf("write 5,000 comments that hold both words apart: %v", err)
-	}
-	drainThenAnalyze(t, ctx, w.database, "analyze search_items")
+	writeLanternComments(t, ctx, w, 5000)
 	comments, _ := parseSearchKinds([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	ofComments.kinds = comments
@@ -281,19 +293,7 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	if spent == read {
 		t.Fatalf("the read holds no budget %s to plant", searchConditionWordsBudgetLiteral)
 	}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", spent, searchBM25Narrow, parameters)
-	for _, kind := range kinds.ranked() {
-		requireOrderedBody(t, "the read past its budget", plan, kind)
-		if run := bm25ConditionRuns(t, plan)[kind]; run.tidRuns != 0 {
-			t.Errorf("the read past its budget read %s's condition-first rows %v times, want none", kind, run.tidRuns)
-		}
-	}
-	got := bm25ReadAnswerOf(t, ctx, w.database, spent, searchBM25Narrow, parameters)
-	want := bm25ReadAnswerOf(t, ctx, w.database, bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths), searchBM25Narrow, parameters)
-	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) || !slices.Equal(got.ids, want.ids) {
-		t.Errorf("the read past its budget answers %v %v %v, want the read without condition-first rows' %v %v %v",
-			got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
-	}
+	requireTheOrderedScansAnswer(t, "the read past its budget", ctx, w.database, spent, bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths), parameters)
 	control := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
 	explaintest.RequireControlFails(t, "the read at searchConditionWordsBudget", "the control",
 		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
