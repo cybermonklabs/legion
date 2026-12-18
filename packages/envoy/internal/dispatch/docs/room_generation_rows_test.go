@@ -14,9 +14,11 @@ import (
 // a document whose history the build before this one wrote has no room state row, so a room that
 // loads it records generation 0 (readStoredLog, roomLoad.start). The first append of this build
 // writes the row at that same generation, which leaves the room open, and the first replacement -
-// a prune - writes generation 1, which closes it and loads it again. A room that loads the empty
-// history a history delete leaves records the generation that delete wrote, through LoadRoom's
-// empty-history path, and the first append onto that new history leaves that room open too.
+// a prune, regrown to the room's own head before the room's catch-up reads it, so the bounds read
+// as a history the room holds all of - writes generation 1, which alone closes it and loads it
+// again. A room that loads the empty history a history delete leaves records the generation that
+// delete wrote, through LoadRoom's empty-history path, and the first append onto that new history
+// leaves that room open too.
 func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -30,7 +32,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatalf("take the document's room state row out: %v", err)
 		}
 		alice := pair.openReader(t, pair.serverA, "alice")
-		runCatchUps(t, pair.taskA)
+		notes := runCatchUps(t, pair.taskA)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		cursor := pair.taskA.cursorOf(live)
 		if cursor == nil {
@@ -59,19 +61,41 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatal("task A's room was replaced across the first append of a document with no row")
 		}
 
-		// The first replacement raises the generation, and the room closes and loads it again.
+		// The first replacement raises the generation, and the room closes and loads it again. A's
+		// catch-up lane is held across the prune and the append that regrows the history to the
+		// room's own head, so their notifications are decided, and the room's catch-up reads, only
+		// once both have committed: its lowest stored version below the cursor and its head at it,
+		// the bounds of a history the room could be caught up from.
+		release := holdCatchUpLane(t, pair.taskA)
+		drain(notes.reads)
 		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
 			t.Fatalf("prune the document: %v", err)
 		}
 		if generation, rowHead := docRoomStateRow(t, pair.database, pair.artifactID); generation != 1 || rowHead != head-1 {
 			t.Fatalf("the prune left the row (%d, %d), want (1, %d)", generation, rowHead, head-1)
 		}
+		writer := newProofHistory(t, 952, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
+		if _, err := pair.taskB.persistence.AppendUpdate(ctx, pair.artifactID, writer.write("Base line.\n\nRegrown after the prune.\n")); err != nil {
+			t.Fatalf("regrow the pruned history: %v", err)
+		}
+		if generation, rowHead := docRoomStateRow(t, pair.database, pair.artifactID); generation != 1 || rowHead != head {
+			t.Fatalf("the prune and its regrowth left the row (%d, %d), want generation 1 at the room's own head %d", generation, rowHead, head)
+		}
+		if low := lowestStoredVersion(t, pair.database, pair.artifactID); low == 0 || low > head {
+			t.Fatalf("the regrown history's lowest stored version is %d, want one at or below the room's cursor %d: nothing here is tested unless the bounds read as intact", low, head)
+		}
+		release()
+		waitNote(t, notes.reads, pair.artifactID, "task A's catch-up to read the pruned and regrown history")
+		awaitCatchUpLane(t, pair.taskA)
+		if pair.taskA.srv.GetDoc(pair.artifactID) == live {
+			t.Fatal("task A's room stayed resident across its document's first prune, regrown to the room's own head: only the generation the prune wrote tells that history apart")
+		}
 		requireEnds(t, alice, "the browser's socket after its document's first prune")
-		pruned := storedMarkdown(t, pair.database, pair.artifactID)
+		regrown := storedMarkdown(t, pair.database, pair.artifactID)
 		reconnected := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-		if err := reconnected.WaitForText(peerMarkdown, pruned, roomWait(t)); err != nil {
-			t.Fatalf("the browser that connected again did not load the pruned history %q (got %q): %v",
-				pruned, peerMarkdown(reconnected), err)
+		if err := reconnected.WaitForText(peerMarkdown, regrown, roomWait(t)); err != nil {
+			t.Fatalf("the browser that connected again did not load the pruned and regrown history %q (got %q): %v",
+				regrown, peerMarkdown(reconnected), err)
 		}
 	})
 

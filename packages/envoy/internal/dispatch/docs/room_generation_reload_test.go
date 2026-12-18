@@ -115,8 +115,9 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 //
 // Each replacement row ends the same way: A's first instance closes, which ends its browser's
 // socket, and a browser connecting to A then reads the stored text and nothing of the branch the
-// replacement took out. Two of the rows - a prune that regrew past the room's cursor and one that
-// regrew to it - leave bounds the room could be caught up from, so only the generation the
+// replacement took out. Four of the rows - a prune that regrew past the room's cursor, one that
+// regrew to it, a rebuild whose seed stands at the cursor, and a delete whose appends reuse the
+// cursor's versions - leave bounds the room could be caught up from, so only the generation the
 // replacing transaction raised tells them apart; `same generation, higher head` is the control
 // inside the test, where the room stays open and takes the stored rows in; and `the build before's
 // prune` replaces the history with that build's own statements, writing no row, where the bounds
@@ -251,11 +252,20 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("rebuild", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
+		// A rebuild seeds head+1. The build before's prune, which writes no row and raises no
+		// generation, first lowers the head to V-1, so the rebuild's seed stands at the room's own
+		// version V: the lowest stored version and the head are both V, the bounds of a history
+		// the room already holds all of. Only the generation the rebuild raised says that row V is
+		// no longer the one the room holds.
+		pruneAsTheBuildBefore(t, pair.database, pair.artifactID, V-1)
 		replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt on the other process.\n")
 
 		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
-		if generation != 1 || head <= V {
-			t.Fatalf("the rebuild left the row (%d, %d), want generation 1 at a head past %d", generation, head, V)
+		if generation != 1 || head != V {
+			t.Fatalf("the rebuild left the row (%d, %d), want generation 1 at the room's own head %d", generation, head, V)
+		}
+		if low := lowestStoredVersion(t, pair.database, pair.artifactID); low != V {
+			t.Fatalf("the rebuilt history's lowest stored version is %d, want the room's cursor %d: nothing here is tested unless the bounds read as intact", low, V)
 		}
 		requireRoomReloaded(t, pair, alice, first, "rebuild")
 	})

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -204,6 +205,49 @@ func waitForNoPruneBackends(t *testing.T, database *store.Store, appName string)
 		n, _ := countPruneBackends(t, database, appName)
 		return n, n == 0
 	})
+}
+
+// statementsOfSecondPrune is what stmts, traced from before the first of two prunes started, hold
+// of the second, on the document doc2: each statement that names doc2, and each one on a prune
+// connection (wantApp) other than the first such connection, which is the first prune's.
+func statementsOfSecondPrune(stmts []backendStatement, wantApp, doc2 string) []string {
+	var first *pgx.Conn
+	var sent []string
+	for _, s := range stmts {
+		onPrune := s.dedicated && s.pool == wantApp
+		if onPrune && first == nil {
+			first = s.conn
+		}
+		if s.names(doc2) || (onPrune && s.conn != first) {
+			sent = append(sent, strings.TrimSpace(s.sql))
+		}
+	}
+	return sent
+}
+
+// waitsForPruneSlot reports whether the goroutine with this id waits for the process's prune slot,
+// with its trace: its state is a select and its innermost frame outside the runtime is
+// holdPruneRoom, whose one select is the wait for that slot. A prune past the slot is in
+// Pool.Dedicated or later, whose frames stand above holdPruneRoom's.
+func waitsForPruneSlot(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, trace := range goroutinetest.Traces() {
+		if !strings.HasPrefix(trace, header) {
+			continue
+		}
+		state, frames, _ := strings.Cut(trace, "\n")
+		if !strings.Contains(state, " [select") {
+			return trace, false
+		}
+		for frame := range strings.Lines(frames) {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") {
+				continue
+			}
+			return trace, strings.Contains(frame, ".(*PgVersioned).holdPruneRoom(")
+		}
+		return trace, false
+	}
+	return "", false
 }
 
 // parkedUpdate is bytes of a document of its own, which the room never applied: what a commit
@@ -418,22 +462,36 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			return waiters, waiters >= 1
 		})
 
-		// While prune 1 is parked in tx 2, start prune 2 on a second document (doc2). Nothing
-		// here waits for prune 2 to reach a connection of its own, so what proves the bound -
-		// at most one dedicated prune backend at a time - is the spans of the two connections
-		// below, never a count read at this moment.
+		// While prune 1 is parked in tx 2 holding the process's one prune slot, prune 2 on a second
+		// document must wait for that slot in holdPruneRoom and send nothing. That wait is a
+		// goroutine's and no statement's, so it is read from prune 2's own goroutine trace
+		// (goroutinetest), found by its id; a prune 2 that gets a connection of its own or
+		// returns while prune 1 still holds the slot fails here.
+		prune2Goroutine := make(chan uint64, 1)
 		go func() {
+			prune2Goroutine <- goroutinetest.ID()
 			prune2Err <- versioned.PruneAfter(ctx, doc2, persistence.Version(1), state2)
 		}()
+		prune2ID := testwait.Receive(t, "the second prune's goroutine to start", prune2Goroutine)
+		testwait.Until(t, "the second prune to wait for the process's prune slot while the first holds it", func() (string, bool) {
+			if len(prune2Err) > 0 {
+				t.Fatalf("the second prune returned (%v) while the first held the process's one prune slot", <-prune2Err)
+			}
+			if sent := statementsOfSecondPrune(tracer.since(mark), wantApp, doc2); len(sent) > 0 {
+				t.Fatalf("the second prune sent %q while the first held the process's one prune slot", sent)
+			}
+			return waitsForPruneSlot(prune2ID)
+		})
 
-		// Release prune 1's row lock so both prunes complete before asserting.
+		// Released, prune 1 finishes and gives back the slot; prune 2 then takes it and finishes,
+		// on a connection that opened after prune 1's last statement (the spans below).
 		if err := holderTx.Rollback(ctx); err != nil {
 			t.Fatalf("release doc1 holder lock: %v", err)
 		}
 		if err := testwait.Receive(t, "first prune to finish", prune1Err); err != nil {
 			t.Fatalf("first prune: %v", err)
 		}
-		if err := testwait.Receive(t, "second prune to finish", prune2Err); err != nil {
+		if err := testwait.Receive(t, "second prune to finish once the first gave back the slot", prune2Err); err != nil {
 			t.Fatalf("second prune: %v", err)
 		}
 
