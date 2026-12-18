@@ -114,7 +114,7 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 				case !control && (dirty == 0 || !covered):
 					t.Errorf("the write left %d dirty rows of LABL, one written in the transaction that queued an unswept repair: %t; want one", dirty, covered)
 				case !control && (counted != 2 || uncounted):
-					t.Errorf("the write's dirty rows of LABL count %d copies (one counts none: %t), want the hidden owner's 2", counted, uncounted)
+					t.Errorf("the write's dirty rows of LABL count %d copies (one uncounted: %t), want the hidden owner's 2", counted, uncounted)
 				}
 				if control {
 					return
@@ -126,7 +126,7 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 					t.Errorf("after the write's repair LABL holds %d copies of %s %s, want none", n, tc.kind, tc.id)
 				}
 				if repaired, total, none, _ := marks(); repaired <= dirty || total != 2 || none {
-					t.Errorf("after the repair LABL holds %d dirty rows counting %d copies (one counts none: %t); want the repair's own row beside the write's, counting 0",
+					t.Errorf("after the repair LABL holds %d dirty rows counting %d copies (one uncounted: %t); want the repair's own row beside the write's, counting 0",
 						repaired, total, none)
 				}
 			})
@@ -333,7 +333,7 @@ func TestTheMigrationMarksEveryPartitionThatHasAGraph(t *testing.T) {
 				return
 			}
 			if rows["LABL"] != 1 || uncounted["LABL"] != 1 || rows["INVL"] != 1 || uncounted["INVL"] != 1 || rows["NOGR"] != 0 {
-				t.Fatalf("after the migration the dirty rows are %v, of which count no copies %v; want one row counting none of LABL and of INVL, and none of NOGR",
+				t.Fatalf("after the migration the dirty rows are %v, of which uncounted %v; want one uncounted row of LABL and of INVL, and none of NOGR",
 					rows, uncounted)
 			}
 			if index := labelIndex(t, db); !index.OutOfSearch || index.Resident {

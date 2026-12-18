@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,11 +25,14 @@ import (
 // sent through GET /api/v2/search-results: a search of issues by meaning, the same search by
 // keywords alone, and a search of documents, a kind whose meaning arm the present leaves out
 // (searchMeaningUnindexedKinds), which still sends its meaning statement while a meaning slot is
-// free. For each, the statement ExplainSearch answers is the one the search's transaction ran last,
-// the settings it answers are the ones that transaction opened with, its shape is the one the
+// free; then the same search of documents once a pass has read PLAN's partition, so the search
+// walks its graph in the vector forms, which bind the walked projects after the BM25 read's
+// arrays. For each, the statement ExplainSearch answers is the one the search's transaction ran
+// last, the settings it answers are the ones that transaction opened with, its shape is the one the
 // search's record names, and its plan is an executed one. Its arguments are the ones the search
-// bound, the BM25 read's answer among them, but for the credential and the viewer: the search's
-// caller is a person, alice, and ExplainSearch reads as a caller who sees every project.
+// bound, the BM25 read's answer and the walked projects among them, but for the credential and the
+// viewer: the search's caller is a person, alice, and ExplainSearch reads as a caller who sees
+// every project.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -37,7 +41,8 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		words:                           queryVector(),
 	}}
 	trace := &searchPlanTrace{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace})
+	residency := NewMeaningVectorResidency()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, meaningVectors: residency})
 	createInteractionIssue(t, handler, "PLAN", title, spec)
 	processAllPending(t, database, embedder)
 	// Settled first, so nothing writes the issue or its spec between a search and its explain, and
@@ -50,15 +55,27 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		request SearchPlanRequest
 		// seen is the parameter the statement binds the acting credential at; the viewer follows it.
 		seen int
+		// walked is whether a pass has read PLAN's partition before the search, so the search walks
+		// its graph (+vectors).
+		walked bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
-			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam},
+			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false},
 		{"issues by keywords alone", url.Values{"q": {words}, "kind": {"issue"}, "keywords_only": {"true"}},
-			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam},
+			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam, false},
 		{"documents by meaning", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false},
+		{"documents by meaning, PLAN's partition walked", url.Values{"q": {words}, "kind": {"document"}},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			if row.walked {
+				graphs(t, database)
+				residency.Prewarm(t.Context(), database, time.Minute)
+				if warm := residency.Warm(); !slices.Contains(warm, "PLAN") {
+					t.Fatalf("the pass holds %v warm, not PLAN, so the search walks no graph", warm)
+				}
+			}
 			target := "/api/v2/search-results?" + row.query.Encode()
 			mark := trace.mark()
 			id := searchIDOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
@@ -74,17 +91,31 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q", opened, settings)
 			}
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
-			// The BM25 read's answer is the statement's last four arguments
-			// (searchBM25StatementArguments), and a read that found nothing binds four empty
-			// arrays, which would hold neither read to the other.
-			if len(plan.Arguments) < 4 {
+			// The BM25 read's answer is four arrays (searchBM25StatementArguments): the statement's
+			// last four, or, where the search walks a graph, the four before the walked projects. A
+			// read that found nothing binds four empty arrays, which would hold neither read to the
+			// other.
+			read := plan.Arguments
+			if row.walked {
+				if len(read) == 0 {
+					t.Fatal("ExplainSearch binds no argument, so not the walked projects")
+				}
+				if walked, _ := read[len(read)-1].([]string); !slices.Equal(walked, []string{"PLAN"}) {
+					t.Fatalf("ExplainSearch binds %s last, want the walked projects [PLAN]", searchPlanValue(read[len(read)-1]))
+				}
+				read = read[:len(read)-1]
+			}
+			if len(read) < 4 {
 				t.Fatalf("ExplainSearch binds %d arguments, fewer than the BM25 read's answer alone", len(plan.Arguments))
 			}
-			if ids, _ := plan.Arguments[len(plan.Arguments)-2].([]string); len(ids) == 0 {
+			if ids, _ := read[len(read)-2].([]string); len(ids) == 0 {
 				t.Fatalf("the BM25 read found no candidate for %q, so no read's answer is compared", words)
 			}
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {
 				t.Errorf("ExplainSearch answers the shape %q, and the search's record names %q", plan.Shape, record.Shape)
+			}
+			if walks := strings.HasSuffix(plan.Shape, searchShapeVectors); walks != row.walked {
+				t.Errorf("ExplainSearch answers the shape %q, which walks a graph: %t; want %t", plan.Shape, walks, row.walked)
 			}
 			var root map[string]json.RawMessage
 			if err := json.Unmarshal(explaintest.OnePlan(t, plan.Plan), &root); err != nil {

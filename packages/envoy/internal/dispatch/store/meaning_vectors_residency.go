@@ -29,9 +29,9 @@ type MeaningVectorGraph struct {
 // Dirty is the ids of the project's dirty rows (meaning_vectors_dirty, migration 20261215200438):
 // each a write since a build of the partition's graph last passed it that hid an owner, or a
 // repair that deleted a copy there, whose copies' entries, live or dead, the graph may still hold.
-// HiddenCopies is the sum of the copies they count, and HiddenUncounted whether one of them counts
-// none (copies null). OutOfSearch is whether those rows take the graph out of search
-// (meaningVectorOutOfSearch). DirtyThrough is the newest xid of those rows. RepairsPending is
+// HiddenCopies is the sum of the copies they count, and HiddenUncounted whether one of them is
+// uncounted (copies null). OutOfSearch is whether those rows take the graph out of search
+// (meaningVectorInSearchSQL). DirtyThrough is the newest xid of those rows. RepairsPending is
 // whether a repair that the transaction of one of those rows queued, or one queued before migration
 // 20261215200438 with no queued_xid, has not yet swept the owner's copies (swept_at). DirtySince
 // and DirtyLatest are when the oldest and the newest of those rows were written, zero where there
@@ -56,7 +56,7 @@ type MeaningVectorIndex struct {
 
 // MeaningVectorHiddenCopiesCap is how many hidden copies a partition's graph may hold, summed over
 // every hidden owner since a build of the graph last passed them, before the graph is out of
-// search (meaningVectorOutOfSearch). It is an absolute count, not a share of the partition's
+// search (meaningVectorInSearchSQL). It is an absolute count, not a share of the partition's
 // windows: each hidden copy near a query takes one of pgvector's hnsw.max_scan_tuples (20,000)
 // visits before the walk reaches the readable windows, so the loss follows the copies near one
 // query, whatever the partition's size.
@@ -72,16 +72,20 @@ type MeaningVectorIndex struct {
 // cost nothing visible. Record: dispatch://INFRA-8556/artifact/meaning-arm-threshold-t-md.
 const MeaningVectorHiddenCopiesCap = 2000
 
-// meaningVectorOutOfSearch is whether index's dirty rows take its partition's graph out of search:
-// one of them is uncounted, its copies unknown (a path that could not count them, or migration
-// 20261216122529's rows), or their counts sum to MeaningVectorHiddenCopiesCap or more. Below the
-// cap, the walk's live-row
-// re-check keeps every hidden copy out of every answer, and their entries, live or dead, too few to
-// use up the walk's visits before the readable windows, go at the index upkeep's next rebuild of the
-// graph.
-func meaningVectorOutOfSearch(index MeaningVectorIndex) bool {
-	return len(index.Dirty) > 0 && (index.HiddenUncounted || index.HiddenCopies >= MeaningVectorHiddenCopiesCap)
-}
+// meaningVectorHiddenSQL is the lateral d both reads join for project p: the sum of its dirty
+// rows' copies and whether one of them is uncounted, its copies unknown (a path that could not
+// count them, or migration 20261216122529's rows).
+const meaningVectorHiddenSQL = `sum(d.copies) as copies, bool_or(d.copies is null) as uncounted`
+
+// meaningVectorInSearchSQL is true of the partition whose dirty rows d (meaningVectorHiddenSQL)
+// leave its graph in search: none of them is uncounted, and their counts sum to fewer than
+// MeaningVectorHiddenCopiesCap. Below the cap, the walk's live-row re-check keeps every hidden copy
+// out of every answer, and their entries, live or dead, too few to use up the walk's visits before
+// the readable windows, go at the index upkeep's next rebuild of the graph. It is the one place the
+// rule is written: the pass's read (meaningVectorIndexesSQL) and the search's
+// (walkableMeaningVectorProjectsSQL) both use it.
+var meaningVectorInSearchSQL = `not coalesce(d.uncounted, false) and coalesce(d.copies, 0) < ` +
+	strconv.Itoa(MeaningVectorHiddenCopiesCap)
 
 // meaningVectorResidentSQL is true of the partition c and its graph x where a prewarm pass recorded
 // both, by their current files, in the epoch of the server's current start
@@ -111,7 +115,8 @@ func meaningVectorRepairPendingSQL(xids string) string {
 // whose graph (MeaningVectorGraphSuffix) is valid, ready and live, with its files, whether a pass
 // recorded it, its project's dirty rows, the newest of their xids, whether a repair that a dirty
 // row's transaction queued is still unswept, when the oldest and the newest dirty rows were
-// written, the sum of the rows' copies, and whether one of them is uncounted. A repair queued
+// written, the sum of the rows' copies, whether one of them is uncounted, and whether they leave
+// the graph in search (meaningVectorInSearchSQL). A repair queued
 // before migration 20261215200438 has no queued_xid, so no transaction names it: every dirty
 // partition waits on it until it is swept. $1 null lists every project; a list names the projects
 // to read.
@@ -121,7 +126,7 @@ var meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
        ` + meaningVectorResidentSQL + `,
        coalesce(d.ids, '{}'), coalesce(d.through, '0'),
        coalesce(d.ids is not null and ` + meaningVectorRepairPendingSQL("any(d.xids)") + `, false),
-       d.since, d.latest, coalesce(d.copies, 0), coalesce(d.uncounted, false)
+       d.since, d.latest, coalesce(d.copies, 0), coalesce(d.uncounted, false), ` + meaningVectorInSearchSQL + `
   from pg_inherits h
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
@@ -130,18 +135,19 @@ var meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
   left join lateral (select array_agg(d.id order by d.id) as ids, array_agg(d.xid) as xids,
                             max(d.xid::text::numeric)::text as through,
                             min(d.marked_at) as since, max(d.marked_at) as latest,
-                            sum(d.copies) as copies, bool_or(d.copies is null) as uncounted
+                            ` + meaningVectorHiddenSQL + `
                        from public.meaning_vectors_dirty d where d.project_key = p.key) d on true
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ` + searchIndexReadable + `
    and ($1::text[] is null or p.key = any($1::text[]))
  order by 8, 1`
 
-// ReadMeaningVectorIndexes answers the graphs of projects (every project's where projects is nil)
-// that a search may walk, on q, smallest partition first, each with whether it is resident. A
-// search reads it in its own snapshot, so the hidden copies it walks a partition by are the ones
-// its own snapshot's hiding writes counted: a write it sees counts, and a write it does not see hid
-// nothing from it.
+// ReadMeaningVectorIndexes answers, on q, every named partition of projects (every project's where
+// projects is nil) whose graph is valid, ready and live, smallest first, with all the prewarm pass
+// needs of it: its files and size, whether it is resident, its dirty rows, their repairs, times and
+// copies, and whether those rows leave it in search (meaningVectorInSearchSQL, the rule
+// ReadWalkableMeaningVectorProjects applies too). The pass reads it; a search reads
+// ReadWalkableMeaningVectorProjects, the same rule with none of the rest.
 func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string) ([]MeaningVectorIndex, error) {
 	rows, err := q.Query(ctx, meaningVectorIndexesSQL, projects)
 	if err != nil {
@@ -153,8 +159,9 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 		var recorded bool
 		var through string
 		var since, latest *time.Time
+		var inSearch bool
 		err := row.Scan(&index.Project, &index.Table, &index.Index, &partition, &partitionFile, &graph, &graphFile, &index.Bytes,
-			&recorded, &index.Dirty, &through, &index.RepairsPending, &since, &latest, &index.HiddenCopies, &index.HiddenUncounted)
+			&recorded, &index.Dirty, &through, &index.RepairsPending, &since, &latest, &index.HiddenCopies, &index.HiddenUncounted, &inSearch)
 		if err != nil {
 			return index, err
 		}
@@ -162,7 +169,7 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 			index.DirtySince, index.DirtyLatest = *since, *latest
 		}
 		index.Graph = MeaningVectorGraph{PartitionOID: uint32(partition), PartitionFilenode: uint32(partitionFile), OID: uint32(graph), Filenode: uint32(graphFile)}
-		index.OutOfSearch = meaningVectorOutOfSearch(index)
+		index.OutOfSearch = !inSearch
 		index.Resident = recorded && !index.OutOfSearch
 		index.DirtyThrough, err = strconv.ParseUint(through, 10, 64)
 		return index, err
@@ -176,29 +183,29 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 // walkableMeaningVectorProjectsSQL answers, of the projects $1 names, those whose graph a search
 // may walk now: the catalog names it valid, ready and live, the database records the partition and
 // the graph as read into shared buffers by their current files under the epoch of the server's
-// current start, and the project's dirty rows are all counted and count fewer than
-// MeaningVectorHiddenCopiesCap copies. $1 null answers every project's, as the pass's read lists
-// every project. It is the pass's read (meaningVectorIndexesSQL) narrowed to what the walk itself
-// turns on, so a search reads no partition size, no row ids and no repair.
+// current start, and the project's dirty rows leave it in search (meaningVectorInSearchSQL). $1
+// null answers every project's, as the pass's read lists every project. It is the pass's read
+// (meaningVectorIndexesSQL) narrowed to what the walk itself turns on, so a search
+// (meaningVectorProjects in api) reads no partition size, no row ids and no repair.
 var walkableMeaningVectorProjectsSQL = `select p.key
   from pg_inherits h
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
   join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
   ` + meaningVectorGraphJoinSQL + `
-  left join lateral (select sum(d.copies) as copies, bool_or(d.copies is null) as uncounted
+  left join lateral (select ` + meaningVectorHiddenSQL + `
                        from public.meaning_vectors_dirty d where d.project_key = p.key) d on true
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ($1::text[] is null or p.key = any($1::text[]))
    and ` + searchIndexReadable + `
    and ` + meaningVectorResidentSQL + `
-   and not coalesce(d.uncounted, false)
-   and coalesce(d.copies, 0) < ` + strconv.Itoa(MeaningVectorHiddenCopiesCap) + `
+   and ` + meaningVectorInSearchSQL + `
  order by p.key`
 
 // ReadWalkableMeaningVectorProjects answers, of projects, those whose graphs a search may walk,
-// read on q in the search's own snapshot (walkableMeaningVectorProjectsSQL): the hidden copies it
-// walks a partition by are the ones its own snapshot's hiding writes counted.
+// read on q (walkableMeaningVectorProjectsSQL). A search reads it in its own snapshot
+// (meaningVectorProjects in api), so the hidden copies it walks a partition by are the ones its own
+// snapshot's hiding writes counted; ExplainSearch reads it in the explain's transaction.
 func ReadWalkableMeaningVectorProjects(ctx context.Context, q Queryer, projects []string) ([]string, error) {
 	rows, err := q.Query(ctx, walkableMeaningVectorProjectsSQL, projects)
 	if err != nil {
@@ -363,7 +370,7 @@ type MeaningVectorClean struct {
 // and would cost a rebuild for nothing.
 //
 // It asks once for each mark, and no more: where the partition already has a want at or past the
-// mark (meaningVectorStandingWant), the rebuild that serves that want cleans the partition, so this
+// mark (StandingIndexUpkeepWant), the rebuild that serves that want cleans the partition, so this
 // clean adds none. A want is one row for each asking transaction, and the upkeep deletes only those
 // below the horizon it recorded, so a want made while that rebuild ran would outlive it and cost a
 // second rebuild of the same graph. For the same reason a clean that ends cleaned deletes the
@@ -391,7 +398,12 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 			return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
 		}
 		if horizon >= clean.Mark {
-			if _, err := s.forgetMeaningVectorWants(ctx, table); err != nil {
+			if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+				if err := SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
+					return err
+				}
+				return ForgetIndexUpkeepWants(ctx, tx, table)
+			}); err != nil {
 				return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
 			}
 			clean.Outcome = MeaningVectorCleaned
@@ -417,7 +429,7 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 		clean.Outcome = MeaningVectorCleanHeld
 		return clean, nil
 	}
-	standing, since, err := s.meaningVectorStandingWant(ctx, table, clean.Mark)
+	standing, since, err := StandingIndexUpkeepWant(ctx, s.Pool, table, clean.Mark)
 	if err != nil {
 		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
 	}
@@ -440,47 +452,11 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 		clean.Outcome = MeaningVectorCleanNoUpkeep
 		return clean, nil
 	}
-	if _, clean.WantedSince, err = s.meaningVectorStandingWant(ctx, table, clean.Mark); err != nil {
+	if _, clean.WantedSince, err = StandingIndexUpkeepWant(ctx, s.Pool, table, clean.Mark); err != nil {
 		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
 	}
 	clean.Outcome = MeaningVectorCleanWanted
 	return clean, nil
-}
-
-// meaningVectorStandingWant answers whether table has a want of a rebuild at or past mark, which
-// the upkeep serves with a rebuild whose horizon is above it, and when the oldest want of the table
-// that still stands was recorded.
-func (s *Store) meaningVectorStandingWant(ctx context.Context, table string, mark uint64) (bool, time.Time, error) {
-	var standing bool
-	var since *time.Time
-	if err := s.Pool.QueryRow(ctx, `select coalesce(bool_or(w.wanted_xid >= $2::text::xid8), false), min(w.wanted_at)
-		  from public.index_upkeep_wants w where w.table_name = $1`,
-		table, strconv.FormatUint(mark, 10)).Scan(&standing, &since); err != nil {
-		return false, time.Time{}, fmt.Errorf("read the wants of %s: %w", table, err)
-	}
-	if since == nil {
-		return standing, time.Time{}, nil
-	}
-	return standing, *since, nil
-}
-
-// forgetMeaningVectorWants deletes the wants of table, which a clean that found the partition clean
-// does: a want the upkeep has not served yet would cost a rebuild of a graph that holds no copy any
-// dirty row covers. It answers how many it deleted.
-func (s *Store) forgetMeaningVectorWants(ctx context.Context, table string) (int64, error) {
-	var forgotten int64
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `delete from public.index_upkeep_wants where table_name = $1`, table)
-		forgotten = tag.RowsAffected()
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("forget the wants of %s: %w", table, err)
-	}
-	return forgotten, nil
 }
 
 // meaningVectorCleanHorizon answers the horizon of index's partition and whether one is known: the

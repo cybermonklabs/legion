@@ -17,7 +17,7 @@ body: |-
   (store.MeaningVectorHiddenCopiesCap, an absolute count: each hidden copy near a query takes one
   of the walk's 20,000 visits, and top-100 recall on the seeded INFRA partition held to 16,000
   copies near one query); below it the walk's live-row re-check keeps every hidden copy out of
-  every answer and count. At or past the cap, or with a row that counts no copies, the graph is
+  every answer and count. At or past the cap, or with an uncounted row, the graph is
   out of search until the repairs those writes queued have swept and a rebuild of the graph past
   the rows' mark (the xmax of the snapshot a pass first marked them in) has run. A pass asks the
   index upkeep (INFRA-8789) for that rebuild once no transaction with an ID older than the mark
@@ -41,10 +41,10 @@ body: |-
   PostgreSQL runs outside a transaction block. A
   repair whose work keeps failing is skipped and logged, and warned of after 10 minutes, so the
   repairs behind it go on. A pass logs a partition it leaves out of search, held or waiting for its
-  rebuild, at INFO, warning of one still held 10 minutes or still waiting 6 hours after its oldest
-  dirty row. A project whose graph is not walked keeps the
-  meaning half it had before, and in a walked project a candidate the walk cannot find yet keeps
-  the meaning of its own windows. A search locks each searched partition and its indexes before it
+  rebuild, at INFO, warning of one still held 10 minutes after the write that took it out, or
+  waiting over 14 hours for the rebuild it asked for, and of a clean that fails. A project whose
+  graph is not walked keeps the meaning half it had before, and in a walked project a candidate the
+  walk cannot find yet keeps the meaning of its own windows. A search locks each searched partition and its indexes before it
   reads the record, and walks no graph a concurrent rebuild swapped in after that read. The search
   shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
   (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the arms stay off. Shared

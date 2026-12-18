@@ -128,9 +128,12 @@ func xminPastMark(t *testing.T, database *store.Store, project string) string {
 func rebuildPastMark(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	ownByUpkeep(t, database, project)
-	partition := "meaning_vectors_p_" + strings.ToLower(project)
+	var partition string
+	if err := database.Pool.QueryRow(context.Background(), `select public.meaning_vectors_partition_name($1)`, project).Scan(&partition); err != nil {
+		t.Fatalf("name %s's partition: %v", project, err)
+	}
 	horizon := xminPastMark(t, database, project)
-	seedExec(t, database, "rebuild "+project+"'s graph", `reindex index concurrently public.`+partition+store.MeaningVectorGraphSuffix)
+	seedExec(t, database, "rebuild "+project+"'s graph", `reindex index concurrently `+pgx.Identifier{"public", partition + store.MeaningVectorGraphSuffix}.Sanitize())
 	seedExec(t, database, "record the rebuild of "+project+"'s graph",
 		`insert into index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at, rebuild_horizon, rebuild_filenode)
 		 select 'public.' || c.relname, 'public.' || $1, c.oid, 0, 0, 0, 0, now(), $2::text::xid8, c.relfilenode
@@ -413,9 +416,10 @@ func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
 // The walks here are forced through the graph (enable_sort off), since the planner reads a
 // partition this small without it and answers exactly at every phase, and a graph of 3,100
 // near-duplicate copies holds a forced walk off the readable windows at any walk setting: the
-// store's README ("Hidden owners and their dirty rows") records that probe of 2026-12-17. So this
-// test holds the cap's lifecycle against a graph its copies do crowd; the recall the cap protects
-// in production is measured on the INFRA partition (store.MeaningVectorHiddenCopiesCap's comment).
+// store's README, section "Meaning vectors", records that probe of 2026-12-17 ("In a world of a
+// handful of readable windows beside 3,100 deleted near-duplicate copies"). So this test holds the
+// cap's lifecycle against a graph its copies do crowd; the recall the cap protects in production
+// is measured on the INFRA partition (store.MeaningVectorHiddenCopiesCap's comment).
 func TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt(t *testing.T) {
 	t.Parallel()
 	if staleCopies < store.MeaningVectorHiddenCopiesCap {

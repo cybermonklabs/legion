@@ -206,9 +206,9 @@ func wantsOf(t *testing.T, db *Store, project string) []uint64 {
 }
 
 // cleanPast runs the clean of LABL, read afresh each time, until it answers other than
-// MeaningVectorCleanHeld, within a minute: the oldest running transaction is the cluster's, so
-// another test's transaction can hold it below the mark for a moment. It answers the read and the
-// clean.
+// MeaningVectorCleanHeld, within meaningVectorClusterWait: the oldest running transaction is the
+// cluster's, so another test's transaction can hold it below the mark for a while. It answers the
+// read and the clean.
 func cleanPast(t *testing.T, db *Store) (MeaningVectorIndex, MeaningVectorClean) {
 	t.Helper()
 	for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
@@ -450,14 +450,16 @@ func recordLabelResidency(t *testing.T, db *Store) {
 	}
 }
 
-// TestAPartitionIsOutOfSearchOnceItsHiddenCopiesReachTheCap holds the read a search and a pass make
-// of a partition (ReadMeaningVectorIndexes) to MeaningVectorHiddenCopiesCap, an absolute count: LABL
-// holds capReadable readable windows, and a pass has recorded it. A comment of the cap's windows is
-// soft-deleted: its dirty row counts that many copies, and the read finds LABL out of search and not
-// resident. The control is a comment of one window fewer: the read finds the same partition, dirty,
-// walked and resident. Under a rule of a share of the windows (25% of them) the control's 1,999
-// hidden copies of 2,009 windows would take LABL out of search, and under the rule of every hide
-// taking the graph out of search any would.
+// TestAPartitionIsOutOfSearchOnceItsHiddenCopiesReachTheCap holds both reads of a partition to
+// MeaningVectorHiddenCopiesCap, an absolute count, and to each other: the pass's
+// (ReadMeaningVectorIndexes) and the search's (ReadWalkableMeaningVectorProjects), which share one
+// SQL rule (meaningVectorInSearchSQL). LABL holds capReadable readable windows, and a pass has
+// recorded it, so both readers walk it. A comment of the cap's windows is soft-deleted: its dirty
+// row counts that many copies, the pass's read finds LABL out of search and not resident, and the
+// search's read leaves LABL out. The control is a comment of one window fewer: the pass's read finds
+// the same partition, dirty, walked and resident, and the search's read keeps LABL. Under a rule of a
+// share of the windows (25% of them) the control's 1,999 hidden copies of 2,009 windows would take
+// LABL out of search, and under the rule of every hide taking the graph out of search any would.
 func TestAPartitionIsOutOfSearchOnceItsHiddenCopiesReachTheCap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -470,8 +472,22 @@ func TestAPartitionIsOutOfSearchOnceItsHiddenCopiesReachTheCap(t *testing.T) {
 			db := openLabelTestStore(t)
 			hidden := capWorld(t, db, row.hidden)
 			recordLabelResidency(t, db)
-			if before := labelIndex(t, db); !before.Resident || len(before.Dirty) != 0 {
-				t.Fatalf("before the hide LABL reads resident %t with dirty rows %v; want it resident and clean", before.Resident, before.Dirty)
+			// walkable reads whether the search's read keeps LABL, and fails t unless the pass's read,
+			// index, says the same of it.
+			walkable := func(phase string, index MeaningVectorIndex) bool {
+				t.Helper()
+				projects, err := ReadWalkableMeaningVectorProjects(context.Background(), db.Pool, []string{"LABL"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				walks := slices.Contains(projects, "LABL")
+				if walks != index.Resident {
+					t.Errorf("%s the search's read keeps LABL: %t, and the pass's read finds it resident: %t; want the two readers to agree", phase, walks, index.Resident)
+				}
+				return walks
+			}
+			if before := labelIndex(t, db); !before.Resident || len(before.Dirty) != 0 || !walkable("before the hide", before) {
+				t.Fatalf("before the hide LABL reads resident %t with dirty rows %v; want it resident, clean and walked", before.Resident, before.Dirty)
 			}
 			hideComment(t, db, hidden[0])
 			index := labelIndex(t, db)
@@ -482,6 +498,9 @@ func TestAPartitionIsOutOfSearchOnceItsHiddenCopiesReachTheCap(t *testing.T) {
 			if index.OutOfSearch != row.out || index.Resident == row.out {
 				t.Errorf("with %d copies hidden beside %d readable windows, the cap %d, LABL reads out of search %t and resident %t; want out of search %t",
 					row.hidden, capReadable, MeaningVectorHiddenCopiesCap, index.OutOfSearch, index.Resident, row.out)
+			}
+			if walks := walkable("after the hide", index); walks == row.out {
+				t.Errorf("with %d copies hidden the search's read keeps LABL: %t; want %t", row.hidden, walks, !row.out)
 			}
 		})
 	}
@@ -535,10 +554,10 @@ func TestHiddenCopiesAccumulateUntilARebuildPassesThem(t *testing.T) {
 	}
 }
 
-// TestANullCountKeepsAPartitionOutOfSearchBelowTheCap holds a dirty row that counts no copies, as
-// migration 20261216122529's and a path that cannot count write, to taking its partition out of
-// search however few copies the rows count: LABL, recorded by a pass, gets such a row, which counts
-// nothing toward the cap, and the read finds LABL out of search and not resident; once a rebuild is
+// TestANullCountKeepsAPartitionOutOfSearchBelowTheCap holds an uncounted dirty row (copies null),
+// as migration 20261216122529's and a path that cannot count write, to taking its partition out of
+// search however few copies the rows count: LABL, recorded by a pass, gets such a row, which adds
+// nothing to the sum, and the read finds LABL out of search and not resident; once a rebuild is
 // recorded past the row's mark, the clean deletes it and LABL is walked again. The control is the
 // same row counting 0 copies, as a repair's: LABL stays walked and resident.
 func TestANullCountKeepsAPartitionOutOfSearchBelowTheCap(t *testing.T) {
@@ -899,7 +918,7 @@ func TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCop
 	exec("seed the document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 	exec("embed the document's window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('document_block', $1 || '#b1', 'text', 'h', 'h', ('[1,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`, document)
+		values ('document_block', $1 || '#b1', 'text', 'h', 'h', `+firstAxisVector("1")+`, 'model', now())`, document)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -951,7 +970,7 @@ func TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty(t *testing.T) {
 	}
 	exec("take away the windows the comment's triggers owed", `delete from embeddings where kind = 'comment_block'`)
 	exec("embed the comment's window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', ('[1,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`, comment)
+		values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', `+firstAxisVector("1")+`, 'model', now())`, comment)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}

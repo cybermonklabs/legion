@@ -258,26 +258,22 @@ select (select count(*) from v), (select max(v.id) from v), `
          where ` + meaningVectorCommentLive("$2") + `)`
 }
 
-// explainSearchWalksGraphs answers whether a search like parameters walks a meaning vector graph
-// on this database: the catalog, read in the explain's own transaction, names a partition the
-// database records as read into shared buffers under the epoch of the server's current start,
-// whose dirty rows leave it in search (store.ReadMeaningVectorIndexes, as meaningVectorProjects
-// reads it). ExplainSearch runs from a pool, with no process's warm set (meaningVectorCandidates),
-// so this reads that record alone: a server process that has not read the partition in its own
-// pass runs the meaning forms without the arms until it does.
-func explainSearchWalksGraphs(ctx context.Context, tx pgx.Tx, parameters searchParameters) (bool, error) {
+// explainSearchWalkedProjects answers the projects whose graphs a search like parameters walks on
+// this database: those whose partition the catalog, read in the explain's own transaction, names
+// with a graph the database records as read into shared buffers under the epoch of the server's
+// current start, and whose dirty rows leave it in search (store.ReadWalkableMeaningVectorProjects,
+// the read meaningVectorProjects makes). ExplainSearch runs from a pool, with no process's warm set
+// (meaningVectorCandidates), so this reads that record alone: a server process that has not read
+// the partition in its own pass runs the meaning forms without the arms until it does.
+func explainSearchWalkedProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) ([]string, error) {
 	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
-		return false, nil
+		return nil, nil
 	}
 	var projects []string
 	if parameters.project != "" {
 		projects = []string{parameters.project}
 	}
-	walkable, err := store.ReadWalkableMeaningVectorProjects(ctx, tx, projects)
-	if err != nil {
-		return false, err
-	}
-	return len(walkable) > 0, nil
+	return store.ReadWalkableMeaningVectorProjects(ctx, tx, projects)
 }
 
 // meaningVectorCandidates is the projects a search of the present reads whose partitions warm
@@ -317,10 +313,10 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // own transaction tx: of meaningVectorCandidates, each whose graph the catalog still names valid
 // and the database records as read into shared buffers, by the files it holds now, in the epoch of
 // the server's current start, whose project's dirty rows do not take the graph out of search
-// (store.MeaningVectorIndex.Resident). A graph rebuilt, dropped or made invalid since, a partition
-// or graph whose file a rewrite replaced, every graph after a crash or a restart, and the graph of
-// a project whose hiding writes since a build last passed them count
-// store.MeaningVectorHiddenCopiesCap copies or more, or one that counts none, drop out here until a
+// (store.ReadWalkableMeaningVectorProjects). A graph rebuilt, dropped or made invalid since, a
+// partition or graph whose file a rewrite replaced, every graph after a crash or a restart, and the
+// graph of a project whose hiding writes since a build last passed them count
+// store.MeaningVectorHiddenCopiesCap copies or more, or one that is uncounted, drop out here until a
 // prewarm reads them again, so no search walks a graph no pass has read into shared buffers, nor
 // one whose hidden copies, live or dead, could use up the walk's visits. Below the cap the walk's
 // live-row re-check keeps each such copy out of every answer (meaningVectorDocumentLive,
@@ -361,10 +357,10 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return nil
 	}
-	var indexes []store.MeaningVectorIndex
+	var projects []string
 	_, err = read.Exec(ctx, meaningVectorLocksSQL, candidates)
 	if err == nil {
-		indexes, err = store.ReadMeaningVectorIndexes(ctx, read, candidates)
+		projects, err = store.ReadWalkableMeaningVectorProjects(ctx, read, candidates)
 	}
 	if err == nil {
 		err = read.Commit(ctx)
@@ -374,13 +370,6 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return nil
 	}
-	var projects []string
-	for _, index := range indexes {
-		if index.Resident {
-			projects = append(projects, index.Project)
-		}
-	}
-	slices.Sort(projects)
 	return projects
 }
 

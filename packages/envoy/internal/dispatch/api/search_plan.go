@@ -96,25 +96,26 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	}
 	statements := parameters.statements()
 	var plan SearchPlan
-	var scan []string
+	var scan, walked []string
 	if request.KeywordsOnly {
 		scan, plan.Statement, plan.Shape = searchKeywordScan, statements.keyword, searchShapeKeyword
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
 		// The meaning statement of a search of every project narrowed by no filter, which is what
-		// this explains (its callers name a kind and words alone), in the forms the arms' walk uses
-		// where this database records a partition a search may walk (explainSearchWalksGraphs).
+		// this explains, in the forms the arms' walk uses where this database records a partition a
+		// search may walk (explainSearchWalkedProjects), with those projects bound after the BM25
+		// read's arrays, as runMeaningSearch binds them.
 		scan = searchMeaningScan
 		forms := &statements.searchMeaningForms
-		walks, err := explainSearchWalksGraphs(ctx, tx, parameters)
+		walked, err = explainSearchWalkedProjects(ctx, tx, parameters)
 		if err != nil {
 			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
 		}
-		if walks {
+		if len(walked) > 0 {
 			forms = statements.vectors
 		}
 		plan.Statement, plan.Shape = meaningStatementFor(forms, "", false, false)
-		if walks {
+		if len(walked) > 0 {
 			plan.Shape += searchShapeVectors
 		}
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
@@ -130,6 +131,9 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		return SearchPlan{}, fmt.Errorf("explain a search: run its BM25 read: %w", err)
 	}
 	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read)
+	if len(walked) > 0 {
+		plan.Arguments = append(plan.Arguments, walked)
+	}
 	var explained []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+plan.Statement, plan.Arguments...).Scan(&explained); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: explain its statement: %w", err)

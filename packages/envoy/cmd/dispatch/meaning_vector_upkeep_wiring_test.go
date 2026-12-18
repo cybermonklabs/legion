@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -19,17 +20,23 @@ import (
 func meaningVectorPartitionOutOfSearch(t *testing.T, database *store.Store, project string) store.MeaningVectorIndex {
 	t.Helper()
 	ctx := context.Background()
-	for _, statement := range []struct{ why, sql string }{
-		{"seed the project", `insert into projects (key, name, default_assignee) values ($1, 'Upkept', 'alice@d.example')`},
+	// One window on the first axis, written as seedWindowVectors writes its vectors.
+	vector := make([]float32, embed.Dimension)
+	vector[0] = 1
+	for _, statement := range []struct {
+		why, sql  string
+		arguments []any
+	}{
+		{"seed the project", `insert into projects (key, name, default_assignee) values ($1, 'Upkept', 'alice@d.example')`, nil},
 		{"seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
-			values ($1 || '-1', $1, 1, 'An issue to hide', '{"kind":"user","id":"alice"}', '00000001')`},
-		{"record the project label fill finished", `update embeddings_project_key_backfill set done = true where $1 <> ''`},
+			values ($1 || '-1', $1, 1, 'An issue to hide', '{"kind":"user","id":"alice"}', '00000001')`, nil},
+		{"record the project label fill finished", `update embeddings_project_key_backfill set done = true where $1 <> ''`, nil},
 		{"embed the issue", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-			values ('issue', $1 || '-1', 'text', 'h', 'h', ('[1,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())
+			values ('issue', $1 || '-1', 'text', 'h', 'h', $2::vector, 'model', now())
 			on conflict (kind, id) do update set embedding = excluded.embedding, embedded_hash = excluded.embedded_hash,
-			  model = excluded.model, embedded_at = excluded.embedded_at`},
+			  model = excluded.model, embedded_at = excluded.embedded_at`, []any{embed.Literal(vector)}},
 	} {
-		if _, err := database.Pool.Exec(ctx, statement.sql, project); err != nil {
+		if _, err := database.Pool.Exec(ctx, statement.sql, append([]any{project}, statement.arguments...)...); err != nil {
 			t.Fatalf("%s: %v", statement.why, err)
 		}
 	}
@@ -67,10 +74,11 @@ func meaningVectorPartitionOutOfSearch(t *testing.T, database *store.Store, proj
 func TestTheIndexUpkeepServesAMeaningVectorWantAndTheCleanThenTakesIt(t *testing.T) {
 	t.Parallel()
 	const project = "UPKP"
-	partition := "public.meaning_vectors_p_upkp"
 	database := storetest.Open(t)
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	index := meaningVectorPartitionOutOfSearch(t, database, project)
+	// The partition's own name, as migration 20261212052520 names it (meaning_vectors_partition_name).
+	partition := "public." + index.Table
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: map[string]string{
 		"DISPATCH_INDEX_UPKEEP_TABLES":        partition,
 		"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY":  "64MB",

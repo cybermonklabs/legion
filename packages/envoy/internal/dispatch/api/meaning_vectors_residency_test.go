@@ -447,8 +447,8 @@ func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 		}
 		return ""
 	}
-	// until runs passes until one logs line, within a minute, and answers its level: the oldest
-	// running transaction is the cluster's, so another test's can hold VLOG for a moment.
+	// until runs passes until one logs line, within meaningVectorClusterWait, and answers its level:
+	// the oldest running transaction is the cluster's, so another test's can hold VLOG for a while.
 	until := func(line string) string {
 		t.Helper()
 		for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
@@ -456,7 +456,7 @@ func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 				return level
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("no pass within a minute logged %q", line)
+				t.Fatalf("no pass within %s logged %q", meaningVectorClusterWait, line)
 			}
 		}
 	}
