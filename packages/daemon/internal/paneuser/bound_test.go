@@ -85,10 +85,12 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 // a helper that has not stopped once it is told to that stop, its end op's helper too, and reads
 // none of procgroup's, which every boot's switch takes: a row that runs beside others ends a
 // stopped helper in a second or two without shortening procgroup's for the whole test binary.
-// The control is procgroup's grace and delay set to procgroupPlanted each: a call that read them,
-// in the switch or in the end it runs, would wait at least that long, past the test binary's
-// deadline, at which paneusertest.Ended gives up on the answer and fails the row by name. A grace
-// or a delay that is not positive is no stop, and is refused.
+// The control is procgroup's grace and delay set to procgroupPlanted each: a call of the switch
+// that read them would wait at least that long, past this row's deadline, at which
+// paneusertest.Ended gives up on the answer and fails the row by name. The end the switch runs is
+// a child process of its own, which takes its stop from the switch, so the planted values reach it
+// only through a switch that read them. A grace or a delay that is not positive is no stop, and is
+// refused.
 func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
 	// Not parallel: it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {
@@ -115,5 +117,6 @@ func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
 }
 
 // procgroupPlanted is the grace and the delay TestASwitchsOwnStopEndsAHelperThatWillNotStop gives
-// procgroup, which no call of that row may wait: an hour, past any test binary's deadline.
+// procgroup, which no call of that row may wait: an hour, past this row's deadline under Bazel's
+// timeout or go test's default.
 const procgroupPlanted = time.Hour
