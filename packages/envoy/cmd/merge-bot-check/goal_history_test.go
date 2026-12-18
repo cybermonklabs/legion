@@ -85,6 +85,16 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			r.MergedBefore = []int{92}
 			return with(r, goalMergeAt(92, goalAt(-7*24*h-3*h), goalAt(-7*24*h+2*h)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #92"}},
+		{"a window merge the search lists whose facts are missing", func() *goalRecord {
+			r := merged().record()
+			r.Merged = append(r.Merged, 7)
+			return with(r, goalCommitAt(7, goalAt(3*h)))
+		}, []string{"UNKNOWN: #7 is in GitHub's merged search of the window and has no GitHub facts"}, []string{"neither GitHub merged search"}},
+		{"a merge of the week before into another branch, which its search lists", func() *goalRecord {
+			r := merged().record()
+			r.MergedBefore = []int{90, 91}
+			return with(r, goalCommitAt(90, goalAt(-3*24*h)))
+		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #91", "UNKNOWN: #90"}},
 		{"a merge of the day before the week before", func() *goalRecord {
 			return with(merged().record(), goalCommitAt(95, goalAt(-7*24*h-2*h)))
 		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: #95"}},

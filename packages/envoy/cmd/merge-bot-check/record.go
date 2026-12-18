@@ -182,9 +182,9 @@ type pullRequest struct {
 	// Base is the branch the pull request merges into (base.ref). goal's merge target is main where
 	// the base is main, or where the pull request is a layer of a stack whose trunk is main.
 	Base string `json:"base,omitempty"`
-	// Stack is GitHub's stack object on the pull request (stack{number baseRefName}), its trunk
-	// being baseRefName; nil for a pull request in no stack. StackRead says goal read it, which it
-	// does for each pull request whose base is not main.
+	// Stack is GitHub's stack object on the pull request (GraphQL's stack{number baseRefName}), its
+	// trunk being baseRefName; nil for a pull request in no stack. StackRead says goal read it, which
+	// it does for each pull request based off main whose merge commit main's history does not hold.
 	Stack     *goalStack `json:"stack,omitempty"`
 	StackRead bool       `json:"stack_read,omitempty"`
 	// MergedBy is the login of the identity that merged it (merged_by.login), empty where it did

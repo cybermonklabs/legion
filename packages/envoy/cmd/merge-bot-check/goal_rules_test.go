@@ -229,11 +229,24 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			r.MainHistory.Commits = []goalCommit{}
 			return r
 		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window into main by its GitHub facts, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
-		{"a merge commit GitHub's commits/pulls answer gives to another pull request", func() *goalRecord {
+		{"a merge whose base was not read and whose merge commit main's history lacks", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
-			r.MainHistory.Commits[0].Pulls[0].Number = 9
+			r.PullRequests[0].Base = ""
+			r.MainHistory.Commits = []goalCommit{}
 			return r
-		}, []string{"UNKNOWN: #1's merge commit merged-1 is, by GitHub's commits/pulls answer, the merge of #9"}, nil},
+		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window, its base was not read, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
+		// CheckerStack's decision (b): a first-parent commit belongs to the one merged pull request
+		// its commits/pulls answer names with a matching merge_commit_sha. Another whose
+		// merge_commit_sha is that commit, a fast-forward onto it into a scratch base as #9432 was
+		// onto #8503's commit, did not merge into main: it is listed outside the count.
+		{"a fast-forward onto another pull request's merge commit", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(9, 9, goalAt(h), goalAt(4*h)).based(9, "scratch/x").group("ready", goalAt(h), goalIn(1))
+			r := b.record()
+			r.PullRequests[1].MergeCommitSHA = "merged-1"
+			return r
+		}, []string{"merges a day: 0.14", "0 in the week before, 1 in the window",
+			"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #9 into scratch/x (commit merged-1, #1's merge)"},
+			[]string{"UNKNOWN: #9", "UNKNOWN: #1's"}},
 		{"a merged stacked layer whose facts carry no stack key", func() *goalRecord {
 			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).stacked(6, "legion/ACME-1", 40, "main").
 				group("ready", goalAt(h), goalIn(1), goalIn(6))

@@ -93,9 +93,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   has; the backlog rule is UNKNOWN when the unknown readiness at the start or the end could change
   its answer. The population is every pull request ready and not merged at any time in the window
   whose merge target is `main`: its base is `main`, it is a layer of a stack whose trunk is `main`
-  (GitHub's stack object on the pull request, open or not), or its merge commit is on `main`'s
-  first-parent history. A ready pull request whose target is another branch is listed and left
-  out; one whose base or stack was not read gives UNKNOWN. Each one's first ready record, read
+  (GitHub's stack object on the pull request, open or not, read through GraphQL, since REST API
+  version 2022-11-28 carries none), or its merge commit is on `main`'s first-parent history. A
+  ready pull request whose target is another branch is listed and left out; one whose base was not
+  read, or whose stack GraphQL could not answer, gives UNKNOWN. Each one's first ready record, read
   back to its creation, gives its first ready time and its delivery rank; a left-out row recorded
   before the groups read answered ranks takes the rank of the pull request's earliest record that
   has one, and the report counts those. A rank not read, redacted or never recorded gives UNKNOWN,
@@ -129,8 +130,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   group runs come from separate push and merge-group queries per day. A day at GitHub's 1,000-result
   limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search
   lists must have a `merged_at` inside the window in its own facts, and each whose `merged_at` is
-  inside it must be in the search and carry its merge commit, which, where it is a first-parent
-  commit, must be the one GitHub's commits/pulls answer gives for it. Each merge `main`'s history
+  inside it must be in the search and carry its merge commit. A first-parent commit belongs to the
+  one merged pull request its commits/pulls answer names with a matching `merge_commit_sha`: another
+  pull request whose `merge_commit_sha` is that commit did not merge into `main`, and the report
+  lists it outside the count. On cybermonklabs/legion #9432 was such a pull request: a
+  fast-forward into a scratch branch whose head was #8503's squash commit. Each merge `main`'s history
   counts whose facts goal did not read, as the week before's, must be listed by a merged search,
   so a short or broken week-before search over merges `main` shows is never read as a floor of 0,
   while a genuinely empty week, its history empty too, keeps the floor of 0. A merge into `main` by

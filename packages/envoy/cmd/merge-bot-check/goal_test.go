@@ -73,11 +73,37 @@ func TestGoalFromFile(t *testing.T) {
 		// answers, cannot be placed on main: UNKNOWN on both reads, never a merge taken from the
 		// association alone.
 		{"merged-no-merge-commit-key", 3, "no merge_commit_sha"},
+		// Shaped like cybermonklabs/legion's #8503 and #9432: #8, based on a scratch branch, was a
+		// fast-forward onto #1's squash commit, so its merge_commit_sha is #1's commit, which
+		// GitHub's commits/pulls answer gives to #1 alone. The week passes, #8 outside the count
+		// (TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount).
+		{"merge-commit-of-another", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			checkGoalFile(t, filepath.Join("testdata", "goal", tc.name+".json"), tc)
 		})
+	}
+}
+
+// A pull request whose merge_commit_sha is another pull request's first-parent commit, as GitHub's
+// commits/pulls answer names it, did not merge into main: the report lists it outside the count,
+// counts one merge for the commit, and names no UNKNOWN.
+func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
+	t.Parallel()
+	r := readFixture[goalRecord](t, "goal", "merge-commit-of-another")
+	out := checkGoal(&r, options{})
+	report := strings.Join(out.summary, "\n")
+	for _, want := range []string{
+		"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #8 into scratch/i8778-base (commit landed-1, #1's merge)",
+		"merges into main on main's first-parent history at origin/main: 2 in the week before, 3 in the window",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report omits %q:\n%s", want, report)
+		}
+	}
+	if len(out.unknown)+len(out.failures) != 0 {
+		t.Errorf("unknown %q and failures %q; want none", out.unknown, out.failures)
 	}
 }
 

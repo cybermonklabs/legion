@@ -159,7 +159,8 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // pull requests of the window and of the week before, whatever their base; the bot's recorded
 // groups, stagings and merge journal from the day before the window through its end, and back to
 // the day before the earliest creation among the pull requests merged in the window or ready in
-// it; GitHub's facts of each of those pull requests, their stack among them; the window's group
+// it; GitHub's facts of each of those pull requests, and through GraphQL the stack of each based
+// off main whose merge commit main's history does not hold (pullStack); the window's group
 // runs; and, for each landing the merge journal links (goalLandings), its staging's exact-tree
 // evidence and the main record at its last merge. It records --job-minutes-file, job-minutes.sh's
 // file of each week's runner job-minutes from the spend dataset, as it is (goalReadJobMinutes); it
@@ -271,6 +272,21 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		first = earliest
 	}
 	slices.SortFunc(r.PullRequests, func(a, b pullRequest) int { return cmp.Compare(a.Number, b.Number) })
+	// A pull request based off main whose merge commit is not on main's history merges into main
+	// only as a layer of a stack whose trunk is main: its stack is read. REST API version
+	// 2022-11-28 carries no stack object, so GraphQL's is read, as Dispatch's merge window reads it.
+	onMain := goalOnMain(r)
+	for i := range r.PullRequests {
+		pr := &r.PullRequests[i]
+		if pr.Base == "" || pr.Base == goalMainBranch || pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number {
+			continue
+		}
+		stack, err := c.pullStack(ctx, o.repo, pr.Number)
+		if err != nil {
+			return fmt.Errorf("#%d's stack not read: %w", pr.Number, err)
+		}
+		pr.Stack, pr.StackRead = stack, true
+	}
 	slices.SortStableFunc(r.Groups, goalJudgementOrder)
 	slices.SortStableFunc(r.Stagings, func(a, b stagingRead) int { return a.StartedAt.Compare(b.StartedAt) })
 	for _, g := range r.Groups {
@@ -337,10 +353,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	return nil
 }
 
-// pullRequest reads pull request number's GitHub facts, its stack among them: GitHub's REST pull
-// request carries a stack object for a layer of a native stack, null for a pull request in no
-// stack, and that answer is kept after it merges. A pull request read with no stack key, or with a
-// stack object that names no trunk, has its stack unread.
 func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (pullRequest, error) {
 	var raw struct {
 		Number         int        `json:"number"`
@@ -357,27 +369,41 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		MergedBy struct {
 			Login string `json:"login"`
 		} `json:"merged_by"`
-		Stack json.RawMessage `json:"stack"`
 	}
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw); err != nil {
-		return pullRequest{}, err
+	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
+		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+}
+
+// pullStack reads GitHub's stack object on pull request number through GraphQL, as Dispatch's
+// merge window reads it: the stack's number and its trunk (baseRefName), nil for a pull request in
+// no stack. GraphQL answers null for no stack, so null is a read, never a missing one.
+func (c *apiClient) pullStack(ctx context.Context, repo string, number int) (*goalStack, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	var data struct {
+		Repository struct {
+			PullRequest *struct {
+				Stack *struct {
+					Number      int    `json:"number"`
+					BaseRefName string `json:"baseRefName"`
+				} `json:"stack"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
 	}
-	pr := pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
-		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA, StackRead: len(raw.Stack) > 0}
-	if pr.StackRead && string(raw.Stack) != "null" {
-		var stack struct {
-			Number int `json:"number"`
-			Base   struct {
-				Ref string `json:"ref"`
-			} `json:"base"`
-		}
-		if err := json.Unmarshal(raw.Stack, &stack); err == nil && stack.Base.Ref != "" {
-			pr.Stack = &goalStack{Number: stack.Number, Trunk: stack.Base.Ref}
-		} else {
-			pr.StackRead = false
-		}
+	if err := c.graphql(ctx, `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){stack{number baseRefName}}}}`,
+		map[string]any{"owner": owner, "name": name, "number": number}, &data); err != nil {
+		return nil, err
 	}
-	return pr, nil
+	switch pr := data.Repository.PullRequest; {
+	case pr == nil:
+		return nil, fmt.Errorf("GitHub GraphQL answers no pull request #%d", number)
+	case pr.Stack == nil:
+		return nil, nil
+	case pr.Stack.BaseRefName == "":
+		return nil, fmt.Errorf("GitHub GraphQL answers a stack of #%d with no trunk", number)
+	default:
+		return &goalStack{Number: pr.Stack.Number, Trunk: pr.Stack.BaseRefName}, nil
+	}
 }
 
 // commitPulls reads the merged pull requests GitHub's GET /repos/{repo}/commits/{sha}/pulls
@@ -520,13 +546,15 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 // goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts and to
 // main's first-parent history. Each pull request the search lists has a merged_at inside the
 // window, and each whose merged_at is inside it is in the search and carries its merge commit
-// (merge_commit_sha). Where the history can place merges (onMain not nil), a merge commit that is a
-// first-parent commit must be the one GitHub's commits/pulls answer gives as that pull request's;
-// a merge into main by its facts, base main or not read, whose merge commit main's history does not
-// hold is UNKNOWN; and a merge into another branch, whose merge commit main does not hold, is
-// listed in the report and outside the count. Anything UNKNOWN names the pull request, never a
-// merge dropped from merges a day or a merged pull request read as still waiting; so is a number
-// the search lists more than once.
+// (merge_commit_sha). Where the history can place merges (onMain not nil), a first-parent commit
+// belongs to the one merged pull request its commits/pulls answer names with a matching
+// merge_commit_sha (goalCommit.merge): another whose merge_commit_sha is that commit, a
+// fast-forward onto it as cybermonklabs/legion's #9432 was onto #8503's commit, did not merge into
+// main and is listed outside the count. A merge into main by its facts, base main or not read,
+// whose merge commit main's history does not hold is UNKNOWN; and a merge into another branch,
+// whose merge commit main does not hold, is listed in the report and outside the count. Anything
+// UNKNOWN names the pull request, never a merge dropped from merges a day or a merged pull request
+// read as still waiting; so is a number the search lists more than once.
 func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
@@ -550,7 +578,7 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at %s is outside it", number, pr.MergedAt.Format(time.RFC3339))
 		}
 	}
-	var elsewhere []string
+	var elsewhere, fastForwards []string
 	for _, pr := range r.PullRequests {
 		if !goalMerged(pr, from, end) {
 			continue
@@ -568,7 +596,7 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 		case onHistory && number == 0:
 			// goalCheckHistory names the commit whose pull request cannot be read.
 		case onHistory && number != pr.Number:
-			out.unread("#%d's merge commit %.12s is, by GitHub's commits/pulls answer, the merge of #%d", pr.Number, pr.MergeCommitSHA, number)
+			fastForwards = append(fastForwards, fmt.Sprintf("#%d into %s (commit %.12s, #%d's merge)", pr.Number, pr.Base, pr.MergeCommitSHA, number))
 		case onHistory:
 		case pr.Base == goalMainBranch:
 			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, goalMainBranch, pr.MergeCommitSHA, r.MainHistory.Ref)
@@ -580,6 +608,9 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 	}
 	if len(elsewhere) > 0 {
 		out.summary = append(out.summary, "merged in the window with no merge commit on main's first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
+	}
+	if len(fastForwards) > 0 {
+		out.summary = append(out.summary, "merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
 	}
 }
 

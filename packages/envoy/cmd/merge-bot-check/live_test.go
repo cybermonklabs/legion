@@ -316,9 +316,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		original[sha] = old
 	}
 	// pullsCalls counts the commits read through GET /repos/{repo}/commits/{sha}/pulls, and
-	// pullsFail, when set, is a commit that route answers 502. stackUnread, when set, leaves the
-	// stack key out of #4's facts, as a GitHub that answers no stack object would.
-	var pullsCalls atomic.Int64
+	// pullsFail, when set, is a commit that route answers 502. stackReads counts the stacks read
+	// through GraphQL, and stackUnread, when set, makes GraphQL answer an error for #4's.
+	var pullsCalls, stackReads atomic.Int64
 	var pullsFail atomic.Pointer[string]
 	var stackUnread atomic.Bool
 	// #1's merge was intended the evening before it was confirmed, so the journal serves its unit on
@@ -429,19 +429,34 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					if pr.MergedBy != "" {
 						mergedBy = map[string]string{"login": pr.MergedBy}
 					}
-					facts := map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA, "stack": nil}
-					if pr.Stack != nil {
-						facts["stack"] = map[string]any{"number": pr.Stack.Number, "position": 2, "size": 2, "base": map[string]any{"ref": pr.Stack.Trunk}}
-					}
-					if stackUnread.Load() && pr.Number == 4 {
-						delete(facts, "stack")
-					}
-					_ = json.NewEncoder(w).Encode(facts)
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 					return
 				}
 			}
 			t.Errorf("unexpected pull request %s", path)
 			http.NotFound(w, r)
+		case path == "/graphql":
+			// GitHub's stack object on a pull request: null for one in no stack.
+			stackReads.Add(1)
+			var request struct {
+				Query     string `json:"query"`
+				Variables struct {
+					Owner, Name string
+					Number      int
+				} `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.Contains(request.Query, "stack{number baseRefName}") || request.Variables.Owner != "acme" || request.Variables.Name != "widgets" {
+				t.Errorf("GraphQL request %+v (%v); want the stack of a pull request of acme/widgets", request, err)
+			}
+			if stackUnread.Load() && request.Variables.Number == 4 {
+				_, _ = fmt.Fprint(w, `{"errors":[{"message":"Something went wrong while executing your query."}]}`)
+				return
+			}
+			var stack any
+			if i := slices.IndexFunc(fixture.PullRequests, func(pr pullRequest) bool { return pr.Number == request.Variables.Number }); i >= 0 && fixture.PullRequests[i].Stack != nil {
+				stack = map[string]any{"number": fixture.PullRequests[i].Stack.Number, "baseRefName": fixture.PullRequests[i].Stack.Trunk}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"stack": stack}}}})
 		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/pulls"):
 			// The merged pull request whose merge commit the first-parent commit is, as GitHub
 			// answers it; a commit no pull request merged answers none.
@@ -538,6 +553,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	search.fresh()
 	pullsCalls.Store(0)
+	stackReads.Store(0)
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
@@ -553,7 +569,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 	}
 	// The merged searches carry no base: #6, merged into another branch, is listed and its facts
-	// read. #4's facts carry its stack, whose trunk is main.
+	// read. GraphQL gives the stacks of the two based off main whose merge commits main's history
+	// does not hold: #4, a layer of stack 41 on main, and #6, in no stack.
 	numbers := make([]int, len(collected.PullRequests))
 	for i, pr := range collected.PullRequests {
 		numbers[i] = pr.Number
@@ -562,8 +579,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 4 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
 	}
-	if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil {
-		t.Fatalf("collected stacks %+v and %+v; want #4 a layer of stack 41 on main and #6 in no stack, each read", collected.PullRequests[3], collected.PullRequests[4])
+	if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil ||
+		collected.PullRequests[0].StackRead || stackReads.Load() != 2 {
+		t.Fatalf("collected %+v after %d stack reads; want #4 a layer of stack 41 on main and #6 in no stack, each read, and no other read", collected.PullRequests, stackReads.Load())
 	}
 	// goal reads who merged each pull request from the facts it fetches: each recorded merged_by is
 	// GitHub's merged_by.login.
@@ -664,14 +682,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("#3's commit unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	pullsFail.Store(nil)
-	// A ready pull request based on another branch whose facts carry no stack key has a merge
-	// target goal cannot read: the run is UNKNOWN naming it.
+	// A pull request based off main whose stack GraphQL cannot answer leaves its merge target
+	// unknown: the run is UNKNOWN naming it.
 	stackUnread.Store(true)
 	search.fresh()
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 ||
-		!strings.Contains(stderr.String(), "UNKNOWN: #4 is ready in the window and its merge target is unknown: its base is legion/ACME-0 and its stack was not read") || strings.Contains(stdout.String(), "PASS") {
+		!strings.Contains(stderr.String(), "UNKNOWN: #4's stack not read: GitHub GraphQL: incomplete response") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("#4's stack unread: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	stackUnread.Store(false)
