@@ -8,8 +8,104 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// copyTestVector is a unit vector of embeddings' 1536 dimensions that seed turns.
+func copyTestVector(seed int) string {
+	xs := make([]float64, 1536)
+	norm := 0.0
+	for i := range xs {
+		xs[i] = math.Sin(float64(seed*7919 + i + 1))
+		norm += xs[i] * xs[i]
+	}
+	parts := make([]string, len(xs))
+	for i, x := range xs {
+		parts[i] = fmt.Sprintf("%g", x/math.Sqrt(norm))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// copyHNSWDistinctVectors is, for each HNSW index of embeddings, how many distinct vectors the
+// index holds: the rows its predicate admits, each vector normalised as its cosine operator class
+// compares it.
+func copyHNSWDistinctVectors(t *testing.T, ctx context.Context, database *store.Store) map[string]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select i.relname, pg_get_indexdef(i.oid), coalesce(pg_get_expr(x.indpred, x.indrelid), 'true')
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+		where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type index struct{ name, def, pred string }
+	var indexes []index
+	for rows.Next() {
+		var ix index
+		if err := rows.Scan(&ix.name, &ix.def, &ix.pred); err != nil {
+			t.Fatal(err)
+		}
+		indexes = append(indexes, ix)
+	}
+	rows.Close()
+	if len(indexes) < 4 {
+		t.Fatalf("embeddings has %d HNSW indexes, want the four the migrations make", len(indexes))
+	}
+	out := map[string]int64{}
+	for _, ix := range indexes {
+		if !strings.Contains(ix.def, "USING hnsw (embedding vector_cosine_ops)") {
+			t.Fatalf("index %s is %s; this count reads an index of the vector itself under its cosine class", ix.name, ix.def)
+		}
+		var n int64
+		if err := database.Pool.QueryRow(ctx, `select count(distinct l2_normalize(embedding)) from embeddings where `+ix.pred).Scan(&n); err != nil {
+			t.Fatalf("count the distinct vectors of %s: %v", ix.name, err)
+		}
+		out[ix.name] = n
+	}
+	return out
+}
+
+// TestEachHNSWIndexOfTheCopyHoldsTheMultipleOfTheSourcesDistinctVectors writes vectors of every
+// kind an HNSW index of embeddings admits, two issues sharing one, and copies at m = 3: each
+// index, under its predicate and its class's normalisation, holds three times the source's
+// distinct vectors.
+func TestEachHNSWIndexOfTheCopyHoldsTheMultipleOfTheSourcesDistinctVectors(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "VEC", 3)
+	rows := []struct {
+		kind, id string
+		vector   int
+	}{
+		{"issue", "VEC-1", 1}, {"issue", "VEC-2", 2}, {"issue", "VEC-3", 2},
+		{"ask_part", "VEC-1/ask#1", 3}, {"message_block", "VEC-1/message#1", 4}, {"document_block", "VEC-2/doc#1", 5},
+	}
+	for _, r := range rows {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key, embedded_at)
+			values ($1, $2, 'text', 'h', 'h', 'm', $3::vector, 'VEC', now())
+			on conflict (kind, id) do update set embedded_hash = embeddings.content_hash, model = 'm', embedding = excluded.embedding, embedded_at = now()`,
+			r.kind, r.id, copyTestVector(r.vector)); err != nil {
+			t.Fatalf("insert the %s embedding %s: %v", r.kind, r.id, err)
+		}
+	}
+	source := copyHNSWDistinctVectors(t, ctx, database)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	copied := copyHNSWDistinctVectors(t, ctx, database)
+	for name, n := range source {
+		if n == 0 {
+			t.Errorf("the source holds no vector of %s, so the test proves nothing of it", name)
+		}
+		if copied[name] != 3*n {
+			t.Errorf("index %s: the copy holds %d distinct vectors, want 3 times the source's %d", name, copied[name], n)
+		}
+	}
+}
 
 // Each replica of an embeddings row holds a vector of its own: the source vector plus a small
 // noise its replica number seeds, normalised again. So the copy's meaning indexes hold the multiple

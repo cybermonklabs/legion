@@ -114,6 +114,7 @@ const dropBeforeSearchTable = `
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
+	hnswBefore := hnswIndexesOf(t, first)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
@@ -178,6 +179,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("every HNSW index of embeddings is built again after the vector writes, valid, and holds its rows", func(t *testing.T) {
+		assertHNSWIndexesRebuilt(t, first, hnswBefore)
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -302,6 +306,90 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 		}
 		t.Logf("%s: %d of %d window rows hold a vector, over %d owners: the %d of them the rule takes of the plan's %d",
 			kind, counted.embedded, counted.windows, counted.owners, counted.takenOwners, len(taken[kind]))
+	}
+}
+
+// hnswIndexState is one HNSW index of embeddings as the catalog holds it: its oid, whether it is
+// valid and ready, the tuples the last build or vacuum counted in it (reltuples), and its
+// predicate as SQL.
+type hnswIndexState struct {
+	oid          uint32
+	valid, ready bool
+	tuples       float64
+	predicate    string
+}
+
+// hnswIndexesOf reads every HNSW index of embeddings from the catalog, by its access method, keyed
+// by name.
+func hnswIndexesOf(t *testing.T, database *store.Store) map[string]hnswIndexState {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname::text, c.oid, x.indisvalid, x.indisready, c.reltuples,
+		       coalesce(pg_get_expr(x.indpred, x.indrelid), 'true')
+		  from pg_index x
+		  join pg_class c on c.oid = x.indexrelid
+		  join pg_am am on am.oid = c.relam
+		 where x.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes := map[string]hnswIndexState{}
+	var name string
+	var index hnswIndexState
+	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.valid, &index.ready, &index.tuples, &index.predicate}, func() error {
+		indexes[name] = index
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return indexes
+}
+
+// assertHNSWIndexesRebuilt holds a seeded database to the seed's rule for the HNSW indexes of
+// embeddings (writeEmbeddings): every index the migrated database held before the seed is dropped
+// before the vector writes and built again after them, so after the seed each is a new index of
+// the same name, valid and ready, and holds one tuple for each row with a vector that its predicate
+// takes, as the seed's closing vacuum counted them. An index the seed left standing through the
+// writes keeps its oid and took each vector as one insertion; one it dropped and never built is
+// gone. The four indexes of migrations 0072 and 20261206023335 to 20261206023337 must be among
+// those the database held, so the per-kind ones are held to the rule too.
+func assertHNSWIndexesRebuilt(t *testing.T, database *store.Store, before map[string]hnswIndexState) {
+	t.Helper()
+	for _, name := range []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
+		if _, held := before[name]; !held {
+			t.Errorf("the migrated database held no HNSW index %s of embeddings before the seed", name)
+		}
+	}
+	after := hnswIndexesOf(t, database)
+	for name := range after {
+		if _, held := before[name]; !held {
+			t.Errorf("the seed left an HNSW index %s of embeddings that the database did not hold before it", name)
+		}
+	}
+	for name, was := range before {
+		index, held := after[name]
+		if !held {
+			t.Errorf("the seed dropped the HNSW index %s of embeddings and did not build it again", name)
+			continue
+		}
+		if index.oid == was.oid {
+			t.Errorf("%s is still the index the migration built (oid %d): the seed's vector writes went into it one insertion at a time", name, was.oid)
+		}
+		if !index.valid || !index.ready {
+			t.Errorf("%s after the seed: valid %t, ready %t, want both", name, index.valid, index.ready)
+		}
+		var rows int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from embeddings where embedding is not null and (`+index.predicate+`)`).Scan(&rows); err != nil {
+			t.Fatalf("count the rows %s's predicate takes: %v", name, err)
+		}
+		if rows == 0 {
+			t.Errorf("no row with a vector meets %s's predicate (%s), so the seed holds it to nothing", name, index.predicate)
+		}
+		if index.tuples != float64(rows) {
+			t.Errorf("%s holds %v tuples, want the %d rows with a vector its predicate (%s) takes", name, index.tuples, rows, index.predicate)
+		}
+		t.Logf("%s: %v tuples, %d rows with a vector under %s", name, index.tuples, rows, index.predicate)
 	}
 }
 

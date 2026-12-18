@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -309,11 +308,38 @@ func makePollsPlan(sf seedFile) (pollsPlan, error) {
 }
 
 func runSeedPolls(args []string) error {
-	fs := flag.NewFlagSet("seed-polls", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-polls", "[flags]", fmt.Sprintf(`Adds the polls run's fixtures to the seed through the Dispatch API, planned from seed.json, and
+writes polls-seed.json once Dispatch's API reads every fixture back. stack.sh seed --polls runs it
+after seed-refs. The seed needs at least %d issues, the first %d routed to ses-lg-0000 onward.
+
+Fixtures, each written as an agent session on an issue outside the polled sessions' issues:
+  question blocks on %d seeded specs, one, two or three blocks each; the seed waits for
+    Dispatch's settlement to index each block's ask;
+  %d copy documents (%s) that repeat a spec's first block, and the copied_from tuple
+    settlement makes from each to its spec's ask;
+  %d reply chains, %d of depth 1, %d of depth 5 and %d of depth 50, each comment written as a
+    reply to its root; stack.sh seed --polls then links each chain's reply_to in one statement;
+  %d unanchored asks, %d asks anchored on their issue's spec, and %d issue messages.
+And person comments in the answers windows of the even polled sessions: %d sessions with 1 to 25
+items each, %d of them whose text passes the answers poll's max_chars=%d. The odd %d sessions stay
+empty. A settlement wait gives up after %s.
+
+polls-seed.json holds the ids the polls route mix's placeholders take (qmap_doc_blocks,
+qmap_doc_copies, qmap_doc_plain, qmap_ask, qmap_comment, qmap_message, answers_session_empty,
+answers_session_full) and the fixtures as read back (block_docs, copied_docs, reply_chains,
+unanchored_asks, anchored_asks, answers_windows). loadgen run reads it for the polls route mix,
+stack.sh seed --polls for the reply chains, and polls-check.sh before each polls step's window.`,
+		pollsSessionCount+pollsBlockSpecCount, pollsSessionCount,
+		pollsBlockSpecCount,
+		pollsCopyDocCount, pollsCopyDocName,
+		pollsChainCount, pollsChainDepth1Count, pollsChainDepth5Count, pollsChainDepth50Count,
+		pollsUnanchoredAskCount, pollsAnchoredAskCount, pollsMessageCount,
+		pollsSessionCount/2, pollsPassingWindowMin, pollsAnswersMaxChars, pollsSessionCount/2,
+		pollsSettleTimeout))
 	var f refsFlags
 	f.register(fs)
 	out := fs.String("out", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json)")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

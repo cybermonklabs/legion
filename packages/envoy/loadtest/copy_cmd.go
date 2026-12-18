@@ -18,17 +18,25 @@ import (
 
 // copyOptions configures copyDatabase.
 type copyOptions struct {
-	CopyID           string
-	Multiple         int
+	CopyID string
+	// Multiple is the multiple the run gives; 0 chooses the smallest that brings every kind to its
+	// floor (chooseCopyMultiple), which Baselines completes.
+	Multiple  int
+	Baselines copyBaselines
+	// MaxMultiple is the largest multiple the target's disk was sized for; 0 holds none.
+	MaxMultiple      int
 	PrivateProjects  []string
 	OutDir           string
 	RecoveryPoint    time.Time
+	RunStart         time.Time
 	WriteTargetsFrom time.Time
 	WriteTargetsTo   time.Time
 	Candidates       int
 	ScrubSeed        uint64
 	CheckTargetOnly  bool
 	CheckComplete    bool
+	MakeRankCopy     bool
+	DropRankCopy     bool
 	ProbeProjects    bool
 	ProbeNonce       string
 	Rank             bool
@@ -97,50 +105,79 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if opts.Rank {
 		return runCopyRank(ctx, database, opts, logger)
 	}
-
-	multiple := opts.Multiple
-	if multiple <= 0 {
-		multiple = 1
+	if opts.MakeRankCopy || opts.DropRankCopy {
+		// The ranking copy is made from the target and dropped beside it, on connections to the
+		// server's postgres database: Postgres copies a database no session is connected to.
+		database.Pool.Close()
+		return nil, rankCopyDatabase(ctx, target.targetDSN(), targetInfo.DatabaseName, opts.MakeRankCopy, logger)
 	}
+
 	seed := opts.ScrubSeed
 	if seed == 0 {
 		seed = copyDefaultScrubSeed
+	}
+	runStart := opts.RunStart
+	if runStart.IsZero() {
+		runStart = time.Now().UTC()
+	}
+	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint)
+	if err != nil {
+		return nil, err
+	}
+	if source.Kind == copySourceDump {
+		if err := checkDumpFresh(source.SnapshotTime, runStart); err != nil {
+			return nil, err
+		}
 	}
 
 	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
 	// census in public.loadtest_copy_progress rather than counting a half-made copy again.
 	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
-	if progress.copyID == "" && !opts.RecoveryPoint.IsZero() {
-		progress.copyID = copyIDFor(opts.RecoveryPoint, multiple)
+	if progress.copyID == "" {
+		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
 	}
 	if err := progress.ensure(ctx); err != nil {
 		return nil, err
 	}
-	var rec *copyRecord
-	if progress.copyID != "" {
-		if rec, err = progress.savedRecord(ctx); err != nil {
-			return nil, err
-		}
+	rec, err := progress.savedRecord(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
 		// Step 2: Census — a pure SQL read of the clone before any migration or mutation of its own
 		// data (progress.ensure above has already created public.loadtest_copy_progress).
-		rec, err = runCopyCensus(ctx, database.Pool, opts.RecoveryPoint, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
+		rec, err = runCopyCensus(ctx, database.Pool, source.SnapshotTime, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
 		}
-		rec.Multiple = multiple
-		rec.CopyID = progress.copyID
-		if rec.CopyID == "" {
-			rec.CopyID = copyIDFor(rec.Clone.RecoveryPoint, multiple)
+		rec.Source = source
+		openChecks, err := countOpenChecks(ctx, database.Pool)
+		if err != nil {
+			return nil, err
 		}
+		rec.MultipleRule = copyMultipleRule{
+			Rule:         copyRuleGivenMultiple,
+			Floors:       copyFloors(opts.Baselines),
+			SourceCounts: copySourceCounts(rec, func(k copyKindCount) int64 { return k.Clone }, openChecks),
+		}
+		rec.Multiple = opts.Multiple
+		if rec.Multiple <= 0 {
+			if rec.Multiple, err = chooseCopyMultiple(rec.MultipleRule.Floors, rec.MultipleRule.SourceCounts); err != nil {
+				return nil, fmt.Errorf("choose the multiple: %w", err)
+			}
+			rec.MultipleRule.Rule = copyRuleSmallestMultiple
+		}
+		if opts.MaxMultiple > 0 && rec.Multiple > opts.MaxMultiple {
+			return nil, fmt.Errorf("the copy needs multiple %d (%s), above the %d the database's disk was sized for (-max-multiple): give the Postgres pod a claim for multiple %d",
+				rec.Multiple, rec.MultipleRule.Rule, opts.MaxMultiple, rec.Multiple)
+		}
+		rec.CopyID = progress.copyID
 		rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
 		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
 			return nil, err
 		}
-		progress.copyID = rec.CopyID
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
@@ -152,6 +189,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			logger.Printf("wrote census markdown: %s", censusPath)
 		}
 	}
+	logCopyMultiple(logger, rec, runStart)
 
 	// Apply head migrations with no server loop (Part B step 7 order: guard -> census -> migrate).
 	if !opts.SkipMigrate {
@@ -189,7 +227,16 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err := countCopySide(ctx, database.Pool, rec); err != nil {
 		return nil, err
 	}
-	logger.Printf("multiplied the clone by %d", multiple)
+	if err := countCopySearchWindows(ctx, database.Pool, rec); err != nil {
+		return nil, err
+	}
+	openChecks, err := countOpenChecks(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	rec.MultipleRule.CopyCounts = copySourceCounts(rec, func(k copyKindCount) int64 { return k.Copy }, openChecks)
+	logger.Printf("multiplied the clone by %d", rec.Multiple)
+	logCopyMultiple(logger, rec, runStart)
 
 	// Steps 6 and 7 (probe projects, largest-issue rankings) run as their own commands
 	// (-probe-projects and -rank), each updating copy.json; this core writes the record they build on.
@@ -372,32 +419,39 @@ func writeCopyRecordFile(outDir string, rec *copyRecord) error {
 
 // copyCLIConfig holds the parsed flags of `loadgen copy`.
 type copyCLIConfig struct {
-	dsnFile          string
-	target           string
-	checkTarget      bool
-	checkComplete    bool
-	instance         string
-	prodAddress      string
-	instancePrefix   string
-	namespace        string
-	pgService        string
-	multiple         int
-	privateProjects  string
-	outDir           string
-	recoveryPoint    string
-	writeTargetsDay  string
-	writeTargetsFrom string
-	writeTargetsTo   string
-	copyID           string
-	candidates       int
-	scrubSeed        uint64
-	probeProjects    bool
-	probeNonce       string
-	rank             bool
-	rankSide         string
-	serverURL        string
-	tokenFile        string
-	serviceUser      string
+	dsnFile           string
+	target            string
+	checkTarget       bool
+	checkComplete     bool
+	makeRankCopy      bool
+	dropRankCopy      bool
+	instance          string
+	prodAddress       string
+	instancePrefix    string
+	namespace         string
+	pgService         string
+	multiple          int
+	baselineDocuments int64
+	baselineComments  int64
+	baselineAsks      int64
+	maxMultiple       int
+	privateProjects   string
+	outDir            string
+	recoveryPoint     string
+	runStart          string
+	writeTargetsDay   string
+	writeTargetsFrom  string
+	writeTargetsTo    string
+	copyID            string
+	candidates        int
+	scrubSeed         uint64
+	probeProjects     bool
+	probeNonce        string
+	rank              bool
+	rankSide          string
+	serverURL         string
+	tokenFile         string
+	serviceUser       string
 }
 
 // newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
@@ -405,28 +459,44 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
   -check-complete  Check the progress records for -copy-id without writing.
-  Default          Multiply the corpus by -multiple and replace text in -private-projects.
-                   Write copy.json and a census-<recovery point>.md under -out.
+  -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
+  -drop-rank-copy  Drop the ranking copy.
+  Default          Multiply the source by -multiple, or by the smallest whole multiple at which
+                   every kind reaches ten times its count of 2026-12-01 (-multiple 0), and
+                   replace text in -private-projects. Print the source's snapshot time, the
+                   run's start, each kind's count in the source and the copy beside its floor,
+                   and the multiple. Write copy.json and a census-<recovery point>.md under -out.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json.
 
+The source is the dump loadgen restore loaded into the target, whose snapshot must be at most
+24 hours before -run-start; a target no restore loaded is a seed, or a database outside the pod
+for -target cloudsql, whose snapshot is -recovery-point.
+
 Use -dsn-file for the database credential. The in-cluster guard uses the
 KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT environment variables.
-copy.json records the copy's identity, recovery point, size and preparation results.
+copy.json records the copy's identity, source, multiple and its rule, size and preparation results.
 `)
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
-	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL clone instance name (required for -target cloudsql)")
+	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
+	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
+	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL instance name (required for -target cloudsql)")
 	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
-	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL clone instance name prefix (required for -target cloudsql)")
+	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
 	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
 	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
-	fs.IntVar(&cfg.multiple, "multiple", 1, "corpus multiple m (>= 1)")
+	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
+	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
+	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
+	fs.Int64Var(&cfg.baselineAsks, "baseline-asks", 0, "asks created on or before 2026-12-01, read from production (13293 in that read); the floor of asks is ten times it (required with -multiple 0)")
+	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
-	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "clone recovery point in RFC3339 UTC (default: now)")
+	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (default: now); a restored dump's own snapshot otherwise")
+	fs.StringVar(&cfg.runStart, "run-start", "", "the run's start, RFC3339 UTC (default: now); a restored dump whose snapshot is more than 24 hours before it is refused")
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
@@ -486,6 +556,8 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ScrubSeed:       cfg.scrubSeed,
 		CheckTargetOnly: cfg.checkTarget,
 		CheckComplete:   cfg.checkComplete,
+		MakeRankCopy:    cfg.makeRankCopy,
+		DropRankCopy:    cfg.dropRankCopy,
 		ProbeProjects:   cfg.probeProjects,
 		ProbeNonce:      strings.TrimSpace(cfg.probeNonce),
 		Rank:            cfg.rank,
@@ -493,26 +565,21 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ServerURL:       strings.TrimSpace(cfg.serverURL),
 		TokenFile:       strings.TrimSpace(cfg.tokenFile),
 		ServiceUser:     strings.TrimSpace(cfg.serviceUser),
+		Baselines:       copyBaselines{Documents: cfg.baselineDocuments, Comments: cfg.baselineComments, Asks: cfg.baselineAsks},
+		MaxMultiple:     cfg.maxMultiple,
 	}
 
 	modeCount := 0
-	if cfg.checkTarget {
-		modeCount++
-	}
-	if cfg.checkComplete {
-		modeCount++
-	}
-	if cfg.probeProjects {
-		modeCount++
-	}
-	if cfg.rank {
-		modeCount++
+	for _, mode := range []bool{cfg.checkTarget, cfg.checkComplete, cfg.makeRankCopy, cfg.dropRankCopy, cfg.probeProjects, cfg.rank} {
+		if mode {
+			modeCount++
+		}
 	}
 	if modeCount > 1 {
-		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -probe-projects, or -rank")
+		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, or -rank")
 	}
 
-	if cfg.checkTarget {
+	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy {
 		return target, opts, nil
 	}
 	if cfg.checkComplete {
@@ -540,8 +607,25 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		}
 		return target, opts, nil
 	}
-	if cfg.multiple < 1 {
-		return nil, copyOptions{}, fmt.Errorf("-multiple must be >= 1, got %d", cfg.multiple)
+	if cfg.multiple < 0 {
+		return nil, copyOptions{}, fmt.Errorf("-multiple must be 0 (choose) or >= 1, got %d", cfg.multiple)
+	}
+	if cfg.multiple == 0 {
+		for _, b := range []struct {
+			flag string
+			n    int64
+		}{{"-baseline-documents", cfg.baselineDocuments}, {"-baseline-comments", cfg.baselineComments}, {"-baseline-asks", cfg.baselineAsks}} {
+			if b.n <= 0 {
+				return nil, copyOptions{}, fmt.Errorf("%s is required: -multiple 0 chooses the multiple from every kind's floor, and that kind's count of 2026-12-01 is read from production, so it has no default", b.flag)
+			}
+		}
+	}
+	if strings.TrimSpace(cfg.runStart) != "" {
+		rs, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.runStart))
+		if err != nil {
+			return nil, copyOptions{}, fmt.Errorf("-run-start %q: %w", cfg.runStart, err)
+		}
+		opts.RunStart = rs.UTC()
 	}
 	if opts.OutDir == "" {
 		return nil, copyOptions{}, errors.New("-out is required")

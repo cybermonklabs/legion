@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -11,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,6 +31,46 @@ const copyLargestRule = "the 20 issues whose GET /api/v1/issues/{key}, read thro
 	"(their documents' newest versions' markdown, comments, asks and messages, summed by SQL) together with the issues " +
 	"with the most comments plus references (comments rows plus refs and block_refs rows naming the issue); the copy's " +
 	"20 largest each within 10% of the clone issue it copies, and those clone issues the clone's ceil(20 / m) largest"
+
+// copyRankDatabase is the ranking copy: a file copy of the source, on the source's server, that a
+// server of the head reads the source's answers through. No server starts on the source itself
+// before it multiplies, since a start writes.
+const copyRankDatabase = "dispatch_rank"
+
+// rankCopyDatabase drops copyRankDatabase from the server dsn names and, with create, makes it
+// again as a file copy of from. Both run on a connection to the server's postgres database, since
+// Postgres copies a database no session is connected to.
+func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger *log.Logger) error {
+	if dsn == "" {
+		return errors.New("the ranking copy is made on a server a DSN names")
+	}
+	if from == copyRankDatabase {
+		return fmt.Errorf("the ranking copy is made from the source, not from %s itself", copyRankDatabase)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("the target DSN does not parse: %w", err)
+	}
+	cfg.Database = "postgres"
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("connect to the server's postgres database: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	rank := pgx.Identifier{copyRankDatabase}.Sanitize()
+	if _, err := conn.Exec(ctx, "drop database if exists "+rank); err != nil {
+		return fmt.Errorf("drop the ranking copy %s: %w", copyRankDatabase, err)
+	}
+	if !create {
+		logger.Printf("dropped the ranking copy %s", copyRankDatabase)
+		return nil
+	}
+	if _, err := conn.Exec(ctx, "create database "+rank+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy"); err != nil {
+		return fmt.Errorf("make the ranking copy %s from %s: %w", copyRankDatabase, from, err)
+	}
+	logger.Printf("made the ranking copy %s from %s", copyRankDatabase, from)
+	return nil
+}
 
 // copyStoredTextCandidatesSQL is the $1 issues with the most stored text, the probe projects left out.
 const copyStoredTextCandidatesSQL = `
@@ -57,7 +101,9 @@ const copyTalkCandidatesSQL = `
 type copyAnswerReader func(ctx context.Context, key string) (int64, error)
 
 // httpAnswerReader reads each answer from the server at base with header (the service
-// identity's credential), no query.
+// identity's credential), no query. An answer's bytes are its uncompressed body: the request asks
+// for identity, which also turns off Go's own gzip, and an answer the server compressed anyway is
+// refused rather than counted at its compressed size.
 func httpAnswerReader(client *http.Client, base string, header http.Header) copyAnswerReader {
 	return func(ctx context.Context, key string) (int64, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/issues/"+url.PathEscape(key), nil)
@@ -69,6 +115,7 @@ func httpAnswerReader(client *http.Client, base string, header http.Header) copy
 				req.Header.Add(name, v)
 			}
 		}
+		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := client.Do(req)
 		if err != nil {
 			return 0, err
@@ -80,6 +127,9 @@ func httpAnswerReader(client *http.Client, base string, header http.Header) copy
 		}
 		if resp.StatusCode != http.StatusOK {
 			return 0, fmt.Errorf("GET /api/v1/issues/%s answered %d", key, resp.StatusCode)
+		}
+		if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+			return 0, fmt.Errorf("GET /api/v1/issues/%s answered Content-Encoding %s to Accept-Encoding identity, so its body's bytes are not the answer's", key, enc)
 		}
 		return n, nil
 	}

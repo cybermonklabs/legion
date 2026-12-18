@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
 	"net/http"
@@ -427,5 +428,39 @@ func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
 	verdict := copyCheckResultOf(checkCopyLargest(rec))
 	if verdict.Pass || !strings.Contains(verdict.Detail, smaller[0].Key+" answers") {
 		t.Fatalf("a flawed copy's largest verdict = %+v, want a fail naming %s", verdict, smaller[0].Key)
+	}
+}
+
+// TestAnAnswersBytesAreItsUncompressedBody reads an issue from a server that compresses each
+// answer a client accepts gzip for: the reader asks for identity and counts the body's own bytes,
+// and it refuses a server that compresses the answer anyway, since the count would then be the
+// compressed size.
+func TestAnAnswersBytesAreItsUncompressedBody(t *testing.T) {
+	body := strings.Repeat("an issue's answer, which compresses well. ", 400)
+	var accepted []string
+	alwaysGzip := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accepted = append(accepted, r.Header.Get("Accept-Encoding"))
+		if !alwaysGzip && !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write([]byte(body))
+		_ = gz.Close()
+	}))
+	defer srv.Close()
+	read := httpAnswerReader(srv.Client(), srv.URL, http.Header{"X-Dispatch-User": {"alice"}})
+	n, err := read(context.Background(), "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != int64(len(body)) || accepted[0] != "identity" {
+		t.Errorf("the reader counted %d bytes and sent Accept-Encoding %q; want %d bytes and identity", n, accepted[0], len(body))
+	}
+	alwaysGzip = true
+	if n, err := read(context.Background(), "ACME-1"); err == nil || !strings.Contains(err.Error(), "gzip") {
+		t.Errorf("a compressed answer read as %d bytes, err %v; want a refusal naming its gzip encoding", n, err)
 	}
 }

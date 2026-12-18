@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"strconv"
 
@@ -176,7 +175,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 }
 
 func runPRHeads(args []string) error {
-	fs := flag.NewFlagSet("pr-heads", flag.ExitOnError)
+	fs := newCommandFlagSet("pr-heads", "", "")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
@@ -190,7 +189,7 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

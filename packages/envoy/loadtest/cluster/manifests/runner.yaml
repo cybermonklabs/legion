@@ -45,36 +45,28 @@ spec:
             # loadgen's default root; under -allow-foreign it reads no stack.json from it.
             - name: LOADTEST_ROOT
               value: /work
-            # @cloudsql
-            # For --database cloudsql: the clone's five DSN parts from INFRA-7289's Secret, so the
-            # target guard cluster.sh runs here (loadgen copy -check-target) composes the DSN in
-            # this pod's own command and reads the instance and address the Secret holds.
+            # The run's database by address and login, which the copy's guard and every loadgen
+            # call that opens it compose into a DSN in this pod's own command: the copy's Postgres
+            # pod (postgres-credentials) or a database outside the pod, named by the run, whose
+            # login is the Secret it names.
             - name: DSN_HOST
-              valueFrom:
-                secretKeyRef:
-                  name: __DSN_SECRET_NAME__
-                  key: __DSN_HOST_KEY__
+              value: "__DSN_HOST__"
             - name: DSN_PORT
-              valueFrom:
-                secretKeyRef:
-                  name: __DSN_SECRET_NAME__
-                  key: __DSN_PORT_KEY__
+              value: "__DSN_PORT__"
             - name: DSN_USER
               valueFrom:
                 secretKeyRef:
-                  name: __DSN_SECRET_NAME__
-                  key: __DSN_USER_KEY__
+                  name: __DSN_LOGIN_SECRET__
+                  key: user
             - name: DSN_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: __DSN_SECRET_NAME__
-                  key: __DSN_PASSWORD_KEY__
+                  name: __DSN_LOGIN_SECRET__
+                  key: password
+            - name: DSN_SSLMODE
+              value: __DSN_SSLMODE__
             - name: DSN_INSTANCE
-              valueFrom:
-                secretKeyRef:
-                  name: __DSN_SECRET_NAME__
-                  key: __DSN_INSTANCE_KEY__
-          # @end
+              value: "__DSN_INSTANCE__"
           resources:
             requests:
               cpu: "8"

@@ -528,8 +528,7 @@ const copyHNSWIndexesSQL = `create table loadtest_copy.hnsw_indexes as
 // every live HNSW index row by row too. A vector goes into each HNSW index whose predicate it meets:
 // embeddings_cosine holds every kind's vectors, and migrations 20261206023335 to 20261206023337 add
 // partial indexes for issue, ask and message windows. Dropping them avoids per-row HNSW insertions
-// during both the shift and replication. The separate cmd/dispatch-seed writer drops only its
-// original embeddings_cosine index around its own vector writes.
+// during both the shift and replication.
 //
 // The drop reads every HNSW index of embeddings from the catalog, so one a later migration adds is
 // dropped and rebuilt too. It records each name and definition in loadtest_copy.hnsw_indexes in the
@@ -1526,9 +1525,13 @@ func firstLine(s string) string {
 }
 
 // copyIDFor is the copy id of a copy of the clone at recoveryPoint by multiple, when -copy-id
-// names none.
+// names none; multiple 0 is the multiple the copy chooses.
 func copyIDFor(recoveryPoint time.Time, multiple int) string {
-	return fmt.Sprintf("copy-%s-m%d", recoveryPoint.UTC().Format("20060102T150405Z"), multiple)
+	m := "auto"
+	if multiple > 0 {
+		m = strconv.Itoa(multiple)
+	}
+	return fmt.Sprintf("copy-%s-m%s", recoveryPoint.UTC().Format("20060102T150405Z"), m)
 }
 
 // countCopySide counts each kind, each project's issues by status and each size distribution of

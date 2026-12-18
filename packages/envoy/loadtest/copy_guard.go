@@ -22,23 +22,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// cloudSQLAllowedDatabases are the only databases a Cloud SQL clone target may hold once
-// pre-copy database cleanup has removed broker and legion_*.
+// cloudSQLAllowedDatabases are the only databases a Cloud SQL target may hold once pre-copy
+// database cleanup has removed broker and legion_*: dispatch, the copy's own ranking copy of it
+// (copyRankDatabase), and the system databases.
 var cloudSQLAllowedDatabases = map[string]bool{
-	"dispatch":      true,
-	"postgres":      true,
-	"template0":     true,
-	"template1":     true,
-	"cloudsqladmin": true,
+	"dispatch":       true,
+	copyRankDatabase: true,
+	"postgres":       true,
+	"template0":      true,
+	"template1":      true,
+	"cloudsqladmin":  true,
 }
 
 // inClusterAllowedDatabases are the only databases an in-cluster Postgres copy pod may hold.
 var inClusterAllowedDatabases = map[string]bool{
-	"dispatch":      true,
-	"dispatch_seed": true,
-	"postgres":      true,
-	"template0":     true,
-	"template1":     true,
+	"dispatch":       true,
+	"dispatch_seed":  true,
+	copyRankDatabase: true,
+	"postgres":       true,
+	"template0":      true,
+	"template1":      true,
 }
 
 // copyTargetInfo carries metadata observed by a target's guard before any write runs.
@@ -202,8 +205,8 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if curDB != "dispatch" {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\"", curDB)
+	if curDB != "dispatch" && curDB != copyRankDatabase {
+		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\" or its ranking copy %q", curDB, copyRankDatabase)
 	}
 
 	pgVer, err := probe.serverVersion(ctx)
@@ -292,8 +295,8 @@ func (t inClusterCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if curDB != "dispatch" && curDB != "dispatch_seed" {
-		return copyTargetInfo{}, fmt.Errorf("refusing incluster target: current_database() is %q, want \"dispatch\" or \"dispatch_seed\"", curDB)
+	if curDB != "dispatch" && curDB != "dispatch_seed" && curDB != copyRankDatabase {
+		return copyTargetInfo{}, fmt.Errorf("refusing incluster target: current_database() is %q, want \"dispatch\", \"dispatch_seed\" or %q", curDB, copyRankDatabase)
 	}
 
 	pgVer, err := probe.serverVersion(ctx)

@@ -62,8 +62,8 @@ func googleTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 }
 
 // cloudsqlDefaultVCPUs is the vCPU count a utilization fraction is turned into cores with:
-// production's tier is db-custom-16-61440, 16 vCPUs.
-const cloudsqlDefaultVCPUs = 16.0
+// production's tier is db-custom-32-212992, 32 vCPUs.
+const cloudsqlDefaultVCPUs = 32.0
 
 // cloudsqlPageMax is how many pages of time series one window may take; a 60 s alignment over a
 // step's window is at most a few hundred points, so a longer walk is a paging loop, not a window.
@@ -75,6 +75,9 @@ const cloudsqlPageMax = 32
 // cgroup.json's roles do) beside the fraction Cloud Monitoring reports, and every sample behind
 // them; R6 asks for Postgres's memory beside its CPU, and memory_bytes_mean is that reading.
 type cloudsqlCPUFile struct {
+	// Source names where the reading comes from: cloudsqlCPUSource for this file, podCPUSource
+	// for a step's db-cpu.json (podcpu.go).
+	Source      string    `json:"source,omitempty"`
 	Project     string    `json:"project"`
 	Instance    string    `json:"instance"`
 	DatabaseID  string    `json:"database_id"`
@@ -288,6 +291,7 @@ func errNoCloudSQLSample(metric, databaseID string, ws, we time.Time) error {
 // in bytes, as a share of the instance's RAM where the quota series answered.
 func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus float64, points, memory, quota []cloudsqlPoint) cloudsqlCPUFile {
 	f := cloudsqlCPUFile{
+		Source:           cloudsqlCPUSource,
 		Project:          project,
 		Instance:         instance,
 		DatabaseID:       cloudsqlDatabaseID(project, instance),
@@ -380,7 +384,7 @@ func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2
 	project := fs.String("project", "", "the Google project the instance lives in (required)")
 	instance := fs.String("instance", "", "the Cloud SQL instance's name, which resource.labels.database_id carries as <project>:<instance> (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/cloudsql-cpu.json)")
-	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-16-61440 has 16)")
+	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-32-212992 has 32)")
 	api := fs.String("api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus <n>]")

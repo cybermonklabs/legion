@@ -81,7 +81,8 @@ cleanup() {
 trap cleanup EXIT
 
 # Help must precede resolve_paths (which creates the root), CPU checks and the not-run trap.
-for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step"; do
+for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step" \
+  "$here/polls-limits.sh" "$here/polls-check.sh" "$here/results-load.sh"; do
   for flag in --help -h; do
     LOADTEST_ROOT=$temporary_dir/help-root LOADTEST_SERVER_CPUS=invalid \
       "$script" "$flag" >"$temporary_dir/help.out" 2>"$temporary_dir/help.err" ||
@@ -91,7 +92,7 @@ for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step"; do
       { printf 'FAIL: %s %s did not print clean help before touching the root\n' "$script" "$flag" >&2; exit 1; }
   done
 done
-printf 'PASS: stack, step, series and restart help exits 0 on stdout without touching the root\n'
+printf 'PASS: stack, step, series, restart, polls and results-load help exits 0 on stdout without touching the root\n'
 
 mkdir -p "$fake_bin_dir"
 cat >"${fake_bin_dir}/go" <<'EOF'

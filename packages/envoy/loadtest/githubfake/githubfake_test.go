@@ -820,8 +820,8 @@ func TestTheHeadsCheckRunsAreTheRunsTheFakeAnswers(t *testing.T) {
 	}
 }
 
-// `loadgen github-fake` is Run: it serves the fake on -listen, names the address it took in its
-// first log line, and stops serving when its context ends.
+// `loadgen github-fake` is ParseCommand then Serve: it serves the fake on -listen, names the
+// address it took in its first log line, and stops serving when its context ends.
 func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -829,18 +829,22 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- githubfake.Run(ctx, []string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant"}, writer)
+		command, err := githubfake.ParseCommand([]string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant"})
+		if err == nil {
+			err = githubfake.Serve(ctx, command, writer)
+		}
+		done <- err
 		writer.Close()
 	}()
 	lines := bufio.NewReader(reader)
 	first, err := lines.ReadString('\n')
 	if err != nil {
-		t.Fatalf("Run wrote no line: %v (it returned %v)", err, <-done)
+		t.Fatalf("Serve wrote no line: %v (it returned %v)", err, <-done)
 	}
 	go func() { _, _ = io.Copy(io.Discard, lines) }()
 	address := regexp.MustCompile(`listening on (127\.0\.0\.1:[0-9]+)`).FindStringSubmatch(first)
 	if address == nil {
-		t.Fatalf("Run's first line %q names no address it listens on", first)
+		t.Fatalf("Serve's first line %q names no address it listens on", first)
 	}
 	counts := countsOf(t, "http://"+address[1])
 	if len(counts.Installations) != 2 {
@@ -850,10 +854,10 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Errorf("Run ended with %v; want nil once its context ended", err)
+			t.Errorf("Serve ended with %v; want nil once its context ended", err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("Run still serves 10s after its context ended")
+		t.Fatal("Serve still serves 10s after its context ended")
 	}
 	for _, args := range [][]string{{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"}} {
 		if _, err := githubfake.ParseCommand(args); err == nil {

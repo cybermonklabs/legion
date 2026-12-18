@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -25,8 +27,14 @@ func leStr(le float64) string {
 }
 
 // histObs adds each latency (seconds) as one observation of metric's histogram under labels, as
-// the cumulative _bucket, _count and _sum series the exposition carries.
+// the cumulative _bucket, _count and _sum series the exposition carries, at the bounds of the
+// server's request, pool and live delivery histograms (metrics.LimitBuckets).
 func histObs(delta map[string]float64, metric string, labels map[string]string, latencies ...float64) {
+	histObsAt(delta, metric, labels, metrics.LimitBuckets, latencies...)
+}
+
+// histObsAt is histObs at the bounds of another histogram.
+func histObsAt(delta map[string]float64, metric string, labels map[string]string, bounds []float64, latencies ...float64) {
 	withLE := func(le string) map[string]string {
 		m := map[string]string{"le": le}
 		for k, v := range labels {
@@ -35,15 +43,15 @@ func histObs(delta map[string]float64, metric string, labels map[string]string, 
 		return m
 	}
 	// The series keys do not depend on the latency, so build them once, not per observation.
-	bucketKeys := make([]string, len(metrics.LimitBuckets))
-	for i, b := range metrics.LimitBuckets {
+	bucketKeys := make([]string, len(bounds))
+	for i, b := range bounds {
 		bucketKeys[i] = metricKey(metric+"_bucket", withLE(leStr(b)))
 	}
 	infKey := metricKey(metric+"_bucket", withLE("+Inf"))
 	countKey := metricKey(metric+"_count", labels)
 	sumKey := metricKey(metric+"_sum", labels)
 	for _, lat := range latencies {
-		for i, b := range metrics.LimitBuckets {
+		for i, b := range bounds {
 			if lat <= b {
 				delta[bucketKeys[i]]++
 			}
@@ -579,15 +587,15 @@ func TestJudgeReadsJSONRequestLines(t *testing.T) {
 	mixedLog.WriteString(`time=2026-12-01T12:00:09Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami` + "\n")
 	read := func(log string) (map[routeFamily][]int64, int) {
 		t.Helper()
-		byFamily := map[routeFamily][]int64{}
-		unread, err := requestLinesByFamily(strings.NewReader(log), byFamily)
+		rl := requestLines{byFamily: map[routeFamily][]int64{}}
+		unread, err := rl.read(strings.NewReader(log))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, ms := range byFamily {
+		for _, ms := range rl.byFamily {
 			slices.Sort(ms)
 		}
-		return byFamily, unread
+		return rl.byFamily, unread
 	}
 	text, textUnread := read(textLog.String())
 	mixed, mixedUnread := read(mixedLog.String())
@@ -893,5 +901,422 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	}
 	if h := aggregateHistogram(got.Delta, httpDurationMetric, keepRoute("GET", resultsV1)); h.Count != 60 {
 		t.Errorf("the request count is %g, want 60, from the final log", h.Count)
+	}
+}
+
+// deployWindow is 100 deploy writes, 50 on each route: 95 at 0.5 s (the p95 limit), 4 at 2 s (the
+// p99 limit) and 1 at 2.5 s; and 100 slow answers of GET /api/v1/deploys, a read the family does
+// not hold.
+func deployWindow() map[string]float64 {
+	delta := map[string]float64{}
+	httpObs(delta, "POST", "/api/v1/deploys", "2xx", slices.Repeat([]float64{0.5}, 48)...)
+	httpObs(delta, "POST", "/api/v2/deploys", "2xx", slices.Repeat([]float64{0.5}, 47)...)
+	httpObs(delta, "POST", "/api/v1/deploys", "2xx", 2, 2)
+	httpObs(delta, "POST", "/api/v2/deploys", "2xx", 2, 2, 2.5)
+	httpObs(delta, "GET", "/api/v1/deploys", "2xx", slices.Repeat([]float64{5}, 100)...)
+	return delta
+}
+
+// The deploy write's p95 and p99 hold both write routes together: each passes at its limit (0.5 s,
+// 2 s) and fails one observation over it, naming its id; under 100 writes both are unmeasured,
+// naming the count; and a run whose mix holds no deploy write has no deploy line.
+func TestTheDeployWriteMeasuresJudgeTheWriteLimits(t *testing.T) {
+	at := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: deployWindow()}, DeployMix: true})
+	for _, id := range []string{measureDeployP95, measureDeployP99} {
+		if m := measureByID(t, at, id); m.State != measurePass || !m.Gated {
+			t.Errorf("%s at its limit is %s (gated %t), want a gated pass", id, m.State, m.Gated)
+		}
+	}
+	for _, c := range []struct {
+		over   string
+		change func(map[string]float64)
+	}{
+		{measureDeployP95, func(d map[string]float64) { moveObs(d, "POST", "/api/v2/deploys", "2xx", 0.5, "2xx", 0.75) }},
+		{measureDeployP99, func(d map[string]float64) { moveObs(d, "POST", "/api/v1/deploys", "2xx", 2, "2xx", 2.5) }},
+	} {
+		delta := deployWindow()
+		c.change(delta)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, DeployMix: true})
+		for _, id := range []string{measureDeployP95, measureDeployP99} {
+			want := measurePass
+			if id == c.over {
+				want = measureFail
+			}
+			if s := measureStateOf(t, ms, id); s != want {
+				t.Errorf("one write over %s's limit: %s is %s, want %s", c.over, id, s, want)
+			}
+		}
+		if code, named := reportExit(ms); code != exitFailed || !slices.Contains(named, c.over) {
+			t.Errorf("one write over %s's limit exits %d naming %v, want 1 naming it", c.over, code, named)
+		}
+	}
+	few := map[string]float64{}
+	httpObs(few, "POST", "/api/v2/deploys", "2xx", slices.Repeat([]float64{0.1}, 99)...)
+	under := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: few}, DeployMix: true})
+	for _, id := range []string{measureDeployP95, measureDeployP99} {
+		if m := measureByID(t, under, id); m.State != measureUnmeasured || !m.Gated || !strings.Contains(m.Reason, "99") {
+			t.Errorf("99 writes: %s is %s (gated %t, reason %q), want gated unmeasured naming 99", id, m.State, m.Gated, m.Reason)
+		}
+	}
+	for _, id := range []string{measureDeployP95, measureDeployP99, measureDeployOpenChecks, measureDeployLockWait} {
+		if hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: deployWindow()}}), id) {
+			t.Errorf("a mix that holds no deploy write has a %s line", id)
+		}
+	}
+}
+
+// openChecks is copy facts at multiple with the source's and the copy's open checks.
+func openChecks(multiple int, source, copied int64) *copyFacts {
+	return &copyFacts{Multiple: multiple, SourceOpenChecks: &source, CopyOpenChecks: &copied}
+}
+
+// The copy's open issues with a live production or graph result over the source's are held at
+// least to the copy's multiple: ten times the source's at multiple 10 passes, one fewer fails the
+// run naming deploy.open_checks.ratio, and a copy whose open checks are the source's (a copy at
+// multiple 1 that names 10) fails. A copy.json with no open checks, or a source with none, is
+// unmeasured. The judge reads the counts from copy.json's multiple_rule in C2's shape.
+func TestTheDeployOpenChecksBelowTheMultipleFailTheRun(t *testing.T) {
+	in := judgeInput{Window: windowSeries{Delta: deployWindow()}, DeployMix: true,
+		DeployLock: &deployLockReading{Samples: 3600, LongestS: 1}}
+	pass := in
+	pass.Copy = openChecks(10, 120, 1200)
+	m := measureByID(t, runJudgeMeasures(pass), measureDeployOpenChecks)
+	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 10 || m.Limit == nil || *m.Limit != 10 || m.Comparison != compareAtLeast {
+		t.Errorf("1,200 open checks over 120 at multiple 10: %+v, want a gated pass of 10 at the limit >= 10", m)
+	}
+	for _, c := range []struct {
+		what string
+		copy *copyFacts
+	}{
+		{"1,199 open checks over 120 at multiple 10", openChecks(10, 120, 1199)},
+		{"a copy whose open checks are the source's, at multiple 10", openChecks(10, 120, 120)},
+	} {
+		fail := in
+		fail.Copy = c.copy
+		ms := runJudgeMeasures(fail)
+		if s := measureStateOf(t, ms, measureDeployOpenChecks); s != measureFail {
+			t.Errorf("%s: %s is %s, want a fail", c.what, measureDeployOpenChecks, s)
+		}
+		if code, named := reportExit(ms); code != exitFailed || !slices.Equal(named, []string{measureDeployOpenChecks}) {
+			t.Errorf("%s exits %d naming %v, want 1 naming %s alone", c.what, code, named, measureDeployOpenChecks)
+		}
+	}
+	for _, c := range []struct {
+		what string
+		copy *copyFacts
+	}{
+		{"no copy.json", nil},
+		{"no open checks in copy.json", &copyFacts{Multiple: 10}},
+		{"a source with no open check", openChecks(10, 0, 0)},
+	} {
+		none := in
+		none.Copy = c.copy
+		if m := measureByID(t, runJudgeMeasures(none), measureDeployOpenChecks); m.State != measureUnmeasured || !m.Gated || m.Reason == "" {
+			t.Errorf("%s: %+v, want gated unmeasured with its reason", c.what, m)
+		}
+	}
+
+	step := t.TempDir()
+	record := `{"schema": 1, "multiple": 10,
+		"source": {"kind": "dump", "snapshot_time": "2026-12-19T03:00:00.123456Z", "dump_prefix": "dumps/2026-12-19T03:00:00Z/"},
+		"multiple_rule": {"rule": "smallest whole multiple at which every kind reaches its floor",
+			"source_counts": {"issues": 26499, "open_checks": 120}, "copy_counts": {"issues": 264990, "open_checks": 1200}}}`
+	if err := os.WriteFile(filepath.Join(step, copyRecordFile), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := readStepCopyFacts(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts == nil || facts.Multiple != 10 || facts.SourceOpenChecks == nil || *facts.SourceOpenChecks != 120 ||
+		facts.CopyOpenChecks == nil || *facts.CopyOpenChecks != 1200 || facts.SourceKind != "dump" ||
+		facts.SnapshotTime == nil || !facts.SnapshotTime.Equal(time.Date(2026, 12, 19, 3, 0, 0, 123456000, time.UTC)) {
+		t.Errorf("copy.json read as %+v, want multiple 10, open checks 120 and 1,200, a dump snapshot at 03:00:00.123456Z", facts)
+	}
+}
+
+// The hub's histograms at the server's own bounds.
+func dirtyAges(delta map[string]float64, seconds ...float64) {
+	histObsAt(delta, hubDirtyAgeMetric, nil, dispatchapi.DeliveryViewDirtyAgeBuckets, seconds...)
+}
+
+func recomputeTimes(delta map[string]float64, seconds ...float64) {
+	histObsAt(delta, hubRecomputeMetric, nil, dispatchapi.DeliveryViewRecomputeBuckets, seconds...)
+}
+
+// The hub's measures: the dirty age's p99 passes at 3 s and fails above it, a series with a p99
+// of 4 s and a mean of 0.4 s among them; the recompute's p95 and p99 pass at 0.3 s and 1 s and fail
+// one observation above them; each is unmeasured under 100 observations, naming the count;
+// hub.merges.unacked fails at 1; the GitHub requests of each changed head are reported ungated;
+// and a run that published no merge has no hub line.
+func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservations(t *testing.T) {
+	merges := &mergesRecord{Merges: 60, Envelopes: 120, Acked: 120, Views: 200, ViewsAnswered: 200}
+	window := func(dirty, recompute []float64) judgeInput {
+		delta := map[string]float64{}
+		dirtyAges(delta, dirty...)
+		recomputeTimes(delta, recompute...)
+		return judgeInput{Window: windowSeries{Delta: delta}, Merges: merges}
+	}
+	atDirty := append(slices.Repeat([]float64{0.25}, 98), 3, 3)
+	atRecompute := append(append(slices.Repeat([]float64{0.3}, 95), 1, 1, 1, 1), 2.5)
+	at := runJudgeMeasures(window(atDirty, atRecompute))
+	for _, id := range []string{measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99, measureHubMergesUnacked} {
+		if m := measureByID(t, at, id); m.State != measurePass || !m.Gated {
+			t.Errorf("%s at its limit is %s (gated %t), want a gated pass", id, m.State, m.Gated)
+		}
+	}
+	for _, c := range []struct {
+		what             string
+		dirty, recompute []float64
+		over             string
+	}{
+		{"two dirty ages of 5 s", append(slices.Repeat([]float64{0.25}, 98), 5, 5), atRecompute, measureHubDirtyAgeP99},
+		{"a dirty age whose p99 is 4 s and whose mean is 0.4 s", append(slices.Repeat([]float64{0.3265}, 98), 4, 4), atRecompute, measureHubDirtyAgeP99},
+		{"one recompute of 0.5 s past 95 at 0.3 s", atDirty, append(append(append(slices.Repeat([]float64{0.3}, 94), 0.5), 1, 1, 1, 1), 2.5), measureHubRecomputeP95},
+		{"one more recompute of 2.5 s", atDirty, append(append(slices.Repeat([]float64{0.3}, 95), 1, 1, 1), 2.5, 2.5), measureHubRecomputeP99},
+	} {
+		ms := runJudgeMeasures(window(c.dirty, c.recompute))
+		for _, id := range []string{measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99} {
+			want := measurePass
+			if id == c.over {
+				want = measureFail
+			}
+			if s := measureStateOf(t, ms, id); s != want {
+				t.Errorf("%s: %s is %s, want %s", c.what, id, s, want)
+			}
+		}
+	}
+	under := runJudgeMeasures(window(slices.Repeat([]float64{0.1}, 99), slices.Repeat([]float64{0.01}, 99)))
+	for _, id := range []string{measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99} {
+		if m := measureByID(t, under, id); m.State != measureUnmeasured || !m.Gated || !strings.Contains(m.Reason, "99") {
+			t.Errorf("99 recomputes: %s is %s (gated %t, reason %q), want gated unmeasured naming 99", id, m.State, m.Gated, m.Reason)
+		}
+	}
+
+	lost := window(atDirty, atRecompute)
+	lost.Merges = &mergesRecord{Merges: 60, Envelopes: 120, Acked: 119, Unacked: 1, Views: 200}
+	ms := runJudgeMeasures(lost)
+	if m := measureByID(t, ms, measureHubMergesUnacked); m.State != measureFail || m.Value == nil || *m.Value != 1 {
+		t.Errorf("one envelope the stream did not acknowledge: %+v, want a fail of 1", m)
+	}
+	if code, named := reportExit(ms); code != exitFailed || !slices.Contains(named, measureHubMergesUnacked) {
+		t.Errorf("one unacknowledged envelope exits %d naming %v, want 1 naming %s", code, named, measureHubMergesUnacked)
+	}
+
+	jobs := "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs"
+	withFake := window(atDirty, atRecompute)
+	withFake.GitHubFake = &githubFakeWindow{
+		From: &githubfake.Counts{Requests: map[string]map[string]int{jobs: {"installation": 10}}},
+		To:   &githubfake.Counts{Requests: map[string]map[string]int{jobs: {"installation": 40}}},
+	}
+	if m := measureByID(t, runJudgeMeasures(withFake), measureHubGitHubPerHead); m.Gated || m.Value == nil || *m.Value != 0.5 {
+		t.Errorf("30 requests of the fake over 60 merges: %+v, want 0.5 reported and not gated", m)
+	}
+	if m := measureByID(t, at, measureHubViews); m.Gated || m.Value == nil || *m.Value != 200 {
+		t.Errorf("hub.views is %+v, want the run's 200 views reported", m)
+	}
+	noMerges := window(atDirty, atRecompute)
+	noMerges.Merges = nil
+	for _, id := range []string{measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99, measureHubMergesUnacked} {
+		if hasMeasure(runJudgeMeasures(noMerges), id) {
+			t.Errorf("a run that published no merge has a %s line", id)
+		}
+	}
+}
+
+// Every limit the judge holds the hub to is a bound of the server's own histogram, so a verdict
+// counts the observations at or below it exactly.
+func TestEveryHubLimitIsABoundOfItsSeries(t *testing.T) {
+	if !slices.Contains(dispatchapi.DeliveryViewDirtyAgeBuckets, hubDirtyAgeLimit) {
+		t.Errorf("the dirty age limit %g is not a bound of %s", hubDirtyAgeLimit, hubDirtyAgeMetric)
+	}
+	for _, limit := range []float64{hubRecomputeP95Limit, hubRecomputeP99Limit} {
+		if !slices.Contains(dispatchapi.DeliveryViewRecomputeBuckets, limit) {
+			t.Errorf("the recompute limit %g is not a bound of %s", limit, hubRecomputeMetric)
+		}
+	}
+}
+
+// writeJudgeStep writes a step that holds judge-input.json of a one-hour window and each CPU file
+// given, by its name.
+func writeJudgeStep(t *testing.T, cpu map[string]cloudsqlCPUFile) string {
+	t.Helper()
+	step := t.TempDir()
+	write := func(name string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(step, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(judgeInputFile, judgeInputJSON{Run: reportRun{Window: reportWindow{From: winStart, To: winStart.Add(time.Hour)}}, CPUMinutesExpected: 60})
+	for name, file := range cpu {
+		write(name, file)
+	}
+	return step
+}
+
+// The judge reads the database's CPU from the Postgres pod's db-cpu.json where the step holds it,
+// and from cloudsql-cpu.json where it does not; each CPU line names its source, and the report says
+// that the pod's lines judge Dispatch on a database of its own at production's tier.
+func TestTheDatabaseCPUComesFromThePodWhenTheStepHoldsIt(t *testing.T) {
+	pod := cloudsqlCPUFile{Source: podCPUSource, Instance: "postgres-0", Metric: "pod/postgres-0/postgres cpu usage over cpu limit",
+		Samples: 60, UtilizationP95: 0.5, UtilizationMax: 0.6}
+	cloudSQL := cloudsqlCPUFile{Source: cloudsqlCPUSource, Instance: "scratch-copy", Metric: cloudsqlCPUMetric,
+		Samples: 60, UtilizationP95: 0.9, UtilizationMax: 0.95}
+	in, run, err := readJudgeInput(writeJudgeStep(t, map[string]cloudsqlCPUFile{podCPUFileName: pod, cloudsqlCPUFileName: cloudSQL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.CPUFile != podCPUFileName || in.CPU == nil || in.CPU.Source != podCPUSource {
+		t.Fatalf("the judge read %s (%+v), want the pod's %s", in.CPUFile, in.CPU, podCPUFileName)
+	}
+	ms := runJudgeMeasures(in)
+	for _, id := range []string{measureDBCPUP95, measureDBCPUMax} {
+		m := measureByID(t, ms, id)
+		if m.State != measurePass || !strings.Contains(m.Reason, "source pod") || !strings.Contains(m.Reason, podCPUFileName) {
+			t.Errorf("%s is %+v, want the pod's pass naming its source and file", id, m)
+		}
+	}
+	rep := report{Run: run, Measures: ms, CPU: reportCPUOf(in.CPU, in.CPUFile)}
+	if rep.CPU == nil || rep.CPU.Judges != cpuJudgesPod || !strings.Contains(renderReportMarkdown(rep), cpuJudgesPod) {
+		t.Errorf("the report's CPU section is %+v, want the pod's statement on REPORT.md", rep.CPU)
+	}
+
+	in, _, err = readJudgeInput(writeJudgeStep(t, map[string]cloudsqlCPUFile{cloudsqlCPUFileName: cloudSQL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.CPUFile != cloudsqlCPUFileName || in.CPU == nil || in.CPU.Source != cloudsqlCPUSource {
+		t.Fatalf("with no %s the judge read %s (%+v), want %s", podCPUFileName, in.CPUFile, in.CPU, cloudsqlCPUFileName)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureDBCPUP95); m.State != measureFail || !strings.Contains(m.Reason, "source cloudsql") {
+		t.Errorf("Cloud SQL's p95 of 0.9 is %+v, want a fail naming the cloudsql source", m)
+	}
+}
+
+// A CPU file that holds no sample, or none at all, gives both CPU lines unmeasured and the run exit
+// 2, never a pass; a p95 of 66% and a highest minute of 86% fail both lines and the run exits 1
+// naming both.
+func TestTheDatabaseCPULinesAreUnmeasuredWithNoSampleAndFailAboveTheirLimits(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		cpu  *cloudsqlCPUFile
+	}{
+		{"a CPU file with no sample", &cloudsqlCPUFile{Source: podCPUSource, Samples: 0}},
+		{"no CPU file", nil},
+	} {
+		ms := cpuMeasures(c.cpu, podCPUFileName, 0)
+		for _, m := range ms {
+			if m.State != measureUnmeasured || !m.Gated || m.Value != nil {
+				t.Errorf("%s: %s is %+v, want gated unmeasured with no value", c.what, m.ID, m)
+			}
+		}
+		if code, named := reportExit(ms); code != exitUnmeasured || len(named) != 2 {
+			t.Errorf("%s exits %d naming %v, want 2 naming both CPU lines", c.what, code, named)
+		}
+	}
+	ms := cpuMeasures(&cloudsqlCPUFile{Source: podCPUSource, Samples: 60, UtilizationP95: 0.66, UtilizationMax: 0.86}, podCPUFileName, 60)
+	if code, named := reportExit(ms); code != exitFailed || !slices.Equal(named, []string{measureDBCPUP95, measureDBCPUMax}) {
+		t.Errorf("a p95 of 66%% and a highest minute of 86%% exit %d naming %v, want 1 naming both CPU lines", code, named)
+	}
+}
+
+// tenfoldLoad is a run at the root's ten-times load: its dump 23 hours old at its start, 3,340
+// requests a second offered over the hour and 96% of them sent, the kept mix's 13,550,000 a day
+// at the rate multiple 11.6, and 22,890 sessions held of 23,000 scheduled.
+func tenfoldLoad() judgeInput {
+	snapshot := winStart.Add(-23 * time.Hour)
+	return judgeInput{
+		Window: windowSeries{Delta: map[string]float64{}},
+		Copy:   &copyFacts{Multiple: 10, SourceKind: "dump", SnapshotTime: &snapshot},
+		Load: &loadFacts{RunStart: winStart, Offered: 3340 * 3600, Sent: 3340 * 3600 * 96 / 100, WindowSeconds: 3600,
+			MixDailyTotal: 13_550_000, RateMultiple: 11.6, SessionsHeld: 22_890, SessionsScheduled: 23_000},
+		Floors: floorsTenfold,
+	}
+}
+
+var loadLines = []string{measureRunDumpAge, measureLoadPeakOffered, measureLoadSentOverOffered, measureLoadDayRPS, measureLoadLiveSessions, measureLoadSessionsScheduled}
+
+// -floors tenfold holds the load lines to the root's ten-times load: a run at it passes each; the
+// same run at about a twelfth of the rates and sessions fails the floors; a dump 25 hours old fails
+// the freshness rule; 94% sent fails the sent share. Without the floors each line is reported and
+// not gated, a fail among them.
+func TestTheTenfoldFloorsGateTheLoadLines(t *testing.T) {
+	ms := runJudgeMeasures(tenfoldLoad())
+	for _, id := range loadLines {
+		if m := measureByID(t, ms, id); m.State != measurePass || !m.Gated {
+			t.Errorf("a run at ten times: %s is %+v, want a gated pass", id, m)
+		}
+	}
+	twelfth := tenfoldLoad()
+	load := *twelfth.Load
+	load.Offered, load.Sent, load.RateMultiple, load.SessionsHeld, load.SessionsScheduled =
+		load.Offered/12, load.Sent/12, 1, load.SessionsHeld/12, load.SessionsScheduled/12
+	twelfth.Load = &load
+	code, named := reportExit(runJudgeMeasures(twelfth))
+	for _, id := range []string{measureLoadPeakOffered, measureLoadDayRPS, measureLoadLiveSessions} {
+		if code != exitFailed || !slices.Contains(named, id) {
+			t.Errorf("a run at a twelfth of the load exits %d naming %v, want 1 naming %s", code, named, id)
+		}
+	}
+	stale := tenfoldLoad()
+	older := winStart.Add(-25 * time.Hour)
+	stale.Copy = &copyFacts{Multiple: 10, SourceKind: "dump", SnapshotTime: &older}
+	if m := measureByID(t, runJudgeMeasures(stale), measureRunDumpAge); m.State != measureFail || m.Value == nil || *m.Value != 25 {
+		t.Errorf("a dump 25 hours old: %+v, want a fail of 25 h", m)
+	}
+	short := tenfoldLoad()
+	sent := *short.Load
+	sent.Sent = sent.Offered * 94 / 100
+	short.Load = &sent
+	if s := measureStateOf(t, runJudgeMeasures(short), measureLoadSentOverOffered); s != measureFail {
+		t.Errorf("94%% sent: %s is %s, want a fail", measureLoadSentOverOffered, s)
+	}
+	reported := twelfth
+	reported.Floors = ""
+	rs := runJudgeMeasures(reported)
+	for _, id := range loadLines {
+		if m := measureByID(t, rs, id); m.Gated || !strings.Contains(m.Reason, "-floors tenfold") {
+			t.Errorf("without -floors: %s is %+v, want reported and not gated, naming -floors tenfold", id, m)
+		}
+	}
+	if code, named := reportExit(rs); slices.ContainsFunc(named, func(id string) bool { return slices.Contains(loadLines, id) }) {
+		t.Errorf("without -floors the run exits %d naming %v, want no load line named", code, named)
+	}
+}
+
+// GET /api/v1/projects/{key}/artifacts is judged only with its family: a route of 5,000 a day gets
+// no gated line of its own, and its p95, p99 and largest answer, which the request lines give, are
+// reported on one line of REPORT.md that judges nothing.
+func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
+	lines := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/BET/artifacts status=200 elapsed_ms=900 bytes=478261` + "\n" +
+		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/ACME/artifacts status=200 elapsed_ms=90 bytes=1200` + "\n"
+	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	if _, err := rl.read(strings.NewReader(lines)); err != nil {
+		t.Fatal(err)
+	}
+	if rl.artifactsLargest == nil || *rl.artifactsLargest != 478261 {
+		t.Fatalf("the largest answer of the artifacts listing is %v, want 478,261 bytes", rl.artifactsLargest)
+	}
+	delta := map[string]float64{}
+	httpObs(delta, artifactsRouteMethod, artifactsRoutePattern, "2xx", slices.Repeat([]float64{3}, 100)...)
+	in := judgeInput{Window: windowSeries{Delta: delta}, RouteDaily: map[string]int64{artifactsRouteMethod + " " + artifactsRoutePattern: 5000},
+		ArtifactsLargestBytes: rl.artifactsLargest}
+	ms := runJudgeMeasures(in)
+	base := "route." + artifactsRouteMethod + " " + artifactsRoutePattern
+	for _, id := range []string{base + ".p95", base + ".p99", base + ".largest_answer_bytes"} {
+		if m := measureByID(t, ms, id); m.Gated || m.Value == nil {
+			t.Errorf("%s is %+v, want a value reported and not gated", id, m)
+		}
+	}
+	if code, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, base) }) {
+		t.Errorf("3 s answers of the artifacts listing exit %d naming %v, want no line of the route judged alone", code, named)
+	}
+	md := renderReportMarkdown(report{Measures: ms})
+	if !strings.Contains(md, artifactsRouteMethod+" "+artifactsRoutePattern+", judged only with its family: p95 ") || !strings.Contains(md, "largest answer bytes 478261 bytes") {
+		t.Errorf("REPORT.md holds no line of the artifacts listing's p95, p99 and largest answer:\n%s", md)
 	}
 }

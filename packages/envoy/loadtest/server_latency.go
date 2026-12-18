@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -516,20 +515,44 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 }
 
 func runServerLatency(args []string) error {
-	return serverLatency(args, os.Stdout, os.Stderr)
+	return serverLatency(args, os.Stdout)
 }
 
 // serverLatency runs the command with args, writes its report to stdout and answers an error when
 // the run fails or takes no verdict.
-func serverLatency(args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+func serverLatency(args []string, stdout io.Writer) error {
+	fs := newCommandFlagSet("server-latency", "-log <step>/dispatch.log -from <RFC 3339> [-to <RFC 3339>] [-routes <file>] [-scheduled <step>/summary.json]",
+		fmt.Sprintf(`Judges the server's own time per route from Dispatch's request lines in a step's dispatch.log:
+the one line each served request writes (msg="dispatch: request", internal/dispatch/accesslog).
+It reduces the lines whose time is in [-from, -to] by method and route pattern to a table: the
+count, p50, p95 and p99 of elapsed_ms by nearest rank, the max, the count of %s ms or more, the
+5xx and 503 counts, and the mean of db_ms. Each judged route passes with p95 at most %d ms, p99
+at most %s ms, and 1,000 x its 5xx at most its count.
+
+-routes lists the routes the run must cover, one "<METHOD> <route pattern>" a line, as the request
+line names them (blank lines and # lines skipped). A listed route with no line fails the run, and
+a route it does not list is reported as "not listed" and not judged. Without -routes every route
+is judged. A request line that does not parse is counted, named by its line number, and fails the
+run; a line that is no request line is skipped and counted.
+
+-scheduled reads the step's summary.json and needs -routes. Each mix line of requests.routes,
+keyed "<caller> GET <template>", is credited to the one listed route whose pattern its template's
+path (before its ?) matches segment by segment, a {...} segment of either matching any one
+segment; a mix line that matches no listed route, or several, fails the run and is credited to
+none. Beside each listed route the table gives the generator's scheduled, dropped, sent and
+answered counts and the server's 200s and 304s, and the route also fails where nothing was
+scheduled for it, where its 200s are more than 5%% below its schedule, where it answered any 304
+(the mix sends no If-None-Match), or where a sent request has no request line. A step that
+summary.json sets aside takes no verdict: each route's verdict is the set-aside reason.
+
+It prints the report, then exits 1 when the run fails or takes no verdict. polls-limits.sh judges
+each polls step with it.`, num(slowRequestMs, 0), latencyP95LimitMs, num(latencyP99LimitMs, 0)))
 	logPath := fs.String("log", "", "the step's dispatch.log (required)")
 	fromText := fs.String("from", "", "the window's start, RFC 3339 (required): meta.json's window_start")
 	toText := fs.String("to", "", "the window's end, RFC 3339 (default: the log's end)")
 	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
-	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
-	if err := fs.Parse(args); err != nil {
+	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs -routes)")
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

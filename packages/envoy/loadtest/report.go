@@ -28,6 +28,20 @@ type report struct {
 	// reads fleet.json into it (loadgen fleet-peers) and the report carries it ungated, beside the
 	// run's identity.
 	Fleet *reportFleet `json:"fleet,omitempty"`
+	// CPU says where the database's CPU lines came from and what they judge; nil for a run whose
+	// step holds no CPU file.
+	CPU *reportCPU `json:"cpu,omitempty"`
+}
+
+// reportCPU is the source of the report's database CPU lines: the source (pod or cloudsql), the
+// file the judge read, the database it measured by name, the metric as that file names it, and
+// what the lines judge.
+type reportCPU struct {
+	Source   string `json:"source"`
+	File     string `json:"file"`
+	Instance string `json:"instance"`
+	Metric   string `json:"metric"`
+	Judges   string `json:"judges"`
 }
 
 // reportFleet is the report's fleet.peers (P-195 items 1 and 6): one entry per Dispatch process of
@@ -101,7 +115,8 @@ const (
 type measureComparison string
 
 const (
-	compareAtMost measureComparison = "<="
+	compareAtMost  measureComparison = "<="
+	compareAtLeast measureComparison = ">="
 )
 
 // measureValueKind says how a measure's value was had.
@@ -115,11 +130,11 @@ const (
 
 // The units of a measure's value and limit.
 const (
-	unitSeconds   = "s"
-	unitRatio     = "ratio"
-	unitCount     = "count"
-	unitBytes     = "bytes"
-	unitPerSecond = "1/s"
+	unitSeconds        = "s"
+	unitRatio          = "ratio"
+	unitCount          = "count"
+	unitBytes          = "bytes"
+	unitSendsPerSecond = "sends/s"
 )
 
 // The ids of the measures whose id names no family, route or probe line. Each id is stable: a

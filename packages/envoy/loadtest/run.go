@@ -138,6 +138,9 @@ type runConfig struct {
 	// githubFake is -github-fake: the GitHub fake's base URL, whose counts the run reads at the
 	// window's start and end into github-fake.json; "" for a run that names no fake.
 	githubFake string
+	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-views): perDay 0 for a
+	// run that publishes no merge.
+	merges mergesConfig
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -367,6 +370,9 @@ Other environment:
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
+	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
+	mergeHeadsPath := fs.String("merge-heads", "", "seeded-heads.json of loadgen pr-heads, whose open heads of the copy's deploy repository the merges close (required with -merges-per-day)")
+	mergeViews := fs.Int("merge-views", 0, fmt.Sprintf("delivery views the run holds open on /ws/live while it publishes merges, each a timeline of the deploy repository (0: %d for each multiple of -copy's copy.json, %d without one)", mergeViewsPerMultiple, mergeViewsPerMultiple))
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -645,6 +651,26 @@ Other environment:
 	if *liveStale < 0 || *liveStale > *live || (*liveStale > 0 && (!*liveResume || *restartAt == 0)) {
 		return fmt.Errorf("-live-stale must be 0 to -live (%d), and needs -live-resume and -restart-at", *live)
 	}
+	switch {
+	case *mergesPerDay < 0 || *mergeViews < 0:
+		return fmt.Errorf("-merges-per-day %g and -merge-views %d may not be negative", *mergesPerDay, *mergeViews)
+	case *mergesPerDay > 0 && *mergeHeadsPath == "":
+		return errors.New("-merge-heads is required with -merges-per-day: the seeded heads whose open ones the merges close")
+	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeViews != 0):
+		return errors.New("-merge-heads and -merge-views are only for a run that publishes merges (-merges-per-day)")
+	}
+	var heads []prHead
+	if *mergesPerDay > 0 {
+		if heads, err = readMergeHeads(*mergeHeadsPath); err != nil {
+			return err
+		}
+		if *mergeViews == 0 {
+			*mergeViews = mergeViewsPerMultiple
+			if ms != nil {
+				*mergeViews *= max(ms.copy.Multiple, 1)
+			}
+		}
+	}
 	if *name == "" {
 		*name = filepath.Base(filepath.Clean(*out))
 	}
@@ -681,6 +707,7 @@ Other environment:
 		mixReplay:  ms,
 		probe:      *probe,
 		githubFake: *githubFake,
+		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews},
 	}, sf)
 }
 
@@ -1111,6 +1138,13 @@ func execute(cfg runConfig, sf seedFile) error {
 		}
 		meta.Replay = &st.replay.meta
 	}
+	var merges *mergesRun
+	if cfg.merges.perDay > 0 {
+		if merges, err = st.startMerges(ctx, a); err != nil {
+			return err
+		}
+		defer merges.stop()
+	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
 
@@ -1138,6 +1172,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		go func() {
 			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, sleepUntil)
 		}()
+	}
+	if merges != nil {
+		merges.publish(ctx, st.winStart, st.winEnd)
 	}
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
@@ -1197,6 +1234,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			lg.Printf("the GitHub fake's counts: %s; the GitHub budgets are unmeasured", window.Error)
 		}
 		writeJSONFile(filepath.Join(cfg.out, githubFakeFile), window, 0o644, lg)
+	}
+	if merges != nil {
+		merges.finish(cfg.out, lg)
 	}
 	pr.wait()
 	// The sockets close on cancel, so their open counts are read now, while they are still open at

@@ -593,7 +593,7 @@ func sampledPeakMeasures(peaks *sampledPeaks) []measure {
 	}
 	add(measureDocumentEditorsPeak, peaks.DocumentEditors, unitCount, gauge)
 	add(measureRoomResidentBytesPeak, peaks.RoomResidentBytes, unitBytes, gauge)
-	add(measureRoomSyncSendsPeak, peaks.RoomSyncSendsPerSecond, unitPerSecond,
+	add(measureRoomSyncSendsPeak, peaks.RoomSyncSendsPerSecond, unitSendsPerSecond,
 		"sampled peak: the highest rate of one process between two of its scrapes, every channel summed")
 	return out
 }
