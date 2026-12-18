@@ -597,7 +597,7 @@ func (l *lease) GiveUp(term uint64) {
 // lease is released, so it lets go of the deliver subject only once another pod receives it, or
 // once no other pod has taken the lease.
 func (l *lease) Successor() (taken, receiving bool, err error) {
-	entry, err := l.kv.Get(l.key)
+	entry, err := l.bucket().Get(l.key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, false, nil
 	}
