@@ -4,13 +4,21 @@
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 
-import { applyKeptRows, listKeptDocuments, memoryPendingEdits } from "../src/pending-edits";
+import {
+  applyKeptRows,
+  listKeptDocuments,
+  memoryPendingEdits,
+  type RowWriter,
+} from "../src/pending-edits";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { artifactId, serverWith, typeInto } from "./pending-fixture";
 
 withFakeIndexedDB();
 
-const alice = { document: "Alice's notes", login: "alice" };
+const alice: RowWriter = {
+  document: { issue: "INFRA-1", name: "Alice's notes", slug: "alices-notes-md" },
+  login: "alice",
+};
 
 test("Apply copies rows a tab keeps in memory at the current count, in order, under one new client, and removes the sources", async () => {
   const artifact = artifactId();
