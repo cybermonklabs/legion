@@ -501,7 +501,7 @@ class JudgeTest(unittest.TestCase):
         path = self.write_local_judgments({"item": ITEM, "grade": 0})
         with self.assertRaisesRegex(ScoreRefused,
                                     "a local judgments file needs the judge prompt to check its prompt hash"):
-            quality_judge.prepare_judgments(None, setup, Path(path).read_bytes())
+            quality_judge.prepare_judgments(setup, Path(path).read_bytes())
 
     def test_preview_fills_found_context_and_joins_version_one_by_id(self):
         later = self.directory / "later.gz"
@@ -565,8 +565,8 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(len(self.judgment_writes()), 2)
 
     def test_no_save_uploads_nothing_and_keeps_new_grades_for_the_next_run(self):
-        # score --no-save writes nothing to Dispatch, judgments included: the two new grades stay
-        # in the cache, and the next run with that cache reads them and calls the judge for none.
+        # score --no-save writes nothing to Dispatch, judgments included: the two new grades stay in the
+        # cache, and the next --no-save run with that cache reads them and calls the judge for none.
         # The fake dispatch command logs every upload (writes.jsonl), so an upload of the grades,
         # as the release before made, fails the first assertion.
         self.put("set-v2.jsonl.gz", data(agent("A001", context=context()), meta={**header(2), "judge_model": SET_MODEL}))
@@ -1174,7 +1174,7 @@ class GatewayDownTest(unittest.TestCase):
         self.stored = Path(path).read_bytes()
         self.written.append([json.loads(line) for line in self.stored.splitlines()])
 
-    def grade(self, items=(EXTRA_A, EXTRA_B), workers=1):
+    def grade(self, items=(EXTRA_A, EXTRA_B), workers=1, keep_dir=None):
         test = self
 
         class Artifacts:
@@ -1191,9 +1191,11 @@ class GatewayDownTest(unittest.TestCase):
         candidates = {("A001", item): None for item in items}
         gateway = quality_judge._gateway_settings(self.url, KEY_ENV)
         judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
-        artifacts = Artifacts()
-        inputs = quality_judge._judgment_input(judge, artifacts, b"")
-        return quality_judge._grade(judge, artifacts, Items(),
+        store = quality_judge.IssueJudgments(Artifacts(), KEY_ENV)
+        if keep_dir is not None:
+            store = quality_judge.KeptJudgments(store, keep_dir)
+        inputs = quality_judge._judgment_input(judge, store, b"")
+        return quality_judge._grade(judge, store, Items(),
                                     {query.id: query for query in query_set.queries}, candidates, {},
                                     gateway, workers, inputs=inputs)
 
@@ -1231,6 +1233,19 @@ class GatewayDownTest(unittest.TestCase):
         self.assertEqual((grades["A001", EXTRA_A], grades["A001", EXTRA_B], unjudged), (2, 2, {}))
         self.assertEqual(refused, {})
 
+    def test_a_gateway_down_from_the_first_call_refuses_with_its_error_whether_grades_are_published_or_kept(self):
+        # A full outage grades nothing. The run still ends with the gateway's error and names where
+        # grades go, both when it publishes them and when it keeps them (score --no-save).
+        keep = Path(self.enterContext(tempfile.TemporaryDirectory())) / "kept"
+        judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
+        for mode, keep_dir, target in (("publish", None, judge.filename), ("keep", keep, keep / judge.filename)):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ScoreRefused) as stopped:
+                    self.grade(items=(EXTRA_B,), keep_dir=keep_dir)
+                self.assertEqual(str(stopped.exception), f"judge gateway HTTP 503; 0 grades written to {target}")
+                self.assertEqual(self.written, [])
+                self.assertFalse(keep.exists())
+
     def test_truncated_gateway_answer_is_waited_out_and_graded(self):
         self.down, self.truncate_once = False, True
         with unittest.mock.patch.object(quality_judge, "_GATEWAY_WAITS", (0.125,)), \
@@ -1241,6 +1256,47 @@ class GatewayDownTest(unittest.TestCase):
         self.assertEqual(grades, {("A001", EXTRA_A): 2, ("A001", EXTRA_B): 2})
         self.assertEqual(unjudged, {})
         self.assertEqual(refused, {})
+
+
+class KeptJudgmentsTest(unittest.TestCase):
+    """score --no-save keeps its new grades in the cache and reads them back with the published ones."""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
+
+    def row(self, item, grade, **reason):
+        return {"query": "A001", "item": item, "grade": grade, **reason, "model": self.judge.model,
+                "prompt": self.judge.prompt.hash, "at": STAMP}
+
+    def test_a_published_grade_wins_over_a_kept_one_unless_only_the_kept_row_answers(self):
+        # A saving run, gate, production and outcome never read the cache: they grade again and
+        # publish. A later --no-save run must score with those published grades, as they would.
+        published = json_lines(self.row(EXTRA_A, 3), self.row(EXTRA_B, 2),
+                               self.row(ITEM, None, unjudged="item unavailable"))
+        (self.directory / self.judge.filename).write_bytes(json_lines(
+            self.row(EXTRA_A, 1), self.row(EXTRA_B, None, unjudged="item unavailable"), self.row(ITEM, 0)))
+
+        class Artifacts:
+            def read_judgments(self, name):
+                return published, "sha256:published"
+
+        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts(), KEY_ENV), self.directory)
+        saved, token = store.read(self.judge)
+        self.assertEqual({item: saved["A001", item] for item in (EXTRA_A, EXTRA_B, ITEM)},
+                         {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2), ITEM: self.row(ITEM, 0)})
+        self.assertEqual(token, "sha256:published")
+
+    def test_a_write_cut_off_part_way_leaves_the_previous_file_whole(self):
+        # A torn line would make every later --no-save run refuse the kept file.
+        path = self.directory / self.judge.filename
+        quality_judge._write_judgments(path, {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2)})
+        before = path.read_bytes()
+        with self.assertRaises(TypeError):
+            quality_judge._write_judgments(path, {EXTRA_A: self.row(EXTRA_A, 1),
+                                                  EXTRA_B: {**self.row(EXTRA_B, 0), "at": object()}})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(self.directory.iterdir()), [path])
 
 
 
