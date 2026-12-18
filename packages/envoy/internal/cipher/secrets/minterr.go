@@ -32,6 +32,10 @@ import (
 // nothing where there are none.
 // Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
 // the google-login minter holds each token of a login that declares its scopes to.
+// Person is the person the releasing session acts for, as record.CanonicalLogin answers the
+// session's operator, and "" for a session that acts for no person: a service's pod, a machine's
+// own session, and a person's pod BROKER_POD_OPERATORS no longer maps. Only the userdata minter
+// reads it, and it refuses a request without one.
 type MintRequest struct {
 	Name         string
 	Source       string
@@ -41,6 +45,7 @@ type MintRequest struct {
 	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
+	Person       string
 
 	// Check asks the minter whether it could serve this request, without serving it; only the
 	// github-app minter reads it. A check mints exactly what a release would mint, by the same
