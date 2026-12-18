@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
@@ -1167,16 +1168,18 @@ func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t
 }
 
 // M merges and reaches the merge's gate at head-m while X, a task M needs through Y, runs again
-// after Y was done. M's own needs are done, so the read of head-m is asked at once: a read that
-// lacks an input sends M back while X still runs, rather than after X is done.
+// after Y was done: X passed, Y started on its head and was done, and X went back to its
+// implementation step (returned). M's own needs are done, so the read of head-m is asked at once: a
+// read that lacks an input sends M back while X still runs, rather than after X is done.
 //
 // The fault it catches is a gate that asks the read of M's head only once every other task is done.
 func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "y", steps: []string{"implementer"}, agents: []claim.Agent{"impl-y"}, needs: []string{"x"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"y"}, state: record.TaskRunning, place: stepPlace(2)})
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "m", "head-m"); err != nil {
 			return err
@@ -1285,16 +1288,17 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 }
 
 // D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
-// its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
-// the merge does not move the issue on while work of its plan runs.
+// its gate. X, a task D needs, runs again after it passed (returned): D's gate stays shut until X is
+// done, so the merge does not move the issue on while work of its plan runs.
 //
 // The fault it catches is a gate that opens for a merged D before it checks the other tasks.
 func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a", "x"}, state: record.TaskRunning, place: stepPlace(2)})
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
 			return err
@@ -1630,6 +1634,22 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 		c.Place != stepPlace(1) || c.Counts.Pass != 1 || c.JoinAttempt <= before {
 		t.Fatalf("C, an attester with no stored run, after a settle = %+v, want it joined again at its step, one pass counted", c)
 	}
+}
+
+// returned takes task id, which passed, back to its first step as the daemon's return does
+// (Engine.returnToImplementation): its move back to running counts one pass (recordtest.PutTasks),
+// and its start writes the run of its implementer's step, as the fixture's start of a running task
+// does.
+func (f *attestationFixture) returned(id string) {
+	f.t.Helper()
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		return recordtest.PutTasks(f.t.Context(), tx, record.NewStore(), stepClock, []record.PlanTask{{Issue: f.issue.Key, Generation: 1, Task: id,
+			State: record.TaskRunning, Place: stepPlace(1), Counts: record.ReturnCounts{Pass: 1}}})
+	})
+	standAsRows(f.t, f.pool, f.issue.Key)
+	onTask(f.t, f.pool, f.engine, f.issue.Key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.start(ctx, tx, s, s.walk.endingRole(s.workPhase()), record.WaitedStart{}, taskPull{})
+	})
 }
 
 // queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
