@@ -217,6 +217,56 @@ func TestABacklinkCountHoldsNoEdgeOfAPrivateProject(t *testing.T) {
 	}
 }
 
+// TestAnIssueReferencesReadHoldsNoNodeOfAPrivateProject: GET /api/v1/issues/{key}/references of
+// the public issue, and GET /api/v2/issues/{key}/references with relation linked_from and links,
+// carry neither the comment on the private project's issue that mentions the public issue (its id
+// and words, a row of linked_from) nor the private issue the comment on the public issue mentions
+// (its title, a row of links) to any caller that does not read the private project: the callers of
+// deniedReaders, the deployment's shared session token, and a restricted member the project's
+// list does not name. The owner and the listed person are shown both rows, the control that each
+// is there to leave out.
+func TestAnIssueReferencesReadHoldsNoNodeOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateReferencesRig(t)
+	const restrictedPerson = "frank@example.com"
+	seedMember(t, rig.database, rig.deps, restrictedPerson, "restricted", "")
+	callers := append(rig.deniedReaders(t), rig.credentialCallers(t)[2], documentCaller{
+		name:    "a restricted member the private project's list does not name, at a browser",
+		present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", restrictedPerson) },
+	})
+	issue := rig.public.issue
+	reads := []struct {
+		path string
+		// carried is what the private project's rows carry: the control reads each of shown.
+		carried, shown []string
+	}{
+		{"/api/v1/issues/" + issue + "/references", []string{rig.privateComment, privateCommentWords, privateIssueTitle}, []string{rig.privateComment, privateIssueTitle}},
+		{"/api/v2/issues/" + issue + "/references?relation=linked_from", []string{rig.privateComment, privateCommentWords}, []string{rig.privateComment}},
+		{"/api/v2/issues/" + issue + "/references?relation=links", []string{privateIssueTitle}, []string{privateIssueTitle}},
+	}
+	for _, read := range reads {
+		for _, login := range projectReaders {
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, login)
+			for _, shown := range read.shown {
+				if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), shown) {
+					t.Errorf("GET %s as %s: want the private project's row, carrying %q: %d %s", read.path, login, shown, answer.Code, answer.Body.String())
+				}
+			}
+		}
+		for index, caller := range callers {
+			answer := rig.answer(caller, http.MethodGet, read.path, "", "")
+			if answer.Code != http.StatusOK && index == 0 {
+				t.Fatalf("GET %s, %s: %d %s, want the read the rows are compared on", read.path, caller.name, answer.Code, answer.Body.String())
+			}
+			for _, carried := range read.carried {
+				if strings.Contains(answer.Body.String(), carried) {
+					t.Errorf("GET %s, %s: the answer carries %q, of the private project: %d %s", read.path, caller.name, carried, answer.Code, answer.Body.String())
+				}
+			}
+		}
+	}
+}
+
 // TestAnEventPayloadsAskCountHoldsNoEdgeOfAnotherPrivateProject: the referenced_by_count that the
 // public issue's ask carries in the payload of its event, in both versions of the public issue's
 // event feed, is one less than the owner's own read of the ask counts, for the owner, the listed
