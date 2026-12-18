@@ -1080,19 +1080,25 @@ if [ -n "$expect_fail" ]; then
   # other control character but a tab and a line feed: the tested commit writes the report. An
   # assertion's message opens with the matcher's line, `expect(<receiver>)…`, after `Error: `, or,
   # where the assertion names a message of its own, with `Error: <that message>`, a blank line and
-  # the matcher's line. An assertion of a locator or a page retries until its timeout, and Playwright
-  # reports an error that ends the wait, a crashed or closed page or a box never found, as that
-  # assertion failing with the same first lines; it writes `Timeout: <n>ms` after the matcher's
-  # line only where the wait ran out, and the error as an `Error: ` line. So such an assertion
-  # counts only with that Timeout line and no Error line after the matcher's line. A result that
-  # timed out or was interrupted after a soft assertion failed does not count either.
+  # the matcher's line; `expect.poll` puts that message in front a second time, so it may stand
+  # again, alone, before the matcher's line. An assertion of a locator or a page retries until its
+  # timeout, and Playwright reports an error that ends the wait, a crashed or closed page or a box
+  # never found, as that assertion failing with the same first lines; it writes `Timeout: <n>ms`
+  # after the matcher's line only where the wait ran out, and the error as an `Error: ` line. So
+  # such an assertion counts only with that Timeout line and no Error line after the matcher's
+  # line. A result that timed out or was interrupted after a soft assertion failed does not count
+  # either.
   read -r -d '' control_program << 'JQ' || true
 def shown: gsub("\u001b\\[[0-9;?]*[ -/]*[@-~]"; "") | gsub("[\\x00-\\x08\\x0b-\\x1f\\x7f]"; "");
 def first_line: split("\n")[0];
 def matcher: split("\n") as $l | split("\n\n") as $p
   | if ($l[0] | test("^(Error: )?expect\\(")) then [$l[0], $l[1:]]
-    elif ($l[0] | startswith("Error: ")) and (($p[1] // "") | startswith("expect(")) then
-      ($p[1:] | join("\n\n") | split("\n")) as $m | [$m[0], $m[1:]]
+    elif ($l[0] | startswith("Error: ")) then
+      ($p[0] | ltrimstr("Error: ")) as $named
+      | ([range(1; $p | length) | select($p[.] | startswith("expect("))] | first) as $at
+      | if $at != null and ($p[1:$at] | all(. == $named)) then
+          ($p[$at:] | join("\n\n") | split("\n")) as $m | [$m[0], $m[1:]]
+        else null end
     else null end;
 [.[] | "[\(.project)] \(.at) \(.title)" as $row | (.error | if . == null then null else shown end) as $e
   | ($e | if . == null then null else matcher end) as $m

@@ -201,6 +201,11 @@ const locatorAssertion = (ended: { timeout?: true; error?: string; log?: string[
 const asserted = locatorAssertion({ timeout: true });
 const valueAssertion = `Error: ${message}\n\n${esc}[2mexpect(${esc}[22m${esc}[31mreceived${esc}[39m${esc}[2m).${esc}[22mtoBe${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m) // Object.is equality${esc}[22m\n\nExpected: 2\nReceived: 1\n${quoted}`;
 const thrown = `Error: ${message}\n    at openBox (/scratch/src/packages/dispatch/e2e/textarea-lists.ts:88:11)${quoted}`;
+// What `expect.poll(…, { message })` writes when its value never matches: the message twice, as
+// the poll and the matcher inside it each put it in front, then the matcher's line, the diff, and
+// the call log of the poll's wait.
+const pollAssertion = `Error: ${message}\n\n${message}\n\n${esc}[2mexpect(${esc}[22m${esc}[31mreceived${esc}[39m${esc}[2m).${esc}[22mtoMatchObject${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m)${esc}[22m\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   "failed": Array [],\n+   "failed": Array [\n+     "shorter",\n+   ],\n  }\n\nCall Log:\n- Timeout 15000ms exceeded while waiting on the predicate\n${quoted}`;
+const otherParagraphFirst = `Error: ${message}\n\nthe draft could not be read\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 1\n${quoted}`;
 const setupAssertion = `Error: ${matcher.replace("toHaveValue", "toBeVisible")}\n\nLocator: getByRole('textbox')`;
 const timedOut = "Test timeout of 30000ms exceeded.";
 const held = `^Error: ${message}$`;
@@ -731,6 +736,26 @@ host.test(
     expect(control("w7", undefined, failedAt(asserted))).toEqual({
       exit: 1,
       line: against("has the outcome none"),
+    });
+  }
+);
+
+host.test(
+  "w8: --expect-fail holds where the named assertion is a poll's, whose message stands twice before the matcher's line: exit 0",
+  () => {
+    expect(control("w8", "unexpected", failedAt(pollAssertion))).toEqual({
+      exit: 0,
+      line: ok(`failed first at an assertion the regex matches: Error: ${message}`),
+    });
+  }
+);
+
+host.test(
+  "w9: --expect-fail does not hold where a paragraph other than the named message stands between the message and a matcher's line: exit 1",
+  () => {
+    expect(control("w9", "unexpected", failedAt(otherParagraphFirst))).toEqual({
+      exit: 1,
+      line: against(`failed first at no assertion: Error: ${message}`),
     });
   }
 );

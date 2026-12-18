@@ -143,6 +143,7 @@ The control holds, and the script exits 0, only when all of these hold:
 
 A row that passed does not count against it.
 An assertion's message opens with the matcher's line, `expect(<receiver>)…`, after `Error: `, or, where the assertion names a message of its own, with `Error: <that message>`, a blank line and the matcher's line;
+`expect.poll(…, { message })` puts that message in front twice, so it may stand again, alone, between them, and nothing else may;
 a test timeout, a fixture or a hook that throws, a thrown error, or an assertion before the one the regular expression names, such as a setup's `toBeVisible`, holds no control.
 An assertion of a locator or a page retries until its timeout, and Playwright reports an error that ends the wait as that assertion failing, with the same first lines: a crashed or closed page, or a box never found.
 It writes `Timeout:` only where the wait ran out, and the error as an `Error: ` line after the matcher's line (`Error: Page crashed`, `Error: element(s) not found`), so the condition on an assertion of a locator or a page holds none of these as a control.
