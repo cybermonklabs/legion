@@ -71,7 +71,14 @@
       "Cores.Workflow.ProgressCloseActs",
       "Cores.Workflow.ProgressCloseCx",
       "Cores.Workflow.ProgressCloseCx2",
-      "Cores.Workflow.ProgressHolds"
+      "Cores.Workflow.ProgressHolds",
+      "Cores.Workflow.ProgressRelease",
+      "Cores.Workflow.Faults.ProgressLackingWaits",
+      "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ProgressGateUnreadWaits",
+      "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
+      "Cores.Workflow.Faults.ProgressMergedGateWaits",
+      "Cores.Workflow.Faults.ProgressLinkedRejection"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5430,7 +5437,32 @@
     { "name": "Workflow.Progress.Holds.agent_held_moves", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_agent_held_moves" },
     { "name": "Workflow.Progress.Holds.agent_free_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_agent_free_control" },
     { "name": "Workflow.Progress.Holds.stale_children_excluded", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_children_excluded" },
-    { "name": "Workflow.Progress.Holds.stale_free_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_free_control" }
+    { "name": "Workflow.Progress.Holds.stale_free_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_free_control" },
+    { "name": "Workflow.Progress.owed_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_owed_releases" },
+    { "name": "Workflow.Progress.report_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_report_releases" },
+    { "name": "Workflow.Progress.read_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_read_releases" },
+    { "name": "Workflow.Progress.join_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_join_releases" },
+    { "name": "Workflow.Progress.waitsOn_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_waitsOn_releases" },
+    { "name": "Workflow.Progress.needsWait_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_needsWait_releases" },
+    { "name": "Workflow.Progress.acceptance_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_acceptance_releases" },
+    { "name": "Workflow.Progress.pullRequestElsewhere_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_pullRequestElsewhere_releases" },
+    { "name": "Workflow.Progress.reviewRound_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_reviewRound_releases" },
+    { "name": "Workflow.Progress.closeHeld_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_closeHeld_releases" },
+    { "name": "Workflow.Progress.mergedIntoIssueBase_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_mergedIntoIssueBase_releases" },
+    { "name": "Workflow.Progress.mergeQueued_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_mergeQueued_releases" },
+    { "name": "Workflow.Progress.startReady_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_startReady_releases" },
+    { "name": "Workflow.Progress.engineMove_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_engineMove_releases" },
+    { "name": "Workflow.Progress.held_releases", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_releases" },
+    { "name": "Workflow.Progress.held_moves", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_moves" },
+    { "name": "Workflow.Progress.HeldOccupantCx.cx_unreleased", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_cx_unreleased" },
+    { "name": "Workflow.Progress.HeldOccupantCx.control_released", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_control_released" },
+    { "name": "Workflow.Faults.ProgressMergedGateWaits.refutes", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_refutes" },
+    { "name": "Workflow.Faults.ProgressMergedGateWaits.planted_releasable", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_planted_releasable" },
+    { "name": "Workflow.Faults.ProgressMergedGateWaits.control", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_control" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.refutes", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_refutes" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.run_refutes", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_run_refutes" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.planted2_stale", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_planted2_stale" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.control", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_control" }
   ],
   "faults": [
     {
@@ -7109,6 +7141,46 @@
       "test": "TestLean_Faults_MergedStands_refutes_pull_request",
       "valid": "Workflow.Faults.MergedStands.controls",
       "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "progress-row3-lacking-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressLackingWaits",
+      "refutes": "Workflow.Progress.fact_keeps_progress_step",
+      "witness": "Workflow.Faults.ProgressLackingWaits.refutes_excluded",
+      "test": "TestLean_Faults_ProgressLackingWaits_refutes_excluded",
+      "valid": "Workflow.Faults.ProgressLackingWaits.control",
+      "valid_test": "TestLean_Faults_ProgressLackingWaits_control"
+    },
+    {
+      "id": "progress-row5-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "refutes": "Workflow.Progress.fact_keeps_progress_step",
+      "witness": "Workflow.Faults.ProgressUnreadWaits.refutes_excluded",
+      "test": "TestLean_Faults_ProgressUnreadWaits_refutes_excluded",
+      "valid": "Workflow.Faults.ProgressUnreadWaits.control",
+      "valid_test": "TestLean_Faults_ProgressUnreadWaits_control"
+    },
+    {
+      "id": "progress-row5-gate-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressGateUnreadWaits",
+      "refutes": "Workflow.Progress.fact_keeps_progress_step",
+      "witness": "Workflow.Faults.ProgressGateUnreadWaits.refutes_excluded",
+      "test": "TestLean_Faults_ProgressGateUnreadWaits_refutes_excluded",
+      "valid": "Workflow.Faults.ProgressGateUnreadWaits.control",
+      "valid_test": "TestLean_Faults_ProgressGateUnreadWaits_control"
+    },
+    {
+      "id": "progress-row5-attester-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
+      "refutes": "Workflow.Progress.fact_keeps_progress_step",
+      "witness": "Workflow.Faults.ProgressAttesterUnreadWaits.refutes_excluded",
+      "test": "TestLean_Faults_ProgressAttesterUnreadWaits_refutes_excluded",
+      "valid": "Workflow.Faults.ProgressAttesterUnreadWaits.control",
+      "valid_test": "TestLean_Faults_ProgressAttesterUnreadWaits_control"
     }
   ]
 }

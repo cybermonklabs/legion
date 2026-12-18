@@ -378,3 +378,184 @@ func TestLean_Progress_stale_children_excluded(t *testing.T) {
 func TestLean_Progress_stale_free_control(t *testing.T) {
 	progressHolds.Check(t, "Workflow.Progress.Holds.stale_free_control")
 }
+
+var progressRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease",
+	"Workflow.Progress.owed_releases",
+	"Workflow.Progress.report_releases",
+	"Workflow.Progress.read_releases",
+	"Workflow.Progress.join_releases",
+	"Workflow.Progress.waitsOn_releases",
+	"Workflow.Progress.needsWait_releases",
+	"Workflow.Progress.acceptance_releases",
+	"Workflow.Progress.pullRequestElsewhere_releases",
+	"Workflow.Progress.reviewRound_releases",
+	"Workflow.Progress.closeHeld_releases",
+	"Workflow.Progress.mergedIntoIssueBase_releases",
+	"Workflow.Progress.mergeQueued_releases",
+	"Workflow.Progress.startReady_releases",
+	"Workflow.Progress.engineMove_releases")
+
+func TestLean_Progress_owed_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.owed_releases")
+}
+
+func TestLean_Progress_report_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.report_releases")
+}
+
+func TestLean_Progress_read_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.read_releases")
+}
+
+func TestLean_Progress_join_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.join_releases")
+}
+
+func TestLean_Progress_waitsOn_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.waitsOn_releases")
+}
+
+func TestLean_Progress_needsWait_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.needsWait_releases")
+}
+
+func TestLean_Progress_acceptance_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.acceptance_releases")
+}
+
+func TestLean_Progress_pullRequestElsewhere_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.pullRequestElsewhere_releases")
+}
+
+func TestLean_Progress_reviewRound_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.reviewRound_releases")
+}
+
+func TestLean_Progress_closeHeld_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.closeHeld_releases")
+}
+
+func TestLean_Progress_mergedIntoIssueBase_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.mergedIntoIssueBase_releases")
+}
+
+func TestLean_Progress_mergeQueued_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.mergeQueued_releases")
+}
+
+func TestLean_Progress_startReady_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.startReady_releases")
+}
+
+func TestLean_Progress_engineMove_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.engineMove_releases")
+}
+
+var progressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
+	"Workflow.Progress.held_releases",
+	"Workflow.Progress.held_moves",
+	"Workflow.Progress.HeldOccupantCx.cx_unreleased",
+	"Workflow.Progress.HeldOccupantCx.control_released")
+
+func TestLean_Progress_held_releases(t *testing.T) {
+	progressRelease2.Check(t, "Workflow.Progress.held_releases")
+}
+
+func TestLean_Progress_held_moves(t *testing.T) {
+	progressRelease2.Check(t, "Workflow.Progress.held_moves")
+}
+
+func TestLean_Progress_held_cx_unreleased(t *testing.T) {
+	progressRelease2.Check(t, "Workflow.Progress.HeldOccupantCx.cx_unreleased")
+}
+
+func TestLean_Progress_held_control_released(t *testing.T) {
+	progressRelease2.Check(t, "Workflow.Progress.HeldOccupantCx.control_released")
+}
+
+var faultsProgressLackingWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLackingWaits",
+	"Workflow.Faults.ProgressLackingWaits.refutes_excluded",
+	"Workflow.Faults.ProgressLackingWaits.control")
+
+func TestLean_Faults_ProgressLackingWaits_refutes_excluded(t *testing.T) {
+	faultsProgressLackingWaits.Check(t, "Workflow.Faults.ProgressLackingWaits.refutes_excluded")
+}
+
+func TestLean_Faults_ProgressLackingWaits_control(t *testing.T) {
+	faultsProgressLackingWaits.Check(t, "Workflow.Faults.ProgressLackingWaits.control")
+}
+
+var faultsProgressUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressUnreadWaits",
+	"Workflow.Faults.ProgressUnreadWaits.refutes_excluded",
+	"Workflow.Faults.ProgressUnreadWaits.control")
+
+func TestLean_Faults_ProgressUnreadWaits_refutes_excluded(t *testing.T) {
+	faultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.refutes_excluded")
+}
+
+func TestLean_Faults_ProgressUnreadWaits_control(t *testing.T) {
+	faultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.control")
+}
+
+var faultsProgressGateUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressGateUnreadWaits",
+	"Workflow.Faults.ProgressGateUnreadWaits.refutes_excluded",
+	"Workflow.Faults.ProgressGateUnreadWaits.control")
+
+func TestLean_Faults_ProgressGateUnreadWaits_refutes_excluded(t *testing.T) {
+	faultsProgressGateUnreadWaits.Check(t, "Workflow.Faults.ProgressGateUnreadWaits.refutes_excluded")
+}
+
+func TestLean_Faults_ProgressGateUnreadWaits_control(t *testing.T) {
+	faultsProgressGateUnreadWaits.Check(t, "Workflow.Faults.ProgressGateUnreadWaits.control")
+}
+
+var faultsProgressAttesterUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
+	"Workflow.Faults.ProgressAttesterUnreadWaits.refutes_excluded",
+	"Workflow.Faults.ProgressAttesterUnreadWaits.control")
+
+func TestLean_Faults_ProgressAttesterUnreadWaits_refutes_excluded(t *testing.T) {
+	faultsProgressAttesterUnreadWaits.Check(t, "Workflow.Faults.ProgressAttesterUnreadWaits.refutes_excluded")
+}
+
+func TestLean_Faults_ProgressAttesterUnreadWaits_control(t *testing.T) {
+	faultsProgressAttesterUnreadWaits.Check(t, "Workflow.Faults.ProgressAttesterUnreadWaits.control")
+}
+
+var faultsProgressMergedGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressMergedGateWaits",
+	"Workflow.Faults.ProgressMergedGateWaits.refutes",
+	"Workflow.Faults.ProgressMergedGateWaits.planted_releasable",
+	"Workflow.Faults.ProgressMergedGateWaits.control")
+
+func TestLean_Faults_ProgressMergedGateWaits_refutes(t *testing.T) {
+	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.refutes")
+}
+
+func TestLean_Faults_ProgressMergedGateWaits_planted_releasable(t *testing.T) {
+	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.planted_releasable")
+}
+
+func TestLean_Faults_ProgressMergedGateWaits_control(t *testing.T) {
+	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.control")
+}
+
+var faultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
+	"Workflow.Faults.ProgressLinkedRejection.refutes",
+	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
+	"Workflow.Faults.ProgressLinkedRejection.planted2_stale",
+	"Workflow.Faults.ProgressLinkedRejection.control")
+
+func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.refutes")
+}
+
+func TestLean_Faults_ProgressLinkedRejection_run_refutes(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.run_refutes")
+}
+
+func TestLean_Faults_ProgressLinkedRejection_planted2_stale(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted2_stale")
+}
+
+func TestLean_Faults_ProgressLinkedRejection_control(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.control")
+}
