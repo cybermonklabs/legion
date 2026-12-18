@@ -392,7 +392,7 @@ jobs:
           persist-credentials: false
       - *held
 
-      - name: Check no file names the private deployment repository, company, internal host or tailnet host
+      - name: Check no file names the private deployment repository, company or internal host
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
