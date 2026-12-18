@@ -398,7 +398,7 @@ func anchorWriterRows() []anchorColumnRow {
 			name: "a session's reply to a delivery in the base build's statement text (frozen comment_delivery.go insert), which writes no anchor",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
 				id := uuid.NewString()
-				execAs(t, rig.database.Pool, "insert a delivery reply in the base build's statement text", frozenInsertDeliveryReply, id, rig.issue, nil,
+				execNamed(t, rig.database.Pool, "insert a delivery reply in the base build's statement text", frozenInsertDeliveryReply, id, rig.issue, nil,
 					sessionActorJSON(projectionQuiet), "The session's reply.", rig.issueComment, nil, nil, nil, nil, nil, nil, nil, nil,
 					time.Now().UTC())
 				return []string{id}
@@ -428,7 +428,7 @@ func anchorWriterRows() []anchorColumnRow {
 		{
 			name: "the orphan mark in the base build's statement text (frozen comment_actions.go update)",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
-				execAs(t, rig.database.Pool, "orphan an anchor as the base build does", frozenOrphanAnchor, rig.issueComment)
+				execNamed(t, rig.database.Pool, "orphan an anchor as the base build does", frozenOrphanAnchor, rig.issueComment)
 				return []string{rig.issueComment}
 			},
 		},
@@ -442,7 +442,7 @@ func anchorWriterRows() []anchorColumnRow {
 		{
 			name: "the redaction of a comment whose quote is its body, in the base build's statement text (frozen post_history.go update)",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
-				execAs(t, rig.database.Pool, "redact a comment as the base build does", frozenRedactComment,
+				execNamed(t, rig.database.Pool, "redact a comment as the base build does", frozenRedactComment,
 					rig.issueComment, []byte(`{"kind":"user","id":"alice"}`), time.Now().UTC())
 				return []string{rig.issueComment}
 			},
@@ -466,7 +466,7 @@ func anchorWriterRows() []anchorColumnRow {
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
 				legacy := insertCommentAsBase(t, rig.database.Pool, rig.issue, storedAnchor(t, rig.spec, "the lazy dog", ""))
 				before := commentAnchors(t, rig.database)[legacy]
-				execAs(t, rig.database.Pool, "write an anchor's block as the base build does", frozenAnchorBlockID, legacy, "b-paragraph")
+				execNamed(t, rig.database.Pool, "write an anchor's block as the base build does", frozenAnchorBlockID, legacy, "b-paragraph")
 				if commentAnchors(t, rig.database)[legacy] == before {
 					t.Fatalf("the frozen block write left comment %s's anchor at %s", legacy, before)
 				}
@@ -492,7 +492,7 @@ func anchorWriterRows() []anchorColumnRow {
 		{
 			name: "the anchor refresh in the base build's statement text (frozen anchor_refresh.go update)",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
-				execAs(t, rig.database.Pool, "refresh two anchors as the base build does", frozenAnchorRefresh,
+				execNamed(t, rig.database.Pool, "refresh two anchors as the base build does", frozenAnchorRefresh,
 					[]string{rig.issueComment, rig.documentComment}, []string{"second", ""}, []bool{false, true})
 				return []string{rig.issueComment, rig.documentComment}
 			},
@@ -501,7 +501,7 @@ func anchorWriterRows() []anchorColumnRow {
 			name: "dispatch-seed's insert (frozen cmd/dispatch-seed/write_items.go statement)",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
 				id := uuid.NewString()
-				execAs(t, rig.database.Pool, "insert a comment as dispatch-seed does", frozenSeedComment, id, rig.issue, nil,
+				execNamed(t, rig.database.Pool, "insert a comment as dispatch-seed does", frozenSeedComment, id, rig.issue, nil,
 					`{"kind":"user","id":"alice"}`, "Seeded.", string(storedAnchor(t, rig.spec, "jumps", "")), nil, false,
 					time.Now().UTC(), nil, nil, nil, nil, nil, nil)
 				return []string{id}
@@ -510,14 +510,14 @@ func anchorWriterRows() []anchorColumnRow {
 		{
 			name: "an update that sets anchor to null",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
-				execAs(t, rig.database.Pool, "take the anchor away", `update comments set anchor = null where id = $1`, rig.issueComment)
+				execNamed(t, rig.database.Pool, "take the anchor away", `update comments set anchor = null where id = $1`, rig.issueComment)
 				return []string{rig.issueComment}
 			},
 		},
 		{
 			name: "an update that changes the anchor's artifact id",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
-				execAs(t, rig.database.Pool, "move the anchor to another document",
+				execNamed(t, rig.database.Pool, "move the anchor to another document",
 					`update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`, rig.issueComment, rig.document)
 				return []string{rig.issueComment}
 			},
@@ -527,13 +527,13 @@ func anchorWriterRows() []anchorColumnRow {
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
 				twin := rig.issueComment[:8] + "-1111-4111-8111-111111111111"
 				tx := beginRowTx(t, rig.database)
-				execAs(t, tx, "copy the comment into a temporary table", `create temporary table twin_comment as select * from comments where id = '`+rig.issueComment+`'`)
-				execAs(t, tx, "give the twin its own id and body", `update twin_comment set id = '`+twin+`', body = 'The **twin** of that comment.', created_at = now()`)
+				execNamed(t, tx, "copy the comment into a temporary table", `create temporary table twin_comment as select * from comments where id = '`+rig.issueComment+`'`)
+				execNamed(t, tx, "give the twin its own id and body", `update twin_comment set id = '`+twin+`', body = 'The **twin** of that comment.', created_at = now()`)
 				// The copy carries the column as it stood, which the insert names as select * does:
 				// the trigger recomputes it from the anchor all the same.
-				execAs(t, tx, "make the copied column stale", `update twin_comment set anchor_artifact_id = 'not the anchor''s document'`)
-				execAs(t, tx, "insert the twin", "insert into comments select * from twin_comment")
-				execAs(t, tx, "drop the temporary table", "drop table twin_comment")
+				execNamed(t, tx, "make the copied column stale", `update twin_comment set anchor_artifact_id = 'not the anchor''s document'`)
+				execNamed(t, tx, "insert the twin", "insert into comments select * from twin_comment")
+				execNamed(t, tx, "drop the temporary table", "drop table twin_comment")
 				commitTx(t, tx, "the twin")
 				return []string{twin}
 			},
@@ -553,7 +553,7 @@ func anchorWriterRows() []anchorColumnRow {
 			name: "the end-to-end inbox threads' insert (frozen inbox-threads.ts statement)",
 			write: func(t *testing.T, rig *anchorColumnRig) []string {
 				before := commentAnchors(t, rig.database)
-				execAs(t, rig.database.Pool, "insert threads as inbox-threads.ts does", frozenInboxThreads, rig.issue,
+				execNamed(t, rig.database.Pool, "insert threads as inbox-threads.ts does", frozenInboxThreads, rig.issue,
 					[]byte(`{"kind":"user","id":"alice"}`), "Inbox", 3, 10, sessionActorJSON(projectionQuiet))
 				return newComments(t, before, commentAnchors(t, rig.database), 6)
 			},
@@ -590,8 +590,8 @@ func newComments(t *testing.T, before, after map[string]string, want int) []stri
 	return added
 }
 
-// execAs runs statement with arguments in runner, failing t naming what.
-func execAs(t *testing.T, runner frozenRunner, what, statement string, arguments ...any) {
+// execNamed runs statement with arguments in runner, failing t naming what.
+func execNamed(t *testing.T, runner frozenRunner, what, statement string, arguments ...any) {
 	t.Helper()
 	if _, err := runner.Exec(context.Background(), statement, arguments...); err != nil {
 		t.Fatalf("%s: %v", what, err)
@@ -647,7 +647,7 @@ func anchorFillRows() []anchorColumnRow {
 				// A pod of the older build moves its anchor to another document and holds the row,
 				// while a batch that read the row from before the write waits to write it.
 				holder := beginRowTx(t, rig.database)
-				execAs(t, holder, "move the anchor as a pod of the older build writes it",
+				execNamed(t, holder, "move the anchor as a pod of the older build writes it",
 					`update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`, last, uuid.NewString())
 				answered := raceBehind(t, rig.database, holder, "a batch of the fill", func(ctx context.Context, conn *pgx.Conn) error {
 					var taken int

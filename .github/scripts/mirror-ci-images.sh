@@ -2,11 +2,11 @@
 # Copies every image .github/ci-images.yaml names an upstream for into the package that file's
 # `registry:` names, so no CI job fetches an image from a third-party registry
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
-# upstream's digest, and every consumer names that one string. A row carrying `built:` where a
-# copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/browser-image.yaml builds and pushes it, this script copies nothing for it,
-# and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
-# holds it.
+# upstream's digest, and a consumer that pins the row pins that one string. A row carrying
+# `built:` where a copied row carries `upstream:` is an image this repository builds rather than
+# copies: .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing
+# for it, and the package mode of .github/scripts/check-ci-images.sh is what reads whether the
+# package holds it.
 #
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
@@ -17,7 +17,8 @@
 # whatever tag the row's upstream carries. The copy never names the row's upstream tag alone:
 # an upstream tag floats, and two runs that read it on different days copy different bytes
 # under one mirror tag. A copy that lands at another digest fails, naming the row: a consumer
-# pins the digest the row says, and the package now holds other bytes under that tag.
+# moved onto the row pins the digest the row says, and the package now holds other bytes under
+# that tag.
 #
 # NO READ OF AN UPSTREAM TAG CAN STAND HERE. An upstream tag floats: the bytes
 # docker.io/library/nats:2.15.1-alpine names this month are not the bytes it named last month.
@@ -60,9 +61,10 @@
 # installs it) under a login that may write the package.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in ci.yaml's ci-images job, before the package mode of
-# .github/scripts/check-ci-images.sh reads the package in that same job. That job is the one
-# copy path. Its tests are in ci.yaml's test job.
+# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, on each push to main
+# and on a dispatch of any branch: that job is the one copy path. The package mode of
+# .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
+# reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -104,7 +106,7 @@ for row in document["images"]:
         )
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
-    # nothing here copies it: .github/workflows/browser-image.yaml builds and pushes it. That
+    # nothing here copies it: .github/workflows/ci-image-build.yaml builds and pushes it. That
     # Dockerfile goes in the source column, so the line the loop below prints names the thing
     # that exists, and the kind column is what keeps the row away from `crane copy`.
     if kind == BUILT:
@@ -141,10 +143,6 @@ for entry in (json.load(sys.stdin).get("config") or {}).get("Env") or []:
 '
 }
 
-# check_go <reference> <the Go the row's upstream tag names> <the row's upstream>: holds the
-# bytes at <reference> to the row's label, and fails naming the row where they carry another Go.
-# <reference> holds the row's digest, in the package or at the upstream, and the message names
-# it, so a refusal says which copy of those bytes was read.
 check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")
@@ -162,7 +160,7 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Nothing to copy, and nothing to read: .github/workflows/browser-image.yaml builds this
+    # Nothing to copy, and nothing to read: .github/workflows/ci-image-build.yaml builds this
     # row's image and pushes it into the package, so this script writes no tag for it and
     # `crane digest` here would read one nothing writes. `check-ci-images.sh package` is what
     # reads whether the package holds this row, as it does for every other row.

@@ -23,7 +23,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -36,12 +38,12 @@ var (
 )
 
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
-// not declare: a kind that is none of the kinds, and the 404s of its target, by kind, which must
-// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
+// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
+// a document its delete marked (requireArtifactV2).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, threadMissingRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
 		messageMissingRefusal, askMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
@@ -249,25 +251,31 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (displaymodel.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset)
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first model.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0)
+		var first displaymodel.MyAnswersResponse
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query))
+	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and
@@ -546,12 +554,17 @@ func defaultMark(kind, id string) markV2 {
 }
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
-// caller's login, and $2 the one target to read, every target where it is null, by target id.
+// caller's login, and $2 the one target to read, every target where it is null, by target id. A
+// document's mark is left out while an earlier build's delete marks the document, as every list
+// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
+// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select artifact_id::text, version, read_at from user_document_reads
-		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
+	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
+		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
@@ -716,6 +729,18 @@ func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
 	return " and " + spec.idColumn + " = any(" + param + "::" + element + "[])"
 }
 
+// kept is the predicate that leaves out the marks the kind's list does not answer: a document's
+// mark while an earlier build's delete marks the document, as documentMarksQuery leaves it out.
+// It names the kind's table whole, since the subquery's own artifact_id would take an unqualified
+// one.
+func (spec marksPageSpec) kept() string {
+	if spec.kind != "document" {
+		return ""
+	}
+	return ` and not exists (select 1 from artifact_deletions d where d.artifact_id = ` + spec.table + `.` + spec.idColumn +
+		` and d.deleted_at is not null)`
+}
+
 // marksPageKey identifies one static statement text of listMarksV2: the kind narrowed to (empty
 // for every kind) and which id arrays are bound. Each optional filter shape has its own statement
 // text with no `($n is null or ...)` arm so generic plans keep their primary-key index scans.
@@ -772,14 +797,16 @@ func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, 
 		return `(select count(*) from agent_ids)`
 	}
 	return `(select count(*) from (select ` + spec.idColumn + ` from ` + spec.table + ` where login = ` +
-		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + ` order by ` + spec.idColumn + `) c)`
+		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + `) c)`
 }
 
-// markKindHydrateArm selects the hydrated columns of one kind for the ids in `page`. The five
-// stored kinds bind the page's ids as an array (`= any(array(...))`) with no join back to `page`,
-// so PostgreSQL probes each table's primary key once per page on both custom and generic plans
-// without looping over `page` or scanning the table whole. The agent kind probes its four narrow
-// tables by primary key through `lateral (... offset 0)` per page row (at most one row each).
+// markKindHydrateArm selects the hydrated columns of one kind for the ids in `page`. Every kind
+// probes its tables through `lateral`, once per page row (at most one row each), so it reads the
+// page's rows and no other. A stored kind's probe asks for the first row at or after (login, id)
+// in (login, id) order, which only the table's index on those two columns in that order serves
+// without a sort, and keeps it where it is that row. With `login = ... and id = p.id`, a plan
+// could take an index on the id column alone, user_document_reads_artifact_id or
+// user_threads_thread, and read every person's mark of the page's ids.
 func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, multiKind bool) string {
 	pageFilter := ""
 	idExpr := "id"
@@ -868,9 +895,12 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 		panic("unknown mark kind: " + spec.kind)
 	}
 	return `select ` + ord + ` as kind_ord, '` + spec.kind + `'::text as kind, ` + id + ` as id,` + columns + `
-		from ` + spec.table + ` u
-		where u.login = ` + spec.login(canonicalParam, rawParam) + ` and u.` + spec.idColumn +
-		` = any(array(select ` + idExpr + ` from page` + pageFilter + `))`
+		from (select ` + idExpr + ` as id from page` + pageFilter + `) p
+		join lateral (
+			select * from ` + spec.table + `
+			where (login, ` + spec.idColumn + `) >= (` + spec.login(canonicalParam, rawParam) + `, p.id)
+			order by login, ` + spec.idColumn + ` limit 1
+		) u on u.login = ` + spec.login(canonicalParam, rawParam) + ` and u.` + spec.idColumn + ` = p.id`
 }
 
 const marksPageOuterSelectHead = `
@@ -910,7 +940,7 @@ func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 		orderBy = ` order by hydrated.id collate "C"`
 	} else {
 		pageSQL = `select ` + spec.idColumn + ` as id from ` + spec.table + ` where login = ` + spec.login(canonicalParam, rawParam) +
-			spec.idFilter(textParam, uuidParam) + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
+			spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
 		orderBy = ` order by hydrated.id`
 		if spec.isUUID {
 			orderBy += `::uuid`
@@ -953,7 +983,7 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 			if spec.isUUID {
 				id = "t.id::text as id"
 			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
+			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+spec.kept()+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
 		}
 		totalTerms = append(totalTerms, markKindTotalExpr(spec, "$1", "$2", textParam, uuidParam))
 		hydrateArms = append(hydrateArms, markKindHydrateArm(spec, "$1", "$2", true))
@@ -1262,9 +1292,22 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // changed, or writes the refusal and answers false: every target is held to exist and every write
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
-// the session or a snooze already past by the database's clock - leaves every mark as it was.
+// the session or a snooze already past by the database's clock - leaves every mark as it was. A
+// document hidden from the caller is held as one that does not exist (hiddenMarkedDocuments, by the
+// rule withinSeenDocument states).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+	hidden, err := s.hiddenMarkedDocuments(r, writes)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, false
+	}
 	for _, write := range writes {
+		if write.kind == "document" && len(hidden) != 0 {
+			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
+				s.writeHandlerError(w, r, artifactNotFound())
+				return 0, false
+			}
+		}
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
 			return 0, false
 		}
@@ -1295,6 +1338,34 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	}
 	s.publish(r.Context(), events...)
 	return updated, true
+}
+
+// hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
+// not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held
+// to the rule by the document check in front of it (withinSeenDocument), so this reads nothing for
+// it, nor for writes that mark no document whose id is a whole uuid.
+func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
+	if r.PathValue("kind") != "" {
+		return nil, nil
+	}
+	var documents []string
+	for _, write := range writes {
+		if write.kind != "document" {
+			continue
+		}
+		if canonical, ok := postgresUUID(write.id); ok {
+			documents = append(documents, canonical)
+		}
+	}
+	if len(documents) == 0 {
+		return nil, nil
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events
@@ -1360,6 +1431,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
+	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
+	// drops those it did not take: a request that asked and found nothing to write still names
+	// its count, 0.
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -1386,6 +1461,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
+	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -1394,11 +1470,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
+		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}
@@ -1428,6 +1505,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
+	}
+	if asked {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
 }
@@ -1536,6 +1616,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 		if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
+		}
+		if input.PinnedItems != nil {
+			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {

@@ -1,3 +1,6 @@
+/** @stack real every view opens on a transcript at the stream's limit the relay replays, and the
+ *  gap row turns on the relay itself: a frame published while a viewer is subscribed reaches the
+ *  page, and one published to a sleeping view reaches nobody and is kept nowhere */
 import { publishAgentStreamFrame } from "./api";
 import {
   COST_RIG_IDS,

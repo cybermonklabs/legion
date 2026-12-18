@@ -34,16 +34,20 @@ import (
 // already skips one standing at admitted, and the fourth exercises the owner's branch, which this
 // rule leaves gated by workflow.StartFor alone.
 func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
+	t.Parallel()
 	const root, member = "LEGION-208", "LEGION-209"
 	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}
 
 	// seedTree records the tree a re-admission opens: the root its linger closed at generation 1,
-	// and, where stands names a phase, one member of it left standing there by the close.
+	// and, where stands names a phase, one member of it left standing there by the close. The
+	// root closed with no merge in its record, and a person confirmed that its work never merged
+	// (D17), so the re-admission is today's.
 	seedTree := func(t *testing.T, pool *pgxpool.Pool, stands phase.Phase, status string) {
 		t.Helper()
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+		confirmNeverMerged(t, pool, root)
 		if stands == "" {
 			return
 		}
@@ -146,7 +150,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, nil)
 		seedTree(t, pool, phase.Testing, "in_progress")
-		// The member has run three of its six roles: the tester, whose phase it stands in, and two
+		// The member has run three of Legion's six roles: the tester, whose phase it stands in, and two
 		// that have handed their phases on. The reviewer, the merger and its own sub-architect
 		// have never run.
 		tokens := hasRun(t, pool, member, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)

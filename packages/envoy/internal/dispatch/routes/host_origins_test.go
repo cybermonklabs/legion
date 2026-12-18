@@ -69,7 +69,7 @@ func requestAt(method, host, path string) *http.Request {
 func TestOneTableAnswersEachPickByHost(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
-	r, handler := &router{ctx: rig.ctx}, rig.handler
+	r, handler := newRouter(rig.ctx), rig.handler
 	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	for _, member := range []struct {
 		name string

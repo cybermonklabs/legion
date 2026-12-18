@@ -81,6 +81,7 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 
 	api := newIssueSandboxAPI()
 	url := api.serve(t)
+	stopController := api.runSuspensionOnly(t)
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	name := sandbox.SandboxName(token)
 	prompt := filepath.Join(t.TempDir(), "role.md")
@@ -100,12 +101,13 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 	spec := runtime.SpawnSpec{
 		Claim: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: claim.RoleImplementer,
 		Generation: 1, BootToken: "boot-implementer", Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
-		Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main",
+		Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main", PhaseCommits: builtinCommits(claim.RoleImplementer),
 	}
 	if _, err := builder.Spawn(buildCtx, spec); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("the launch that builds the pod = %v, want it to set the Sandbox Running and wait out a pod the stand-in never made", err)
 	}
 	stopBuild()
+	stopController()
 	if mode := api.mode(name); mode != "Suspended" {
 		t.Fatalf("the Sandbox %s after the failed launch is %s, want it Suspended with the template that launch wrote", name, mode)
 	}

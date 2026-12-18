@@ -36,16 +36,19 @@ func dispatchServiceIdentityArgs() *gcp.DispatchArgs {
 // The app's pod with natsAudience, whole: the pod of dispatch-pod.golden but for its NATS
 // credential, the token's file in NATS_NKEY_SEED_FILE's place (NATS_SERVICE_TOKEN_FILE) and the
 // projected token of the pod's own ServiceAccount for natsAudience in the seed's CSI volume's place
-// (nats-token), mounted where the seed was.
+// (nats-token), mounted where the seed was, and for the seed-stat init container, which a pod that
+// mounts no seed does not run.
 func TestDispatchPodWithServiceIdentityMatchesGolden(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchServiceIdentityArgs(), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", dispatchServiceIdentityGolden)
 }
 
 // The listener's pod with natsAudience, whole: the pod of dispatch-listener-pod.golden but for the
-// same three places.
+// same four places.
 func TestDispatchListenerPodWithServiceIdentityMatchesGolden(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchServiceIdentityArgs(), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod-with-service-identity.golden")
@@ -81,6 +84,7 @@ func podVolumes(t *testing.T, template map[string]any) map[string]any {
 // same checks find the seed, its five resources, the Deployments' two grants each, and the refusal
 // of the listener's account with no uid.
 func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		args  func() *gcp.DispatchArgs
@@ -190,6 +194,7 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 // refused with every other plain input's (TestDispatchRefusesAnNKeySeedInAPlainInput), and natsUrl
 // stays required beside natsAudience: the audience says how the pods connect, not where.
 func TestDispatchServiceIdentityRefusals(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, want string
 		edit       func(*gcp.DispatchArgs)
@@ -232,6 +237,7 @@ func TestDispatchServiceIdentityRefusals(t *testing.T) {
 // core.InputError naming natsAudience, its message naming the other, and nothing registers. Five
 // distinct audiences and a distinct oidcIssuer resolve.
 func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, other string
 		edit        func(*gcp.DispatchArgs)

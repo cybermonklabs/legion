@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -17,15 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// The read limits of c-limits (dispatch://INFRA-7293, R3): a route's p95 of elapsed_ms at most
-// 300 ms and its p99 at most 1,000 ms, at most one 5xx answer in 1,000, and a route that served
-// fewer than 95% of the requests the generator offered it was not driven at its rate.
+// The read limits of c-limits beyond the latency bounds server-latency holds a route to
+// (latencyP95LimitMs, latencyP99LimitMs and slowRequestMs): at most one 5xx answer in 1,000, and a
+// route that served fewer than 95% of the requests the generator offered it was not driven at its
+// rate.
 const (
-	limitP95Ms        = 300
-	limitP99Ms        = 1000
 	limitFaultsPer    = 1000
 	limitServedShare  = 0.95
-	slowRequestMs     = 1000
 	statusFaultLowest = 500
 )
 
@@ -189,16 +186,6 @@ type routeReport struct {
 	Failures  []string `json:"failures,omitempty"`
 }
 
-// nearestRank is the q quantile of sorted by nearest rank: the value at rank ceil(q·n), counted
-// from one. Zero for no value.
-func nearestRank(sorted []int64, q float64) int64 {
-	if len(sorted) == 0 {
-		return 0
-	}
-	rank := int(math.Ceil(q * float64(len(sorted))))
-	return sorted[min(max(rank, 1), len(sorted))-1]
-}
-
 // reportRoute is the row of route from its lines, every one of which is the route's.
 func reportRoute(route string, lines []accessLine, offered int) routeReport {
 	r := routeReport{Route: route, Offered: offered, Completed: len(lines)}
@@ -217,8 +204,10 @@ func reportRoute(route string, lines []accessLine, offered int) routeReport {
 			r.Refused++
 		}
 	}
-	slices.Sort(elapsed)
-	r.P50Ms, r.P95Ms, r.P99Ms = nearestRank(elapsed, 0.50), nearestRank(elapsed, 0.95), nearestRank(elapsed, 0.99)
+	if len(elapsed) > 0 {
+		slices.Sort(elapsed)
+		r.P50Ms, r.P95Ms, r.P99Ms = nearestRank(elapsed, 50), nearestRank(elapsed, 95), nearestRank(elapsed, 99)
+	}
 	return r
 }
 
@@ -232,11 +221,11 @@ func (r *routeReport) judge() {
 		r.Failures = append(r.Failures, "no request of the route was served")
 		return
 	}
-	if r.P95Ms > limitP95Ms {
-		r.Failures = append(r.Failures, fmt.Sprintf("p95 %d ms is over %d ms", r.P95Ms, limitP95Ms))
+	if r.P95Ms > latencyP95LimitMs {
+		r.Failures = append(r.Failures, fmt.Sprintf("p95 %d ms is over %d ms", r.P95Ms, latencyP95LimitMs))
 	}
-	if r.P99Ms > limitP99Ms {
-		r.Failures = append(r.Failures, fmt.Sprintf("p99 %d ms is over %d ms", r.P99Ms, limitP99Ms))
+	if r.P99Ms > latencyP99LimitMs {
+		r.Failures = append(r.Failures, fmt.Sprintf("p99 %d ms is over %d ms", r.P99Ms, latencyP99LimitMs))
 	}
 	if r.Faults*limitFaultsPer > r.Completed {
 		r.Failures = append(r.Failures, fmt.Sprintf("%d 5xx in %d is over 1 in %d", r.Faults, r.Completed, limitFaultsPer))

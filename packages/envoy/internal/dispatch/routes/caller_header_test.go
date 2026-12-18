@@ -30,7 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,13 +83,13 @@ type callerCredential struct {
 	me      map[string]any
 }
 
-// callerRig is the server production mounts (mount, on a recordingMux) over a database of its
+// callerRig is the server production mounts (mount, on a routing.RecordingMux) over a database of its
 // own, with every credential a caller can present configured: a dev sign-in server's cookie
 // identity, the shared token, personal tokens and a secrets broker's tokens under DPoP. Its
 // origin is the dev sign-in server's loopback one, so GET /auth/_dev/signin is mounted too.
 type callerRig struct {
-	mux      *recordingMux
-	sessions *store.PgSessionStore
+	mux      *routing.RecordingMux
+	sessions *peoplestore.PgSessionStore
 	broker   *ciphertokentest.StubBroker
 	// holder is the key every broker token of the rig is bound to.
 	holder *ciphertokentest.Caller
@@ -99,8 +101,8 @@ type callerRig struct {
 func newCallerRig(t *testing.T) *callerRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	broker := ciphertokentest.NewStubBroker(t)
 	accountToken := filepath.Join(t.TempDir(), "account-token")
 	if err := os.WriteFile(accountToken, []byte("caller-header-account-token\n"), 0o600); err != nil {
@@ -111,7 +113,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		BrokerURL:         broker.Server.URL,
 		Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:           []string{devSignInOrigin},
-		Replay:            store.NewDPoPProofs(database.Pool),
+		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,
@@ -135,7 +137,7 @@ func newCallerRig(t *testing.T) *callerRig {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	mux := &recordingMux{}
+	mux := &routing.RecordingMux{}
 	_, background := mount(ctx, mux)
 	cleanupRouterBackground(t, background)
 	for _, login := range []string{callerAlice, callerBob, callerCarol} {
@@ -362,6 +364,23 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it issues the cookie of the person it names on the loopback dev server, reading no credential the request presents",
 			probes:   get("/auth/_dev/signin?login=dave@d.example&next=/"),
 		},
+		"POST /auth/github/start": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: githubLinkStartPath}}},
+		// The rig configures no GitHub link, and the completion answers 503 for that before it
+		// resolves its caller, so each request is judged by its access-log line alone.
+		"POST /auth/github/complete": {probes: []callerProbe{{method: http.MethodPost, path: githubLinkCompletePath}}},
+		"GET /auth/github/callback": {
+			noCaller: "it relays GitHub's answer by its signed state, reading no credential the request presents",
+			probes:   get(githubLinkCallbackPath + "?code=c&state=s"),
+		},
+		"GET /auth/github/complete": {
+			noCaller: "it answers the relay page, reading nothing of the request",
+			probes:   get(githubLinkCompletePath),
+		},
+		"POST /api/csp-reports": {
+			noCaller: "it takes a browser's policy reports from every caller, reading no credential",
+			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
+		},
+		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"/": {
 			noCaller: "the dashboard's files, and the JSON 404 of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
@@ -591,7 +610,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 }
 
 // TestEveryAuthenticatedAnswerNamesItsCaller holds R2 of dispatch://INFRA-7293 over its class,
-// every pattern the server mounts, read from the mounting itself (mount, through recordingMux): a
+// every pattern the server mounts, read from the mounting itself (mount, through routing.RecordingMux): a
 // pattern mounted later with no row here fails. Each row of the API's table is a row by its
 // declared auth (tableRowTakes); the router's own routes, the two sockets and the dashboard's files
 // are rows of callerRowsBesideTheTable. A row that resolves a caller is sent each probe with each
@@ -627,7 +646,8 @@ func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
 
 	mounted := map[string]bool{}
 	tableRows := 0
-	for _, pattern := range rig.mux.patterns {
+	for _, recorded := range rig.mux.Mounts {
+		pattern := recorded.Pattern
 		mounted[pattern] = true
 		auth, inTable := table[pattern]
 		row, besideTable := beside[pattern]

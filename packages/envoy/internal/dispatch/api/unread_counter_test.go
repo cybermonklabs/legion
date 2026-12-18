@@ -322,7 +322,8 @@ func counterMessageRows() []counterRow {
 			write: func(t *testing.T, rig *counterRig) { rig.reply(t, rig.extra.ID, "Status: green.") },
 		},
 		{
-			name: "a person's own reply in a session's thread (api/messages.go)",
+			name:  "a person's own reply in a session's thread, which marks the thread's unread replies read (api/messages.go, ownAgentReplyMarksRead)",
+			moves: movedPairs("alice", counterSession),
 			write: func(t *testing.T, rig *counterRig) {
 				rig.send(t, "alice", "Thanks.", "in_reply_to", rig.aliceReply.ID)
 			},

@@ -20,8 +20,8 @@
 #                            5273c550e7a7d3c1280d9857ee3099dc906ab573, or the head
 #   ${LISTS_RUN}             the run's name, the last part of the bucket prefix the results go to
 #   ${LISTS_IMAGE}           the worker image the issue pod runs, by digest: Go, git, curl, jq,
-#                            gcloud, psql, and PostgreSQL 18 with pgvector and btree_gin in
-#                            /usr/lib/postgresql/18/bin (LOADTEST_PG_BINDIR)
+#                            gcloud, and PostgreSQL 18 with its clients, pgvector, btree_gin and
+#                            pg_textsearch 1.5.1 in /usr/lib/postgresql/18/bin (LOADTEST_PG_BINDIR)
 #   ${LISTS_BUCKET}          the build bucket's output prefix for this issue,
 #                            gs://<build bucket>/out/infra-7293, which LISTS_RUN is appended to
 #   ${LISTS_CORPUS_DUMP_IN}  empty, or the gs:// URL of a corpus dump an earlier run kept

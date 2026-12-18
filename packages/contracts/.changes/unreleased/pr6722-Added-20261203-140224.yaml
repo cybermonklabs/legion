@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The `/api/v1` OpenAPI document's `SpecCheckResults`, the answer of
+  `GET /api/v1/projects/{key}/results`, requires `run_reads`, a list that is never null, beside
+  `results`, and its entries are the new schema `SpecCheckRunRead`: `repository`, `run_id` (a
+  string), `attempt`, `workflow_path`, `event`, `outcome` (`recorded` or `refused`), `reason_code`,
+  `reason`, `results` and `read_at` (date-time), each required, `reason_code` and `reason` the empty
+  string on a recorded read. The generated TypeScript types carry both. `dispatch_results` takes
+  the new boolean argument `reads` (`--reads`) with `project` and `commit` (refused with `check`
+  or `issue`) to print the recorded CI-results run reads in place of the results, or their
+  `run_reads` array with `json`; without `reads`, the project form and its `json` array are
+  unchanged.
+time: 2026-12-03T14:02:24Z
+custom:
+    Issue: pr6722

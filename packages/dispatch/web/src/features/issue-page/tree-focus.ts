@@ -1,5 +1,3 @@
-import { focusOnDocument } from "../shell/roving";
-
 /**
  * What the page's trees share about where the focus is, kept apart from the stage and the
  * outline so a view's body drawn inside the stage can import it: the stage imports each view,
@@ -8,6 +6,9 @@ import { focusOnDocument } from "../shell/roving";
 
 /** The row of a slot's tree that holds its one tab stop (the WAI-ARIA tree pattern). */
 export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
+
+/** The Retry of a failed read's line (`slots/failed-read-line.tsx`), the one control it draws. */
+export const FAILED_READ_RETRY = "[data-failed-read] button";
 
 /** The outline's row whose key is `rowKey` (`tree-keys.ts`'s `rowKeyOf`), as a selector. */
 export function rowSelectorOf(rowKey: string): string {
@@ -18,14 +19,6 @@ export function rowSelectorOf(rowKey: string): string {
  *  row for each place it is drawn at. */
 export function nodeRowSelectorOf(id: string): string {
   return `[data-node-row][data-node-id="${CSS.escape(id)}"]`;
-}
-
-/** Whether nothing holds the focus that the tree is to keep from it: it is on nothing, on the
- *  page itself, or on an element that holds `tree` - the app's main element, which the app
- *  focuses at each page change but the first (`app.tsx`), so a page opened by a link starts with
- *  the focus there, and no reader put it there. */
-export function focusIsLoose(tree: HTMLElement | null): boolean {
-  return focusOnDocument() || (tree !== null && document.activeElement?.contains(tree) === true);
 }
 
 /** The row of `tree` that holds the focus, on the row itself or on a control inside it; null

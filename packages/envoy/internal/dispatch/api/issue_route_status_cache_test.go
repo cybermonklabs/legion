@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,8 +111,8 @@ func heldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release 
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
 	// Release before the close, which waits for every request in flight to finish.
-	t.Cleanup(listener.Close)
-	t.Cleanup(release)
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, release)
 	return listener.URL, calls, release
 }
 
@@ -743,7 +744,7 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	handler, _, served := cachedRouteStatusServer(t, roster)
 	served.rosters.ttl, served.rosters.silenceTTL = aheadTTL, pastTheRun
 	before := roster.lookups.Load()
-	fetchesEnded := func(what string) { testwait.Returns(t, what, served.readWorkers.wait) }
+	fetchesEnded := func(what string) { testwait.Returns(t, what, served.readWorkers.Wait) }
 
 	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
 		t.Fatalf("first read: %s, want live ses-sre", got)

@@ -51,6 +51,12 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 	}
 	view.Beneath = closeWaitIssues(stored.Beneath)
 	view.OpenChildren = closeWaitIssues(stored.OpenChildren)
+	if n := len(stored.PullRequests); n > 0 {
+		view.PullRequests = make([]api.CloseWaitPullRequestView, n)
+		for i, held := range stored.PullRequests {
+			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
+		}
+	}
 	if n := len(stored.Checks); n > 0 {
 		view.Checks = make([]api.CloseWaitCheckView, n)
 		for i, check := range stored.Checks {
@@ -58,8 +64,13 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		}
 	}
 	if production := stored.Production; production != nil {
-		view.Production = &api.CloseWaitProductionView{State: production.State, Generation: production.Generation, Merge: production.MergeSHA,
-			Outcome: string(production.Outcome), NextLookAt: production.NextLookAt, Since: production.Since}
+		v := closeWaitProduction(*production)
+		view.Production = &v
+	}
+	for _, production := range stored.ProductionChecks {
+		v := closeWaitProduction(production)
+		v.OpenedAt = production.OpenedAt
+		view.ProductionChecks = append(view.ProductionChecks, v)
 	}
 	if unapproved := stored.Unapproved; unapproved != nil {
 		view.Unapproved = &api.CloseWaitUnapprovedView{Checks: unapproved.Checks, Since: unapproved.Since}
@@ -68,6 +79,11 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Cause, Since: unread.Since}
 	}
 	return view, nil
+}
+
+func closeWaitProduction(production record.WaitProduction) api.CloseWaitProductionView {
+	return api.CloseWaitProductionView{State: production.State, Generation: production.Generation, Merge: production.MergeSHA,
+		Outcome: string(production.Outcome), NextLookAt: production.NextLookAt, Since: production.Since}
 }
 
 // closeWaitIssues is the issues of a stored wait as the state shows them.
@@ -113,6 +129,9 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 		return closeWaitItem(fmt.Sprintf("%s beneath it", wait.Beneath[0].Key), ", which is ", wait.Beneath[0].Status)
 	case len(wait.OpenChildren) > 0:
 		return closeWaitItem(fmt.Sprintf("its open child %s", wait.OpenChildren[0].Key), ", which is ", wait.OpenChildren[0].Status)
+	case len(wait.PullRequests) > 0:
+		held := wait.PullRequests[0]
+		return closeWaitItem(fmt.Sprintf("its pull request %s#%d", held.Repo, held.Number), ", which is ", held.Hold)
 	case len(wait.Defects) > 0:
 		defect := wait.Defects[0]
 		if defect.Role == "" {

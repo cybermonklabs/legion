@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -30,7 +31,7 @@ type agentResponse struct {
 }
 
 // agentActivityQuery reads the kept counts of the sessions $1 names from agent_activity
-// (migration 20261203100856), one probe of its primary key each: a session's open asks on open
+// (migration 20261218171501), one probe of its primary key each: a session's open asks on open
 // issues and on project documents, and the created_at of its newest event. A session that holds
 // no row has neither, which the caller reads as zero asks and no activity. The triggers on events,
 // asks and issues.closed_at keep each row equal to the two reads the agents list made before it
@@ -138,6 +139,12 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool)
 	if !s.requireAuthenticated(w, r) {
 		return routeRoster{}, false
 	}
+	return s.readAgentsRoster(w, r, keep)
+}
+
+// readAgentsRoster is agentsRoster for a handler that has checked its caller itself: the roster
+// in the listener's order, which every read shares, so a caller copies it before it sorts it.
+func (s *server) readAgentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (routeRoster, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return routeRoster{}, false
@@ -366,4 +373,106 @@ func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity) 
 	if err := out.Flush(); err != nil {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}
+}
+
+// agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
+// invalidate a page's state read. LastSeen is null while live and preserves the listener's last
+// registration time when unresponsive. open_asks and last_activity change with work; tmux_place
+// rides every registration. Those fields belong only to the full agents list.
+type agentStateRow struct {
+	SessionID    string   `json:"session_id"`
+	Title        string   `json:"title"`
+	Dir          string   `json:"dir"`
+	MachineID    string   `json:"machine_id"`
+	Host         string   `json:"host"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities"`
+	State        string   `json:"state" enum:"live,unresponsive"`
+	LastSeen     *int64   `json:"last_seen"`
+}
+
+type agentStatesQuery struct {
+	pageQuery
+	// ID is one session id a page draws, repeated.
+	ID []string `query:"id"`
+	// Role is one role token a page draws, repeated: the read lists the session that holds it.
+	Role []string `query:"role"`
+}
+
+// A role has at most one holder, so the query's name bound also bounds the number of sessions.
+// One page can therefore hold the entire answer. Missing ids have no row because they name
+// sessions that are not running.
+func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	query := v2Query[agentStatesQuery](r)
+	if err := checkAgentStatesQuery(query); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	roster, ok := s.readAgentsRoster(w, r, false)
+	if !ok {
+		return
+	}
+	sessions := roster.sessions
+	ids := make(map[string]struct{}, len(query.ID))
+	for _, id := range query.ID {
+		ids[id] = struct{}{}
+	}
+	roles := make(map[string]struct{}, len(query.Role))
+	for _, role := range query.Role {
+		roles[role] = struct{}{}
+	}
+	holdsNamedRole := func(role string) bool {
+		_, named := roles[role]
+		return named
+	}
+	rows := []agentStateRow{}
+	for _, session := range sessions {
+		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
+			continue
+		}
+		row := agentStateRow{
+			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
+			Host: cmp.Or(session.Host, session.MachineID), Roles: session.Roles, Capabilities: session.Capabilities,
+			State: session.State,
+		}
+		if session.State != envoy.StateLive {
+			row.LastSeen = &session.LastSeen
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
+	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+}
+
+// Validate names before reading the roster. Duplicates count toward the bound because it limits
+// the submitted query, not only the resulting session set.
+func checkAgentStatesQuery(query agentStatesQuery) error {
+	switch named := len(query.ID) + len(query.Role); {
+	case named == 0:
+		return errorf(apicode.InvalidQuery,
+			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
+				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
+	case named > contracts.KnownSessionsMax:
+		return errorf(apicode.InvalidQuery,
+			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
+	}
+	for _, parameter := range []struct {
+		key    string
+		values []string
+	}{{"id", query.ID}, {"role", query.Role}} {
+		for _, value := range parameter.values {
+			switch {
+			case value == "":
+				return errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
+			case len(value) > knownSessionIDMax:
+				return errorf(apicode.InvalidQuery,
+					"%s names a value of %d bytes, and no reference in text names one longer than %d",
+					parameter.key, len(value), knownSessionIDMax)
+			}
+		}
+	}
+	return nil
 }

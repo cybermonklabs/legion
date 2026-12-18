@@ -1251,9 +1251,9 @@ func (page commentsPage) ids() []string {
 	return ids
 }
 
-// commentList is one of the comment lists the tests page: its path, its whole list as the base
-// reads it, and the index its page reads through (plan task 6), by name and key.
-type commentList struct {
+// pagedCommentList is one of the comment lists the tests page: its path, its whole list as the
+// base reads it, and the index its page reads through, by name and key.
+type pagedCommentList struct {
 	name, path string
 	ids        []string
 	index, key string
@@ -1261,9 +1261,9 @@ type commentList struct {
 
 // commentLists are the issue's list, the issue's list kept to its anchor document (artifact=),
 // and the document's list.
-func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []commentList {
+func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []pagedCommentList {
 	t.Helper()
-	return []commentList{
+	return []pagedCommentList{
 		{"the issue's comments", "/api/v2/issues/" + listseed.BigIssue + "/comments?",
 			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey},
 		{"the issue's comments in its document", "/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + corpus.AnchorDocument + "&",

@@ -1,3 +1,4 @@
+/** @stack real two readers in one live document room */
 import type { Comment } from "../web/src/api/types";
 
 import { createComment, createIssue, createProject, getAsk, listComments } from "./api";
@@ -22,7 +23,9 @@ import { asUser } from "./users";
 // same document in his own browser.
 const initialMarkdown = "The quick brown fox";
 // Every poll here reads the server or the two editors from Node, so the ladder is this file's
-// own: the default one first looks again 350 ms after a write the server answered in 30.
+// own: Playwright's default intervals, `[100, 250, 500, 1000]`, look again at 100, 350 and 850 ms
+// and then every second, so a write the server answered in 30 ms is read at 100 ms, and this
+// ladder looks again at 50, 100, 200 and 400 ms and then every half second.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 interface Readers {
@@ -88,8 +91,8 @@ async function commentThenAsk(page: Page, quote: string): Promise<void> {
   await expect(askMarks(page)).toHaveText([quote]);
 }
 
-/** Mod+Z, Mod+Z, Mod+Shift+Z in the editor, with the caret after "fox": the chords reach the
- *  editor's history keymap, and the collab keymap when that one declines. */
+/** Mod+Z, Mod+Z, Mod+Shift+Z with the caret after "fox": the live editor offers these chords to
+ *  its Yjs UndoManager first. */
 async function undoUndoRedo(page: Page): Promise<void> {
   await placeCaret(page, "after", "fox");
   await page.keyboard.press("ControlOrMeta+z");

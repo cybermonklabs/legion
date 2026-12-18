@@ -50,7 +50,7 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	node := doc
 	for depth, index := range indexes {
 		node = node.Children[index]
-		id, _ := node.Attrs[BlockIDAttr].(string)
+		id := node.ID()
 		path.Path[depth] = BlockPathEntry{Type: node.Type, ID: id, Index: index}
 		if node.Type == "table" {
 			path.Table = tablePosition(doc, node, id, indexes[depth+1:])
@@ -201,7 +201,7 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 		if node.Type != "table" {
 			return true
 		}
-		id, _ := node.Attrs[BlockIDAttr].(string)
+		id := node.ID()
 		if _, earlier := rows[id]; id == "" || earlier {
 			if spans.spanBudget > 0 {
 				spans.tableGrid(node)
@@ -246,10 +246,10 @@ func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[strin
 func listRows(table *Node, cells [][]string, heads [][]int) []TableRow {
 	listed := make([]TableRow, len(table.Children))
 	for rowIndex, row := range table.Children {
-		rowID, _ := row.Attrs[BlockIDAttr].(string)
+		rowID := row.ID()
 		listed[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
 		for column, cell := range row.Children {
-			cellID, _ := cell.Attrs[BlockIDAttr].(string)
+			cellID := cell.ID()
 			header := ""
 			if h := heads[rowIndex][column]; h >= 0 {
 				header = cells[0][h]
@@ -272,7 +272,7 @@ func (w *blockPathWalker) children(parent *Node, table *TablePosition) {
 		if isInlineNodeType(child.Type) {
 			continue
 		}
-		id, hasID := child.Attrs[BlockIDAttr].(string)
+		id, hasID := child.Attrs.BlockID.Get()
 		w.stack = append(w.stack, BlockPathEntry{Type: child.Type, ID: id, Index: index})
 		if child.Type == "table" {
 			w.table(child, id, hasID)
@@ -313,7 +313,7 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	cells, heads := make([][]string, len(table.Children)), make([][]int, len(table.Children))
 	var noHeader string
 	for rowIndex, row := range table.Children {
-		rowID, rowHasID := row.Attrs[BlockIDAttr].(string)
+		rowID, rowHasID := row.Attrs.BlockID.Get()
 		w.stack = append(w.stack, BlockPathEntry{Type: row.Type, ID: rowID, Index: rowIndex})
 		cells[rowIndex], heads[rowIndex] = cellOpenings(row), layout.cellHeaders(table, rowIndex)
 		w.record(row, rowID, rowHasID, &TablePosition{ID: id, Row: &ordinals[rowIndex], Cells: cells[rowIndex]})
@@ -323,7 +323,7 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 				header = &headers[h]
 			}
 			position := &TablePosition{ID: id, Row: &ordinals[rowIndex], Column: &ordinals[column], Header: header, Cells: cells[rowIndex]}
-			cellID, cellHasID := cell.Attrs[BlockIDAttr].(string)
+			cellID, cellHasID := cell.Attrs.BlockID.Get()
 			w.stack = append(w.stack, BlockPathEntry{Type: cell.Type, ID: cellID, Index: column})
 			w.record(cell, cellID, cellHasID, position)
 			w.children(cell, position)

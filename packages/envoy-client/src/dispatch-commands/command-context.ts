@@ -1,8 +1,9 @@
 import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
-import { type AsOfRead, DispatchWriteLandedError } from "../dispatch-http";
+import { DispatchWriteLandedError } from "../dispatch-http";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
+import type { Reading } from "./as-of";
 import {
   type CommandContext,
   optionalString,
@@ -31,12 +32,14 @@ function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
  * The context a command that acts for this session runs on, built once per call: the origin a
  * write is recorded against (a subprocess, which is why no command that answers without one
  * reaches this), the client every request goes through, the owner the call names with Dispatch's
- * own key for it, and the pictures helpers a write posts with. A read command at a cut (`read`)
- * resolves the owner and its documents as they stood at that cut.
+ * own key for it, and the pictures helpers a write posts with. A read command (`reads` in the
+ * command table) hands its `reading`: it resolves the owner and its documents as they stood at its
+ * cut, where it names one, and a document it names among the retired ones too
+ * (`documentTargets`).
  */
 export async function commandContext(
   session: SessionContext,
-  read?: AsOfRead
+  reading?: Pick<Reading, "cut">
 ): Promise<CommandContext> {
   const { input, ownerArguments, pictures } = session;
   const actor = toolActor(
@@ -47,7 +50,7 @@ export async function commandContext(
   const { owner, documentOwner, resolveDocument } = await documentTargets(
     client,
     ownerArguments,
-    read
+    reading
   );
   // An external issue reference beside an issue ref is compared here, once Dispatch has resolved
   // it to the key the ref spells (`ownerConflictProblems` compares native keys before any request).

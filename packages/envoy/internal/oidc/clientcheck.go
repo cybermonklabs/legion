@@ -56,10 +56,12 @@ const (
 // caller's log; it never carries the client secret, it names the issuer through redact.URL and a
 // transport failure as issuerError prints it, and a caller publishing the check publishes the word
 // alone.
-func CheckClient(ctx context.Context, issuer, clientID, clientSecret string) (ClientCheck, error) {
-	// One bounded client for both requests: the issuer's discovery read and the token request.
-	client := tokenClient()
-	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret)
+func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, options ...LazyOption) (ClientCheck, error) {
+	arm := lazyOptionsOf(options).arm
+	// One client bounds discovery and the invented-code request by TokenTimeout,
+	// or by the test's arm when WithWaitArm was supplied.
+	client := tokenClient(arm)
+	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, arm)
 	if err != nil {
 		return ClientCheckIssuerUnreachable, err
 	}

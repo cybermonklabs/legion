@@ -6,9 +6,9 @@
 -- issue_key, artifact_id, project, seq, type, actor, payload and created_at. The shadows read the
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
--- artifacts, artifact_versions and document_search, events, asks, comments, messages,
--- agent_activity and user_agent_unread. Each row takes the columns that the shadows and the
--- routes read from the events of its item: its first event for the columns that no write
+-- artifacts, artifact_versions and document_search, events and issue_sessions, asks, comments,
+-- messages, agent_activity and user_agent_unread. Each row takes the columns that the shadows and
+-- the routes read from the events of its item: its first event for the columns that no write
 -- changes, its newest event for the others. No event holds the text of a document, so the
 -- markdown of each document version is empty. No event holds an embedding, a delivery's row, a
 -- priority tuple, a route_roster row or a link's row, so those tables stay empty.
@@ -17,9 +17,10 @@
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
--- comments.anchor_artifact_id, agent_activity, user_agent_unread) itself, with the functions
--- those triggers call (comments.anchor_artifact_id is its anchor's artifact_id, written beside
--- the anchor), and clears the three boot-fill cursor tables whose values it filled.
+-- comments.anchor_artifact_id, issue_sessions, agent_activity, user_agent_unread) itself, with
+-- the functions those triggers call (comments.anchor_artifact_id is its anchor's artifact_id,
+-- written beside the anchor; issue_sessions is what the insert trigger of events writes,
+-- 20261204124951), and clears the three boot-fill cursor tables whose values it filled.
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -270,6 +271,20 @@ select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false,
 
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) from public.events e));
 
+-- The (issue, session) pairs of the log, each with its first time (20261204124950's
+-- issue_sessions), which events_issue_sessions_inserted writes for each session event while the
+-- events' triggers are on: the rows main's group by reads from events (legion's sessionWrote), with
+-- that trigger's guard. The database owes no fill of them (20261204124952 wrote no progress row
+-- over the empty events the file starts from), so nothing else writes them.
+insert into public.issue_sessions (issue_key, session_id, first_at)
+select e.issue_key, e.actor->>'id', min(e.created_at)
+  from public.events e
+ where e.issue_key is not null and e.actor->>'kind' = 'session' and e.actor->>'id' is not null
+ group by 1, 2
+    on conflict (issue_key, session_id) do update
+   set first_at = excluded.first_at
+ where excluded.first_at < public.issue_sessions.first_at;
+
 -- The asks: each ask an ask.opened names, its columns from its newest event of its state.
 create temporary table corpus_ask_opened on commit drop as
 select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload, e.issue_key, e.artifact_id, e.created_at, e.actor
@@ -451,7 +466,7 @@ update public.messages m
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
 -- The agents projection's activity counts: every session that wrote an event or an ask, through
--- the count functions the triggers call (20261203100856), keeping a row only where the session
+-- the count functions the triggers call (20261218171501), keeping a row only where the session
 -- holds an open ask or an event.
 with counted as materialized (
   select s.session_id,
@@ -471,7 +486,7 @@ select c.session_id, c.open_asks, c.last_activity
  where c.open_asks > 0 or c.last_activity is not null;
 
 -- The unread reply counter: every (canonical login, session_id) pair of a direct root written
--- above, through the walk function the triggers call (20261203134314), keeping a row only where
+-- above, through the walk function the triggers call (20261218171506), keeping a row only where
 -- the count is above zero.
 with counted as materialized (
   select p.login, p.session_id, public.user_agent_unread_count(p.login, p.session_id) as unread
@@ -508,5 +523,5 @@ alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread;
+        public.issue_sessions, public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread;
 commit;

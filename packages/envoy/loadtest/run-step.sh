@@ -7,14 +7,14 @@
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--probe]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--probe] [--before-window <script>]
 #
-# --probe runs `loadgen probe` after the step's reset and before its `loadgen run`, on the clone the
-# step measures: one write of each kind of the step's --event-mix, each with a marker, and one read
-# with each identity (a person's header, the shared token, a personal token from tokens.json, which
-# `stack.sh seed --corpus dispatch-seed` mints). A write or a read not answered 2xx, or a marked
-# write with no row in public.loadtest_event_commits, refuses the step before its window opens
-# (README.md, "The probe").
+# --probe runs `loadgen probe` after the step's reset and before its --before-window script and its
+# `loadgen run`, on the clone the step measures: one write of each kind of the step's --event-mix,
+# each with a marker, and one read with each identity (a person's header, the shared token, a
+# personal token from tokens.json, which `stack.sh seed --corpus dispatch-seed` mints). A write or a
+# read not answered 2xx, or a marked write with no row in public.loadtest_event_commits, refuses the
+# step before its window opens (README.md, "The probe").
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -219,6 +219,7 @@ trap finish EXIT
 args=()
 have_events=false have_sessions=false have_requests=false
 manifest="" gomaxprocs="" dispatch_rev="" probe=false event_mix=""
+before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -244,6 +245,11 @@ while [ $# -gt 0 ]; do
   if [ "$flag" = --out ]; then
     # Read above, before the flags were checked.
     [ -n "$value" ] || die "--out needs a directory, not ''"
+    continue
+  fi
+  if [ "$flag" = --before-window ]; then
+    before_window=$(abs_file --before-window "$value")
+    [ -x "$before_window" ] || die "--before-window names $before_window, which is not executable"
     continue
   fi
   if $replay; then
@@ -375,6 +381,15 @@ else
     [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
     "$stack" loadgen probe "${probe_args[@]}" ||
       die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
+  fi
+fi
+if [ -n "$before_window" ]; then
+  bw_rc=0
+  "$before_window" "$out" || bw_rc=$?
+  if ((bw_rc != 0)); then
+    "$stack" stop dispatch envoy_proxy
+    not_run_dispatch_up=false
+    die "step $name refused before its window: --before-window script $before_window exited $bw_rc"
   fi
 fi
 rc=0

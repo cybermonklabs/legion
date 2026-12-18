@@ -1,0 +1,129 @@
+{
+  "properties": {
+    "actor_id": {
+      "type": "string"
+    },
+    "actor_kind": {
+      "type": "string"
+    },
+    "build_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "candidates": {
+      "items": {
+        "$ref": "#/components/schemas/NearCopyCheckCandidate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "force": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "nudge_score": {
+      "format": "double",
+      "type": "number"
+    },
+    "outcome": {
+      "enum": [
+        "refused",
+        "forced",
+        "nudged",
+        "passed",
+        "not_made"
+      ],
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "read_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "read_stage": {
+      "enum": [
+        "connect",
+        "terms",
+        "keys",
+        "score",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "bound",
+        "failed",
+        "unrecorded",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "refuse_score": {
+      "format": "double",
+      "type": "number"
+    },
+    "spec": {
+      "type": "string"
+    },
+    "spec_sha256": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "created_at",
+    "project",
+    "actor_kind",
+    "actor_id",
+    "outcome",
+    "reason",
+    "force",
+    "title",
+    "spec_sha256",
+    "parent",
+    "issue",
+    "candidates",
+    "refuse_score",
+    "nudge_score",
+    "build_commit",
+    "read_ms",
+    "read_stage"
+  ],
+  "type": "object"
+}
