@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/doc/ask-block-footer.ts b/packages/dispatch/web/src/features/doc/ask-block-footer.ts
+index b728a468087..b6a63353baf 100644
+--- a/packages/dispatch/web/src/features/doc/ask-block-footer.ts
++++ b/packages/dispatch/web/src/features/doc/ask-block-footer.ts
+@@ -90,7 +90,7 @@ export function askBlockFooterChoice({
+   if (facts.malformedReason !== undefined) {
+     return { kind: "malformed", reason: facts.malformedReason };
+   }
+-  if (!readOnly && ask !== undefined) {
++  if (!readOnly && ask !== undefined && ask.state === "open") {
+     return { ask, kind: "card" };
+   }
+   if (rowResolution && facts.state === "resolved" && ask?.state === "resolved") {
