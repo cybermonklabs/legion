@@ -22,6 +22,7 @@ import type {
 } from "@playwright/test";
 
 import { ISSUE_PAGE_ROWS } from "../web/src/api/issue-pages";
+import { POST_MARK_WORDS } from "../web/src/features/refs/post-marks";
 import {
   createAsk,
   createComment,
@@ -863,14 +864,14 @@ test("accept (4c): a cited comment deleted and a cited issue renamed while the p
   );
   const issueTitle = editor.locator(`.dispatch-reference[data-dispatch-href="dispatch://${cited.key}"]`);
   await expect(commentTitle).toContainText("comment by");
-  await expect(commentTitle).not.toContainText("deleted");
+  await expect(commentTitle).not.toContainText(POST_MARK_WORDS.deleted_by);
   await expect(issueTitle).toHaveAttribute("aria-label", /The order of the priorities/);
   const before = { comment: await commentTitle.textContent(), issue: await issueTitle.getAttribute("aria-label") };
   await deleteComment(comment.id);
   await patchIssue(cited.key, { title: "The order, renamed" });
   await expect
     .soft(commentTitle, "(4c) the deleted comment's title, with no reload")
-    .toContainText("deleted");
+    .toContainText(POST_MARK_WORDS.deleted_by);
   await expect
     .soft(issueTitle, "(4c) the renamed issue's title, with no reload")
     .toHaveAttribute("aria-label", /The order, renamed/);
