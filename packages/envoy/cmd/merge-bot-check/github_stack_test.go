@@ -412,7 +412,9 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 3, []string{"Legion verification from App 5341240"}},
 		{"x4: the plain pull request's approval submitted after its merge", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:30Z", "group", "reviews", 0, "submitted_at") }, nil, 1, []string{"plain pull request #43 merged with no approval from legion-implementer[bot] at its merged head bae2f672250cab3933c6832ad03a6b5a16989696 by its merge call at 2026-12-18T03:50:52Z", "submitted 2026-12-18T03:51:30Z"}},
 		{"a layer's approval submitted after the group's call", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:03Z", "group", "reviews", 2, "submitted_at") }, nil, 1, []string{"layer #45 merged with no approval from legion-implementer[bot] at its merged head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its merge call at 2026-12-18T03:51:02Z"}},
-		{"a layer's approval in the same second as the group's call", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:02Z", "group", "reviews", 2, "submitted_at") }, nil, 0, nil},
+		{"a layer's approval later in the same second as the group's call", func(r map[string]any) {
+			stackSet(r, "2026-12-18T03:51:02.900Z", "group", "reviews", 2, "submitted_at")
+		}, nil, 0, nil},
 		{"a negative approval submitted after its call", func(r map[string]any) {
 			stackSet(r, "2026-12-18T02:27:43Z", "negatives", 2, "reviews", 1, "submitted_at")
 		}, nil, 3, []string{"merge-queue-action did not test what it names", "the top layer #25 has no approval from legion-implementer[bot] at its tested head a6ca2bca"}},
