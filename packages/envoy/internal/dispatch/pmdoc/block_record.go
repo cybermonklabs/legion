@@ -296,20 +296,32 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 // approval readings, the question blocks it declares and the state the readers of the
 // document's text carry into it (recordCarry), which the blocks before it decide.
 func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords {
-	records := &blockRecords{blocks: make([]blockRecord, len(written)), since: make([]int32, len(written))}
+	records := &blockRecords{blocks: make([]blockRecord, 0, len(written)), since: make([]int32, 0, len(written))}
 	keys := l.footnoteKeys()
 	carry := blockCarry{}
 	for index, block := range written {
-		own := markdown[l.start(index):l.ends[index]]
-		record, stored := measureBlock(block, own, index == 0, keys)
-		records.blocks[index] = record
-		records.since[index] = int32(DocumentSince(block))
+		var stored blockStored
+		stored, carry = records.appendMeasured(index, block, markdown[l.start(index):l.ends[index]], keys, carry)
 		records.appendStored(index, stored)
-		records.recordUncreatable(index, block)
-		records.recordApproval(index, block)
-		carry = records.recordCarry(index, carry, own)
 	}
 	return records
+}
+
+// appendMeasured appends to records what MeasureBlocks measures of top-level block index, block
+// being the block as written and own the bytes the render wrote for it, keys the keys of the
+// document's footnote labels and carry the state the readers of the document's text carry into
+// it: its record (measureBlock) and the schema version it needs, which records holds for every
+// block before it, and its uncreatable elements, approval readings and carried state, which
+// records holds for the blocks that have them. It answers the block's stored readings, which the
+// caller files (appendStored, or a splice's shared slice: splicer.measure), and the state carried
+// past the block. MeasureBlocks and a splice install each measured fact of a block here alone.
+func (records *blockRecords) appendMeasured(index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
+	record, stored := measureBlock(block, own, index == 0, keys)
+	records.blocks = append(records.blocks, record)
+	records.since = append(records.since, int32(DocumentSince(block)))
+	records.recordUncreatable(index, block)
+	records.recordApproval(index, block)
+	return stored, records.recordCarry(index, carry, own)
 }
 
 // holdsFlaggedBlock reports whether a block of l holds text the renderer writes as it stands that

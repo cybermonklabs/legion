@@ -405,9 +405,8 @@ func (s *splicer) measure(written *Node, start int) string {
 		return own
 	}
 	index := len(s.next.ends) - 1
-	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
-	s.records.blocks = append(s.records.blocks, record)
-	s.records.since = append(s.records.since, int32(DocumentSince(written)))
+	var stored blockStored
+	stored, s.scan = s.records.appendMeasured(index, written, own, s.footnotes.keys, s.scan)
 	if s.keptStored {
 		if stored.nonEmpty() {
 			s.unshareStored(index)
@@ -416,9 +415,6 @@ func (s *splicer) measure(written *Node, start int) string {
 	} else {
 		s.records.appendStored(index, stored)
 	}
-	s.records.recordUncreatable(index, written)
-	s.records.recordApproval(index, written)
-	s.scan = s.records.recordCarry(index, s.scan, own)
 	return own
 }
 
