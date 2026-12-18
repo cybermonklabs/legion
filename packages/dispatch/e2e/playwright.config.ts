@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
+import { chromiumLaunchOptions, guardChromiumLaunches, guardedChromium } from "./browser-namespace";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
@@ -25,6 +26,12 @@ import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
+
+// Starts every Chromium project but the two visual ones through `chromiumLaunchOptions`, so off CI
+// its browser has a network namespace of its own, and refuses, in every process that loads this
+// config, a Chromium launch that does not start that way while the namespace is in use
+// (e2e/README.md, "The Playwright configuration").
+guardChromiumLaunches(guardedChromium());
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
@@ -149,7 +156,7 @@ const multiprocessProjects = [
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
-    use: { ...devices["Desktop Chrome"] },
+    use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunchOptions() },
     retries: 0,
   },
 ];
@@ -191,7 +198,7 @@ const parallelProjects = [
       stubSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
-    use: { ...devices["Desktop Chrome"] },
+    use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunchOptions() },
   },
   {
     name: "iphone",
@@ -207,7 +214,11 @@ const parallelProjects = [
       stubSpecs,
     ],
     grep: phoneRowTagged,
-    use: { ...devices["iPhone 13"], browserName: "chromium" as const },
+    use: {
+      ...devices["iPhone 13"],
+      browserName: "chromium" as const,
+      launchOptions: chromiumLaunchOptions(),
+    },
   },
   // Desktop WebKit runs only `@webkit` rows for WebKit-specific behaviours and ignores special
   // spec groups so clock rows stay in `-alone` (e2e/README.md, "The Playwright configuration").
@@ -289,7 +300,9 @@ const parallelProjects = [
     use: {
       ...devices["Desktop Chrome"],
       baseURL: plainHttpOrigin,
-      launchOptions: { args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`] },
+      launchOptions: chromiumLaunchOptions({
+        args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`],
+      }),
     },
   },
   // Runs `keyed-writes.e2e.ts` sign-out rows on plain HTTP where `navigator.locks` is absent
@@ -301,7 +314,9 @@ const parallelProjects = [
     use: {
       ...devices["Desktop Chrome"],
       baseURL: plainHttpOrigin,
-      launchOptions: { args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`] },
+      launchOptions: chromiumLaunchOptions({
+        args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`],
+      }),
     },
   },
 ] satisfies Project[];
@@ -313,7 +328,7 @@ const aloneProjects = [
     name: "chromium-alone",
     default: false,
     testMatch: clockSpecPattern,
-    use: { ...devices["Desktop Chrome"] },
+    use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunchOptions() },
     workers: 1,
     retries: 0,
   },
@@ -344,7 +359,7 @@ const viewAckTimingProjects = [
     default: false,
     testMatch: viewAckTimingSpecPattern,
     // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
-    use: { ...devices["Desktop Chrome"], trace: "off" },
+    use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunchOptions(), trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -357,7 +372,7 @@ const busProjects = [
     name: "chromium-bus",
     default: false,
     testMatch: busSpecPattern,
-    use: { ...devices["Desktop Chrome"] },
+    use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunchOptions() },
     workers: 1,
     retries: 0,
   },
@@ -419,7 +434,11 @@ const picturesProjects = [
   {
     name: askCardPicturesProject,
     testMatch: picturesSpecs,
-    use: { ...devices["Desktop Chrome"], viewport: { height: 900, width: 1440 } },
+    use: {
+      ...devices["Desktop Chrome"],
+      launchOptions: chromiumLaunchOptions(),
+      viewport: { height: 900, width: 1440 },
+    },
     workers: 1,
     retries: 0,
   },
@@ -438,6 +457,7 @@ const stubProjects = [
     use: {
       ...devices["Desktop Chrome"],
       baseURL: stub.recording ? baseUrl : stubOrigin(),
+      launchOptions: chromiumLaunchOptions(),
     },
   },
   // Phone counterpart to `stub` that greps `@phone` and `@phone-only` while `stub` inverts only
@@ -452,6 +472,7 @@ const stubProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       baseURL: stub.recording ? baseUrl : stubOrigin(),
+      launchOptions: chromiumLaunchOptions(),
     },
   },
   // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
@@ -466,6 +487,7 @@ const stubProjects = [
     use: {
       ...devices["Desktop Chrome"],
       baseURL: stub.recording ? baseUrl : stubOrigin(),
+      launchOptions: chromiumLaunchOptions(),
     },
     workers: 1,
   },

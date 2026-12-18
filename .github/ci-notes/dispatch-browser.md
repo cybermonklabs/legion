@@ -1714,9 +1714,9 @@ so). The cost is that a flaky comparison would hold the queue too, which is why 
 is measured from zero rather than defaulted (packages/dispatch/e2e/visual.e2e.ts).
 
 Why a `docker run` inside a step and not a job-level `container:`. This job needs no container of
-its own: the seed its run starts has to stay on the host, where `psql` is, and a page in a
-bridge-networked container would reach the harness's 127.0.0.1 listeners over another address and
-so be no secure context, so only the Playwright command goes into the image
+its own: the seed its run starts has to stay on the host, where `psql` is, so only the Playwright
+command goes into the image, which runs with no network of its own and reaches the harness's
+127.0.0.1 listeners through a relay at those same addresses, the secure context the pages need
 (packages/dispatch/e2e/visual-run.sh's head says both). Every variable this job's run needs is
 exported inside `.github/scripts/dispatch-browser-visual-suite.sh` rather than set in an `env:`,
 keeping the same shape as the shard job's browser step.
