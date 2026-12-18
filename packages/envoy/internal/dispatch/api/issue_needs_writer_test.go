@@ -32,8 +32,9 @@ import (
 // TestNeedsWriterCauses: each version's create and PATCH, under each name of the dependency list,
 // appends the difference between the needs tuples that stand and the list it sends. A create
 // states each target, a replacement retracts what it leaves out and states what it adds, a clear
-// retracts every target, and a repeat of the list states nothing, still rewrites the rows and
-// still appends its event. Every tuple is (issue, key, needs, issue, target), caused by the write's
+// retracts every target, and a repeat of the list states nothing, writes no row, so the issue's
+// rank revision stays (TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet), and still
+// appends its event. Every tuple is (issue, key, needs, issue, target), caused by the write's
 // own issue.created, issue.updated or issue.closed and signed by the actor that event records, at
 // the create's moment or the PATCH's. A write that sends null, a retitle and a close alone append
 // no tuple and rewrite no row. The answer, the event's payload, a read back and the rows each hold
@@ -89,8 +90,8 @@ func TestNeedsWriterCauses(t *testing.T) {
 				requireIssueWaits(t, step("issue.updated"), newestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", key), []string{b, c})
 				requireNeedsHeld(t, handler, database, step("the replacement"), key, []string{b, c})
 
-				// A repeat states nothing, and still appends its event, which changes no field, and
-				// still rewrites the rows.
+				// A repeat states nothing and writes no row, and still appends its event, which
+				// changes no field.
 				seq = lastTupleSeq(t, database)
 				rows := blockedByRowVersions(t, database, key)
 				lastSeq := readTestIssue(t, handler, key).LastSeq
@@ -102,8 +103,8 @@ func TestNeedsWriterCauses(t *testing.T) {
 				if changed := newestEventPayload[issueEventFields](t, database, "issue.updated", key).Changed; slices.Contains(changed, "blocked_by") {
 					t.Errorf("%s: issue.updated names %v changed, want no blocked_by", step("the repeat"), changed)
 				}
-				if again := blockedByRowVersions(t, database, key); again == rows {
-					t.Errorf("%s: the rows stand as %s, want them written again", step("the repeat"), again)
+				if again := blockedByRowVersions(t, database, key); again != rows {
+					t.Errorf("%s: the rows moved from %s to %s, want them left", step("the repeat"), rows, again)
 				}
 				requireNeedsHeld(t, handler, database, step("the repeat"), key, []string{b, c})
 
@@ -602,6 +603,94 @@ func TestNeedsChecksAndPendingSet(t *testing.T) {
 			requireIssueWaits(t, row.name+"'s answer", answered, row.waits)
 			requirePendingEvent(t, database, row.name, "issue.updated", key, row.waits, row.changed, row.edges)
 		}
+	})
+}
+
+// TestNeedsWriterMergesNeedsAddAndRemove: a PATCH of needs_add and needs_remove, in each version,
+// states the change it makes as needs tuples, as a replacement does: an assertion of each key it
+// adds and a retraction of each key it removes, caused by its own issue.updated and signed by its
+// writer, right after that event and before the blocked_by statements that project them, in its
+// one transaction. What it states is its keys merged into the tuples that stand, not into the
+// rows: a key the rows hold and no tuple states is stated by nobody where the write does not name
+// it, and a key only a tuple holds is retracted where the write removes it beside a key it adds.
+// A write that changes no link appends no event, states nothing and writes no row. The answer,
+// the event and a read back hold the links the merge leaves.
+func TestNeedsWriterMergesNeedsAddAndRemove(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := createListedIssues(t, handler, "MERGE", 6)
+	a, b, c, d := keys[0], keys[1], keys[2], keys[3]
+	installNeedsWriteOrder(t, database)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			step := func(what string) string { return version + ": " + what }
+			key := writtenKey(t, needsWrite(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
+				"project": "MERGE", "title": "Merges its links under " + version, "force": true, "needs": []string{a},
+			}, http.StatusCreated))
+
+			// An add asserts the key it adds alone, after the write's event and before the rows.
+			seq, logged := lastTupleSeq(t, database), lastNeedsOrderSeq(t, database)
+			answer := sendBlockerChange(t, handler, version, key, map[string]any{"needs_add": []string{b}})
+			requireBlockerChange(t, step("the add"), answer, []string{a, b}, []string{b}, nil)
+			requireNeedsDelta(t, database, step("the add"), key, seq, eventOf(t, database, "issue.updated", "issue_key", key), nil, []string{b})
+			entries, _ := needsOrderAfter(t, database, logged)
+			requireStoreFirst(t, step("the add"), entries, "event issue.updated "+key,
+				[]string{"tuple " + key + " needs " + b}, []string{"rows delete", "rows insert"})
+			requirePendingEvent(t, database, step("the add"), "issue.updated", key, []string{a, b}, true, []string{b})
+			requireNeedsHeld(t, handler, database, step("the add"), key, []string{a, b})
+
+			// An add and a remove in one write retract the key removed and assert the key added.
+			seq = lastTupleSeq(t, database)
+			answer = sendBlockerChange(t, handler, version, key, map[string]any{"needs_add": []string{c}, "needs_remove": []string{a}})
+			requireBlockerChange(t, step("the add and remove"), answer, []string{b, c}, []string{c}, []string{a})
+			requireNeedsDelta(t, database, step("the add and remove"), key, seq,
+				eventOf(t, database, "issue.updated", "issue_key", key), []string{a}, []string{c})
+			requirePendingEvent(t, database, step("the add and remove"), "issue.updated", key, []string{b, c}, true, []string{a, c})
+			requireNeedsHeld(t, handler, database, step("the add and remove"), key, []string{b, c})
+
+			// A write that changes no link appends no event, states nothing and writes no row.
+			seq = lastTupleSeq(t, database)
+			rows := blockedByRowVersions(t, database, key)
+			lastSeq := readTestIssue(t, handler, key).LastSeq
+			answer = sendBlockerChange(t, handler, version, key, map[string]any{"needs_add": []string{b}, "needs_remove": []string{d}})
+			requireBlockerChange(t, step("the write that changes no link"), answer, []string{b, c}, nil, nil)
+			requireNoNeedsAppended(t, database, step("the write that changes no link"), seq, t.Errorf)
+			if read := readTestIssue(t, handler, key); read.LastSeq != lastSeq {
+				t.Errorf("%s: last_seq moved from %d to %d, want no event", step("the write that changes no link"), lastSeq, read.LastSeq)
+			}
+			if again := blockedByRowVersions(t, database, key); again != rows {
+				t.Errorf("%s: the rows moved from %s to %s, want them left", step("the write that changes no link"), rows, again)
+			}
+			requireNeedsHeld(t, handler, database, step("the write that changes no link"), key, []string{b, c})
+		})
+	}
+
+	t.Run("the keys merge into the tuples that stand, not into the rows", func(t *testing.T) {
+		rowAlone, tupleAlone := keys[4], keys[5]
+		seedBlockedByRow(t, database, rowAlone, a)
+		seedNeedsTuple(t, database, graphstore.KindIssue, tupleAlone, graphstore.KindIssue, a, true)
+
+		// A key the rows hold and no tuple states is stated by nobody: the write does not name it.
+		seq := lastTupleSeq(t, database)
+		answer := sendBlockerChange(t, handler, "v2", rowAlone, map[string]any{"needs_add": []string{b}})
+		requireBlockerChange(t, "the add beside a row no tuple states", answer, []string{a, b}, []string{b}, nil)
+		requireNeedsDelta(t, database, "the add beside a row no tuple states", rowAlone, seq,
+			eventOf(t, database, "issue.updated", "issue_key", rowAlone), nil, []string{b})
+		if got := standingNeeds(t, database, rowAlone); !slices.Equal(got, []string{b}) {
+			t.Errorf("the add beside a row no tuple states left the tuples of %s holding %v, want %v", rowAlone, got, []string{b})
+		}
+		if got := blockedByRows(t, database, rowAlone); !slices.Equal(got, []string{a, b}) {
+			t.Errorf("the add beside a row no tuple states left the rows of %s holding %v, want %v", rowAlone, got, []string{a, b})
+		}
+
+		// A key only a tuple holds is retracted where the write removes it beside a key it adds,
+		// though the rows held no link of it to remove.
+		seq = lastTupleSeq(t, database)
+		answer = sendBlockerChange(t, handler, "v2", tupleAlone, map[string]any{"needs_add": []string{b}, "needs_remove": []string{a}})
+		requireBlockerChange(t, "the remove of a tuple no row projects", answer, []string{b}, []string{b}, nil)
+		requireNeedsDelta(t, database, "the remove of a tuple no row projects", tupleAlone, seq,
+			eventOf(t, database, "issue.updated", "issue_key", tupleAlone), []string{a}, []string{b})
+		requireNeedsHeld(t, handler, database, "the remove of a tuple no row projects", tupleAlone, []string{b})
 	})
 }
 

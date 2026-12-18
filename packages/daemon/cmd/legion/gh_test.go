@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -90,14 +91,15 @@ func ghWrapperDir(t *testing.T) string {
 // legionCommand is the one environment a `legion` command of these tests is given: this test
 // binary as `legion args…` in the working directory dir, with env and nothing of this process's
 // own but PATH, whose head is a pane's `gh` wrapper (ghWrapperDir) unless env names a PATH of its
-// own, and this binary's deadline (testDeadlineEnviron), which bounds what the run waits for. A test
-// that drives the run itself — one that signals it, or starts it under a shell of its own — takes
-// the command and runs it, so that base environment is built in one place.
+// own, and what a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
+// the run waits for, and an exit with no sleep of the race detector's. A test that drives the run
+// itself — one that signals it, or starts it under a shell of its own — takes the command and runs
+// it, so that base environment is built in one place.
 func legionCommand(t *testing.T, dir string, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(legionCopy(t), args...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, testDeadlineEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -106,14 +108,15 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 
 // testGhChildEnviron is what this package's test binary, run as `legion`, hands gh beside the
 // allowlist (ghChildTestEnviron): testMainEnv, so the `gh` wrapper gh's git runs as its credential
-// helper runs this binary as `legion` again, with this binary's deadline (testDeadlineEnviron);
-// every variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the
-// pairs testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of
-// naming them here and nowhere in the binary. The stand-ins tell the guard's visibility read by
-// its argv, as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read
-// is handed on.
+// helper runs this binary as `legion` again, with what a copy takes from this binary
+// (legionCopyEnviron), which also reaches each stand-in real gh that is a copy of it; every
+// variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the pairs
+// testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of naming
+// them here and nowhere in the binary. The stand-ins tell the guard's visibility read by its argv,
+// as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read is handed
+// on.
 func testGhChildEnviron(environ []string) []string {
-	out := append([]string{testMainEnv + "=1"}, testDeadlineEnviron()...)
+	out := append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)
 	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
 		out = append(out, testRoleStateEnv+"="+roleState)
 	}
@@ -626,7 +629,7 @@ func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin"); err != nil {
+	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	pane, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
@@ -2018,6 +2021,29 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A call whose environment names no XDG_STATE_HOME writes its line under the home's own state
+// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than writing none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a pane that wrote
+// nothing would leave no record of what its agent asked GitHub for.
+func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "LEGION_ROLE": "tester", "LEGION_ISSUE": "LEGION-43"}
+
+	appendGhCallLog(env, "acme/widgets", "pr create", "github", 0)
+
+	path := filepath.Join(home, ".local", "state", "legion-gh", "calls.log")
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the call log at %s: %v", path, err)
+	}
+	for _, want := range []string{`role="tester"`, `issue="LEGION-43"`, `repository="acme/widgets"`, `path="pr create"`, `visibility="github"`, "status=0"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("the call log line %q does not name %q", log, want)
+		}
 	}
 }
 

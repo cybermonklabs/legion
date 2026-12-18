@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -135,6 +136,35 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil
+}
+
+// normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
+// held and sorted as boundedIssueKeys holds a list, a refusal naming its member, and nil for a
+// member the write leaves out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write
+// does not say whether the issue keeps that link.
+func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
+	if add != nil {
+		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add); err != nil {
+			return nil, nil, err
+		}
+	}
+	if remove != nil {
+		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, key := range adds {
+		if _, both := slices.BinarySearch(removes, key); both {
+			return nil, nil, errorf(apicode.BlockedByInput, "%s is in both needs_add and needs_remove", key)
+		}
+	}
+	return adds, removes, nil
+}
+
+// needsAddWaits is the targets of a write's needs_add, checked under blocked_by's codes and
+// words, as a replacement blocked_by write's targets are.
+func needsAddWaits(adds []string) issueWaitsInput {
+	return issueWaitsInput{targets: adds, provided: true, field: blockedByMember}
 }
 
 // lockIssueDependencyWrite takes the dependency locks a blocker or parent write needs through
@@ -538,11 +568,11 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 }
 
 // waitsReplacement is a dependency list a write has checked and not yet projected: issue's
-// blocked_by rows still hold the list the write replaces, because the write queues their
-// replacement after its own event and the needs tuples those rows project (queueIssueBlockedBy).
-// Each walk of the write reads targets as issue's blocked_by in place of those rows
-// (assertNoWaitPath), so an empty targets leaves issue waiting on nothing. The zero value replaces
-// nothing.
+// blocked_by rows still hold the list the write changes, because the write queues their write
+// after its own event and the needs tuples those rows project (queueIssueBlockedBy). Each walk of
+// the write reads targets as issue's blocked_by in place of those rows (assertNoWaitPath), so an
+// empty targets leaves issue waiting on nothing. targets is the list a replacement sends, or the
+// list a write of needs_add and needs_remove leaves (mergedKeys). The zero value replaces nothing.
 type waitsReplacement struct {
 	issue   string
 	targets []string
@@ -562,9 +592,22 @@ type waitsReplacement struct {
 // asks about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 //
-// It writes nothing. The write states its targets as needs tuples and replaces the blocked_by rows
+// It writes nothing. The write states its targets as needs tuples and writes the blocked_by rows
 // that project them after its own event (planIssueNeeds, queueIssueBlockedBy).
 func validateIssueWaits(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+	targets := waits.targets
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
+		return err
+	}
+	return assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets, waitsReplacement{issue: issue, targets: targets})
+}
+
+// refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
+// itself, no issue holds it, or it is of another project than project, issue's own, that caller,
+// the one project the request's credential names, does not cover (issueWaitsInput.notFound). A
+// caller that names no project covers every project. The reads run under the dependency locks,
+// and are the final check of each target.
+func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
@@ -582,11 +625,97 @@ func validateIssueWaits(ctx context.Context, tx pgx.Tx, issue, project, caller s
 			return waits.notFound(target)
 		}
 	}
+	return nil
+}
+
+// assertBlockersLeaveNoWaitPath refuses links from issue to targets that would make issue wait on
+// itself: issue's start waits on each target's done, so a target's done must not reach issue's
+// start (assertNoWaitPath). replacing is the list the write gives issue, which its rows do not
+// hold yet (waitsReplacement).
+func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string, replacing waitsReplacement) error {
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue}, waitsReplacement{issue: issue, targets: targets})
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue}, replacing)
+}
+
+// issueNeedsChange is what a write of needs_add and needs_remove did to an issue's blocked-by
+// links, which the write's answer carries as needs_change (issuePatchAnswer): the keys it added,
+// which the issue did not hold before, and the keys it removed, which it did, each sorted, and []
+// where the write changed none.
+type issueNeedsChange struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+}
+
+// moved reports whether the write changed a link.
+func (change issueNeedsChange) moved() bool {
+	return len(change.Added) > 0 || len(change.Removed) > 0
+}
+
+// mergeNeeds merges adds and removes, a write's needs_add and needs_remove as
+// normalizeNeedsChange answers them, into held, the issue's blocked-by links as the write reads
+// them under its locks: the links after the write are held and adds, less removes. It answers the
+// keys the merge adds and removes, and refuses a merge that leaves the issue more than
+// contracts.MaxIssueBlockers links with 400 BLOCKED_BY_INPUT, naming the count after the merge. A
+// key of adds that held names, and a key of removes it does not, changes nothing.
+func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
+	change := issueNeedsChange{Added: []string{}, Removed: []string{}}
+	for _, key := range adds {
+		if !slices.Contains(held, key) {
+			change.Added = append(change.Added, key)
+		}
+	}
+	for _, key := range removes {
+		if slices.Contains(held, key) {
+			change.Removed = append(change.Removed, key)
+		}
+	}
+	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
+		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+	}
+	return change, nil
+}
+
+// mergedKeys is held with each key of adds and without each key of removes, sorted and never nil:
+// the list a write of needs_add and needs_remove leaves, of the blocked_by rows the write read
+// under its locks (the issue's links, which it answers and projects) or of the needs tuples that
+// stand (heldIssueNeeds, which it states the change against).
+func mergedKeys(held, adds, removes []string) []string {
+	merged := make([]string, 0, len(held)+len(adds))
+	for _, key := range held {
+		if !slices.Contains(removes, key) {
+			merged = append(merged, key)
+		}
+	}
+	for _, key := range adds {
+		if !slices.Contains(merged, key) {
+			merged = append(merged, key)
+		}
+	}
+	slices.Sort(merged)
+	return merged
+}
+
+// validateNeedsChange checks change, the merge of a write's needs_add (adds) and needs_remove into
+// issue's blocked-by links (mergeNeeds), under the write's dependency locks and after it wrote the
+// issue's row. It checks the keys adds names alone (refuseBlockedByTargets), not the links the
+// issue already holds: such a link is no part of what the caller asked, and a check of it could
+// refuse a write over a link the caller did not name. A key the merge adds must not make the
+// issue wait on itself (assertBlockersLeaveNoWaitPath), walked with linked, the links the merge
+// leaves, in place of the issue's rows; a removed key gets no check, since dropping a wait closes
+// no ring. caller is the one project the request's credential names, as validateIssueWaits takes
+// it.
+//
+// It writes nothing. The write states the change as needs tuples and writes the blocked_by rows
+// that project them after its own event (planIssueNeeds, queueIssueBlockedBy), as a replacement
+// does.
+func validateNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange, linked []string) error {
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
+		return err
+	}
+	return assertBlockersLeaveNoWaitPath(ctx, tx, issue, change.Added, waitsReplacement{issue: issue, targets: linked})
 }
 
 // heldIssueNeeds is the target of each needs tuple out of issue that stands, in key order: the
@@ -613,12 +742,13 @@ func heldIssueNeeds(ctx context.Context, q queryer, issue string) ([]string, err
 }
 
 // planIssueNeeds is the write of issue's needs tuples that takes held, the targets that stand
-// (heldIssueNeeds; none for an issue the write creates), to targets, the list the write sends: a
-// retraction of each target of held that targets leaves out, then an assertion of each target of
-// targets that held lacks, each signed by who at at. Equal lists state nothing. It is held for the
-// write's own issue event, which causes every tuple of it (graphstore.QueueCaused under
-// graphstore.LatestEvent, queued right after that event), and the blocked_by rows the tuples
-// project follow it (queueIssueBlockedBy).
+// (heldIssueNeeds; none for an issue the write creates), to targets: the list a replacement sends,
+// or, for a write of needs_add and needs_remove, held merged with them (mergedKeys), so such a
+// write states only the keys it names. It is a retraction of each target of held that targets
+// leaves out, then an assertion of each target of targets that held lacks, each signed by who at
+// at. Equal lists state nothing. It is held for the write's own issue event, which causes every
+// tuple of it (graphstore.QueueCaused under graphstore.LatestEvent, queued right after that
+// event), and the blocked_by rows the tuples project follow it (queueIssueBlockedBy).
 func planIssueNeeds(issue string, held, targets []string, who model.Actor, at time.Time) graphstore.Uncaused {
 	var stated []graphstore.Tuple
 	state := func(target string, asserted bool) {
@@ -640,19 +770,25 @@ func planIssueNeeds(issue string, held, targets []string, who model.Actor, at ti
 	return graphstore.PlanUncaused(nil, stated)
 }
 
-// queueIssueBlockedBy queues on b the replacement of issue's blocked_by rows with targets: the
-// delete of every row issue holds, then one insert of targets. A write queues it right after the
-// needs tuples the rows project (planIssueNeeds), which follow the write's own event, so the rows
-// are written after the store states them, in the same transaction. A list equal to the one the
-// store holds states no tuple and still rewrites the rows.
+// queueIssueBlockedBy queues on b the write of issue's blocked_by rows to targets: the delete of
+// each row whose target targets leaves out, then the insert of each target no row holds. Only
+// changed rows are written, so a list equal to the one the rows hold writes no row and leaves the
+// issue's rank revision (store.IssueRankRevisionOf) where it was. A write queues it right after
+// the needs tuples the rows project (planIssueNeeds), which follow the write's own event, so the
+// rows are written after the store states them, in the same transaction.
 func queueIssueBlockedBy(b *store.WriteBatch, issue string, targets []string) {
-	b.Queue("", `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue)
+	b.Queue("", `
+		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
+	`, issue, targets)
 	if len(targets) == 0 {
 		return
 	}
 	b.Queue("", `
 		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
+		select $1, 'blocked_by', wanted.target_key from unnest($2::text[]) as wanted(target_key)
+		where not exists (
+			select 1 from issue_links held
+			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
 	`, issue, targets)
 }
 

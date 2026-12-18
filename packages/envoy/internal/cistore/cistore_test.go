@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,10 +26,11 @@ import (
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -246,7 +248,7 @@ func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 	if state.Generation != 3 || state.EmittedCount != 1 || !state.SettledEmitted || state.SHA == "" {
 		t.Fatalf("other fields lost on decode: %+v", state)
 	}
-	if settlementReady(state) {
+	if SettlementReady(state) {
 		t.Fatalf("all-legacy terminal state is ready: %+v", state)
 	}
 	encoded, err := json.Marshal(state)
@@ -274,7 +276,7 @@ func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
 		state.Checks["lint"].ObservedAt != "2026-09-07T03:01:00Z" {
 		t.Fatalf("legacy timestamps were not mapped to observed_at: %+v", state.Checks)
 	}
-	if !settlementReady(state) {
+	if !SettlementReady(state) {
 		t.Fatalf("legacy terminal state is not ready: %+v", state)
 	}
 }
@@ -757,7 +759,7 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	initial := getState(t, s, owner, repo, pr, sha)
 	// Claimable on its own merits, so the refusal below can only come from the
 	// hash having moved.
-	if !settlementReady(initial) {
+	if !SettlementReady(initial) {
 		t.Fatalf("fixture is not settlement-ready: %+v", initial)
 	}
 	if err := recordCheck(s, owner, repo, pr, sha, "build", "802", "https://example.test/802", "completed", "failure", "2026-09-07T03:01:00Z"); err != nil {

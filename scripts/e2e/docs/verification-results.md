@@ -36,7 +36,7 @@ Each item below names an input and its default, then what it means.
 
   a fresh empty scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
   Create a new database for every head or control invocation; do not reuse a database from an earlier run.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
   The driver also uses it as `VERIFICATION_RESULTS_E2E_DATABASE_URL` for isolated SQL fixtures and reads.
@@ -323,18 +323,24 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
 
 - `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
   Two prose edits have distinct source delivery IDs and timestamps.
-  Every edit checks the stored owner, unchanged move payloads, the API's result standing and actual `dispatch results`.
+  Every edit checks the stored owner, unchanged move payloads and where the result stands (`standingProof`, below).
   A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.
 
 - `k-attribution-move-explains-text` starts each trigger with A owning a fixed real PR head and a standing result.
   Only its body trailer changes to `Dispatch: B`.
-  The API and actual `dispatch results` must show A's result at another commit and B's result standing at the same fixed head.
+  The API must show A's result at another commit and B's result standing at the same fixed head, and `standingProof` checks both through the CLI too.
   The shared `assertMove` checks both issues through the events API and actual `dispatch read --all-events`.
   Each side must hold exactly one A-to-B event with identical repo, number, URL, from, to, `title_body` source and the complete reason `the body's trailer "Dispatch: B"` with the real B key substituted.
   The same assertion runs for every trigger in the inventory below.
   Replaying an identical delivery ID twice and then delivering a new prose-only edit under B must append no move.
   A separately inserted retained event without `reason` must decode through the API and render through the real CLI.
   That retained fixture is not counted as proof of a new event writer.
+
+- `standingProof` takes where the case put the result: at the head of a pull request the fixture opened or merged, with its number, or at none of the compared commits.
+  It requires the same result, at that commit, from the API and from `dispatch results --json`, standing where the case put it.
+  At a head, it also requires that pull request in the result's basis and in the check's `compared_with`, and a standing pass.
+  In the text of `dispatch results` it reads only the check's own block: the result's line, found by its result ID, names the whole commit and the fixture's pull request number, or says the commit is none of the compared commits, and at a head the check's own first line says `A pass stands: yes`.
+  It pins no wording of the head or final head, so a merged pull request's head reads as such.
 
 - `k-quoted-evidence-moves-nothing` reads `scripts/e2e/testdata/quoted-metadata-neutral.json`.
   It preserves the two observed shapes' key order, repetitions, blank lines, bare citations and commit trailers.
@@ -351,15 +357,21 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
 
 ### Canonical writer and trigger inventory
 
-All new attribution events come from `delivery.UpsertPullRequestHead` → `writeHeadAttributionAndLinkRead` in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`.
-The latter writes both sides inside the head transaction and publishes them after commit.
-The driver exercises three distinct inputs to that canonical writer, with the following real-process triggers:
+Attribution events come from three writers, each of which appends both sides in the transaction that makes the move and publishes them after commit:
+
+- The head write: `delivery.UpsertPullRequestHead` → `upsertPullRequestHead` → `upsertPullRequestHeadInTx` → `writeHeadAttributionAndLinkRead` in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`.
+
+- The drop of a legacy head row stored under a second spelling of the repository, inside that same write and before its own move (`rekeyAndDropHead` → `dropMoveEvents`, same file).
+
+- The reconcile's database-only walk of the stored delivery rows (`Attributor.AttributePullRequests` in `packages/envoy/internal/dispatch/delivery/stored_attribution.go`): where the pull request has a merged head row, it moves the head row and the delivery rows together where the owner row's stored inputs credit another issue than the head row; where it has no head row, it moves the owner delivery row where its stored inputs credit another issue than that row holds.
+
+The driver exercises three distinct inputs to the head write, with the following real-process triggers:
 
 | Driver trigger | Production call path | What forces this path |
 | --- | --- | --- |
-| `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `upsertHeadUnderCanonicalName` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
-| `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `upsertHeadUnderCanonicalName` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
-| `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `upsertHeadUnderCanonicalName` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
+| `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `UpsertPullRequestHead` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
+| `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `UpsertPullRequestHead` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
+| `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `UpsertPullRequestHead` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
 | `get-result-api-read-through` | `comparisonReader.readThroughHead` → `storeCommitPulls` in `results_comparison.go` → `ReadThroughCommitPulls` → `StoreCommitPulls` | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read. |
 | `get-result-cli-read-through` | The same writer GET path, entered by actual `dispatch results` | The command is the first results read after arming the absent stored SHA. |
 | `get-merged-time-refresh` | `fillMergeTimes` → `refreshMerge` in `api/results_merge.go` → `RefreshPullRequestHead` → `freshPullRequestHead` | Two old merged rows lack `merged_at`; hold the delivery lease, GET results and require complete reads of both PRs. |
@@ -381,28 +393,28 @@ These additional production callers use the complete-refresh writer already cove
   That flag changes linked-read retry bookkeeping, not the reason-bearing head, broker or head/event transaction.
   `startupState.startGitHubLoops` in `packages/envoy/cmd/dispatch/startup_github_loops.go` wires both through `WindowReconcile.WithHeads(attributor, broker)` in `packages/envoy/internal/dispatch/delivery/window_reconcile.go`.
 
-All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `upsertHeadUnderCanonicalName`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
+All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `UpsertPullRequestHead`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
 The harness does not enable close or merge-window subsystems solely to repeat this writer.
 Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
 
-### Delivery-row paths deliberately emit no attribution event
+### Delivery-row paths that copy the head row's issue emit no attribution event
 
 `deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
 It seeds merged time, merge SHA, labels and first-commit authored time.
 Each explicit/quoted shape exercises:
 
-1. A merged normalized envelope → `completePullRequest` → `resolveStoredIssueKey` → `UpsertPullRequest`.
+1. A merged normalized envelope → `completePullRequest` → `storeCompletedPullRequest`, which stores the head row's issue under the pull request's lock → `upsertPullRequestRow`.
 
 2. A partial stored row → `Reconcile.completePartialPullRequest` → the same completion.
 
-3. A complete row with unread inputs → `readAttributionInputs` → `resolveStoredIssueKey` → `StoreAttributionInputs`.
+3. A complete row with unread inputs → `readAttributionInputs` → `StoreAttributionInputs`, which stores the inputs and never the issue.
 
 4. A stored row with all six input arrays and null `attribution_checked_at` → database-only `AttributePullRequests`.
 
 The six stored arrays must equal the fixture lists read by the complete path.
-For each SQL-only re-resolution the driver first gives the delivery row the old owner, waits for completion and compares event counts before and after.
-The owner must change to the trailer's owner, or nobody for quoted evidence, without an attribution event.
-These rows are not canonical-head writers.
+For each SQL-only path the driver first gives the delivery row the old owner, waits for completion and compares event counts before and after.
+The head row already credits the trailer's owner, or nobody for quoted evidence, so the delivery row's owner must change back to it without an attribution event: the completion stores the head row's issue, and the walk copies the head row's issue to a delivery row that holds another, with no event.
+The walk appends events only where the owner row's stored inputs credit another issue than the head row, which it then moves too, or, for a pull request with no head row, another issue than the owner row holds; these paths give it neither.
 
 ### Required negative controls
 

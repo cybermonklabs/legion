@@ -11,6 +11,7 @@ import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
+import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -164,6 +165,10 @@ export function createClaimSession(
       // The pane's own bound, read from its environment as both watches of this entry read
       // theirs (`stallLimits` in `extensions/legion.ts`).
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
+      // The first wait before a role claim the listener answered 503 is made again, read from the
+      // pane's environment as the bound is: 1 s, the wait every deployment runs on, unless a test
+      // sets a shorter one.
+      roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
       // The tests' record of when the bound was armed and which path took the name, written only
       // where LEGION_CLAIM_RECORD_FILE names a file.
       recordClaimStep: claimStepRecord(process.env),

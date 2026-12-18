@@ -2,9 +2,10 @@ kind: Changed
 body: |-
   An issue's dependency list is now stated in the node and tuple store as `needs` tuples, from the
   issue that waits to the issue it waits on. The issue create and `PATCH /api/v1/issues/{key}`
-  (and the v2 writes) assert each dependency they add and retract each one they drop, under the
-  request's own issue event, before the `issue_links` rows that project them, and `dispatch-seed`
-  states a tuple for each link it writes. Reads still read `issue_links`.
+  (and the v2 writes), a whole list and a write of `needs_add` and `needs_remove` alike, assert each
+  dependency they add and retract each one they drop, under the request's own issue event, before
+  the `issue_links` rows that project them, and `dispatch-seed` states a tuple for each link it
+  writes. Reads still read `issue_links`.
 
   `envoy-dispatch backfill-issue-needs` states, once, the dependencies a build of the release before
   wrote with no tuple: run it once this release serves alone and every transaction of the release

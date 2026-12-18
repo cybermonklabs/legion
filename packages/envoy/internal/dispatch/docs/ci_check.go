@@ -198,10 +198,12 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // written: its id, `ci_check`, `ci_repo`, run, `when`, negative control, surface, subject and
 // program, of which `ci_repo`, subject and program are "" where the block names none, and
 // `serves`, the references it names in its order (the parse splits the attribute's text at each
-// space, pmdoc.ParseBlockPointerValue). Every reader of a check block's attributes comes here: the
-// rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
-// the carry of an approval, which reads its id and whether it holds a mark (checkBlockMarked). The
-// rules read it through CheckAttributesOfBlock.
+// space, pmdoc.ParseBlockPointerValue). The rules read it through CheckAttributesOf and
+// CheckAttributesOfBlock, the write refusals and settlement's repair among them, and the results
+// routes serve it. It reads an absent mark and an empty one alike, so the carry of an approval
+// reads whether a block holds each mark by the attribute's presence instead (checkMarksOf).
+// It also splits `branches` with strings.Fields, keeping the entries as written. The results
+// comparison parses their scope once; attribute and approval readers need no parsed branch map.
 func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()
@@ -218,6 +220,9 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	subject, _ := view.Subject()
 	check.Subject = string(subject)
 	check.Program, _ = view.Program()
+	if branches, present := view.Branches(); present {
+		check.Branches = strings.Fields(branches)
+	}
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
@@ -233,18 +238,18 @@ type introducedCICheck struct {
 	check   CheckAttributes
 }
 
-// introducedCIChecks is every check block of tree carrying `ci_check` or `ci_repo` that a write
-// leaving tree introduces, in document order: a block is introduced when prior, the tree before
-// the write, holds no check block under its id, or one whose `ci_check`, `ci_repo`, run, `when` or
+// introducedCIChecks is every check block of nodes carrying `ci_check` or `ci_repo` that a write
+// introduces, in document order (checkBlockNodes): a block is introduced when prior, the tree
+// before the write, holds no check block under its id, or one whose `ci_check`, `ci_repo`, run, `when` or
 // negative control differ; a nil prior (a new document, or one outside the schema) holds none. A
 // block carrying `ci_repo` and no `ci_check` is among them, so the rules of `ci_repo` judge it. So
 // an edit elsewhere in the document never meets a block another writer left broken: a browser's
-// write never comes to the rules, and settlement repairs what it leaves. prior is walked only once
-// tree holds a block carrying `ci_check` or `ci_repo`.
-func introducedCIChecks(tree, prior *pmdoc.Node) []introducedCICheck {
+// write never comes to the rules, and settlement repairs what it leaves. The prior tree is walked
+// only if nodes contains a block carrying `ci_check` or `ci_repo`.
+func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
 	var introduced []introducedCICheck
 	var held map[string]CheckAttributes
-	for _, node := range checkBlockNodes(tree) {
+	for _, node := range nodes {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
 		if !CarriesCICheck(check) && !carriesCIRepo(check) {

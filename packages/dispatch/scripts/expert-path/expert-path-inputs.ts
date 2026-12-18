@@ -161,6 +161,7 @@ const timingIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const envelopePattern = /^[0-9a-f]{32}$/;
 const sourceIdPattern = /^[A-Za-z0-9_.:+/=-]{1,512}$/;
+export const podPattern = /^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$/;
 
 export function addIssueAskAttribution(
   response: unknown,
@@ -250,6 +251,11 @@ function unwrapLog(raw: unknown): LogFields {
   return { fields, entry };
 }
 
+// Only a Cloud Logging envelope names the pod that wrote a line; a bare slog line names none.
+function logPod(entry: Record<string, unknown> | undefined): string | undefined {
+  return text(record(record(entry?.resource)?.labels)?.pod_name, podPattern);
+}
+
 type AcceptTiming = "missing" | "malformed" | { storedAt: string; receiptToAccept: number };
 
 function projectAcceptTiming(fields: Record<string, unknown>): AcceptTiming {
@@ -278,6 +284,7 @@ export interface RequestRow {
   requestId: string | undefined;
   caller: string;
   build: string | undefined;
+  pod: string | undefined;
   elapsed: number;
   db: number | undefined;
   dbCalls: number | undefined;
@@ -429,6 +436,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     committed: kind === "accept" && fields.message_id !== undefined,
     acceptTiming: kind === "accept" ? projectAcceptTiming(fields) : undefined,
     build: text(fields.web_build, buildPattern),
+    pod: logPod(entry),
     loggedAt: timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp),
     insertId: text(entry?.insertId, sourceIdPattern),
     db: integer(fields.db_ms),
@@ -630,7 +638,7 @@ export function projectLoad(raw: unknown): { host: string; at: number } {
 export interface RumScope {
   application: string;
   environment: string;
-  build: string;
+  builds: readonly string[];
   site: string;
 }
 
@@ -697,8 +705,9 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     record(event.application)?.id !== scope.application ||
     !Array.isArray(outer?.tags) ||
     !outer.tags.includes(`env:${scope.environment}`) ||
-    !outer.tags.includes(`version:${scope.build.toLowerCase()}`) ||
-    context?.web_build !== scope.build ||
+    typeof context?.web_build !== "string" ||
+    !scope.builds.includes(context.web_build) ||
+    !outer.tags.includes(`version:${context.web_build.toLowerCase()}`) ||
     name === undefined ||
     typeof view !== "string" ||
     (name === TIMING_MARK.send
@@ -767,7 +776,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     view,
     login,
     name,
-    build: scope.build,
+    build: context.web_build,
     action: text(action?.id, uuidPattern),
     issue: text(context.issue_key, issuePattern),
     requestId: namedRequest && !pendingClaim ? timingId : undefined,
