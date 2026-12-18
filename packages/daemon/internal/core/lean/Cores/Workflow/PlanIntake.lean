@@ -34,6 +34,12 @@ dispatch://INFRA-6532/artifact/plan-drop-check-2026-12-18-md.
   wait ended, and the run of its step ended unless it passed (`endStoppedRun`, `:72-79, 129-131`). It is how a
   refused removal of a running, held or passed task gets through: stop it, then give the same version again.
 
+Beside today's intake (`planVersion`) stands the decided intake (`planVersionDecided`): spec lines 590-592, as LEGION
+decided them on 2026-12-18 05:03Z. Its one refusal is a version that removes a task with implementation work. A version
+that changes the steps of a stopped task with implementation work is taken, as today: the task starts again at step 1,
+so every step of its new attempt is unstarted, which R16 lets a version change, and the write keeps its row, branch and
+attestations (`PutPlan`, `record/plan.go:915-930`).
+
 The core keeps no stopped state: the loader reads a `stopped` task and a `held` one as `TaskHeld`, a `waiting` one as
 running at place 0, and a `left` one as done (`corerun/workflowcore/line.go:191-224`). So the record's state of a task
 is the core's state with the set of stopped tasks beside it (`World`), and each write here is an `Act.write` of the
@@ -253,7 +259,7 @@ def writeVersion (w : World) (next : List Block) (changed : List String) : World
   let w2 := ended.foldl (endStop started) w1
   if started then startReady w2 else w2
 
-/-! ## The intake of a version, today and with the disposition rule -/
+/-! ## The intake of a version: today's, and the decided one -/
 
 /-- Today's intake of a later version (`planGiven`, `plan_given.go:39-59`): the single-version checks, the comparison,
 then the write. -/
@@ -267,15 +273,17 @@ def planVersion (w : World) (next : List Block) : Answer :=
 def removedWithWork (w : World) (next : List Block) : List String :=
   (w.s.tasks.filter fun t => !next.any (·.id == t.id) && hasWork w t).map (·.id)
 
-/-- The intake with the refusal half of the disposition rule (spec lines 590-592: "For each removed task with
-implementation work, plan selection records the owner's cancellation reason and retained archival tags, or its original
-canonical work under a new binding. … A missing required disposition or retained head leaves the selected plan
-unchanged."): `register_plan` carries no disposition (`api/plan.go:24-29`), so a version that removes a task with
-implementation work is refused, and every other version is judged as today. -/
-def planVersionDisposed (w : World) (next : List Block) : Answer :=
+/-- The decided intake: spec lines 590-592 ("For each removed task with implementation work, plan selection records the
+owner's cancellation reason and retained archival tags, or its original canonical work under a new binding. … A missing
+required disposition or retained head leaves the selected plan unchanged."), as LEGION decided them on 2026-12-18
+05:03Z. `register_plan` carries no disposition (`api/plan.go:24-29`), so its one refusal is a version that removes a
+task with implementation work. Every other version is judged as today: a version that changes the steps of a stopped
+task with implementation work is taken, since the task starts again at step 1 (`endStop`), every step of its new attempt
+is unstarted, and the write keeps its row, branch and attestations (`record/plan.go:915-930`). -/
+def planVersionDecided (w : World) (next : List Block) : Answer :=
   match removedWithWork w next with
   | [] => planVersion w next
-  | tasks => .refused "DISPOSITION_REQUIRED" tasks
+  | tasks => .refused "WORK_REMOVED" tasks
 
 /-! ## The owner's stop -/
 
@@ -304,9 +312,9 @@ def Answer.act : Answer → Option Act
 
 /-! ## What the acts keep of the plan's tasks
 
-The disposition rule's intake keeps every task with implementation work (`disposed_keeps`) and gives the version's ids,
-which are distinct (`disposed_ids`); the owner's stop keeps every id (`stopTask_ids`). Today's intake does not: the
-counterexample of `PlanIntakeRuns.lean` (`today_refutes`). -/
+The decided intake keeps every task with implementation work (`decided_keeps`) and gives the version's ids, which are
+distinct (`decided_ids`); the owner's stop keeps every id (`stopTask_ids`). Today's intake does not: the counterexample
+of `PlanIntakeRuns.lean` (`today_refutes`). -/
 
 /-- The ids of a world's tasks. -/
 def ids (w : World) : List String := w.s.tasks.map (·.id)
@@ -412,10 +420,10 @@ theorem distinct_nodup : ∀ {l : List String}, distinct l = true → l.Nodup
     rw [h.1] at this
     exact absurd this (by decide)
 
-/-- The disposition rule's intake gives the version's tasks, whose ids are distinct. -/
-theorem disposed_ids {w w' : World} {next : List Block} (h : planVersionDisposed w next = .taken w') :
+/-- The decided intake gives the version's tasks, whose ids are distinct. -/
+theorem decided_ids {w w' : World} {next : List Block} (h : planVersionDecided w next = .taken w') :
     ids w' = next.map (·.id) ∧ (ids w').Nodup := by
-  unfold planVersionDisposed at h
+  unfold planVersionDecided at h
   split at h
   · obtain ⟨hi, hv⟩ := planVersion_ids h
     refine ⟨hi, hi ▸ distinct_nodup ?_⟩
@@ -423,12 +431,12 @@ theorem disposed_ids {w w' : World} {next : List Block} (h : planVersionDisposed
     exact (Bool.and_eq_true _ _ ▸ hv).1
   · cases h
 
-/-- The disposition rule's intake keeps every task of the plan in force that has implementation work. -/
-theorem disposed_keeps {w w' : World} {next : List Block} (h : planVersionDisposed w next = .taken w') :
+/-- The decided intake keeps every task of the plan in force that has implementation work. -/
+theorem decided_keeps {w w' : World} {next : List Block} (h : planVersionDecided w next = .taken w') :
     ∀ t ∈ w.s.tasks, hasWork w t = true → t.id ∈ ids w' := by
   intro t ht hw
-  rw [(disposed_ids h).1]
-  unfold planVersionDisposed at h
+  rw [(decided_ids h).1]
+  unfold planVersionDecided at h
   split at h
   · next hr =>
     by_cases hany : next.any (·.id == t.id) = true
@@ -456,10 +464,10 @@ theorem stopTask_ids {w w' : World} {id : String} (h : stopTask w id = .taken w'
     · cases h
     · cases h; exact withTask_ids _ _ _ rfl
 
-/-- info: 'Workflow.PlanIntake.disposed_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms disposed_ids
-/-- info: 'Workflow.PlanIntake.disposed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms disposed_keeps
+/-- info: 'Workflow.PlanIntake.decided_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms decided_ids
+/-- info: 'Workflow.PlanIntake.decided_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms decided_keeps
 /-- info: 'Workflow.PlanIntake.stopTask_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stopTask_ids
 

@@ -15,8 +15,8 @@ A run is a first plan and a list of facts (`Fact.lean`, `runFacts`). Each fact i
 - `pull`: GitHub's state of the task's own pull request, opened or pushed to a new head (`EngineWrite.gitHub`);
 - `report`: the core's event of a report of the step the task stands at, passing (`Workflow.step`, `report`);
 - `stop`: the owner's `stop_task` (`PlanIntake.stopTask`);
-- `version`: `register_plan` of a later version (`PlanIntake.planVersion`, or the disposition rule's
-  `planVersionDisposed`).
+- `version`: `register_plan` of a later version (today's `PlanIntake.planVersion`, or the decided intake
+  `planVersionDecided`).
 
 The step is a parameter (`stepFn`), the copy's `Workflow.step` in every run here but the planted fault's
 (`Faults/PlanIntakeSettleDrops.lean`). Each act and each part of the close is checked against the state before it: a
@@ -30,7 +30,7 @@ acts each, each act drawn for the state it acts on. A version adds tasks of fres
 by id after its task's removal, never stands for a later task of the same id. A counterexample's run is shrunk
 (`shrink`) by dropping facts, acts and first-plan tasks while it still fails.
 
-`kept_of_step` proves `KeptTasks disposed stepFn` for every step that adds, drops and reorders no task
+`kept_of_step` proves `KeptTasks decided stepFn` for every step that adds, drops and reorders no task
 (`StepKeepsIds`). The searches and today's counterexample are `PlanIntakeRuns.lean`.
 -/
 
@@ -79,8 +79,8 @@ structure Intake where
 /-- Today's intake (`planVersion`). -/
 def today : Intake := ⟨"today", planVersion⟩
 
-/-- The intake with the disposition rule's refusal (`planVersionDisposed`). -/
-def disposed : Intake := ⟨"disposition rule", planVersionDisposed⟩
+/-- The decided intake (`planVersionDecided`: spec lines 590-592, LEGION 2026-12-18 05:03Z). -/
+def decided : Intake := ⟨"decided intake", planVersionDecided⟩
 
 /-- `RunOver` (`Fact.lean:97-98`) as a test. -/
 def runOverB (s : State) (r : OpenRun) : Bool :=
@@ -193,14 +193,15 @@ structure Finding where
   work : Work
   deriving DecidableEq, Repr, Inhabited
 
-/-- A run so far: the world, the facts as `runFacts` takes them, what each act did, and the first counterexample; and,
-for 8a's other half outside the kept-tasks property, how many acts changed the line of a task with work, and the first. -/
+/-- A run so far: the world, the facts as `runFacts` takes them, what each act did, and the first counterexample; and the
+steps changed of tasks with work, which LEGION's decision of 2026-12-18 05:03Z allows for a stopped task: the record
+state before of each such task, and the first. -/
 structure Sim where
   w : World
   facts : List (List Act × Core.Time × List Act)
   log : List String
   found : Option Finding
-  lineChanges : Nat
+  relinedStates : List RecordState
   lineFound : Option Finding
 
 /-- The tasks of `before` with implementation work that `after` lacks. -/
@@ -215,12 +216,12 @@ def relined (before after : World) : List Task :=
 def findingOf (f : Nat) (label : String) (before : World) (t : Task) : Finding :=
   { fact := f, act := label, task := t.id, state := recordState before t, work := workOf before t }
 
-/-- Counts an act that changes the line of a task with work. -/
+/-- Records each task with work whose steps an act changed. -/
 def observeLine (f : Nat) (label : String) (before after : World) (sim : Sim) : Sim :=
   match relined before after with
   | [] => sim
-  | t :: _ => { sim with lineChanges := sim.lineChanges + 1,
-                         lineFound := sim.lineFound.orElse fun _ => some (findingOf f label before t) }
+  | t :: ts => { sim with relinedStates := sim.relinedStates ++ (t :: ts).map (recordState before),
+                          lineFound := sim.lineFound.orElse fun _ => some (findingOf f label before t) }
 
 /-- Checks one act or part of the close, from `before` to `after`. -/
 def observe (f : Nat) (label : String) (before after : World) (sim : Sim) : Sim :=
@@ -278,7 +279,7 @@ def initial (plan : List Block) (attests : Bool) : World where
   starts := []
 
 /-- The empty run. -/
-def Sim.start (w : World) : Sim := { w, facts := [], log := [], found := none, lineChanges := 0, lineFound := none }
+def Sim.start (w : World) : Sim := { w, facts := [], log := [], found := none, relinedStates := [], lineFound := none }
 
 /-- A run of chosen facts from `w`. -/
 def simulate (I : Intake) (stepFn : State → Event → State × List Effect) (w : World) (run : List (List Choice)) :
@@ -494,16 +495,16 @@ def planWords (plan : List Block) (attests : Bool) : String :=
 def runWords (run : List (List Choice)) : String :=
   "[" ++ ", ".intercalate (run.map fun cs => "[" ++ ", ".intercalate (cs.map Choice.words) ++ "]") ++ "]"
 
-/-- Words for the first act of a run that changed the line of a task with work. -/
+/-- Words for the first act of a run that changed the steps of a task with work. -/
 def relinedWords (x : Finding) : String :=
-  "fact " ++ toString x.fact ++ ", " ++ x.act ++ ": changed the line of task " ++ x.task ++ " (" ++ x.state.word ++
+  "fact " ++ toString x.fact ++ ", " ++ x.act ++ ": changed the steps of task " ++ x.task ++ " (" ++ x.state.word ++
     ") with " ++ workWords x.work
 
 /-- The search of `seeds` for a counterexample, each run generated with the intake `gen` and simulated with the intake
 `I`, over the step `stepFn`: how many runs fail; whether every run replays through `runFacts`; how many core events add,
 drop or reorder a task (`movesIn`); the first failing seed, how many runs it took and the finding, then its run shrunk,
-with the finding and log of the shrunk run. Then, for 8a's other half, how many acts change the line of a task with
-work, and the first. -/
+with the finding and log of the shrunk run. Then the steps changed of tasks with work, by the record state of each
+task before (LEGION's decision of 2026-12-18 05:03Z allows it for a stopped task), and the first. -/
 def search (gen I : Intake) (stepFn : State → Event → State × List Effect) : List String :=
   let sims := seeds.map fun seed =>
     let (plan, attests, run) := genRun gen stepFn seed
@@ -531,8 +532,11 @@ def search (gen I : Intake) (stepFn : State → Event → State × List Effect) 
        "  " ++ (small.found.map findingWords).getD ""] ++
         small.log.map ("  " ++ ·)
   let relines := sims.filter fun (_, _, _, _, sim) => sim.lineFound.isSome
-  let tail := ["outside the kept-tasks property: " ++ toString (sims.foldl (fun n (_, _, _, _, sim) => n + sim.lineChanges) 0) ++
-    " acts in " ++ toString relines.length ++ " runs change the line of a task with implementation work"] ++
+  let states := sims.foldl (fun l (_, _, _, _, sim) => l ++ sim.relinedStates) []
+  let count (r : RecordState) : String := toString (states.filter (· == r)).length
+  let tail := ["steps changed of a task with implementation work: " ++ toString states.length ++ " in " ++
+    toString relines.length ++ " runs; stopped " ++ count .stopped ++ ", waiting " ++ count .waiting ++ ", other " ++
+    toString (states.filter fun r => r != .stopped && r != .waiting).length] ++
     match relines with
     | [] => []
     | (seed, _, _, _, sim) :: _ => ["  first: seed " ++ toString seed ++ ", " ++ (sim.lineFound.map relinedWords).getD ""]
@@ -541,13 +545,13 @@ def search (gen I : Intake) (stepFn : State → Event → State × List Effect) 
 /-- Prints each line. -/
 def printLines (lines : List String) : IO Unit := lines.forM IO.println
 
-/-! ## The kept-tasks property of the disposition rule, from one property of the core's step
+/-! ## The kept-tasks property of the decided intake, from one property of the core's step
 
-`kept_of_step`: with the disposition rule's intake, `KeptTasks` holds for every core step that adds, drops and reorders
-no task (`StepKeepsIds`). Every act here but a taken version keeps the ids (`applyChoice_kept`), a taken version keeps
-each task with implementation work and gives distinct ids (`disposed_keeps`, `disposed_ids`), so no part of a run finds a
-counterexample, by induction over the run (`simulate_holds`). What is left to make `KeptTasks disposed step` a theorem
-is `StepKeepsIds step`. -/
+`kept_of_step`: with the decided intake, `KeptTasks` holds for every core step that adds, drops and reorders no task
+(`StepKeepsIds`). Every act here but a taken version keeps the ids (`applyChoice_kept`), a taken version keeps each task
+with implementation work and gives distinct ids (`decided_keeps`, `decided_ids`), so no part of a run finds a
+counterexample, by induction over the run (`simulate_holds`). What is left to make `KeptTasks decided step` a theorem is
+`StepKeepsIds step`. -/
 
 /-- The core's step keeps the ids of the tasks, in order, from a state whose ids are distinct: it adds, drops and
 reorders no task. -/
@@ -589,9 +593,9 @@ theorem observe_found {f : Nat} {l : String} {before after : World} {sim : Sim} 
   · next heq => cases heq
   · exact observeLine_found ..
 
-/-- Each act of the disposition rule's runs keeps every task with implementation work, and distinct ids. -/
+/-- Each act of the decided intake's runs keeps every task with implementation work, and distinct ids. -/
 theorem applyChoice_kept {stepFn : State → Event → State × List Effect} (hstep : StepKeepsIds stepFn) (f k : Nat)
-    (w : World) (c : Choice) : Kept w (applyChoice disposed stepFn f k w c).w := by
+    (w : World) (c : Choice) : Kept w (applyChoice decided stepFn f k w c).w := by
   cases c with
   | stop id =>
     simp only [applyChoice]
@@ -603,7 +607,7 @@ theorem applyChoice_kept {stepFn : State → Event → State × List Effect} (hs
     split
     · next w' heq =>
       intro _
-      exact ⟨disposed_keeps (heq : planVersionDisposed w next = .taken w'), (disposed_ids heq).2⟩
+      exact ⟨decided_keeps (heq : planVersionDecided w next = .taken w'), (decided_ids heq).2⟩
     · exact kept_of_ids fun _ => rfl
   | _ =>
     simp only [applyChoice]
@@ -618,7 +622,7 @@ theorem applyChoice_kept {stepFn : State → Event → State × List Effect} (hs
 def Holds (sim : Sim) : Prop := sim.found = none ∧ (ids sim.w).Nodup
 
 theorem actStep_holds {stepFn : State → Event → State × List Effect} (hstep : StepKeepsIds stepFn) (f : Nat)
-    (acc : Sim × List Act × Nat) (c : Choice) (h : Holds acc.1) : Holds (actStep disposed stepFn f acc c).1 := by
+    (acc : Sim × List Act × Nat) (c : Choice) (h : Holds acc.1) : Holds (actStep decided stepFn f acc c).1 := by
   obtain ⟨sim, acts, k⟩ := acc
   have hk := applyChoice_kept hstep f k sim.w c h.2
   refine ⟨?_, hk.2⟩
@@ -627,7 +631,7 @@ theorem actStep_holds {stepFn : State → Event → State × List Effect} (hstep
   exact h.1
 
 theorem actSteps_holds {stepFn : State → Event → State × List Effect} (hstep : StepKeepsIds stepFn) (f : Nat) :
-    ∀ (cs : List Choice) (acc : Sim × List Act × Nat), Holds acc.1 → Holds (cs.foldl (actStep disposed stepFn f) acc).1
+    ∀ (cs : List Choice) (acc : Sim × List Act × Nat), Holds acc.1 → Holds (cs.foldl (actStep decided stepFn f) acc).1
   | [], _, h => h
   | c :: cs, acc, h => actSteps_holds hstep f cs _ (actStep_holds hstep f acc c h)
 
@@ -676,7 +680,7 @@ theorem closeStep_holds {stepFn : State → Event → State × List Effect} (hst
 
 theorem simulate_holds {stepFn : State → Event → State × List Effect} (hstep : StepKeepsIds stepFn) :
     ∀ (run : List (List Choice)) (sim : Sim) (f : Nat), Holds sim →
-      Holds (run.foldl (fun (x : Sim × Nat) cs => (runFact disposed stepFn x.1 x.2 cs, x.2 + 1)) (sim, f)).1
+      Holds (run.foldl (fun (x : Sim × Nat) cs => (runFact decided stepFn x.1 x.2 cs, x.2 + 1)) (sim, f)).1
   | [], _, _, h => h
   | cs :: run, _, f, h =>
     simulate_holds hstep run _ _ (closeStep_holds hstep f _ (actSteps_holds hstep f cs _ h))
@@ -691,10 +695,10 @@ theorem initial_nodup {plan : List Block} (attests : Bool) (hv : valid plan = tr
   unfold valid at hv
   exact distinct_nodup (Bool.and_eq_true _ _ ▸ hv).1
 
-/-- The disposition rule's intake keeps every task with implementation work over every run of the simulation's acts,
-for a core step that adds, drops and reorders no task. -/
+/-- The decided intake keeps every task with implementation work over every run of the simulation's acts, for a core
+step that adds, drops and reorders no task. -/
 theorem kept_of_step {stepFn : State → Event → State × List Effect} (hstep : StepKeepsIds stepFn) :
-    KeptTasks disposed stepFn := by
+    KeptTasks decided stepFn := by
   intro plan attests run hv
   exact (simulate_holds hstep run (Sim.start (initial plan attests)) 0 ⟨rfl, initial_nodup attests hv⟩).1
 
