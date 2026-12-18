@@ -1,11 +1,12 @@
 package testbin
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The gh a test runs is the release the worker image ships. A gh that prints another release is
@@ -13,7 +14,7 @@ import (
 // testbin.GH answers it.
 func TestGHIsThePinnedRelease(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "gh")
-	if err := os.WriteFile(other, []byte("#!/bin/sh\necho 'gh version 2.104.0 (2026-11-30)'\necho 'https://github.com/cli/cli/releases/tag/v2.104.0'\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(other, []byte("#!/bin/sh\necho 'gh version 2.104.0 (2026-11-30)'\necho 'https://github.com/cli/cli/releases/tag/v2.104.0'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	err := ghRelease(other, t.TempDir())

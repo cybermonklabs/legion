@@ -2,11 +2,12 @@ package githubtest
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/envoy/programfile"
 )
 
 // ShimConfig is ghshim.json, which the gh shim (cmd/ghshim) reads beside its own executable.
@@ -63,15 +64,7 @@ func copyExecutable(t testing.TB, from, to string) {
 		t.Fatalf("open %s: %v", from, err)
 	}
 	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
-	if err != nil {
-		t.Fatalf("create %s: %v", to, err)
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
+	if err := programfile.Write(to, os.O_EXCL, 0o755, in); err != nil {
 		t.Fatalf("copy %s to %s: %v", from, to, err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatalf("close %s: %v", to, err)
 	}
 }

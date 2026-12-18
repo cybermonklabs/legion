@@ -38,4 +38,5 @@ go_test(
         "bun",
         "gh",
     ],  # keep
+    deps = ["//packages/envoy/testexec"],
 )
