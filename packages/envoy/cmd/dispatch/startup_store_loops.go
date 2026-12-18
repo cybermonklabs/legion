@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
@@ -67,10 +68,10 @@ func (startup *startupState) startStoreLoops() {
 	// the other skips, since two of them would each pay the same hours for one result. The process
 	// that skipped tries again every five minutes until the labelling is over, so a holder killed
 	// mid-pass costs the fill that wait rather than lasting until something next boots
-	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items fill below
-	// make their passes through, says why the retry is written there and not taken from duty's
-	// loops). Each fill stops of its own accord, so its goroutine and lease connection go back
-	// for good once its pass is over.
+	// (runLeasedFill in api/leased_fill.go, the loop this fill, the meaning vector fill and the
+	// search items fill below make their passes through, says why the retry is written there and
+	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
+	// connection go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
@@ -178,6 +179,10 @@ func (startup *startupState) startStoreLoops() {
 	} else {
 		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
 	}
+	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
+	// The worker owns one counted direct connection, not a shared request connection.
+	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
+		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
