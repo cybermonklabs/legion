@@ -459,6 +459,9 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
+		if err := r.readApprovedFiles(ctx, repo, direct); err != nil && failed("approved pull requests' files", err) {
+			return errs
+		}
 	}
 	if queueDue {
 		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
@@ -803,9 +806,10 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
-// membership, so no per-pull-request REST read is needed, and the mergeable answer, whether the
-// pull request's merge conflicts with its base (writePull).
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+// membership, so no per-pull-request REST read is needed, the mergeable answer, whether the
+// pull request's merge conflicts with its base, and GitHub's review decision, whether its base's
+// required reviews hold at its head (writePull).
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -961,7 +965,8 @@ type windowStack struct {
 // answered a stack without its number or trunk (readPull). ReviewsUnread is set when readPull did
 // not read its reviews to their end: Reviews then holds only the pages it read. Mergeable is
 // GitHub's MergeableState: CONFLICTING, MERGEABLE or
-// UNKNOWN, "" where the answer holds none. ApprovalCheck is its answer to
+// UNKNOWN, "" where the answer holds none. ReviewDecision is GitHub's review decision, nil where it
+// answered none. ApprovalCheck is its answer to
 // windowApprovalCheckSelection, nil where the read asked none or GitHub answered null, and
 // ApprovalCheckUnread is set when GitHub refused a part of it (acceptWindowErrors).
 type windowGitHubPull struct {
@@ -974,6 +979,7 @@ type windowGitHubPull struct {
 	Cross               *bool                      `json:"isCrossRepository"`
 	Draft               bool                       `json:"isDraft"`
 	Mergeable           string                     `json:"mergeable"`
+	ReviewDecision      *string                    `json:"reviewDecision"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`
@@ -1480,6 +1486,10 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
+	decision := "NONE"
+	if p.ReviewDecision != nil && *p.ReviewDecision != "" {
+		decision = *p.ReviewDecision
+	}
 	if _, err := tx.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as written_at)
 		update pull_request_window_facts
@@ -1504,10 +1514,12 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $22 and run->>'name' = $16))
 				else approval_check_answered end,
 			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
+			review_decision = case when $14 then $23 else review_decision end,
+			review_decision_head = case when $14 then $3 else review_decision_head end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, decision); err != nil {
 		return false, err
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
