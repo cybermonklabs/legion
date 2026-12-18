@@ -318,6 +318,7 @@ type Staging struct {
 	StartedAt      time.Time      // database time
 	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
 	EndedAt        time.Time      // database time; zero while in flight
+	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
 	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }

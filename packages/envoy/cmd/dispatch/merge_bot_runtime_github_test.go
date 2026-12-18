@@ -227,7 +227,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
-		return encode(map[string]any{"id": 1, "slug": "runtime"})
+		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "runtime"})
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:

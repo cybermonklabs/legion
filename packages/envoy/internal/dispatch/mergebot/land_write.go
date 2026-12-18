@@ -20,7 +20,13 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // unit changes a file under .github/workflows/, which GitHub refuses to merge without workflows
 // write.
 type LandWrites interface {
+	// App is the GitHub App the writes post merge-bot and merge as.
+	App() int64
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
+	// MergeStack on that context with the same workflows, taken now: the landing takes it before
+	// its success post, so no credential request stands between the post and the merge.
+	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	// SquashMerge squash-merges pull request number at head (PUT /pulls/{n}/merge, merge_method
 	// squash, sha head) and answers the commit GitHub made on the base branch.
 	SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error)
@@ -50,11 +56,14 @@ const (
 	StackMergeFailed  = "failed"
 )
 
-// LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, the commit
-// a branch points at, a commit's tree and parents, and the merge-bot check of the bot's own App at
-// a head.
+// LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, every open
+// pull request, the commit a branch points at, a commit's tree and parents, and the merge-bot check
+// of the bot's own App at a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
+	// OpenPullRequests is every open pull request of repo, each as a MergeLayer with no commit: its
+	// number and its head now. A list it cannot read whole is an error.
+	OpenPullRequests(ctx context.Context, repo string) ([]MergeLayer, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	// MergeBotCheck is the conclusion of the latest merge-bot check run that the bot's App posted

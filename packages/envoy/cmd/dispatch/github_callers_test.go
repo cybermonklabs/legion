@@ -122,15 +122,16 @@ import (
 //     method, and its first call stands for the others it makes on that context: the reads of
 //     mergebotgithub's reads.go, completed_attempts.go, removal_event.go, staging_reads.go and
 //     flaky_record.go (Bot.GitHub, StagingGitHub and Flaky) with the delivery reads they make
-//     (merge_bot_reads.go among them), the landing's reads of a branch's head and of a commit
-//     (StagingGitHub's BranchHead and Commit, mergebot.LandReads), the staging read of a cancelled
-//     job's annotations (listAttemptJobs) after its jobs' listing, and land_writes.go's writes
-//     (Bot.Writes, mergebot.LandWrites) on the context their write tags: its check post, its
-//     squash merge, its stack merge and its read of a stack merge request. Those writes go out on
-//     the writer's App client (mergeBotWriter) with a grant of the secrets broker, which the rig
-//     stands in for with a placeholder grant (censusGrants) and the App's own client, so they
-//     reach the fake. Confirmed hands its context to Read, which tags it. Bot.Tokens
-//     (cmd/dispatch/merge_bot_broker.go) asks the broker alone and calls no GitHub.
+//     (merge_bot_reads.go among them), the landing's reads of a branch's head, of a commit and of
+//     the open pull requests (StagingGitHub's BranchHead, Commit and OpenPullRequests,
+//     mergebot.LandReads), the staging read of a cancelled job's annotations (listAttemptJobs)
+//     after its jobs' listing, and land_writes.go's writes (Bot.Writes, mergebot.LandWrites) on the
+//     context their write tags: its check post, its squash merge, its stack merge and its read of a
+//     stack merge request. Those writes go out on the writer's App client (mergeBotWriter) with a
+//     grant of the secrets broker, which the rig stands in for with a placeholder grant
+//     (censusGrants) and the App's own client, so they reach the fake. Confirmed hands its context
+//     to Read, which tags it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) and the landing's grant
+//     taken ahead of a merge (Bot.Writes.PrepareMerge) ask the broker alone and call no GitHub.
 //     api/gate_results.go and api/results_ci.go,
 //     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
 //     tags merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
@@ -587,6 +588,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_bot_commit", "the landing's read of a commit's tree and parents (Bot.StagingGitHub's Commit)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).Commit(t.Context(), "acme/bot-commit", fmt.Sprintf("%040d", 28))
+		}},
+		{"merge_bot_open_pull_requests", "the start sweep's list of the open pull requests (Bot.StagingGitHub's OpenPullRequests)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.(mergebot.LandReads).OpenPullRequests(t.Context(), "acme/bot-open-pull-requests")
 		}},
 		{"merge_bot_post_check", "the merge bot's post of its check run (Bot.Writes.PostCheck)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})

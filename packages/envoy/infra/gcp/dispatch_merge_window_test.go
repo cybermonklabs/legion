@@ -306,7 +306,7 @@ func TestMergeBotModesRender(t *testing.T) {
 }
 
 // mergeBotStacks renders DISPATCH_MERGE_BOT_STACKS only where it names a repository: the names in
-// their order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
+// name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
 // them, without case, and named once; anything else is refused, as Dispatch would refuse to start
 // on it, and nothing registers.
 func TestMergeBotStacksRender(t *testing.T) {

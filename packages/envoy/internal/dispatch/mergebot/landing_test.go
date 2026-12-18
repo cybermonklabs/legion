@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -63,6 +64,33 @@ type landingGitHub struct {
 	// checkReads is each read, in order: the head and its answer.
 	checkReadFail map[string]bool
 	checkReads    []string
+	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
+	// recorded before it; failPrepare answers the mint with an error.
+	prepares    []int
+	failPrepare bool
+	// app is the App the writes post as, MergeBotApp where it is 0.
+	app int64
+	// texts is the title and summary of the App's last merge-bot check run on each head.
+	texts map[string]string
+}
+
+func (g *landingGitHub) App() int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.app == 0 {
+		return mergebot.MergeBotApp
+	}
+	return g.app
+}
+
+func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, _ bool) (context.Context, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failPrepare {
+		return ctx, errors.New("the Contents: write token was not minted")
+	}
+	g.prepares = append(g.prepares, len(g.calls))
+	return ctx, nil
 }
 
 type landingPull struct {
@@ -131,6 +159,20 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
 }
 
+// OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
+// its head now, whether or not the window's read holds it.
+func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.MergeLayer, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var open []mergebot.MergeLayer
+	for _, n := range slices.Sorted(maps.Keys(g.pulls)) {
+		if p := g.pulls[n]; !p.closed && !p.merged {
+			open = append(open, mergebot.MergeLayer{Number: n, Head: p.head})
+		}
+	}
+	return open, nil
+}
+
 func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -165,6 +207,7 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	}
 	g.record("post #%d %s %s", g.numberOf(post.HeadSHA), post.HeadSHA, post.Conclusion)
 	g.checks[post.HeadSHA] = post.Conclusion
+	g.texts[post.HeadSHA] = post.Title + "\n" + post.Summary
 	if n := g.numberOf(post.HeadSHA); post.Conclusion == "success" && g.autoMerge[n] && !g.pulls[n].merged {
 		g.record("auto-merge #%d", n)
 		g.apply(n)
@@ -173,6 +216,13 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 		}
 	}
 	return int64(len(g.calls)), nil
+}
+
+// text is the title and summary of the App's last merge-bot check run on head.
+func (g *landingGitHub) text(head string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.texts[head]
 }
 
 func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) (string, error) {
@@ -318,7 +368,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
 		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, failPostAt: map[string]bool{},
-		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}}
+		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, texts: map[string]string{}}
 	for _, layers := range stacks {
 		g.stacks[layers[len(layers)-1]] = layers
 	}
@@ -342,7 +392,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 
 // newLandingRig is a staging rig in land mode whose group of four has passed its staging, with the
 // stand-in GitHub wired as the landing's reads and writes. layers, if any, make a GitHub stack of
-// the group's members of those numbers, bottom first.
+// the group's members of those numbers, bottom first, in a repository whose stack route is proven.
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	r := newStagingRig(t)
@@ -361,6 +411,7 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 			}
 		}
 		stacks = append(stacks, layers)
+		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
 		r.recordGroup(t)
 	}
 	g := wireLandingGitHub(r, stacks...)

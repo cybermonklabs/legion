@@ -171,14 +171,14 @@ func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(
 	}
 }
 
-// The landing reads the design gate again just before it enters a member: a gate that closed after
-// the staging passed keeps every member out of the queue, and an unreadable one does too, until
-// the ruleset requires Legion verification, which carries the gate in its place.
-func TestMergeBotReadyRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
+// The landing reads the design gate again just before it merges a member: a gate that closed after
+// the staging passed leaves every member unmerged, and an unreadable one does too, until the
+// ruleset requires Legion verification, which carries the gate in its place.
+func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 	for _, row := range []struct {
 		gc       gateCase
 		required bool
-		enters   bool
+		merged   bool
 	}{
 		{gateCase{"open", true, true, new(true)}, false, true},
 		{gateCase{"closed", true, true, new(false)}, false, false},
@@ -192,9 +192,9 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
 				requireLegionVerification(r)
 			}
 			r.step(t)
-			entered := len(g.merges()) == len(r.group.Members)
-			if entered != row.enters || !row.enters && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
-				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.enters)
+			merged := len(g.merges()) == len(r.group.Members)
+			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
+				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
 			}
 		})
 	}

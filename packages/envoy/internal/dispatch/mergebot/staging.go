@@ -158,7 +158,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok {
+	// A group another mode recorded is built at that mode's size and, from stage, holds stacks
+	// whatever their route: the window's next pass records this mode's group.
+	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -232,8 +234,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		// Land tests again what another mode tested: it lands only a staging it started.
-		if found && (mode != ModeLand || last.StartedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		// Land tests again what another mode tested, and what passed in drain: it lands only a
+		// staging it started and that ended in land.
+		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
 		workflows, err := b.membersChangeWorkflows(ctx, repo, members)

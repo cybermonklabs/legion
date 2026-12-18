@@ -136,3 +136,27 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		lands(t, r, g)
 	})
 }
+
+// Land mode posts no merge-bot check and merges nothing where its writes post as an App other than
+// MergeBotApp, though the rules are cut over: GitHub takes merge-bot from MergeBotApp alone, so
+// each merge would be refused and the group would fail and be staged again without end. The passed
+// staging stays in flight, and lands once the writes are MergeBotApp's.
+func TestMergeBotLandMergesNothingAsAnotherApp(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.checks["head-3"] = "success"
+	g.app = actionsApp
+	r.step(t)
+	r.step(t)
+	if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
+		t.Fatalf("with writes of App %d the bot posted %v and merged %v", actionsApp, posts, merges)
+	}
+	if s := r.first(t); s.Verdict != mergebot.StagingPassed || !s.EndedAt.IsZero() || landingFailure(t, r) != "" {
+		t.Fatalf("the passed staging left flight: staging=%+v failure=%q logs=%s", s, landingFailure(t, r), r.logs.String())
+	}
+	g.app = mergebot.MergeBotApp
+	r.step(t)
+	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if !slices.Equal(g.merges(), want) || !slices.Contains(g.posts(), "post #3 head-3 failure") || !landed(t, r) {
+		t.Fatalf("with writes of MergeBotApp the bot did not sweep, then land every member: staging=%+v calls=%v", r.first(t), g.calls)
+	}
+}

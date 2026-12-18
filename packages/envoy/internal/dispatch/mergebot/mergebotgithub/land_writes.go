@@ -66,9 +66,9 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, er
 }
 
 // SquashMerge merges through the merge API with the land profile, which holds the Contents: write
-// GitHub's permission table names for it.
+// GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.
 func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
-	call, err := w.write(ctx, repo, landProfile(workflows))
+	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", err
 	}
@@ -77,7 +77,7 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 }
 
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
-	call, err := w.write(ctx, repo, landProfile(workflows))
+	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", err
 	}
@@ -104,6 +104,47 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
+// App is the GitHub App the writes post merge-bot and merge as: App 5341240, whose installation
+// token each of the broker's profiles holds.
+func (w LandWrites) App() int64 { return brokertokens.WriterAppID }
+
+// preparedMergeKey is the context key of a merge call's grant taken ahead of the call
+// (PrepareMerge).
+type preparedMergeKey struct{}
+
+// preparedMerge is the call of repo's next merge, with profile's grant.
+type preparedMerge struct {
+	repo, profile string
+	call          grantCall
+}
+
+// PrepareMerge takes the grant of repo's next merge call, of the land profile workflows chooses,
+// and answers ctx carrying it, for SquashMerge or MergeStack on that context to take in place of
+// a grant of their own.
+func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error) {
+	profile := landProfile(workflows)
+	call, err := w.write(ctx, repo, profile)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, preparedMergeKey{}, preparedMerge{repo: repo, profile: profile, call: call}), nil
+}
+
+// mergeCall is a merge call to repo with the land profile workflows chooses: the one ctx carries
+// for repo and that profile (PrepareMerge), else one whose grant is taken now.
+func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) (grantCall, error) {
+	profile := landProfile(workflows)
+	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo && prepared.profile == profile {
+		ctx, _, _, err := botRepo(ctx, repo)
+		if err != nil {
+			return grantCall{}, err
+		}
+		prepared.call.ctx = brokertokens.WithGrant(ctx, prepared.call.grant)
+		return prepared.call, nil
+	}
+	return w.write(ctx, repo, profile)
+}
+
 // landProfile is the merge's profile: the workflows one for a unit that changes a workflow file.
 func landProfile(workflows bool) string {
 	if workflows {
@@ -118,12 +159,13 @@ func landProfile(workflows bool) string {
 const placeholderLife = time.Hour
 
 // grantCall is one land write's call: its context, which carries the grant
-// (brokertokens.WithGrant), the repository's owner and name, the grant's placeholder, which the
-// call carries as its token, and the grant's credentials, which no error of the call may print.
+// (brokertokens.WithGrant), the repository's owner and name, the grant, whose placeholder the call
+// carries as its token, and the grant's credentials, which no error of the call may print.
 type grantCall struct {
 	ctx         context.Context
 	owner, name string
 	token       string
+	grant       brokertokens.Grant
 	credentials []string
 }
 
@@ -144,7 +186,7 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 		expires = time.Now().Add(placeholderLife)
 	}
 	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
-	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, token: grant.Placeholder, credentials: grant.Credentials()}, nil
+	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, token: grant.Placeholder, grant: grant, credentials: grant.Credentials()}, nil
 }
 
 // redacted stands in an error's text for a credential taken out of it.

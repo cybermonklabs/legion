@@ -48,11 +48,18 @@ func (w *modeWritePaths) StagingAccess(context.Context, string, bool) (mergebot.
 	w.tokens++
 	return mergebot.StagingAccess{Token: "test-scoped-token"}, nil
 }
+func (w *modeWritePaths) App() int64 { return mergebot.MergeBotApp }
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "check-run post")
 	return 1, nil
+}
+func (w *modeWritePaths) PrepareMerge(ctx context.Context, _ string, _ bool) (context.Context, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tokens++
+	return ctx, nil
 }
 func (w *modeWritePaths) SquashMerge(context.Context, string, int, string, bool) (string, error) {
 	w.mu.Lock()

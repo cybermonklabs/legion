@@ -18,7 +18,8 @@ body: |-
   not merge. Drain mode merges nothing, reads each pending stack merge to its end, clears each
   standing success the same way, and writes the journal's `drained` row once a read shows none
   standing. The merges use the App's Contents: write token. The merge journal
-  (`merge_bot_merges`, migration `20261213174558`) holds one row per unit: its staging, action
+  (`merge_bot_merges`, migration `20261218172426`, after `20261218172425` drops the queue route's
+  tables) holds one row per unit: its staging, action
   (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before`, its
   layers (number, tested head and squash commit), `intended_at`, `posted_at`, `confirmed_at` and
   `refused_reason`; `GET /api/v2/merge-bot/journal` reads it.
