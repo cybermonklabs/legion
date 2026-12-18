@@ -167,10 +167,9 @@ test("a failed rewrite of the person's instructions offers them again to change 
   const reason = "A rewrite keeps each option's label. Option 1 has the label “Go” in the rewrite.";
   const view = render(
     <RewriteBadge
-      changesInstructions
       onRetry={onRetry}
       onToggle={() => {}}
-      rewrite={{ reason, state: "failed" }}
+      rewrite={{ instructions: "Rename the option Go to Ship.", reason, state: "failed" }}
       showingOriginal={false}
       toggleKey="w"
     />

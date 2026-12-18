@@ -121,10 +121,7 @@ export function useAskRewrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
-    write: (press: RewritePress, bounds) =>
-      press.instructions === undefined
-        ? rewrite(press.ask.id, bounds)
-        : rewrite(press.ask.id, bounds, press.instructions),
+    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSettled: (_answer, _error, press) => {
       invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
@@ -209,7 +206,6 @@ export function useAskRewrite({
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      changesInstructions: failedInstructions !== undefined,
       onRetry: isOpen ? (failedInstructions === undefined ? () => send() : openBox) : undefined,
       onToggle: toggleOriginal,
       rewrite: shownRewrite,
