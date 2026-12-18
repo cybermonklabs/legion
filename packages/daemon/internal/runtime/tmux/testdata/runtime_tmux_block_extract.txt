@@ -63,6 +63,8 @@
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
 | `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
+| `OMP_SESSION_STORAGE` | sets | `sql`, only on a pane of a runtime given a session database, so its Oh My Pi keeps its session as a row of that database, as a pod's does. This release's daemon gives the runtime none, whatever `session_store` says, so no pane is told it yet. |
+| `OMP_SESSION_SQL_DSN_FILE` | sets | Only beside `OMP_SESSION_STORAGE`: the file holding the session database's URL, never the URL itself, which is a credential. No pane is told it yet, for the same reason. |
 | `JJ_USER` | sets | The git identity the launch's role commits as, which jj reads over every configuration scope. |
 | `JJ_EMAIL` | sets | The same identity's address for jj. |
 | `GIT_AUTHOR_NAME` | sets | The same identity for a plain `git commit`'s author. |

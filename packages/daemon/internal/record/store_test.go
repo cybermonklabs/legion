@@ -3139,7 +3139,7 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
 			// The phases table of that schema holds the review round count (dropped by
-			// 20261217002208), not null with no default, so the row names it.
+			// 20261217084908), not null with no default, so the row names it.
 			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen, rounds)
 				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
 				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12, 0)`,

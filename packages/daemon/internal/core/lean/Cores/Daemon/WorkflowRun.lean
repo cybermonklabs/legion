@@ -55,7 +55,7 @@ passed while it was down") keeps while downtime is at most r; `past_allowance_br
 run past it. `s0.table = Table.empty`: a run from a project's first table, Go's zero `Table`, which
 is empty (`workflow_test.go:56-57`, `wfOpened`, test `TestStepWorkflow`), as the table's
 statements start (`TableSpec.lean:22-24`, `stateAt`); the issue states are any. A table made
-again after the way back of `20261217002204` starts its `LastEffect` at the highest point id the
+again after the way back of `20261217084904` starts its `LastEffect` at the highest point id the
 runner spent for the project (`LockComposition`), so its points take no spent key; this statement
 does not cover that start, and `point_way_back_test.go` shows it. The states a step writes are
 `workflow_state_frame`'s, not this statement's. -/

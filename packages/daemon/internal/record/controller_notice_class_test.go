@@ -32,6 +32,8 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	// its controller point; the table classes it ClassWake (outbox.go controllerNoticeClasses).
 	CoreObligationControllerNotice: ClassWake,
 	UpdateStalledNotice:            ClassWake,
+	AgentQuestionNotice:            ClassWake,
+	AgentDecisionNotice:            ClassWake,
 	MemoryGuardKillNotice:          ClassWake,
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,

@@ -13,8 +13,8 @@ import (
 )
 
 // obligationsVersion is the migration that makes the project's obligation table
-// (20261217002204_core_obligations), whose way back drops it and keeps the runner's spent keys.
-const obligationsVersion = 20261217002204
+// (20261217084904_core_obligations), whose way back drops it and keeps the runner's spent keys.
+const obligationsVersion = 20261217084904
 
 // A point the table asks after its migration's way back and a second upgrade still fires: the
 // planner's report owes the implementer its task, whose work point fires at the delivery bound.

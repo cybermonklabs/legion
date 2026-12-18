@@ -1425,7 +1425,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 // projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
-// migration 20261217003149_core_point_due_index): the lifecycle lane's, and the core-point lane's,
+// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
 // whose every row is due at the time of the point it carries.
 // TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)

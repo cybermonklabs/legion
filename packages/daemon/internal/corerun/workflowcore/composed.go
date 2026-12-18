@@ -58,7 +58,7 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 // LockComposition takes the project row before the runner locks its subject. A project with no
 // row gets one whose table mints its effects, and so its points, above every point id the runner
 // spent for the project: a point is applied once by its key (point:<project>:<id>), and the
-// runner's spent keys outlive the table (the way back of 20261217002204 drops the table alone), so
+// runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
 // a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	if err := intake.SerializeFacts(ctx, tx); err != nil {
