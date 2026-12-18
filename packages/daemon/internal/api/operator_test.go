@@ -703,7 +703,7 @@ func workingIssue(t *testing.T, h *harness, at phase.Phase) {
 
 // stoppedImplementer is the harness of failedPhaseWorker with LEGION-209's implementer
 // registered on a session, standing in its phase, and then stopped: what `legion claims stop`
-// leaves, which is a retired claim and an issue no hold waits on.
+// leaves, which is a claim queued with its session kept and an issue no hold waits on.
 func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
@@ -717,13 +717,13 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token); got.State != supervise.StateQueued {
-		t.Fatalf("the stopped worker is %s, want retired", got.State)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
+		t.Fatalf("the stopped worker is %s on session %q, want it queued on ses_implementer", got.State, got.Session)
 	}
 	return h, token
 }
 
-// A phase worker an operator stopped is retired, and until dispatch://INFRA-956 R3 the operator's
+// A phase worker an operator stopped is queued, and until dispatch://INFRA-956 R3 the operator's
 // retry refused it, so starting it again took an edit of the claims store. The retry now starts
 // the phase the worker works (intake.RestartPhase), which is what hands the relaunched role that
 // phase's task, and answers 202 with the claim as it is until that start runs.
@@ -868,30 +868,34 @@ func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *test
 
 // A tree no workflow issue backs — one the operator spawned — has no linger to close it, so the
 // operator closes it: close ends the tree's root claim, here its only claim, whatever its state, as
-// the workflow's tree_close does. Its Sandbox and tree volume would otherwise outlive every use
-// under a sandbox.
+// the workflow's tree_close does, and leaves it queued. Its Sandbox and tree volume would otherwise
+// outlive every use under a sandbox. A close asked again of the closed root is that same end again
+// (supervise's end): it answers 200, since the operator asked for an outcome that holds and a retry
+// after a timeout is not a failure, and its release is the runtime's own no-op over a claim it has
+// let go, so the runtime is asked once per close.
 func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		reach func(t *testing.T, h *harness)
+		// releases is how many times the runtime is asked to release the root: once by each close.
+		releases int
 	}{
-		{"launching", func(*testing.T, *harness) {}},
-		{"already retired", func(t *testing.T, h *harness) {
-			// The operator asked for an outcome that holds; a retry after a timeout is not a
-			// failure, and nothing is released twice.
+		{"launching", func(*testing.T, *harness) {}, 1},
+		{"already closed", func(t *testing.T, h *harness) {
 			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 				t.Fatalf("first close = %d; body %s", recorder.Code, recorder.Body)
 			}
-		}},
+		}, 2},
 		{"its session ended", func(t *testing.T, h *harness) {
 			h.ready(architectToken, "ses_architect", 1)
 			ended(t, h, architectToken)
-		}},
+		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 			tc.reach(t, h)
+			before := h.stored(architectToken)
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
 
@@ -901,10 +905,19 @@ func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 			var got OperatorClaim
 			decodeInto(t, recorder, &got)
 			if got.State != string(supervise.StateQueued) {
-				t.Fatalf("close answered state %s, want retired", got.State)
+				t.Fatalf("close answered state %s, want queued", got.State)
 			}
-			if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != architectToken {
-				t.Fatalf("releases = %+v, want the root released once", releases)
+			releases := h.runtime.CallsOf("Release")
+			if len(releases) != tc.releases {
+				t.Fatalf("releases = %+v, want the root released %d times", releases, tc.releases)
+			}
+			for _, release := range releases {
+				if release.Released.Claim != architectToken {
+					t.Fatalf("releases = %+v, want the root's alone", releases)
+				}
+			}
+			if after := h.stored(architectToken); before.State == supervise.StateQueued && after.Session != before.Session {
+				t.Errorf("the close of the ended root left session %q, want the session it kept, %q", after.Session, before.Session)
 			}
 		})
 	}
@@ -1103,12 +1116,12 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 }
 
 // A worker whose stop's write the store refused, judging the statement, during the operator's
-// close leaves its row unretired, and the tree's cleanup waits on every claim whose row is not
-// retired (pendingTreeClaims). The close asked again stops the tree's other claims again, and
-// those stops are the operator's request (RequestStop.Asked, set by closeTree): the window after
-// the refusal, which paces the daemon's own writes for a probe interval, does not hold them back,
-// so the second close answers 200 and leaves every worker retired in the store rather than
-// telling the operator to wait out an interval this harness's clock never passes.
+// close leaves its row launching, and the tree's cleanup waits on every claim of the tree that
+// still runs or comes up (pendingTreeClaims). The close asked again stops the tree's other claims
+// again, and those stops are the operator's request (RequestStop.Asked, set by closeTree): the
+// window after the refusal, which paces the daemon's own writes for a probe interval, does not hold
+// them back, so the second close answers 200 and leaves every worker queued in the store rather
+// than telling the operator to wait out an interval this harness's clock never passes.
 func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
@@ -1123,25 +1136,25 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 			t.Fatalf("exec %q: %v", statement, err)
 		}
 	}
-	exec(`create or replace function acc_refuse_worker_retirement() returns trigger language plpgsql as $$
+	exec(`create or replace function acc_refuse_worker_stop() returns trigger language plpgsql as $$
 		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
-	exec(`create trigger acc_refuse_worker_retirement before update on claims for each row
-		when (new.token = '` + string(worker) + `' and new.state = 'retired') execute function acc_refuse_worker_retirement()`)
+	exec(`create trigger acc_refuse_worker_stop before update on claims for each row
+		when (new.token = '` + string(worker) + `' and new.state = 'queued') execute function acc_refuse_worker_stop()`)
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
 	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
-		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
+		t.Fatalf("close with the worker's stop refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
 	}
 	if state := h.stored(worker).State; state == supervise.StateQueued {
-		t.Fatalf("the store holds %s retired though it refused that write", worker)
+		t.Fatalf("the store holds %s queued though it refused that write", worker)
 	}
 
-	exec(`drop trigger acc_refuse_worker_retirement on claims`)
+	exec(`drop trigger acc_refuse_worker_stop on claims`)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	if state := h.stored(worker).State; state != supervise.StateQueued {
-		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
+		t.Fatalf("after the close asked again the store holds %s %s, want queued: the tree's cleanup waits on it", worker, state)
 	}
 }
 

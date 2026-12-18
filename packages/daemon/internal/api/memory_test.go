@@ -438,15 +438,15 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// yet. The held, awaiting_person and done issues carry neither whoever asks. LEGION-208
 			// alone carries the two times: every other issue would carry an architect's handshake
 			// too, a root its own architect's in every phase and a child its own architect's, and no
-			// other architect claim of the fixture holds one: LEGION-218's, which the operator
-			// suspended, LEGION-219's, which a close retired, and LEGION-220's, which failed, were
+			// other architect claim of the fixture holds one: LEGION-218's, whose session the daemon
+			// ended, LEGION-219's, whose session a close ended, and LEGION-220's, which failed, were
 			// never queued an entry of this run. The architect-stalled arms leave with the two times,
-			// and the daemon names one for LEGION-210, a root no architect claim stands for, and for
-			// LEGION-219, whose retired architect no start of its run waits to relaunch (admit's
-			// architectClaimUnreachable).
+			// and the daemon names one for LEGION-210 alone, a root no architect claim stands for
+			// (admit's architectClaimUnreachable): LEGION-219's architect stands queued, its session
+			// kept, and a queued claim holds its role (supervise.HoldsRole), so no arm names it.
 			entried := map[string]bool{"LEGION-208": true, "LEGION-211": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true}
 			timed := map[string]bool{"LEGION-208": true}
-			stalled := map[string]bool{"LEGION-210": true, "LEGION-219": true}
+			stalled := map[string]bool{"LEGION-210": true}
 			waits := map[string]bool{"LEGION-218": true, "LEGION-219": true}
 			for key, view := range issueViews(t, body) {
 				carries := view["memoryGroup"] != nil || view["memoryDrawMode"] != nil || view["memoryDrawnAt"] != nil

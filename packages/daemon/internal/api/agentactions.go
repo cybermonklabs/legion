@@ -47,7 +47,7 @@ var (
 		name:        "a retry",
 		invalidRole: "the controller does not retry its own agent",
 		did:         "retried",
-		reaches:     "A retry reaches an agent that failed and one that a stop retired",
+		reaches:     "A retry reaches an agent that is queued or failed",
 	}
 )
 
@@ -67,8 +67,9 @@ func callerName(by supervise.Asker) string {
 }
 
 // stopAgent is the agent door's `legion claims stop` (stopEvent): the agent is named by its issue
-// and role and the caller authenticated as the project's controller (agentDoor), and is stopped
-// and retired, a turn it is in cut off with it; the claim is answered as it then stands.
+// and role and the caller authenticated as the project's controller (agentDoor), and its session
+// is ended, a turn it is in cut off with it, leaving the claim queued with its session kept; the
+// claim is answered as it then stands.
 func (s *server) stopAgent(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.agentDoor(w, r, stopOp)
 	if !ok {
@@ -87,15 +88,15 @@ func (s *server) stopAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // retryAgent is the agent door's plain `legion claims retry` (retryStart), with no fresh
-// session: an agent that failed, or that a stop retired, is started again in the session its
-// claim recorded — a phase worker through its issue's phase, which hands it that phase's task,
-// and an architect by its own machine. The store records no one as having stopped the agent
-// (supervise.Machine.retire writes the claim's state alone), so an agent the operator stopped is
-// retried here as one the controller stopped is. A claim stored working is refused as a claim in
-// a turn (refuseClaimInATurn); every other refusal is the effect's own, in the words the
-// operator's door gives it. While the project is paused it is refused PROJECT_PAUSED before the
-// read of the claim's state, and nothing of the claim changes (refusedWhilePaused), as the
-// operator's retry is.
+// session: an agent that failed, or that is queued because a stop or the daemon ended its session,
+// is started again in the session its claim recorded — a phase worker through its issue's phase,
+// which hands it that phase's task, and an architect by its own machine. The store records no one
+// as having stopped the agent (supervise.Machine.retire writes the claim's state alone), so an
+// agent the operator stopped is retried here as one the controller stopped is. A claim stored
+// working is refused as a claim in a turn (refuseClaimInATurn); every other refusal is the
+// effect's own, in the words the operator's door gives it. While the project is paused it is
+// refused PROJECT_PAUSED before the read of the claim's state, and nothing of the claim changes
+// (refusedWhilePaused), as the operator's retry is.
 func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.agentDoor(w, r, retryOp)
 	if !ok {

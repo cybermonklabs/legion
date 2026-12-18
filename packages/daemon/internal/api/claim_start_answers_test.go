@@ -298,15 +298,27 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 		refusal + ". It is " + string(state) + " now, with no session recorded; `read_state` (`legion claims list`) shows its state"
 }
 
+// failedImplementer is the harness of freshSessionHarness, applying facts to handler, with
+// LEGION-209's implementer failed on its session ses_implementer while its issue stands in
+// implementing (failedWorkerInPhase). A fresh session of a failed claim is the retry in a new
+// session (retryStart), which leaves the recorded session behind before the restart of the
+// claim's phase is applied, so the restart meets a claim that has changed already. A queued claim —
+// one an operator stopped among them — takes the machine's fresh session instead (startFresh).
+func failedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.Token) {
+	t.Helper()
+	h := freshSessionHarness(t, handler)
+	return h, failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+}
+
 // R2: once the fresh session has left the session behind, the workflow's refusal of the restart
 // changes nothing of that: the claim has changed, so both doors answer 200 with the refusal, and
-// the claim stays queued with no session. It takes the place of
+// the claim stays failed with no session. It takes the place of
 // TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			facts := &heldRetrier{lingers: true}
-			h, token := stoppedImplementer(t, facts)
+			h, token := failedImplementer(t, facts)
 			heldIssue(t, h, phase.Implementing)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
@@ -315,12 +327,12 @@ func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
 			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateQueued)
+				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateFailed)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
-			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" || after.SessionFile != "" {
-				t.Errorf("the claim is %s recording session %q (%q), want it queued with no session", after.State, after.Session, after.SessionFile)
+			if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it failed with no session", after.State, after.Session, after.SessionFile)
 			}
 		})
 	}
@@ -345,7 +357,7 @@ func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fac
 func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			h, token := stoppedImplementer(t, &failingRestarter{})
+			h, token := failedImplementer(t, &failingRestarter{})
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
@@ -466,7 +478,7 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
 				facts := &heldRetrier{lingers: true}
-				h, token := stoppedImplementer(t, facts)
+				h, token := failedImplementer(t, facts)
 				heldIssue(t, h, phase.Implementing)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
@@ -480,7 +492,7 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("the fresh session asked at %d = %d, want 200; body %s", contract, recorder.Code, recorder.Body)
 				}
-				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateQueued); got != want {
+				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateFailed); got != want {
 					t.Errorf("the answer says %q, want %q", got, want)
 				}
 			})
