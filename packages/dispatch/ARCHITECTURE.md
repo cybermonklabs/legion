@@ -38,10 +38,6 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText(stableSource)` for a string.
 
-- `features/agent-view/agent-workspace.ts` owns pane layout and reserves composer room before an unsolicited split-to-single transition.
-  `composer-narrowing-room.ts` keeps that reservation until the reader resumes fitting or the view or viewport changes.
-  `use-live-follow.ts` still follows the actual end when its viewport grows; preserving layout does not change that contract.
-
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this package:
