@@ -38,7 +38,7 @@ func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) 
 
 	started, stopBegan := make(chan struct{}, 1), make(chan time.Time, 1)
 	acked := make(chan error, 1)
-	sub, err := startListenerSubscription(client, durable, func(msg *natsgo.Msg) {
+	sub, err := startListenerSubscription(t.Context(), client, durable, func(msg *natsgo.Msg) {
 		started <- struct{}{}
 		began := <-stopBegan
 		time.Sleep(time.Until(began.Add(8 * time.Second)))

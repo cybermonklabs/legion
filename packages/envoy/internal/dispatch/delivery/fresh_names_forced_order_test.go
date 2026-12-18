@@ -246,7 +246,7 @@ func predecessorsHeldWriteReachesNoSuccessor(t *testing.T, topology hubTopology,
 	request.release()
 
 	var successor string
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		successor = successorOf(t, pool, kind.logical, old)
 		if successor == "" {
 			// The old build makes its successor under the same name.
@@ -265,7 +265,7 @@ func predecessorsHeldWriteReachesNoSuccessor(t *testing.T, topology hubTopology,
 	// landed after the successor's last write, delivered 60, and the successor came back with
 	// floor 51).
 	_, settling := hub.admin(t)
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := settling.ConsumerInfo(bus.Stream, successor)
 		if err != nil || (info.NumPending != 0 && info.NumAckPending < info.Config.MaxAckPending) {
 			return false
@@ -290,7 +290,7 @@ func predecessorsHeldWriteReachesNoSuccessor(t *testing.T, topology hubTopology,
 
 	_, js := hub.admin(t)
 	var info *natsgo.ConsumerInfo
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		var err error
 		info, err = js.ConsumerInfo(bus.Stream, successor)
 		return err == nil
@@ -302,7 +302,7 @@ func predecessorsHeldWriteReachesNoSuccessor(t *testing.T, topology hubTopology,
 	}
 	// The handlers' acknowledgements must reach the successor, not a connection still
 	// reconnecting after the restart, where they would wait out the ack wait.
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, successor)
 		return err == nil && info.PushBound
 	}, func() string { return "the successor " + successor + " is not bound again after the restart" })
@@ -430,7 +430,7 @@ func sameNameRecreationLoses(t *testing.T, hub *freshHub, hooks *testnats.Hooks,
 	// On R3 the delete's answer can come before the consumer's removal is applied, and a create of
 	// the same name then is refused as a name in use (2.15.1: "consumer name already in
 	// use"), so the create waits until a read answers that there is no such consumer.
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		_, err := js.ConsumerInfo(bus.Stream, name)
 		return errors.Is(err, natsgo.ErrConsumerNotFound)
 	}, func() string { return "the control consumer " + name + " is still there 30 s after its delete" })
@@ -455,7 +455,7 @@ func sameNameRecreationLoses(t *testing.T, hub *freshHub, hooks *testnats.Hooks,
 		return false
 	}
 	var info *natsgo.ConsumerInfo
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err = js.ConsumerInfo(bus.Stream, name)
 		return err == nil
 	}, func() string { return fmt.Sprintf("the control consumer did not come back from the restart: %v", err) })

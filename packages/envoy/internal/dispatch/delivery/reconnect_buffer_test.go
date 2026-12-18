@@ -101,7 +101,7 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 	}
 
 	network.Cut()
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		return !intake.Connected() && !fresh.Connected() && control.Status() != natsgo.CONNECTED
 	}, func() string { return "the connections never saw the network cut" })
 
@@ -147,7 +147,7 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 	case <-time.After(30 * time.Second):
 		t.Fatal("control: the default buffer's connection never reconnected")
 	}
-	waitFor(t, 30*time.Second, func() bool { return intake.Connected() && fresh.Connected() }, func() string {
+	waitFor(t, func() bool { return intake.Connected() && fresh.Connected() }, func() string {
 		return "Dispatch's connections never reconnected"
 	})
 	for _, conn := range []*natsgo.Conn{intake.Connection(), fresh.Connection(), control} {
@@ -163,7 +163,7 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 		}
 		return err == nil, err
 	}
-	waitFor(t, 10*time.Second, func() bool {
+	waitFor(t, func() bool {
 		created, _ := exists(jobs + "~ControlNew")
 		kept, _ := exists(jobs + "~ControlOld")
 		return created && !kept

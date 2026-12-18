@@ -59,7 +59,7 @@ func TestTheListenerBesideDispatchStartsOnDispatchsGrantInTheFreshMode(t *testin
 	durable := bus.ListenerDurable(hub.machine)
 	delivered := make(chan *natsgo.Msg, 4)
 	acked := make(chan error, 4)
-	sub, err := startListenerSubscription(client, durable, func(msg *natsgo.Msg) {
+	sub, err := startListenerSubscription(t.Context(), client, durable, func(msg *natsgo.Msg) {
 		acked <- msg.AckSync()
 		delivered <- msg
 	})
@@ -132,13 +132,13 @@ func TestTheListenerBesideDispatchRefusesAConvertedBucketInTheFixedMode(t *testi
 	logger := logging.NewWithWriter("test", io.Discard)
 	started := guardFixedNaming(ctx, false, []gatedConnection{{name: "durable", connection: client}}, logger, 100*time.Millisecond, nil)
 	if !errors.Is(started, bus.ErrConvertedStore) {
-		sub, err := startListenerSubscription(client, durable, func(*natsgo.Msg) {})
+		sub, err := startListenerSubscription(t.Context(), client, durable, func(*natsgo.Msg) {})
 		if err == nil {
 			_ = sub.Unsubscribe()
 		}
 		t.Fatalf("the fixed start over a converted bucket on Dispatch's grant = %v, want bus.ErrConvertedStore; its durable's start then answered %v", started, err)
 	}
-	if _, err := startListenerSubscription(client, durable, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrMarkerUnread) {
+	if _, err := startListenerSubscription(t.Context(), client, durable, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrMarkerUnread) {
 		t.Fatalf("the durable's start after the refused start = %v, want bus.ErrMarkerUnread", err)
 	}
 	js, err := hub.admin.JetStream()

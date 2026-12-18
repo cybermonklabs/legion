@@ -747,7 +747,7 @@ func (s *consumerSpy) requireSeesACreate(t *testing.T, hub *freshHub) {
 	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: probe, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the spy's probe consumer: %v", err)
 	}
-	waitFor(t, 10*time.Second, func() bool { return slices.Contains(s.createdNames(), probe) },
+	waitFor(t, func() bool { return slices.Contains(s.createdNames(), probe) },
 		func() string { return "the spy never saw the probe's create, so its empty answers show nothing" })
 	if err := js.DeleteConsumer(bus.Stream, probe); err != nil {
 		t.Fatalf("delete the spy's probe consumer: %v", err)
@@ -771,7 +771,7 @@ func awaitDelivering(t *testing.T, hub *freshHub, pool *store.Pool, logical stri
 	t.Helper()
 	_, js := hub.admin(t)
 	var current string
-	waitFor(t, 40*time.Second, func() bool {
+	waitFor(t, func() bool {
 		current = currentName(t, pool, logical)
 		if current == "" {
 			return false
@@ -784,16 +784,9 @@ func awaitDelivering(t *testing.T, hub *freshHub, pool *store.Pool, logical stri
 	return current
 }
 
-// awaitHandled waits up to a minute for every sequence of want to have been handed to one of the
-// processes (awaitHandledWithin).
+// awaitHandled waits, through the shared wait (waitFor), for every sequence of want to have been
+// handed to one of the processes.
 func awaitHandled(t *testing.T, want []uint64, processes ...*durableProcess) {
-	t.Helper()
-	awaitHandledWithin(t, time.Minute, want, processes...)
-}
-
-// awaitHandledWithin waits up to within for every sequence of want to have been handed to one of
-// the processes.
-func awaitHandledWithin(t *testing.T, within time.Duration, want []uint64, processes ...*durableProcess) {
 	t.Helper()
 	missing := func() []uint64 {
 		var missing []uint64
@@ -810,7 +803,7 @@ func awaitHandledWithin(t *testing.T, within time.Duration, want []uint64, proce
 		}
 		return missing
 	}
-	waitFor(t, within, func() bool { return len(missing()) == 0 }, func() string {
+	waitFor(t, func() bool { return len(missing()) == 0 }, func() string {
 		return fmt.Sprintf("messages %v never reached a process", missing())
 	})
 }

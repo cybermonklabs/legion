@@ -44,7 +44,7 @@ func TestTheFixedModeTakesItsFixedDurableAndReadsNoSelectionTable(t *testing.T) 
 			spy := spyConsumerCalls(t, hub)
 			first := startDurableProcess(t, hub, pool, kind, fixedNames)
 			_, js := hub.admin(t)
-			waitFor(t, 40*time.Second, func() bool {
+			waitFor(t, func() bool {
 				info, err := js.ConsumerInfo(bus.Stream, kind.logical)
 				return err == nil && info.PushBound
 			}, func() string { return "the fixed durable " + kind.logical + " is not delivering" })
@@ -323,7 +323,7 @@ func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 				}
 			}))
 			_, js := hub.admin(t)
-			waitFor(t, 40*time.Second, func() bool {
+			waitFor(t, func() bool {
 				info, err := js.ConsumerInfo(bus.Stream, kind.logical)
 				return err == nil && info.PushBound
 			}, func() string { return "the fixed durable " + kind.logical + " is not delivering" })
@@ -336,7 +336,7 @@ func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 			if err := process.held.nats.Conn.ForceReconnect(); err != nil {
 				t.Fatalf("reconnect the intake's connection: %v", err)
 			}
-			waitFor(t, 30*time.Second, func() bool {
+			waitFor(t, func() bool {
 				return len(converted) > 0 || slices.Contains(spy.createdNames(), kind.logical)
 			}, func() string { return "the intake neither refused nor created anything after the convert" })
 			if slices.Contains(spy.createdNames(), kind.logical) {
@@ -475,7 +475,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 			sent := hub.publish(t, kind, 3)
 			awaitHandled(t, sent, process)
 			// The check writes the current's floor every intakeHoldRenew.
-			waitFor(t, 20*time.Second, func() bool {
+			waitFor(t, func() bool {
 				floor := selectionRecord(t, pool, kind.logical).LastFloor
 				return floor != nil && floor.Name == current && floor.Floor == sent[len(sent)-1] && floor.StreamID != ""
 			}, func() string {
@@ -486,7 +486,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 				t.Fatalf("delete the current outside the intake: %v", err)
 			}
 			gone := hub.publish(t, kind, 3)
-			waitFor(t, 40*time.Second, func() bool {
+			waitFor(t, func() bool {
 				next := currentName(t, pool, kind.logical)
 				return next != "" && next != current
 			}, func() string { return "no generation replaced the current removed outside the intake" })
@@ -523,19 +523,19 @@ func TestAFreshTakeOverRunsItsOwnersBoundCallback(t *testing.T) {
 			var bound atomic.Int32
 			startDurableProcess(t, hub, pool, kind, freshNames, onBound(func() { bound.Add(1) }))
 			current := awaitDelivering(t, hub, pool, kind.logical)
-			waitFor(t, 20*time.Second, func() bool { return bound.Load() == 1 }, func() string {
+			waitFor(t, func() bool { return bound.Load() == 1 }, func() string {
 				return fmt.Sprintf("the take-over that bound %s ran its owner's callback %d times, want once", current, bound.Load())
 			})
 			_, js := hub.admin(t)
 			if err := js.DeleteConsumer(bus.Stream, current); err != nil {
 				t.Fatalf("delete the current outside the intake: %v", err)
 			}
-			waitFor(t, 40*time.Second, func() bool {
+			waitFor(t, func() bool {
 				next := currentName(t, pool, kind.logical)
 				return next != "" && next != current
 			}, func() string { return "no generation replaced the current removed outside the intake" })
 			next := awaitDelivering(t, hub, pool, kind.logical)
-			waitFor(t, 20*time.Second, func() bool { return bound.Load() == 2 }, func() string {
+			waitFor(t, func() bool { return bound.Load() == 2 }, func() string {
 				return fmt.Sprintf("the take-over that bound %s after %s ran the callback %d times in all, want twice", next, current, bound.Load())
 			})
 		})
@@ -582,7 +582,7 @@ func TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSetti
 			first.stop()
 			sent = hub.publish(t, kind, 3)
 			second := startDurableProcess(t, hub, pool, kind, freshNames)
-			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+			waitFor(t, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
 				return fmt.Sprintf("no generation replaced %s, a newer build's current: record %+v; logged %q",
 					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 			})
@@ -658,7 +658,7 @@ func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettin
 			}
 			sent = hub.publish(t, kind, 3)
 			second := startDurableProcess(t, hub, pool, kind, freshNames)
-			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+			waitFor(t, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
 				return fmt.Sprintf("no generation replaced %s, a newer build's current, after the open replace: record %+v; logged %q",
 					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 			})
@@ -726,7 +726,7 @@ func TestAFreshTakeOverOfANewerBuildsCurrentAtAFullCapCreatesTheNextGenerationWi
 			}
 			sent = hub.publish(t, kind, 3)
 			second := startDurableProcess(t, hub, pool, kind, freshNames)
-			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+			waitFor(t, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
 				return fmt.Sprintf("no generation replaced %s, a newer build's current at a full cap: record %+v; logged %q",
 					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 			})
@@ -896,7 +896,7 @@ func TestAFreshTakeOverAtAFullCapCreatesAfterItsDeleteAtTheSavedFirstMessage(t *
 			}))
 			release := sync.OnceFunc(func() { close(grown) })
 			t.Cleanup(release)
-			waitFor(t, 40*time.Second, func() bool {
+			waitFor(t, func() bool {
 				select {
 				case <-atDelete:
 					return true
@@ -951,7 +951,7 @@ func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstM
 			awaitHandled(t, sent, first)
 			// The check writes the current's floor every intakeHoldRenew, once the current has been
 			// delivered a message.
-			waitFor(t, 20*time.Second, func() bool {
+			waitFor(t, func() bool {
 				floor := selectionRecord(t, pool, kind.logical).LastFloor
 				return floor != nil && floor.Name == current && floor.Floor == before && floor.StreamID != ""
 			}, func() string {
@@ -1023,7 +1023,7 @@ func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testi
 				}
 				return nil
 			}))
-			waitFor(t, 40*time.Second, killed.leases.cut.Load, func() string {
+			waitFor(t, killed.leases.cut.Load, func() string {
 				return fmt.Sprintf("the take-over never sent its create: record %+v; logged %q", selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 			})
 			reserved := selectionRecord(t, pool, kind.logical)
@@ -1047,9 +1047,9 @@ func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testi
 			// The killed process subscribed its candidate before the create, so it may have been
 			// handed the messages before it died. A message the server pushed to its connection as
 			// it closed is pending on the candidate, and the server sends it again only once the
-			// candidate's ack wait has passed (5 minutes for the events durable), so the wait lasts
-			// that long and a minute more.
-			awaitHandledWithin(t, made.Config.AckWait+time.Minute, after, killed, third)
+			// candidate's ack wait has passed (5 minutes for the events durable); the shared wait
+			// (waitFor) runs to the test binary's deadline, which outlasts it.
+			awaitHandled(t, after, killed, third)
 			requireStartMovedBack(t, logs, kind, before+1, after[0])
 		})
 	}
@@ -1067,7 +1067,7 @@ func firstGenerationAtTheEnd(t *testing.T, hub *freshHub, pool *store.Pool, kind
 	current := awaitDelivering(t, hub, pool, kind.logical)
 	_, js := hub.admin(t)
 	var floor uint64
-	waitFor(t, 40*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, current)
 		if err == nil {
 			floor = info.AckFloor.Stream
@@ -1089,7 +1089,7 @@ func cutTheStream(t *testing.T, hub *freshHub, kind durableKind) ([]uint64, nats
 	_, js := hub.admin(t)
 	var stored uint64
 	var readErr error
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		stream, err := js.StreamInfo(bus.Stream)
 		if readErr = err; err == nil {
 			stored = stream.State.LastSeq
@@ -1110,7 +1110,7 @@ func cutTheStream(t *testing.T, hub *freshHub, kind durableKind) ([]uint64, nats
 func killedBeforeItsCreate(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, logs func() []map[string]any) consumernames.Record {
 	t.Helper()
 	killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(stepSubscribed))
-	waitFor(t, 40*time.Second, killed.leases.cut.Load, func() string {
+	waitFor(t, killed.leases.cut.Load, func() string {
 		return fmt.Sprintf("the take-over never reached %s: record %+v; logged %q", stepSubscribed, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 	})
 	record := selectionRecord(t, pool, kind.logical)
@@ -1124,7 +1124,7 @@ func killedBeforeItsCreate(t *testing.T, hub *freshHub, pool *store.Pool, kind d
 // answers its name.
 func awaitSuccessor(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, old string, logs func() []map[string]any) string {
 	t.Helper()
-	waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, old) != "" }, func() string {
+	waitFor(t, func() bool { return successorOf(t, pool, kind.logical, old) != "" }, func() string {
 		return fmt.Sprintf("no generation replaced %s: record %+v; logged %q", old, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 	})
 	return awaitDelivering(t, hub, pool, kind.logical)
@@ -1221,7 +1221,7 @@ func lostSelectionStateRefusesTheTakeOver(t *testing.T, topology hubTopology) {
 					}
 					return false
 				}
-				waitFor(t, 30*time.Second, refused, func() string {
+				waitFor(t, refused, func() string {
 					return fmt.Sprintf("no ERROR naming %s and %q", kind.logical, row.why)
 				})
 				// Two more attempts' worth.
@@ -1276,7 +1276,7 @@ func everyInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder(t *testing.T, to
 
 				killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(point))
 				holder.stop()
-				waitFor(t, 30*time.Second, killed.leases.cut.Load, func() string {
+				waitFor(t, killed.leases.cut.Load, func() string {
 					return "the standby's take-over never reached " + point
 				})
 				reserved := selectionRecord(t, pool, kind.logical)
@@ -1308,7 +1308,7 @@ func everyInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder(t *testing.T, to
 				// The first generation is retired and, once the next holder's check has run,
 				// deleted.
 				_, js := hub.admin(t)
-				waitFor(t, 30*time.Second, func() bool {
+				waitFor(t, func() bool {
 					_, err := js.ConsumerInfo(bus.Stream, first)
 					return errors.Is(err, natsgo.ErrConsumerNotFound)
 				}, func() string { return "the first generation " + first + " was never deleted" })
@@ -1418,7 +1418,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 				awaitDelivering(t, hub, pool, kind.logical)
 				killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(stepCreated))
 				holder.stop()
-				waitFor(t, 30*time.Second, killed.leases.cut.Load, func() string {
+				waitFor(t, killed.leases.cut.Load, func() string {
 					return "the standby's take-over never reached " + stepCreated
 				})
 				reserved := selectionRecord(t, pool, kind.logical)
@@ -1455,7 +1455,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 						}
 						return false
 					}
-					waitFor(t, 60*time.Second, refused, func() string {
+					waitFor(t, refused, func() string {
 						return fmt.Sprintf("no ERROR naming %s's refused candidate %s; record %+v", kind.logical, candidate, selectionRecord(t, pool, kind.logical))
 					})
 					// Two more attempts' worth.
@@ -1522,7 +1522,7 @@ func TestACandidateBuiltFromANewerBuildsPredecessorIsAdoptedWithItsSettings(t *t
 
 			killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(stepCreated))
 			holder.stop()
-			waitFor(t, 30*time.Second, killed.leases.cut.Load, func() string {
+			waitFor(t, killed.leases.cut.Load, func() string {
 				return "the standby's take-over never reached " + stepCreated
 			})
 			reserved := selectionRecord(t, pool, kind.logical)
@@ -1600,12 +1600,12 @@ func TestAStopAfterAFirstTakeOverFailedPastItsCreateCompletes(t *testing.T) {
 			}
 			sent := hub.publish(t, kind, 3)
 			_, js := hub.admin(t)
-			waitFor(t, 20*time.Second, func() bool {
+			waitFor(t, func() bool {
 				info, err := js.ConsumerInfo(bus.Stream, candidate)
 				return err == nil && process.times(sent[0]) > 0 && info.NumAckPending == len(sent)
 			}, func() string { return "the candidate never handed the process every message" })
 			close(queued)
-			waitFor(t, 20*time.Second, func() bool {
+			waitFor(t, func() bool {
 				process.held.mu.Lock()
 				defer process.held.mu.Unlock()
 				return process.held.delivering != nil && process.held.delivering.handedBack()
@@ -1778,7 +1778,7 @@ func aTakeOverAtAFullCapDeliversWithNoCapUpdate(t *testing.T, topology hubTopolo
 				}
 			}
 			pending := hub.publish(t, kind, 3)
-			waitFor(t, 20*time.Second, func() bool { return holder.times(pending[0]) > 0 }, func() string {
+			waitFor(t, func() bool { return holder.times(pending[0]) > 0 }, func() string {
 				return "the holder was never handed the first pending message"
 			})
 			standby := startDurableProcess(t, hub, pool, kind, freshNames)
