@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,7 +27,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	plans := &explainedStatements{}
 	single, backend := explainingConnection(t, database, plans,
 		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
-	handler, _, _ := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
 	ctx := context.Background()
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)
@@ -163,8 +162,21 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
+	// The independent control queues the count for the reader the issue read counts for: the
+	// shared token's caller with the projects it reads (readerViewing, countReads), so it queues
+	// the statement less the edges those projects hide, as the read sends it.
+	asReader := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
+	asReader.Header.Set("Authorization", "Bearer agent-token")
+	caller, _, err := served.optionalActor(asReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := served.readerViewing(asReader, caller, caller.Recorded())
+	if err != nil {
+		t.Fatal(err)
+	}
 	batch := &pgx.Batch{}
-	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, *model.ServerViewer, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
+	if err := refs.QueueBacklinkCounts(ctx, batch, reader, countReads(reader), "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
@@ -200,7 +212,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", plan.temp)
 	}
 	var generic, custom int64
-	err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
+	err = single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
 	if err != nil {
 		t.Fatalf("read the issue count's prepared plans: %v", err)
 	}
