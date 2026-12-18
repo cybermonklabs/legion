@@ -185,15 +185,27 @@ a push, a draft change or a merge (`reaskRound`, `workflow/pullrequest.go:799-83
 `:739`, `:1067`, `:1134`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1862`
 and `workflow/resume.go:195`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
 (`workflow/engine_retry.go:496-517`). The round as the fact found it (`before`), who the notice says acted (`said`) and
-whether the reviewer answered (`answered`) are the caller's, so the write admits any. -/
+whether the reviewer answered (`answered`) are the caller's, so the write admits any. Where Go errs the fact's
+transaction rolls back (`engineSettleReview` is `none`), and the record keeps `s`. -/
 def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
     State × List Effect :=
   let (ti, found) := taskIndex s.tasks task
   if !found then (s, []) else
   let t := s.tasks.getD ti default
-  let st := engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
-    before said answered
-  (st.s, st.effects)
+  match engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
+      before said answered with
+  | some st => (st.s, st.effects)
+  | none => (s, [])
+
+/-- The tasks that run at a step waiting for nothing, each at its place. -/
+def idleSteps (s : State) : List (String × Int64) :=
+  (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).2).map fun t => (t.id, t.«at»)
+
+/-- The starts a write hands off that the state before it did not hold: each task that runs at a step waiting for
+nothing in `s'` and did not so in `s` (a task returned to the place where it waited for its agent counts: it now
+waits for nothing). The engine's review moves follow Go's `transition`, which hands the new step's start off to the
+fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
+def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
@@ -307,14 +319,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
       IdsPositive (Workflow.reviewHandler s «at» v).2 →
-      EngineWrite s (Workflow.reviewHandler s «at» v).1 [] []
+      EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
   one the loader gives (`LoadedState`), and its effects' ids are above 0, as for `reviewHandler`
   (`core_runner.up.sql:40, 57`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
       LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
       IdsPositive (roundSettle s «at» task before said answered).2 →
-      EngineWrite s (roundSettle s «at» task before said answered).1 [] []
+      EngineWrite s (roundSettle s «at» task before said answered).1
+        (handedOff s (roundSettle s «at» task before said answered).1) []
 
 /-! ## Acts, the close and the fact -/
 
