@@ -29,10 +29,11 @@ const rateReadingCaller = "rate_reading"
 // installations and logs one github_rate_reading line for each live installation through log,
 // with the installation's permissions as the list named them, the used count, the limit and the
 // reset of its REST core counter and its GraphQL counter, this process's own calls on each since
-// its last reset by caller kind and the GraphQL points those own calls cost by caller kind, read
-// at once (client.OwnCalls), and on every line, a failed one's too, the process's calls under the
-// App's JWT since it started by caller kind (client.AppJWTCalls). The first pass runs at once and
-// each next one at the time githubrate.NextWithin selects using the beforeReset lead
+// its last reset by caller kind and the GraphQL points those own calls measured and bounded by
+// caller kind, read at once (client.OwnCalls), and on every line, a failed one's too, the
+// process's calls under the App's JWT since it started by caller kind (client.AppJWTCalls). The
+// first pass runs at once and each next one at the time githubrate.NextWithin selects using the
+// beforeReset lead
 // (githubrate.BeforeReset in a deployment) and the known resets of listed installations not yet
 // tried in their last minute. If a pass ends in a counter's last minute but read the installation
 // before that minute, the next pass runs at once. A reset the reading tried in its last minute asks
@@ -51,8 +52,8 @@ const rateReadingCaller = "rate_reading"
 // the installation grants the App and its access, as GET /app/installations named them, {} where
 // it named none, on error lines too; a value that is not text is left out) and before_reset, then
 // core_used, core_limit, core_reset, core_own, graphql_used, graphql_limit, graphql_reset,
-// graphql_own and graphql_points_own, and last app_jwt_own, on every line.
-// A reading that fails carries error in place of the counters and graphql_points_own, and still
+// graphql_own, graphql_points_own and graphql_points_bound, and last app_jwt_own, on every line.
+// A reading that fails carries error in place of the counters and the two point fields, and still
 // carries app_jwt_own: a refused token mint (which github_rate_limits still holds under the App's
 // scope), a secondary limit that holds the installation, a read GitHub did not answer or answered
 // with no counter, GET /rate_limit refused, or a counter that reset before the own-call snapshot.
@@ -109,11 +110,15 @@ const rateReadingCaller = "rate_reading"
 // a GraphQL query can cost several points, and a refused REST call can cost nothing, so
 // subtracting the own counts does not measure every other holder's use.
 // graphql_points_own is the GraphQL points this process's own queries with the installation's
-// tokens cost since the counter's last reset, by caller kind: each answer costs the rise of its
-// X-RateLimit-Used over the largest used count of the counter the process held in that hour, the
-// first answer of an hour none, and an equal or a lower count none. GitHub's used count covers the
-// whole installation, so a rise can include points another holder spent between two of this
-// process's answers.
+// tokens measured since the counter's last reset, by caller kind: each answer costs the rise of
+// its X-RateLimit-Used over the largest used count the process's earlier answers in that hour
+// named, and an equal or a lower count none. graphql_points_bound, by caller kind, is the whole
+// used count of each answer that had no such count before it, the first of an hour among them:
+// that count includes the answer's own cost, so it bounds that cost. GitHub's used count covers
+// the whole installation, so a rise or a bound can include points another holder spent, and each
+// field is an upper bound of the points of the answers it counts, not their exact cost. Their sum
+// is the largest used count the process's own answers named in the hour, so it bounds the points
+// of every own call GitHub charged up to that answer.
 //
 // The calls these counts hold also count in the GitHub series on /metrics under the same caller
 // kinds (api.RegisterGitHubCalls; the package documentation names the series).
@@ -152,6 +157,7 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
+	listed        int
 	suspended     map[int64]struct{}
 }
 
@@ -319,6 +325,7 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed
 	r.installations = known
+	r.listed = line.Installations
 	return r.untriedResets()
 }
 
@@ -338,7 +345,7 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 		return
 	}
 	at := r.clock.Now()
-	line.Installations = len(r.installations)
+	line.Installations = r.listed
 	for _, id := range slices.Sorted(maps.Keys(r.installations)) {
 		held := r.installations[id]
 		reading := line
@@ -424,12 +431,12 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 
 // read reads installation's two counters with a token of its own, REST core as core reads it and
 // GraphQL from GET /rate_limit, then this process's own calls on each and the GraphQL points they
-// cost, which it puts on reading, read last so the reading's own calls are among them. A counter
-// whose reset passed before that snapshot is an error rather than an old reading paired with the
-// new hour's own calls. Every read is sent past the shared ledger's hold on the installation
-// (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent its budget,
-// and its reading is the one that says so. A secondary limit GitHub answered the installation's
-// token with is the one hold the reading obeys (held).
+// measured and bounded, which it puts on reading, read last so the reading's own calls are among
+// them. A counter whose reset passed before that snapshot is an error rather than an old reading
+// paired with the new hour's own calls. Every read is sent past the shared ledger's hold on the
+// installation (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent
+// its budget, and its reading is the one that says so. A secondary limit GitHub answered the
+// installation's token with is the one hold the reading obeys (held).
 func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
@@ -459,7 +466,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
-	core.Own, graphql.Own, reading.GraphQLPoints = r.client.OwnCalls(installation)
+	core.Own, graphql.Own, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.OwnCalls(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}

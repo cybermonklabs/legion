@@ -119,6 +119,13 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 			want:     strings.Repeat("/", 73) + "ACME-12…",
 		},
 		{
+			// A credential-shaped word still leaves the line, by plainWord, for its `_`. It is
+			// spelled in pieces so no file of this repository holds it whole.
+			name:     "a credential-shaped word",
+			observed: "Read ghp" + "_" + strings.Repeat("a1", 18) + " and it rendered.",
+			want:     "Read … and it rendered.",
+		},
+		{
 			name:     "a Unicode dash drops a word whole",
 			observed: "UTF\u20118 output, RESK\u20111 and pages 3\u20134 match.",
 			want:     "… output, … and pages … match.",
