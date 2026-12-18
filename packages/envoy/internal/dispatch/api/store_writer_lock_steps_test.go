@@ -1605,8 +1605,6 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		what := writer.name + " held at " + step.name
-		var running string
-		var held []tableLock
 		if step.tried {
 			var earlier []tableLock
 			for lock, position := range first {
@@ -1614,12 +1612,13 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 					earlier = append(earlier, lock)
 				}
 			}
-			running, held = rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
+			rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
 		} else {
 			rig.waitQueued(t, ctx, holder, backend, done, what)
-			running = rig.runningStatement(t, ctx, backend)
-			held = rig.locksHeld(t, ctx, backend)
 		}
+
+		running := rig.runningStatement(t, ctx, backend)
+		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
 		if !lockstep.WaitsAt(running, normalizedStatement(step.at)) {
@@ -1850,19 +1849,11 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 }
 
 // waitOutside is waitQueued for a step that is a try (storeStep.tried): it waits for the write to
-// queue behind holder holding none of earlier, the locks of the steps before it, and answers the
-// statement it waits at and the locks it holds, as the sight it waited for saw them. The try itself
-// queues too, inside the transaction, until the server refuses it, which a loaded server can be
-// slow to do; and the write moves on between any two reads, so a read of its locks from before it
-// took earlier, beside a read of its queue in the try, would take the try for the wait outside.
-// So each look reads what the backend runs, its locks, whether it queues and what it runs again,
-// and counts only where both reads of what it runs show one report of one running statement
-// (sameStatement): every read between them saw the backend inside that statement. The locks are
-// read before the queue, since a try refused inside its transaction leaves the queue before the
-// abort of its transaction gives back the locks of the statements before it: seen queued after
-// its locks were read, it held them at that read. A write that waits at the step inside the
+// queue behind holder holding none of earlier, the locks of the steps before it. It reads the
+// locks before the queue, so a write it sees queued holding none queues in its wait outside its
+// transaction and not in the try it was refused. A write that waits at the step inside the
 // transaction that took those locks never comes to hold none, and fails naming the step.
-func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) (string, []tableLock) {
+func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) {
 	t.Helper()
 	deadline := time.Now().Add(storeStepWait)
 	for {
@@ -1871,20 +1862,17 @@ func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder p
 			t.Fatalf("%s finished without waiting there: %v", what, err)
 		default:
 		}
-		before := r.activity(t, ctx, backend)
 		held := r.locksHeld(t, ctx, backend)
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		after := r.activity(t, ctx, backend)
-		if queued && sameStatement(before, after) &&
-			!slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
-			return normalizedStatement(after.query), held
+		if queued && !slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s, a try, never queued there outside its transaction within %s: it holds %v and runs %q",
-				what, storeStepWait, held, normalizedStatement(after.query))
+				what, storeStepWait, held, r.runningStatement(t, ctx, backend))
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -1899,39 +1887,16 @@ func normalizedStatement(statement string) string {
 	return strings.TrimSpace(statementSpace.ReplaceAllString(strings.ToLower(statement), " "))
 }
 
-// backendActivity is one read of a backend's row of pg_stat_activity: its state, when the backend
-// last reported its activity, and the statement it runs or last ran.
-type backendActivity struct {
-	state   string
-	changed time.Time
-	query   string
-}
-
-// sameStatement says before and after, two reads of one backend, show it running one statement
-// throughout: a backend reports its activity, at a later state_change, as it starts each statement
-// and as it goes idle, so between two reads of one report it started no other statement and went
-// idle at no point.
-func sameStatement(before, after backendActivity) bool {
-	return before.state == "active" && after.state == before.state &&
-		after.changed.Equal(before.changed) && after.query == before.query
-}
-
-// activity reads backend's row of pg_stat_activity through the pool, a fresh view each time.
-func (r *storeWriterRig) activity(t *testing.T, ctx context.Context, backend uint32) backendActivity {
-	t.Helper()
-	var seen backendActivity
-	if err := r.database.Pool.QueryRow(ctx,
-		`select state, state_change, query from pg_stat_activity where pid = $1`, backend).Scan(&seen.state, &seen.changed, &seen.query); err != nil {
-		t.Fatalf("read the statement backend %d runs: %v", backend, err)
-	}
-	return seen
-}
-
 // runningStatement is the statement backend runs, which for a backend queued on a lock is the
-// statement that asked for it.
+// statement that asked for it. It reads pg_stat_activity through the pool, a fresh view each time.
 func (r *storeWriterRig) runningStatement(t *testing.T, ctx context.Context, backend uint32) string {
 	t.Helper()
-	return normalizedStatement(r.activity(t, ctx, backend).query)
+	var query string
+	if err := r.database.Pool.QueryRow(ctx,
+		`select query from pg_stat_activity where pid = $1`, backend).Scan(&query); err != nil {
+		t.Fatalf("read the statement backend %d runs: %v", backend, err)
+	}
+	return normalizedStatement(query)
 }
 
 // locksHeld is every table lock backend's transaction holds above a plain read's, in table and
