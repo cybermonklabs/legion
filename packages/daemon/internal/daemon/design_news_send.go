@@ -637,7 +637,7 @@ func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 // but that holds such a task gets no start until a turn takes that task, so the agent's news waits
 // for it (workflow.NewsWaitsForTask). Otherwise the next start of its phase tells it
 // (workflow.NewsAtNextStart): a claim owed its phase start (workflow.OwedEntry), none at all, or
-// one retired or failed. A member in accepting is answered by the architect that owns it
+// one queued or failed. A member in accepting is answered by the architect that owns it
 // (record.NewsClaims.HolderOf, the owner walk): the root architect itself
 // (workflow.NewsYouAnswer), or a child's architect, whose claim is told as any holder's is
 // (holderTold) and which the summary names as the one told (memberTelling.architect). Who holds

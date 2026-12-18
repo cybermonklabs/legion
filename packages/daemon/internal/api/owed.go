@@ -51,8 +51,9 @@ type OwedResponse struct {
 //
 // It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
 // claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
-// not name a retired claim. It holds the session to the one the claim records; activity reads the
-// session no further than its field. A session the claim does not record gets claim.InvalidSecret
+// not answer CLAIM_RETIRED for a claim whose session has ended. It holds the session to the one
+// the claim records; activity reads the session no further than its field. A session the claim
+// does not record gets claim.InvalidSecret
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //

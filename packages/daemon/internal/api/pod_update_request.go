@@ -44,8 +44,8 @@ type PodUpdateResponse struct {
 type PodUpdateRefusal int
 
 const (
-	// PodUpdateNoClaim: this daemon supervises no claim of the issue that has not retired — an
-	// issue it never ran, one whose every claim retired, or an issue of another project. 404
+	// PodUpdateNoClaim: this daemon supervises no claim of the issue that is not over — an
+	// issue it never ran, one whose every claim is over, or an issue of another project. 404
 	// NO_CLAIM, the code the agent actions give a claim this daemon does not supervise, which is
 	// the form another project's claim takes there (agentDoor).
 	PodUpdateNoClaim PodUpdateRefusal = iota + 1

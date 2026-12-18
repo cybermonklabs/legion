@@ -2250,8 +2250,9 @@ type Machine struct {
 	// for the same reason.
 	goneDeath runtime.Observation
 	// previous is the incarnation the claim last ran and no longer records — stopped by a
-	// suspension, retired, failed on, or found dead — which every launch of the same session hands
-	// the runtime to wait out until one starts. letGo is the one way a process gets here. It is
+	// suspension, by the end of its session, failed on, or found dead — which every launch of the
+	// same session hands the runtime to wait out until one starts. letGo is the one way a process
+	// gets here. It is
 	// memory only: after a restart the boot orphan sweep has reaped every process no claim records.
 	previous *runtime.Locator
 	// stopUnconfirmed is whether the runtime left the process this replacement let go possibly
@@ -6122,7 +6123,7 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // stored fields (forget).
 //
 // It runs after the old process's record is written, and on a claim that runs nothing — queued,
-// suspended, failed or retired — whose process was already let go, or that never had one, so no
+// suspended or failed — whose process was already let go, or that never had one, so no
 // let-go writes a record of that process later. A let-go records nothing for a claim that records
 // no process (recordEnd), so the next record written is of the fresh session's own process.
 //
@@ -6328,22 +6329,23 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-// retire ends the claim: nothing of it runs any more and nothing relaunches it. The round it was
-// in goes with it (clearUpdate): a retired claim runs nothing on the pod a round is opened over,
+// retire ends the claim's session: nothing of it runs any more, and the claim stands queued for
+// whatever start its desired state queues next. The round it was in goes with it (clearUpdate): a
+// claim retire ended runs nothing on the pod a round is opened over,
 // so a round left recorded on it would be read against whatever pod the replacement makes — the
 // daemon's sweep would find a round nothing can answer, and tell the issue its work was lost at
 // every tick for the rest of the tree's life. The ask that round left owed goes with the round
 // (dropsUpdateTask): nothing of this claim will ever answer it, and no send of this daemon
 // carries it (sendPending drops it), so an ask left pending would only stand in the stored row
-// of a retired claim until the retry's ready dropped it. An ask a turn confirmed is left where
+// of an ended claim until the retry's ready dropped it. An ask a turn confirmed is left where
 // it is, as it is at every other end of a round: that turn is the worker's, and settle retires
 // the delivery once the claim is no longer working.
 //
 // The stop is one write. The drop is decided before the round's fields go, so the write that
-// follows carries the claim exactly as it is ending — retired, in no round — together with the
+// follows carries the claim exactly as it is ending — queued, in no round — together with the
 // delete of the ask it is ending with (retirePending's RetireDelivery, one transaction).
-// Dropping first and clearing afterwards stores the retired claim twice, and the first of the
-// two is the claim the paragraph above forbids: retired, and still recording its round. A
+// Dropping first and clearing afterwards stores the ended claim twice, and the first of the
+// two is the claim the paragraph above forbids: queued, and still recording its round. A
 // crash or a failed write between them would leave exactly that behind.
 //
 // What the retirement ends outside the machine follows that write, once it has landed or failed
@@ -6353,7 +6355,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // release the runtime refused ended those decisions with nothing changed. A worker's exit releases
 // it after the retirement (releaseOwed), best effort: the runtime is asked to let go of everything
 // it holds for the claim — the process the claim recorded, saved before letGo cleared it, when one
-// ran — and a release it refuses then is logged and the claim stays retired (stopRecorded). A
+// ran — and a release it refuses then is logged and the claim stays queued (stopRecorded). A
 // retirement the store refuses acts on none of it, and the claim is built again over its row.
 //
 // A retirement records what the process it lets go ended under cause (letGo), and its one write
@@ -6383,7 +6385,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	m.claim.State = StateQueued
 	drops := m.dropsUpdateTask()
 	if drops {
-		m.log.Info("supervise: the claim retires holding its round's ask, which nothing of it will answer; the ask goes with the round",
+		m.log.Info("supervise: the claim's session ends holding its round's ask, which nothing of it will answer; the ask goes with the round",
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 	}
 	m.clearUpdate()
@@ -6399,7 +6401,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	} else if err := m.persist(ctx); err != nil {
 		return err
 	}
-	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
+	// Every drop of a delivery answers the question a restart armed for it; an ended claim is
 	// answered nothing there (answerAskFirstAfterDrop).
 	return m.answerAskFirstAfterDrop(ctx)
 }
@@ -7566,7 +7568,7 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // The record of a process's end is of the process the claim records (Claim.ProcessEnded), so a
 // claim that records none, or records a launch of another generation than the record's, carries
 // none: a write that moved the generation or the locator by any road leaves no end of an earlier
-// process to read the next one by. A stopped claim — suspended, failed or retired — is owed no
+// process to read the next one by. A stopped claim — suspended, failed or queued — is owed no
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
@@ -7692,7 +7694,7 @@ func RelaunchesWithoutATask(c Claim, started time.Time) bool {
 }
 
 // HoldsRole is whether a claim the store records in state holds its role: this daemon supervises
-// it (state is not ""), and it has not failed or retired. A claim the outbox has not
+// it (state is not ""), and it has not failed. A claim the outbox has not
 // created yet has no state and holds none: a new child's architect is such a claim until the outbox
 // runs the start its child's first phase start queued, and holds its role from that run on, queued
 // or launching. A claim launched again over the session it kept holds its role through the launch.

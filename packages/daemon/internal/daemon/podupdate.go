@@ -69,8 +69,8 @@ import (
 // claims' locators name two different pods is left alone this tick: a replacement is already in
 // flight, and the next tick reads it settled.
 //
-// Two kinds of claim are left out of every group, and so out of every decision below. A retired
-// claim runs nothing on any pod: it holds no process, it blocks no round, and a round an earlier
+// Two kinds of claim are left out of every group, and so out of every decision below. A claim
+// that is over runs nothing on any pod: it holds no process, it blocks no round, and a round an earlier
 // release left recorded on it names a pod that is long gone — read beside a live claim's pod it
 // would say, at every tick, that this issue's pod went without its round. A claim with no issue
 // (the project controller's) is in no round at all: its pod has no issue workspace and nothing to
@@ -258,7 +258,7 @@ func (s *supervision) podUpdateWalkTurn() chan struct{} {
 
 // podUpdateGroups is every claim of claims an update round can cover, by issue, each group in
 // token order, and those issues in key order. A claim with no issue (the project controller's) is
-// in no round, and a retired claim runs nothing on any pod (walkPodUpdates). Each grouped
+// in no round, and a claim that is over runs nothing on any pod (walkPodUpdates). Each grouped
 // claim carries what its machine holds and the store does not: the pod its launch waits on, and
 // the pods an agent of it registered a session in (walkPodUpdates says why). The walk groups
 // the claims with it, and so do the controller's request (requestPodUpdate) and the fence of a
@@ -295,7 +295,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 }
 
 // reconcileIssuePodUpdate carries one issue's pod round a step. group is every claim of the issue
-// that has not retired, whatever state it is in, in token order (podUpdateGroups). waiting is the
+// that is not over, whatever state it is in, in token order (podUpdateGroups). waiting is the
 // starts that wait for the issue's pod, which make no claim, each a role with the task's branch it
 // names, if any, and when its wait began, as its rows record it (startsWaitingForPod).
 //
@@ -505,8 +505,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			// that wait opened ends here when this reading comes before the claim's next try records
 			// the pod again (launchUnfinished, its minute's retry); the sweep after that try reads the
 			// wait and opens the round again. The readings by issue (podlessBootReading,
-			// bootReadingAtLaunch) read the pod for the role of every claim of the issue that has not
-			// retired (bootIssuePodDrift, groupRoles) and the slots its plan names (planSlotsDrift), so
+			// bootReadingAtLaunch) read the pod for the role of every claim of the issue that is not
+			// over (bootIssuePodDrift, groupRoles) and the slots its plan names (planSlotsDrift), so
 			// they keep such a round going while any claim of a role the pod lacks remains, or the plan
 			// names a slot it lacks, even where a machine lost its wait at the restart.
 			s.endRoundOverDrainingDrift(issue, group, open, pod, drift.reasons)
@@ -2475,7 +2475,7 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 // Most launches it is asked about find no round recorded over the pod, and the store's whole
 // claims table is not read for them under the launch turn. The launching claim's issue is read
 // from its own machine's view, and the machines' published views are asked first whether a claim
-// of that issue that has not retired records the round (viewsRecordRound): where none does, the
+// of that issue that is not over records the round (viewsRecordRound): where none does, the
 // answer is no, and the store is not read. A token no machine holds is no launch of this daemon's,
 // and it keeps the pod. The views suffice for that no. The boot's restore builds a machine for
 // every claim the store holds, and Create adds one for every claim it writes, so every claim of
@@ -2812,10 +2812,10 @@ func (s *supervision) forgetLaunchRound(issue, round string) {
 }
 
 // forgetLaunchRounds drops what podUpdateLaunchReplaced keeps for each issue that has no claim in
-// this sweep: every claim of the issue has retired, so no launch into its pod is left to keep the
+// this sweep: every claim of the issue is over, so no launch into its pod is left to keep the
 // pod for, and no sweep is left to end its round as a launch's replacement. Without it such an
 // entry would stay until a restart, since only the end of its round drops it otherwise
-// (forgetLaunchRound). byIssue is the sweep's groups, which hold no retired claim.
+// (forgetLaunchRound). byIssue is the sweep's groups, which hold no claim that is over.
 func (s *supervision) forgetLaunchRounds(byIssue map[string][]supervise.Claim) {
 	s.podUpdateLaunchMu.Lock()
 	defer s.podUpdateLaunchMu.Unlock()
@@ -2859,7 +2859,7 @@ func (s *supervision) endRoundALaunchReplaced(ctx context.Context, issue string,
 	}
 }
 
-// viewsRecordRound is whether a claim of the issue that has not retired records round, read from
+// viewsRecordRound is whether a claim of the issue that is not over records round, read from
 // each machine's published claim (Machine.Published) alone: never from Machine.Claim, which waits
 // out the decision in flight, and never from the store. roundPodEndsAtLaunch asks it under a pod's
 // launch turn before it reads the store, and reads the store only where this answers yes.
@@ -2962,7 +2962,7 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 // (putClaim) and writes no report onto another launch than the one it names (PutClaimActivity),
 // so this check is for a row and a view read at two moments, which the store cannot see.
 //
-// A retired claim is weighed by no round: it runs nothing in any pod.
+// A claim that is over is weighed by no round: it runs nothing in any pod.
 //
 // Each claim is read as its machine published it, its answer included, which is a fact about the
 // claim. Where its machine was deciding something at the same read (Machine.Deciding, which
@@ -3816,7 +3816,7 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 //
 // The answer it reads is the claim's own, never masked (masked): only the claim leaving the round
 // clears its answer (supervise's clearUpdate, at the round's end, at another round's opening or at
-// the claim's retirement), so a decision in flight has not withdrawn an answer the view shows. A
+// the end of the claim's session), so a decision in flight has not withdrawn an answer the view shows. A
 // claim can hold an answer and no ask mark: the deploy's reset (migration 20261113110610) clears
 // the mark and keeps the answer. Read masked, such a claim would be asked again whenever its
 // machine was deciding at the read.
@@ -4551,7 +4551,7 @@ func inRoundPod(c supervise.Claim, round string) bool {
 }
 
 // openPodRound is the pod round open over the group, and "" when none is. Every claim the sweep
-// groups is live (podUpdateGroups drops the retired ones), so the round read here is one a
+// groups is live (podUpdateGroups drops the claims that are over), so the round read here is one a
 // claim of this issue is still in.
 func openPodRound(group []supervise.Claim) string {
 	for _, c := range group {
@@ -4684,7 +4684,7 @@ func roundTold(group []supervise.Claim, round string) bool {
 // round's own pod (postedClaims). The late-round notice lists the posted claims that have not
 // failed (noticeClaims), and the replacement's line names the ones of these the round does not
 // ask (notWaitedFor). The round asks and waits for a part of them (roundAsks). Every claim the
-// sweep groups is live already (podUpdateGroups drops the retired ones).
+// sweep groups is live already (podUpdateGroups drops the claims that are over).
 //
 // A claim with no session runs no agent now. No agent ran for it yet, or it forgot its session
 // and its new agent has not registered, as a launch that forgot its role's lost session does
@@ -4703,7 +4703,7 @@ func sessionClaims(group []supervise.Claim) []supervise.Claim {
 // postedClaims is every claim of the group the round is posted to (openPodUpdate): each claim with
 // a session (sessionClaims), and each claim whose launch waits on this round's own pod
 // (awaitsRoundPod), with a session or with none. Every claim the sweep groups is live already
-// (podUpdateGroups drops the retired ones).
+// (podUpdateGroups drops the claims that are over).
 //
 // A claim whose launch waits on the round's pod is the round's own way to that pod where no claim
 // records a process in it (podProcess), and it may be the issue's only claim. A round is open only
@@ -4796,9 +4796,8 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // Five kinds of claim are out:
 //
 //   - A claim with no session runs no agent that an ask can reach (sessionClaims).
-//   - A retired claim runs nothing in any pod. The sweep drops retired claims before it groups
-//     them (podUpdateGroups, roundGroup). The predicate leaves them out too, so it holds for
-//     any group it is given.
+//   - A claim that is over runs nothing in any pod. The sweep drops such claims before it groups
+//     them (podUpdateGroups, roundGroup).
 //   - A failed claim's launches or prompts ran out, so it runs no process and no turn of it runs on
 //     the pod. Its machine ignores the round's post, and only a retry of its agent brings that
 //     agent back (supervise's onRetry and onAskedRetry rows), which the round does not make.
@@ -4853,7 +4852,7 @@ func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 // that has neither answered the round nor left it, and whose work may be on the round's pod's disk
 // (workOnRoundPod). It reads the one predicate of the round's two sets (dispatch://INFRA-4109 R2),
 // so each claim it names is one the round neither asks nor waits for. Over a group a replacement
-// reads, which holds no retired claim (roundGroup), each is a failed claim or one the round
+// reads, which holds no claim that is over (roundGroup), each is a failed claim or one the round
 // passes over. Neither runs a process in the pod, so
 // what either left unpushed is on the pod's disk, and a replacement names each of them on its line
 // (roundReplaced) and, where it is made over a read that found work or failed, in the architect's

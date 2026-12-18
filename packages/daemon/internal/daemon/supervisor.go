@@ -156,7 +156,7 @@ func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim
 	return s.store.EveryClaimOfProject(ctx, s.project)
 }
 
-// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+// LiveClaims is every claim of this daemon's project that is not over (store.LiveClaims).
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }
@@ -167,7 +167,7 @@ func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise
 	return s.store.IssueClaims(ctx, s.project, issue)
 }
 
-// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// TreeLiveClaims is every claim of tree under this daemon's project that is not over
 // (store.TreeLiveClaims).
 func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
 	return s.store.TreeLiveClaims(ctx, s.project, tree)

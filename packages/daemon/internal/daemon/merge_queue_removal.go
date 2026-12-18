@@ -128,7 +128,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once the issue
 // has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the launch and the publish - is deliverHeld's.
+// that failed, the launch and the publish - is deliverHeld's.
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -159,7 +159,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
 // role, what names the message in the row's waits and errors ("the merge-queue removal of
 // LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
-// delivery itself logs: the row's end on a claim that failed or retired, and the delivery. Each
+// delivery itself logs: the row's end on a claim that failed, and the delivery. Each
 // message is for the session of the role's current launch: it is published only once that launch
 // has registered its session, and while the role's claim has no launch yet the row waits for the
 // claim's first launch to register its session, whatever the listener would answer. It is
@@ -200,8 +200,8 @@ type heldMessage struct {
 // its session, whatever the listener would answer, since a publish before it reaches no session of
 // the claim and a listener that takes it names no launch told.
 //
-// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A role whose session holds it is told at once, and m.delivered is logged. A reviewer
+// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed. A role
+// whose session holds it is told at once, and m.delivered is logged. A reviewer
 // is told nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
 // (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
@@ -319,7 +319,7 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 // that ends it and the end (beforeUndeliveredEnd), then end, where the message has one (a
 // merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Every way a held message
 // ends undelivered takes it: the workflow's rule of a merge-forward message (mergeForwardMessage),
-// a claim that failed or retired, and a launch below the one the row was sent at (deliverHeld).
+// a claim that failed, and a launch below the one the row was sent at (deliverHeld).
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)
