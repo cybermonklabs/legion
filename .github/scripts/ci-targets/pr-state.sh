@@ -130,7 +130,7 @@ if [ -z "$listed$held" ]; then
   exit 0
 fi
 
-if ! checks=$(gh_read gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok&filter=latest&per_page=100"); then
+if ! checks=$(GH_TOKEN=not-a-token gh_read gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok&filter=latest&per_page=100"); then
   unread head-runs.json "GitHub did not answer the read of $head's ci-ok check runs (gh-read.sh exit $?)"
   exit 0
 fi
