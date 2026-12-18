@@ -111,21 +111,32 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 // The ask's answer is read under the ask's owner lock, the lock every writer of an ask takes
 // before it reads the ask (transitionAskTx), so no change of the answer commits between the read
 // that finds it current and the write that marks it: a change that comes first is read, and one
-// that comes after waits for this transaction. The transaction holds that lock before it begins
-// (beginAnswerAgreement), so its own take of the lock is granted at once.
+// that comes after waits for this transaction. The lock is taken by the ask's owner as its row
+// names it, read before the lock, as transitionAskTx reads it.
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
-	tx, owner, err := s.beginAnswerAgreement(ctx, askID)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return answerAgreement{}, err
 	}
 	defer tx.Rollback(ctx)
+	var issueKey, artifactID *string
+	if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, askID).Scan(&issueKey, &artifactID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
+		}
+		return answerAgreement{}, err
+	}
+	owner := store.OwnerOf(issueKey, artifactID)
+	if owner == nil {
+		return answerAgreement{}, ownerInvalid()
+	}
 	// The answer the event records, if it is one of the ask's (its `at` as text, which the mark
 	// stores and the read compares as timestamptz), and the ask's state and answer as its node
 	// holds them.
 	var askState string
 	var markedAt *string
 	var markedAnswer, askAnswer, nodeAnswer []byte
-	err = store.LockOwnerAndRead(ctx, tx, owner, `
+	err = store.LockOwnerAndRead(ctx, tx, *owner, `
 		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
@@ -221,63 +232,6 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		return answerAgreement{}, err
 	}
 	return result, nil
-}
-
-// answerAgreementHoldAttempts is how many times beginAnswerAgreement reads the ask's owner and
-// holds it before it answers an owner that moved each time.
-const answerAgreementHoldAttempts = 3
-
-// beginAnswerAgreement begins the transaction of a mark on the answer of the ask askID
-// (writeAnswerAgreement), holding the ask's owner lock, which that transaction takes first, before
-// it begins: the lock is waited for in tries with no transaction open (beginHolding), so a writer
-// of the ask that holds it keeps no mark's transaction open. The owner is read on the pool, as the
-// ask's row names it, and read again on the held connection once the lock is held; an owner that
-// moved in between answers store.ErrHoldStale, and is read and held again, at most
-// answerAgreementHoldAttempts times in all. It answers the owner it holds. An ask that does not
-// exist is 404 NOT_FOUND, and one that names no single owner is OWNER_INVALID, before anything
-// begins.
-func (s *server) beginAnswerAgreement(ctx context.Context, askID string) (pgx.Tx, store.Owner, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return nil, store.Owner{}, err
-	}
-	for attempt := 1; ; attempt++ {
-		owner, err := agreementAskOwner(ctx, pool, askID)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil, store.Owner{}, errorf(apicode.NotFound, "no ask %s", askID)
-		case err != nil:
-			return nil, store.Owner{}, err
-		case owner == nil:
-			return nil, store.Owner{}, ownerInvalid()
-		}
-		tx, err := s.beginHolding(ctx, store.HoldOwners(*owner).Then(func(ctx context.Context, q store.Queryer) error {
-			held, err := agreementAskOwner(ctx, q, askID)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if held == nil || *held != *owner {
-				return fmt.Errorf("%w: the owner of ask %s is %v, and was %v", store.ErrHoldStale, askID, held, *owner)
-			}
-			return nil
-		}))
-		if err == nil {
-			return tx, *owner, nil
-		}
-		if attempt == answerAgreementHoldAttempts || !errors.Is(err, store.ErrHoldStale) {
-			return nil, store.Owner{}, err
-		}
-	}
-}
-
-// agreementAskOwner reads on q the owner of the ask askID names: nil for an ask that names no
-// single owner, and pgx.ErrNoRows where no ask has the id.
-func agreementAskOwner(ctx context.Context, q store.Queryer, askID string) (*store.Owner, error) {
-	var issueKey, artifactID *string
-	if err := q.QueryRow(ctx, `select `+askOwnerColumns+` `+askOwnerByID, askID).Scan(&issueKey, &artifactID); err != nil {
-		return nil, err
-	}
-	return store.OwnerOf(issueKey, artifactID), nil
 }
 
 // agreementMaker is the maker a mark's row records of act, the act of the request that writes it
