@@ -28975,6 +28975,103 @@ function smallCaseDocument(fixture: Fixture): FixtureDoc {
 }
 
 /**
+ * The HNSW freeze's connection name and the start of its one statement (internal/dispatch/
+ * hnswfreeze, store.HNSWFreezeApplicationName and store.HNSWFreezeVacuum), which the transaction
+ * log leaves out as it leaves out autovacuum.
+ */
+export const HNSW_FREEZE_APPLICATION = "dispatch-hnsw-freeze";
+export const HNSW_FREEZE_VACUUM = "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) ";
+
+/**
+ * One HNSW freeze VACUUM the activity sampler saw: its backend's pid and start, its statement, and
+ * the first and the last sample that held it, and how many did.
+ */
+export interface FreezeVacuum {
+  pid: number;
+  backend_start_us: number | null;
+  query: string;
+  first_us: number;
+  last_us: number;
+  samples: number;
+}
+
+/**
+ * freezeVacuums answers each HNSW freeze VACUUM the activity sampler's lines (runSample's header,
+ * text and sample records) show in a sample from fromUs to toUs, both included: a row of a backend
+ * named as the freeze's whose statement, by the text record of its backend and its query's start,
+ * is the freeze's VACUUM. The transaction log leaves that statement out, so the recipe reports from
+ * its own evidence whether one ran beside the load (loadtest/README.md says why none can start on
+ * the fixture).
+ */
+export async function freezeVacuums(
+  lines: Iterable<string> | AsyncIterable<string>,
+  fromUs: number,
+  toUs: number
+): Promise<FreezeVacuum[]> {
+  let columns = new Map<string, number>();
+  const queries = new Map<string, string>();
+  const seen = new Map<string, FreezeVacuum>();
+  for await (const line of lines) {
+    const record = parseJSON(line);
+    const type = member(record, "type");
+    if (type === "header") {
+      const named = member(record, "columns");
+      columns = new Map(
+        (Array.isArray(named) ? named : []).map((column, index) => [String(column), index])
+      );
+      continue;
+    }
+    if (type === "text") {
+      const key = member(record, "key");
+      const query = member(record, "query");
+      if (typeof key === "string" && typeof query === "string") queries.set(key, query);
+      continue;
+    }
+    const tUs = member(record, "t_us");
+    const rows = member(record, "rows");
+    if (
+      type !== "sample" ||
+      typeof tUs !== "number" ||
+      tUs < fromUs ||
+      tUs > toUs ||
+      !Array.isArray(rows)
+    )
+      continue;
+    for (const values of rows) {
+      if (!Array.isArray(values)) continue;
+      const value = (column: string) => values[columns.get(column) ?? -1];
+      const pid = value("pid");
+      if (typeof pid !== "number" || value("application_name") !== HNSW_FREEZE_APPLICATION)
+        continue;
+      const backendStart = value("backend_start_us");
+      const query = queries.get(backendKey(pid, backendStart, value("query_start_us"))) ?? "";
+      if (!query.startsWith(HNSW_FREEZE_VACUUM)) continue;
+      const key = `${pid}:${String(backendStart)}:${query}`;
+      const one = seen.get(key);
+      if (one === undefined) {
+        seen.set(key, {
+          pid,
+          backend_start_us: typeof backendStart === "number" ? backendStart : null,
+          query,
+          first_us: tUs,
+          last_us: tUs,
+          samples: 1,
+        });
+      } else {
+        one.last_us = tUs;
+        one.samples++;
+      }
+    }
+  }
+  return [...seen.values()];
+}
+
+/** freezeVacuumNote is the analysis's note of one HNSW freeze VACUUM it saw in the window. */
+export function freezeVacuumNote(one: FreezeVacuum): string {
+  return `an HNSW freeze VACUUM ran in the window, which the transaction log leaves out: backend ${one.pid}, ${one.query}, in ${one.samples} samples from ${isoOf(one.first_us)} to ${isoOf(one.last_us)}`;
+}
+
+/**
  * samplerCoverage names how a 50 ms sampler's rounds (their times, in order) fail to cover a span
  * whole, or answers null: a round at or before the span's start and one at or after its end, and no
  * gap between them longer than the window analysis allows (MAX_GAP_US).
@@ -40388,6 +40485,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
       : null;
   if (r3Waived !== null) notes.push(`R3 was not asked of this control: ${r3Waived.why}`);
   notes.push(...timer.notes.map((note) => `the database's timer, listed apart: ${note}`));
+  // Each HNSW freeze VACUUM the activity sampler saw in the window, which the transaction log
+  // leaves out: the recipe says from its own evidence whether one ran beside the load.
+  const hnswFreezeVacuums = await freezeVacuums(
+    gzipLines(`${dir}/samples.ndjson.gz`),
+    windowStart,
+    windowEnd
+  );
+  notes.push(...hnswFreezeVacuums.map(freezeVacuumNote));
   const snapshotText =
     coldCase?.case === "failover" && coldCase.recovery_snapshot !== undefined
       ? readIfPresent(`${dir}/${coldCase.recovery_snapshot}`)
@@ -43821,6 +43926,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     meaning_search: meaningSearch,
     failures,
     notes,
+    hnsw_freeze_vacuums: hnswFreezeVacuums,
     evidence_waiver: run.evidence_waiver ?? null,
     r3_waiver: r3Waived,
     // The length proof (Verification v30): each window's setting, spans, cuts, NOTIFY work, lock

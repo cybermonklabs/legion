@@ -140,10 +140,14 @@ import {
   fillsSettled,
   firstAdmitted,
   followReads,
+  freezeVacuumNote,
+  freezeVacuums,
   furtherProblems,
   goDurationMs,
   HA_LINES,
   HEAD_WRITE_HELD,
+  HNSW_FREEZE_APPLICATION,
+  HNSW_FREEZE_VACUUM,
   HOLDS,
   historyReplacedClosed,
   holdOutboxPublisher,
@@ -15771,6 +15775,40 @@ test("F12: a load case passes only where its own sampler covered its span whole,
       "its sampler did not cover its span whole: its sampler took no sample",
     ],
   });
+});
+
+test("F35: the analysis reports each HNSW freeze VACUUM its activity sampler saw in the window, and no other backend's statement", async () => {
+  const columns = ["pid", "application_name", "query_start_us", "backend_start_us"];
+  const vacuum = `${HNSW_FREEZE_VACUUM}"public"."meaning_vectors_seed1"`;
+  const text = (pid: number, query: string) =>
+    JSON.stringify({ type: "text", key: `${pid}:500:600`, pid, backend_start_us: 500, query_start_us: 600, query });
+  const sample = (t_us: number, ...rows: [number, string][]) =>
+    JSON.stringify({
+      type: "sample",
+      t_us,
+      rows: rows.map(([pid, application]) => [pid, application, 600, 500]),
+    });
+  const lines = [
+    JSON.stringify({ type: "header", columns }),
+    // The freeze's VACUUM, the freeze's other statement and the freeze's statement on a
+    // connection named otherwise.
+    text(11, vacuum),
+    text(12, "select pg_try_advisory_lock($1, 0)"),
+    text(13, vacuum),
+    sample(900_000, [11, HNSW_FREEZE_APPLICATION]),
+    sample(1_000_000, [11, HNSW_FREEZE_APPLICATION], [12, HNSW_FREEZE_APPLICATION], [13, "dispatch"]),
+    sample(1_050_000, [11, HNSW_FREEZE_APPLICATION], [12, HNSW_FREEZE_APPLICATION], [13, "dispatch"]),
+    sample(1_100_000, [11, HNSW_FREEZE_APPLICATION]),
+  ];
+  const seen = await freezeVacuums(lines, 1_000_000, 2_000_000);
+  expect(seen).toEqual([
+    { pid: 11, backend_start_us: 500, query: vacuum, first_us: 1_000_000, last_us: 1_100_000, samples: 3 },
+  ]);
+  expect(freezeVacuumNote(seen[0] as (typeof seen)[number])).toBe(
+    `an HNSW freeze VACUUM ran in the window, which the transaction log leaves out: backend 11, ${vacuum}, in 3 samples from 1970-01-01T00:00:01.000Z to 1970-01-01T00:00:01.100Z`
+  );
+  // A window none of its samples fall in holds none.
+  expect(await freezeVacuums(lines, 2_000_000, 3_000_000)).toEqual([]);
 });
 
 const OBSERVATION_LINES = {

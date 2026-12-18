@@ -6417,6 +6417,20 @@ pressure the measured window must read that index under; the refusal names the l
    `--match-run`, beside that run (`--compared-run`), and the copy is dropped unless
    `--keep-database`.
 
+No HNSW freeze can start in a run's windows. A build that runs the freeze (`hnswfreeze`) vacuums
+a heap with an HNSW index only once its `age(relfrozenxid)` passes `autovacuum_freeze_max_age`
+less 50,000,000 (`hnswfreeze/freeze.go:153`, `:183`), read at the server's start and hourly after
+it. The recipe's cluster sets no `autovacuum_freeze_max_age`, so PostgreSQL's 200,000,000 puts
+that trigger at 150,000,000. A heap's age is at most the cluster's transaction-id counter, since
+every heap of the fixture was made in this cluster. The counted base run
+`linux2878-base-d48e9a75-6dxn9`, on the fixture sealed 2026-12-14, logged transaction ids from
+87,069 at 20:56Z to 220,932 at the run's end at 21:37Z (its `postgresql.log`, whose line prefix
+holds `xid=%x`): a run uses about 134,000 ids, and the counter ends near 221,000, under 1/600 of
+the trigger. The transaction log leaves the freeze's VACUUM out, so the analysis still reports,
+from the activity sampler's rows, each freeze VACUUM it saw in the window: a backend named
+`dispatch-hnsw-freeze` whose statement is the freeze's VACUUM, as a note and in `analysis.json`'s
+`hnsw_freeze_vacuums` (`freezeVacuums`).
+
 Nothing resets `pg_stat_statements` in a run. The embedding commit's entry that the first boot or
 the cold phase made is still there at the measured window's start, with the same `queryid`,
 `userid`, `dbid`, `toplevel` and `stats_since`, so the read at the window's start and each later
