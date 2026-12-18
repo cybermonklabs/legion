@@ -12,15 +12,21 @@
 -- first, newest first. Under 20261203080541, drop table deploys fails on pull_request_deploys'
 -- foreign key; under the other two it would drop the columns and indexes they add to deploys and
 -- leave their versions recorded, so no boot would put those back.
+--
+-- It sets lock_timeout to 5 s for its transaction. It locks check_results, deploys, commit_holds,
+-- pull_request_heads and delivery_runs in that order and holds each to its end, so a wait for a
+-- later one would otherwise hold the earlier ones while every read of them queued behind it; a
+-- wait past 5 s fails it, changing nothing, and it runs again once the holder ends.
 do $$
 declare
 	later text;
 begin
+	perform set_config('lock_timeout', '5s', true);
 	select string_agg(version::text, ', ' order by version desc) into later
 	from schema_migrations
 	where version in (20261203074731, 20261203074732, 20261203080541);
 	if later is not null then
-		raise exception 'schema_migrations records %, which build on deploys: run the rollback each one''s .up.sql prints first, newest first', later;
+		raise exception 'schema_migrations records %, which build on deploys: run the rollback each one''s .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction', later;
 	end if;
 	drop index check_results_live;
 	alter table check_results drop column check_program, drop column check_subject;

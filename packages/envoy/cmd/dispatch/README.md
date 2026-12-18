@@ -5482,6 +5482,7 @@ An image rollback leaves these tables and columns intact.
 It loses stored holds, deploys, merge commits, merge times and marks.
 It deletes the migration's version row, so the next boot of this release applies it again.
 It is one statement, so its drops and its delete are one transaction however it is run, and it holds `ACCESS EXCLUSIVE` on `check_results`, `deploys`, `commit_holds`, `pull_request_heads` and `delivery_runs` until it ends, so a process of the earlier release that reads them waits for it.
+It sets `lock_timeout` to 5 s for its transaction, so a wait for one of those tables longer than that fails it with `canceling statement due to lock timeout` and changes nothing, rather than holding the tables it has locked while every read of them waits behind it; run it again once the session that holds the table ends.
 It runs only after the rollbacks of the three later migrations that build on `deploys`, each printed in its `.up.sql`, newest first: `20261203080541_pull_request_deploys`, `20261203074732_deploy_generation` and `20261203074731_deploy_fan_out`.
 While `schema_migrations` records any of them, it refuses with an error that names them and changes nothing: under `20261203080541` its `drop table deploys` would fail on `pull_request_deploys.deploy_id`'s foreign key, and under the other two it would drop the columns and indexes they add to `deploys` and leave their versions recorded.
 

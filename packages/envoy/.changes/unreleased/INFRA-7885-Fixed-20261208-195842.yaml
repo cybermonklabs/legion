@@ -7,7 +7,9 @@ body: |-
   next boot of a release that carries the migration applies it again. It refuses, changing
   nothing, while `schema_migrations` still records 20261203080541, 20261203074732 or
   20261203074731, the later migrations that build on `deploys`: dropping `deploys` under the last
-  two left their versions recorded without their columns, which no boot put back.
+  two left their versions recorded without their columns, which no boot put back. It waits at
+  most 5 s for each lock (`lock_timeout`) and otherwise fails, changing nothing, so it never holds
+  the tables it has locked while every read of them waits.
 time: 2026-12-08T19:58:42Z
 custom:
     Issue: INFRA-7885

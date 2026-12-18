@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -167,7 +170,7 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 		}
 	}
 	err := runAfterMergeStatesDownByStatement(t, store)
-	if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys"; !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+	if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys: run the rollback each one's .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction"; !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("run the down migration with 20261203074732 and 20261203074731 recorded = %v, want the refusal %q", err, refusal)
 	}
 	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
@@ -185,5 +188,70 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 	}
 	if laterColumns != 5 {
 		t.Fatalf("after the refused down migration deploys holds %d of the 5 columns 20261203074731 and 20261203074732 add", laterColumns)
+	}
+}
+
+// TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing: while another transaction holds a
+// lock on delivery_runs, the last table the down migration locks, the down migration run on a
+// connection with no lock_timeout, as psql's is by default, fails on its own 5 s lock_timeout
+// (SQLSTATE 55P03) and leaves every object and the version row. Without that timeout it held
+// check_results, deploys, commit_holds and pull_request_heads for as long as the holder held
+// delivery_runs, and every read of them waited behind it; the test gives that wait 30 s.
+func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, afterMergeStatesVersion)
+	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the lock holder: %v", err)
+	}
+	defer holder.Close(ctx)
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lock holder's transaction: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `lock table delivery_runs in access share mode`); err != nil {
+		t.Fatalf("hold a lock on delivery_runs: %v", err)
+	}
+	operator, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the operator's session: %v", err)
+	}
+	defer operator.Close(ctx)
+	if _, err := operator.Exec(ctx, `set lock_timeout = 0`); err != nil {
+		t.Fatalf("clear the operator's session lock_timeout: %v", err)
+	}
+	down, err := migrationFiles.ReadFile("migrations/20261125125702_after_merge_states.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for _, statement := range pgmigrate.Statements(string(down)) {
+			if _, err := operator.Exec(ctx, statement); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(30 * time.Second):
+		_ = held.Rollback(ctx)
+		t.Fatalf("the down migration still waited for delivery_runs' lock after 30 s (once released it answered %v), want it to give up on its 5 s lock_timeout", <-done)
+	}
+	if !isSQLState(err, "55P03") {
+		t.Fatalf("run the down migration while delivery_runs is held = %v, want a lock timeout (SQLSTATE 55P03)", err)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("release delivery_runs: %v", err)
+	}
+	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+		t.Fatalf("after the timed-out down migration the database holds %q of the migration's objects, want all: %q", present, want)
+	}
+	if !afterMergeStatesVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations no longer records %d after the timed-out down migration", afterMergeStatesVersion)
 	}
 }
