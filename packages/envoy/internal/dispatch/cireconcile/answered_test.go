@@ -463,6 +463,16 @@ func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRe
 	return w.Writer.ReadHead(owner, repo, number, sha)
 }
 
+// markAnotherHead has the listener's webhook route write a marked record of a head no row holds
+// (head 990), so a pass runs beside a listener that marks records (readMarks, besideMarks) while
+// the test's own head keeps a record no webhook marked. No pass takes the marking head up.
+func (h *harness) markAnotherHead() {
+	h.t.Helper()
+	marking := head(990)
+	run := atHead(gitHubRepository, marking.sha, checkRun(990, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"))
+	h.post("check_run", webhookFor("check_run", run, marking.number), "marking-another-head")
+}
+
 // A head whose look before its read finds a verify stop is not stamped from its read, though the
 // take-up clears the stop, the record no webhook marked waits on no end afterwards, and GitHub's
 // answer names the pull request in the repository read: a stop is the stop machinery's to end, and
@@ -482,6 +492,7 @@ func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	unmarked := stopped
 	unmarked.Webhook = false
 	h.putProofRecord(unmarked)
+	h.markAnotherHead()
 	writer := h.interposeProofWriter()
 	// The passes run as later passes of the process, after its start read (readStart).
 	h.reconciler.startRead = true
@@ -530,6 +541,7 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	unstopped.VerifyStopped, unstopped.VerifyStops, unstopped.VerifyRetryAt = "", 0, 0
 	unstopped.Webhook, stoppedUnmarked.Webhook = false, false
 	h.putProofRecord(unstopped)
+	h.markAnotherHead()
 	writer := h.interposeProofWriter()
 	h.reconciler.startRead = true
 	var clears []bool
