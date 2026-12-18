@@ -879,6 +879,9 @@ MODULES = {
         "Cores.Workflow.S6Cases",
         "Cores.Workflow.StartAgentWhole",
     ],
+    "Cores.Workflow.Faults.S6StepNamedByRole": [
+        "Cores.Workflow.S6Cases",
+    ],
     "Cores.Workflow.Faults.SettleGateFaults": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -1305,6 +1308,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.S6LostWorkerSilent",
             "Cores.Workflow.Faults.S6OnMainMovesBack",
             "Cores.Workflow.Faults.S6RetryStartsHeld",
+            "Cores.Workflow.Faults.S6StepNamedByRole",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",

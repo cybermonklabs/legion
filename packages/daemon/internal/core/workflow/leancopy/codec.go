@@ -611,11 +611,14 @@ func PutLineStep(w *leancodec.Writer, l workflow.LineStep) {
 	w.Bool(l.Owner)
 	w.String(l.Agent)
 	w.String(l.ClaimAgent)
+	w.String("") // the copy's Key (S6): the plan's key of the step, which the Go core does not carry yet
 }
 
 func GetLineStep(r *leancodec.Reader) workflow.LineStep {
-	return workflow.LineStep{Phase: workflow.Phase(r.String()), Role: r.String(), Claim: r.String(),
+	l := workflow.LineStep{Phase: workflow.Phase(r.String()), Role: r.String(), Claim: r.String(),
 		Implements: r.Bool(), Attests: r.Bool(), Type: r.String(), Owner: r.Bool(), Agent: r.String(), ClaimAgent: r.String()}
+	r.String() // Key
+	return l
 }
 
 func MarkLineStep(at int64, l workflow.LineStep) workflow.LineStep {

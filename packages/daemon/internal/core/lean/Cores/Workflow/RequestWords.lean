@@ -46,12 +46,25 @@ def backwardStaleEntryWords (issue : String) (asked current : StepEntry) : Strin
 def theRoles (roles : List String) : String :=
   if roles.length == 0 then "" else "the " ++ " and the ".intercalate roles
 
+/-- The engine's `record.PlanStep.Role` of a step, the word a refusal names it by in "step N (word)" (`returnStep`,
+`backwardRefusal`, `backwardReturn`): the role the plan names it with. The line's role of the owner's acceptance is its
+architect (`record.PlaceRole`), and the plan names it acceptance, the one role the key owner goes with
+(`plan/validate_steps.go:79`); every other step's line role is its plan's. -/
+def stepWord (step : LineStep) : String := if step.owner then "acceptance" else step.role
+
+/-- The engine's `plan.Step.String` of a step, its word in a refusal's list of the task's steps (`plan.Words`): the
+step's word (`stepWord`), then `:` and its key where it has one, `role:key` (`plan/plan.go:58-63`), so the owner's
+acceptance is `acceptance:owner`. -/
+def stepListWord (step : LineStep) : String :=
+  if step.key == "" then stepWord step else stepWord step ++ ":" ++ step.key
+
 def backwardNoToWords (role issue : String) : String :=
   s!"a backward move names the phase it moves to; the {role}'s move of {issue} named none, so it changed nothing"
 
-def backwardTwoWords (task issue : String) (p1 : Int64) (r1 : String) (p2 : Int64) (r2 : String) («at» : Phase)
+/-- Each step `w1`, `w2` is named by its plan's word (`stepWord`). -/
+def backwardTwoWords (task issue : String) (p1 : Int64) (w1 : String) (p2 : Int64) (w2 : String) («at» : Phase)
     (roles : String) : String :=
-  s!"task {task} of {issue} has more than one earlier step that runs as step; the two nearest are {p1} ({r1}) and {p2} ({r2}), " ++
+  s!"task {task} of {issue} has more than one earlier step that runs as step; the two nearest are {p1} ({w1}) and {p2} ({w2}), " ++
     s!"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from {«at»} names " ++
     s!"the place with request_backward_move and returnTo, sent by {roles}."
 
@@ -67,17 +80,20 @@ def backwardAtNoActWords (n : Int64) (task issue : String) : String :=
 def backwardReturnNoPlanWords (n : Int64) (issue : String) : String :=
   s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the move again without returnTo; nothing was recorded"
 
+/-- `steps` is each step of the task as its plan writes it (`stepListWord`), joined by spaces. -/
 def backwardReturnNoStepWords (n : Int64) (task issue : String) («at» : Phase) (steps : String) : String :=
   s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {«at»} now (its steps are {steps}), so this move names no step of the task to return to; send the move again without returnTo; nothing was recorded"
 
 def backwardReturnPastWords (n : Int64) (task issue : String) (steps : Int64) (sent : String) : String :=
   s!"returnTo is {n}, and task {task} of {issue} has steps 1 to {steps}, so it names no step of the task whose {sent} moves back; send the move again naming an earlier step of that task, or without returnTo; nothing was recorded"
 
-def backwardReturnNotBeforeWords (n : Int64) (role task issue sent : String) : String :=
-  s!"returnTo is {n}, and step {n} ({role}) of task {task} of {issue} is not before {sent}, the step that moves back; send the move again naming an earlier step, or without returnTo; nothing was recorded"
+/-- The step `n` is named by its plan's word (`stepWord`), as is a step in `sent`. -/
+def backwardReturnNotBeforeWords (n : Int64) (word task issue sent : String) : String :=
+  s!"returnTo is {n}, and step {n} ({word}) of task {task} of {issue} is not before {sent}, the step that moves back; send the move again naming an earlier step, or without returnTo; nothing was recorded"
 
-def backwardReturnPhaseWords (n p : Int64) (role task : String) (runs to : Phase) : String :=
-  s!"returnTo {n} names step {p} ({role}) of task {task}, which runs as {runs}, and to names {to}; this move changed nothing."
+/-- The step `p` is named by its plan's word (`stepWord`). -/
+def backwardReturnPhaseWords (n p : Int64) (word task : String) (runs to : Phase) : String :=
+  s!"returnTo {n} names step {p} ({word}) of task {task}, which runs as {runs}, and to names {to}; this move changed nothing."
 
 def backwardMergedWords (role issue : String) (to : Phase) : String :=
   s!"the {role}'s move of {issue} to {to} changed nothing: its pull request has merged; a merged change never moves back"

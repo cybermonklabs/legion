@@ -855,22 +855,24 @@ def backwardReturnFits (t : Task) (n : Int64) : Bool :=
 
 /-- Go's `backwardReturnRefusal`: the report's place check (`returnRefusal`) of a move back that names step `n`, read
 at the place `t` stands at, in the move's own words: "" where `n` is an earlier step of `t` (LEGION's answer to Q3,
-2026-12-17 23:01Z). A task of a plan at no act stands at no step. -/
+2026-12-17 23:01Z). A task of a plan at no act stands at no step. Each step is named as the engine's `returnStep`
+names it: by its plan's word (`stepWord`), and in the list of the task's steps as its plan writes it, with its key
+(`stepListWord`, `plan.Words`). -/
 def backwardReturnRefusal (issue : String) (t : Task) (stands : Phase) (n : Int64) : String := Id.run do
   if t.id != "" && t.«at» == 0 then
     return backwardAtNoActWords n t.id issue
   if t.id == "" then
     return backwardReturnNoPlanWords n issue
   if !(stepAt t t.«at»).2 then
-    let mut roles : List String := []
+    let mut words : List String := []
     let mut p : Int64 := 1
     for step in t.line do
       if isStepPlace t p then
-        roles := roles ++ [step.role]
+        words := words ++ [stepListWord step]
       p := p + 1
-    return backwardReturnNoStepWords n t.id issue stands (" ".intercalate roles)
+    return backwardReturnNoStepWords n t.id issue stands (" ".intercalate words)
   let site := t.«at»
-  let mut sent := s!"step {site} ({(stepAt t site).1.role})"
+  let mut sent := s!"step {site} ({stepWord (stepAt t site).1})"
   if (stepAt t site).1.phase == Retro then
     sent := "retro"
   else if (stepAt t site).1.phase == Merging then
@@ -879,7 +881,7 @@ def backwardReturnRefusal (issue : String) (t : Task) (stands : Phase) (n : Int6
   if n > steps then
     return backwardReturnPastWords n t.id issue steps sent
   else if n >= site then
-    return backwardReturnNotBeforeWords n (stepAt t n).1.role t.id issue sent
+    return backwardReturnNotBeforeWords n (stepWord (stepAt t n).1) t.id issue sent
   return ""
 
 /-- Go's `moveBack`: the move back of the task at `ti` to `target`, as the end of a failed step's return moves it
@@ -924,15 +926,16 @@ places that run as step where `to` is step and is no one place, in the engine's 
 `backward`'s own refusals): a target named; two earlier steps that run as step; an earlier place that serves the move;
 the requester running the task's step; the task's work not on main (LEGION, 2026-12-17 22:52Z: no step changes a task
 whose own pull request merged to main, except to close it, read by the copy's one predicate of it); the tree not
-lingering; a worker's move of the entry its role stands on, by the claim that works the step. -/
+lingering; a worker's move of the entry its role stands on, by the claim that works the step. The two earlier steps
+are named by their plans' words (`stepWord`), as the engine's `backwardRefusal` names them. -/
 def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int64) : BackwardJudged :=
   let t := s.tasks.getD ti default
   let stands := actStanding t
   let roles := backwardRoles t stands
   if b.to == "" then .refused 409 "BACKWARD_REFUSED" (backwardNoToWords b.role s.issue)
   else if two.length == 2 && roles.length > 0 then
-    .refused 409 "BACKWARD_REFUSED" (backwardTwoWords t.id s.issue (two.headD 0) (stepAt t (two.headD 0)).1.role
-      (two.getLastD 0) (stepAt t (two.getLastD 0)).1.role stands (theRoles roles))
+    .refused 409 "BACKWARD_REFUSED" (backwardTwoWords t.id s.issue (two.headD 0) (stepWord (stepAt t (two.headD 0)).1)
+      (two.getLastD 0) (stepWord (stepAt t (two.getLastD 0)).1) stands (theRoles roles))
   else if target == 0 && two.length != 2 then
     .refused 409 "BACKWARD_REFUSED" (backwardUnservedWords stands b.to b.role s.issue)
   else if !roles.contains b.role then
@@ -951,7 +954,8 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
 generation and the run of accepting its route read; its ownership is the runner's common fence (LEGION's answer to
 Q10, 2026-12-17 23:01Z). Then the task is read (`backwardScope`), a parent waiting on its children refused, and the
 step `returnTo` names judged by the report's place check (LEGION's answer to Q3), else the one earlier place that runs
-as `to`; then the guard (`backwardGuard`). -/
+as `to`; then the guard (`backwardGuard`). The step `returnTo` names is named by its plan's word (`stepWord`), as the
+engine's `backwardReturn` names it. -/
 def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
   if b.role == Architect && b.generation != 0 && b.generation != s.generation then
     .refused 409 "BACKWARD_STALE_GENERATION" (backwardStaleGenerationWords s.issue b.generation s.generation)
@@ -968,7 +972,7 @@ def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
       if !backwardReturnFits t b.returnTo then
         .refused 409 "BACKWARD_REFUSED" (backwardReturnRefusal s.issue t stands b.returnTo)
       else if (stepAt t b.returnTo).1.phase != b.to then
-        .refused 409 "BACKWARD_REFUSED" (backwardReturnPhaseWords b.returnTo b.returnTo (stepAt t b.returnTo).1.role
+        .refused 409 "BACKWARD_REFUSED" (backwardReturnPhaseWords b.returnTo b.returnTo (stepWord (stepAt t b.returnTo).1)
           t.id (stepAt t b.returnTo).1.phase b.to)
       else backwardGuard s b ti b.returnTo []
     else backwardGuard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2

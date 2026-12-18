@@ -198,6 +198,10 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
+  /-- The plan's key of the step (`record.PlanStep.AgentKey`), "" for a step with no key and for a place no plan step
+  works: `owner` on the owner's acceptance. A refusal's list of a task's steps writes it after the step's word, as the
+  plan writes the step (`plan.Step.String`, `stepListWord`). -/
+  key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
