@@ -1,0 +1,44 @@
+diff --git a/packages/dispatch/e2e/inbox-open-press.multiprocess.e2e.ts b/packages/dispatch/e2e/inbox-open-press.multiprocess.e2e.ts
+index 5edaa02b780..b2c19c70fac 100644
+--- a/packages/dispatch/e2e/inbox-open-press.multiprocess.e2e.ts
++++ b/packages/dispatch/e2e/inbox-open-press.multiprocess.e2e.ts
+@@ -788,12 +788,31 @@ async function press(
+     await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
+     await cdp.send("Profiler.start");
+   }
++  // Tester's scratch control (map W38, ruling of the architect): one press whose own comment read
++  // the server refuses on every attempt, and one whose page is hidden 30 ms after its input.
++  const tag = `${where.kind}/${where.sequence}/${where.index}`;
++  const refused = (url: URL) => url.pathname.startsWith("/api/v1/comments/");
++  if (process.env.W38_FAIL_AT === tag) {
++    await page.route(refused, (route) =>
++      route.request().method() === "GET"
++        ? route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
++        : route.continue()
++    );
++  }
+   const clickedAt = Date.now();
+   if (input.kind === "pointer") {
+     await page.locator(`[data-inbox-row="${row.row}"]`).locator("time").first().click();
+   } else {
+     for (const key of input.keys) await page.keyboard.press(key);
+   }
++  if (process.env.W38_HIDE_AT === tag) {
++    await page.waitForTimeout(30);
++    await page.evaluate(() => {
++      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
++      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
++      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
++    });
++  }
+   // The press's own mark: the first the page made for an open that started at or after the
+   // press's last input (a step the keys passed over may have marked an open of its own).
+   const found = await page
+@@ -831,6 +850,7 @@ async function press(
+       visibility,
+     };
+   });
++  if (process.env.W38_FAIL_AT === tag) await page.unroute(refused);
+   const mark = found === null ? undefined : state.marks[found.index];
+   const overBound = mark === undefined || typeof mark.context.over_bound_ms === "number";
+   const atBound = overBound ? await boundEvidence(page, row.drawn) : null;

@@ -1,0 +1,1 @@
+ctl-w38-recorder	.controls/w38-recorder-fail-and-hide.patch	pass	W38_FAIL_AT=issue-comment/first/2 W38_HIDE_AT=issue-comment/first/3 OUT=/work/out/press MODE=gate KINDS=issue-comment LAYOUTS=intermediate SAMPLES=5 SEED=small RUNNER_CLASS=build-nosandbox-spot bash e2e/acceptance/inbox-open-press.sh
