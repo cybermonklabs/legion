@@ -38,12 +38,16 @@ type intakeTuning struct {
 	// stopBudget is the one deadline of the intake's stop, counted on the intake's clock from the
 	// moment Run's context ends (stopContext): intakeStopBudget.
 	stopBudget time.Duration
-	// holdTry is the end of each try an intake makes for its durable's hold, the read of the
-	// hold's token and the take after it (heldDurable.takeHold): its zero value is production's,
-	// intakeHoldRenew on the hold's clock from the try's start. A test process sets the moment its
-	// own waits give up (WithHoldTryDeadline), so a try a starved machine makes slow is answered,
-	// not ended at that bound and logged as a failed read.
-	holdTry clock.Deadline
+	// takeTry is the end of each try an intake makes to take its durable: the read of the hold's
+	// token and the take after it (heldDurable.takeHold), and the step a take-over runs before it
+	// changes the durable (heldDurable.runBeforeTakeOver). Its zero value is production's bounds on
+	// the hold's clock from the try's start: intakeHoldRenew for the hold, takeOverCallTimeout for
+	// the step. A test process sets the moment its own waits give up (WithTakeTryDeadline), so a try
+	// a starved machine or database makes slow is answered, not ended at its bound and logged at
+	// ERROR. In a test process the hold's token can then be read long before the take that writes
+	// over it, which production's one bound on both keeps under the hold's lifetime; no test that
+	// sets the deadline records a take-over start in that gap.
+	takeTry clock.Deadline
 	// clock is the time every intake built with this tuning runs its own deadlines and waits on
 	// (heldDurable.clock, which newHeldDurable sets to it), and the settings cache built with it
 	// arms its retry on (newSettingsCache): clock.Real, unless a test sets a clocktest.Fake it moves
@@ -164,11 +168,13 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithHoldTryDeadline ends each try for the durable's hold at deadline in place of intakeHoldRenew
-// from the try's start (intakeTuning.holdTry). Only a test process sets it
-// (DISPATCH_TEST_INTAKE_HOLD_DEADLINE in cmd/dispatch), to the moment its own waits give up.
-func WithHoldTryDeadline(deadline clock.Deadline) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.holdTry = deadline }
+// WithTakeTryDeadline ends each try to take the durable, the hold's read and take and the step
+// before a take-over, at deadline in place of production's bounds from the try's start
+// (intakeTuning.takeTry). Every process passes it, and only a test process gives it a deadline
+// other than the zero value (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its
+// own waits give up.
+func WithTakeTryDeadline(deadline clock.Deadline) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.takeTry = deadline }
 }
 
 // tunedBy is production's tuning (newIntakeTuning) with options applied.

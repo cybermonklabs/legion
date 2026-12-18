@@ -41,7 +41,7 @@ type HeldMessage struct {
 // process. The subscription may have been delivered messages by then, so bound starts nothing
 // again. It should only queue work (Queue), since the run loop waits for it. The durable is timed
 // by production's tuning (newIntakeTuning), with options applied (IntakeOption): its stop's budget,
-// its calls' waits and its tries for its hold. config names the durable's whole config, its ack
+// its calls' waits and its tries to take the durable. config names the durable's whole config, its ack
 // wait included, so the tuning's messageTimeout and maxAckPending, which only the two intakes here
 // read, play no part.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,

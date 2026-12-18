@@ -58,7 +58,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
 		return bootConfig{}, err
 	}
-	if err := testHookDeadline(env, "DISPATCH_TEST_INTAKE_HOLD_DEADLINE", boot.TestHooksEnabled, &boot.IntakeHoldDeadline); err != nil {
+	if err := testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", boot.TestHooksEnabled, &boot.IntakeTakeDeadline); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
