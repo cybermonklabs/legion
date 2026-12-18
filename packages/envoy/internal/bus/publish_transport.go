@@ -5,7 +5,6 @@ package bus
 
 import (
 	"context"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -70,13 +69,14 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	}
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
+	now := c.subjectsRereadTime().Now()
 	switch {
-	case reading != nil && time.Since(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && now.Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || time.Since(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || now.Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}

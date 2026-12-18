@@ -55,6 +55,7 @@ type connectOpts struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	subjectsRereadClock         clock.Clock
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
@@ -225,6 +226,17 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 // their caller's context. Nil, the default, is the real clock.
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
+}
+
+// WithSubjectsRereadClock sets the clock a judgement's reads of the deployed stream's subjects are
+// timed on: the end of the last such read, the gap from that end that the next one waits out
+// (streamSubjectsRereadGap) and the wait itself (subjectsReadSince), and the age at which a
+// publish's transport joins a read in flight (rereadForTransport). A test that holds a
+// clocktest.Fake still keeps a subject it adds inside the gap of the client's last read however
+// long its own write of the subject takes, and moves the fake past the gap once the judgement has
+// armed its wait. Nil, the default, is the real clock; no deployment sets it.
+func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })
 }
 
 // WithReplicas sets the deployment's replica count, ReplicasEnvVar, for the stream
@@ -688,6 +700,9 @@ type Client struct {
 	// a request's pre-send state read, and probe and confirmed-publish flushes
 	// (WithWindowClock). Nil uses real time.
 	windowClock clock.Clock
+	// subjectsRereadClock times a judgement's reads of the deployed subjects and the gap between
+	// them (WithSubjectsRereadClock, subjectsRereadTime). Nil uses real time.
+	subjectsRereadClock clock.Clock
 	// reconnectWaitTick, when not nil, runs at each pass of ensureConnWithContext's wait for a
 	// reconnect, before the pass blocks; a connection event it causes is read before the wait looks
 	// at its context, as one that wakes the wait would be. It is nil outside tests: a test sets it
@@ -1284,6 +1299,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
+		subjectsRereadClock:         opts.subjectsRereadClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
@@ -3413,15 +3429,15 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 				c.subjectsRereadMu.Unlock()
 				return nil
 			}
-			if gap = streamSubjectsRereadGap - time.Since(c.subjectsRereadAt); gap <= 0 {
+			if gap = streamSubjectsRereadGap - c.subjectsRereadTime().Now().Sub(c.subjectsRereadAt); gap <= 0 {
 				reading, seq = c.startRereadLocked(conn)
 			}
 		}
 		c.subjectsRereadMu.Unlock()
 		if reading == nil {
-			wait := time.NewTimer(gap)
+			wait := c.subjectsRereadTime().NewTimer(gap)
 			select {
-			case <-wait.C:
+			case <-wait.C():
 			case <-ctx.Done():
 				wait.Stop()
 				return nil
@@ -3458,13 +3474,13 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.subjectsRereadTime().Now()
 	go func() {
 		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
-		c.subjectsRereadAt = time.Now()
+		c.subjectsRereadAt = c.subjectsRereadTime().Now()
 		c.subjectsRereadMu.Unlock()
 		close(reading)
 	}()
@@ -3480,10 +3496,17 @@ func (c *Client) subjectsRereadWait() time.Duration {
 	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
 }
 
+// subjectsRereadTime is the clock a judgement's reads of the deployed subjects are timed on
+// (WithSubjectsRereadClock): the real clock unless a test set another.
+func (c *Client) subjectsRereadTime() clock.Clock {
+	return cmp.Or(c.subjectsRereadClock, clock.Real())
+}
+
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started
-// (startRereadLocked) ended, zero before the first: the moment streamSubjectsRereadGap runs from.
-// It is a seam for tests, which time a stream subject they add inside that gap from it rather than
-// from a moment they noticed after the read, which is later than its end; nothing else calls it.
+// (startRereadLocked) ended, on the client's reread clock (WithSubjectsRereadClock), zero before
+// the first: the moment streamSubjectsRereadGap runs from. It is a seam for tests, which time a
+// stream subject they add inside that gap from it rather than from a moment they noticed after the
+// read, which is later than its end; nothing else calls it.
 func (c *Client) SubjectsRereadEnded() time.Time {
 	c.subjectsRereadMu.Lock()
 	defer c.subjectsRereadMu.Unlock()

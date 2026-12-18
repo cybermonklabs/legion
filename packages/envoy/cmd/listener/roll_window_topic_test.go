@@ -111,40 +111,98 @@ func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 //
 // Before that rule, the route judged a topic uncaptured on the subjects it held inside the gap,
 // and refused the publish 400, "no stream subject captures", for a topic the stream stores.
+//
+// The pod's reads of the subjects are timed on a fake clock (bus.WithSubjectsRereadClock) that
+// nothing moves until the publish has armed its wait for the rest of the gap, so the newer build's
+// subject lands inside the gap however long the server takes to add it; the row then moves the
+// clock to the gap's end itself. On the wall clock, a server slow to add the subject (over 200 ms
+// at a load of about 2,000) put it past the gap, and the row failed on its own step. The client's
+// periodic read of the subjects (bus.WithStreamSubjectsRefresh), which would also answer the
+// publish, is held off for the row (rollRereadRig).
 func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *testing.T) {
-	// Not parallel: the newer build's subject must land within 200 ms, inside the 250 ms reread gap.
-	const uncaptured = "notifications.lxspec.probe.gap"
-	url := testnats.URL(t)
-	rig, js := rollWindowRig(t, url, url)
-
-	// A publish of a topic no stream captures reads the subjects again, and is refused on that
-	// read: the read whose end the gap runs from.
-	if answer := publishOn(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
-		t.Fatalf("a publish on %s, which no stream captures, was answered %d %s, want 400", uncaptured, answer.Code, answer.Body.String())
-	}
-	// The gap runs from that read's end (bus.Client.SubjectsRereadEnded), which comes before the
-	// answer, so the guard below times the newer build's subject from the read's end and not from
-	// the answer: a run slow between the two would otherwise take a subject added past the gap for
-	// one inside it, and the publish below would then read the subjects again at once, which proves
-	// nothing of the wait.
-	read := rig.deps.client.SubjectsRereadEnded()
-	if read.IsZero() {
-		t.Fatal("the refused publish ended no read of the stream's subjects; the row needs the read whose end the gap runs from")
-	}
+	t.Parallel()
+	rig, js, reread := rollRereadRig(t)
+	read := refusedRead(t, rig)
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
 		t.Fatalf("the listener judged %s captured before reading the subjects again; the row needs the subjects it read before the newer build's start", rollTopic)
 	}
-	if since := time.Since(read); since >= rollRereadGap*4/5 {
-		t.Fatalf("the newer build's subject came %s after the listener's last read; the row measures a publish inside the %s gap", since, rollRereadGap)
+	if since := reread.Now().Sub(read); since >= rollRereadGap {
+		t.Fatalf("the pod's reread clock moved %s since its last read; the row needs the newer build's subject inside the %s gap", since, rollRereadGap)
 	}
 
-	answer := publishOn(rig.mux, rollTopic)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- publishOn(rig.mux, rollTopic) }()
+	gapEnd := read.Add(rollRereadGap)
+	reread.AwaitArmedAt(t, "the publish's wait for the rest of the gap", gapEnd)
+	select {
+	case answer := <-answered:
+		t.Fatalf("a publish on %s inside the gap was answered %d %s before the gap ended; want it to wait for a read that starts after it asked",
+			rollTopic, answer.Code, answer.Body.String())
+	default:
+	}
+	reread.Set(gapEnd)
+	answer := testwait.Receive(t, "the publish's answer once the gap ended", answered)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("a publish on %s, which the subject the newer build added inside %s of the listener's last read captures, was answered %d %s: refused on the subjects that read held",
 			rollTopic, rollRereadGap, answer.Code, answer.Body.String())
 	}
 	requireStored(t, js, rollTopic)
+}
+
+// The control of the row above: a subject the newer build adds once the gap after the pod's last
+// read has ended is read at once. The publish arms no wait for the rest of a gap, starts its own
+// read of the stream's subjects, and is accepted and stored.
+func TestAPublishOnATopicASubjectAddedPastTheRereadGapCapturesReadsTheSubjectsAtOnce(t *testing.T) {
+	t.Parallel()
+	rig, js, reread := rollRereadRig(t)
+	read := refusedRead(t, rig)
+	reread.Set(read.Add(rollRereadGap))
+	addStreamSubject(t, js, rollNewerSubject)
+	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
+		t.Fatalf("the listener judged %s captured before reading the subjects again; the row needs the subjects it read before the newer build's start", rollTopic)
+	}
+
+	answer := publishOn(rig.mux, rollTopic)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("a publish on %s past the gap, which the subject the newer build added captures, was answered %d %s", rollTopic, answer.Code, answer.Body.String())
+	}
+	if armed := reread.Armed(); len(armed) != 0 {
+		t.Fatalf("a publish past the gap armed waits at %v; want it to read the subjects at once", armed)
+	}
+	if after := rig.deps.client.SubjectsRereadEnded(); !after.After(read) {
+		t.Fatalf("the pod's last read of the subjects ended at %s, the refused publish's; want the publish past the gap to have read them again", after)
+	}
+	requireStored(t, js, rollTopic)
+}
+
+// rollRereadRig is a rollWindowRig whose client times its reads of the deployed subjects on the
+// fake it returns (bus.WithSubjectsRereadClock), which nothing moves but the row, and holds its
+// periodic read of the subjects off for a day (bus.WithStreamSubjectsRefresh), so no read the row
+// did not ask for answers a publish's wait.
+func rollRereadRig(t *testing.T) (*sessionConsumerRig, natsgo.JetStreamContext, *clocktest.Fake) {
+	t.Helper()
+	url := testnats.URL(t)
+	reread := clocktest.New(time.Now())
+	rig, js := rollWindowRig(t, url, url, bus.WithSubjectsRereadClock(reread), bus.WithStreamSubjectsRefresh(24*time.Hour))
+	return rig, js, reread
+}
+
+// refusedRead has the pod refuse a publish of a topic no stream captures, which reads the stream's
+// subjects again and is refused on that read, and returns when that read ended on the pod's reread
+// clock (bus.Client.SubjectsRereadEnded): the moment the gap runs from. That end comes before the
+// answer, so a row times the newer build's subject from it and not from the answer.
+func refusedRead(t *testing.T, rig *sessionConsumerRig) time.Time {
+	t.Helper()
+	const uncaptured = "notifications.lxspec.probe.gap"
+	if answer := publishOn(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
+		t.Fatalf("a publish on %s, which no stream captures, was answered %d %s, want 400", uncaptured, answer.Code, answer.Body.String())
+	}
+	read := rig.deps.client.SubjectsRereadEnded()
+	if read.IsZero() {
+		t.Fatal("the refused publish ended no read of the stream's subjects; the row needs the read whose end the gap runs from")
+	}
+	return read
 }
 
 // A publish through the older pod on a topic only the subject the newer build added captures is
