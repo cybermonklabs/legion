@@ -34,7 +34,7 @@
 // file. A local run therefore uses an empty GOCACHE, as the Bazel test
 // //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package gatenames
 
 import (
