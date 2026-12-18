@@ -21,7 +21,7 @@ The old daemon then stops, the plugin directory (`LEGION_CLAUDE_PLUGIN_DIR`) tak
 | case | old daemon (`UPGRADE_ROW_OLD_ROOT`) | plugin before the upgrade | how the pane reaches this checkout's bridge |
 | :--- | :--- | :--- | :--- |
 | A | `claude-envoy-v7.3.0` (`9e78cb99`, contract 340) | claude-envoy 7.3.0 | the head daemon's boot: its stale-plugin lane relaunches the idle claim across contracts |
-| C | a `main` commit with no `claudebridge/journal.go`, below the head's contract | that commit's own claude-envoy | as A |
+| C | `main` at its merge base with this checkout, whose bridge keeps no journal and whose contract is below the head's | that commit's own claude-envoy | as A |
 | D | as C | as C | as W |
 | E | `claude-envoy-v8.3.3` (`e17611f7`, contract 343) | claude-envoy 8.3.3 | as A |
 | F | `claude-envoy-v9.0.2` (`07a87092`, contract 358) | claude-envoy 9.0.2, kept | the pane's Claude Code killed with S1's turn in flight; the daemon's resume starts this checkout's bridge with the kept plugin |
@@ -29,8 +29,9 @@ The old daemon then stops, the plugin directory (`LEGION_CLAUDE_PLUGIN_DIR`) tak
 | O | as C | this checkout's claude-envoy | none: the old daemon refuses the plugin's registration at another contract until the claim fails |
 | R | as A | as A, kept in the directory at the head daemon's boot | the boot relaunches the pane onto 7.3.0, the head daemon refuses that start's registration, and this checkout's plugin takes the directory at the refusal (`swap-on-refusal`) |
 | M | as A | as A | as A, with the parts below |
+| N | as C | as C | as M |
 
-Case M stages the parts of the first-start rule after a bridge that kept no journal:
+Cases M and N stage the parts of the first-start rule after a bridge that kept no journal, M with 7.3.0 and N with `main`'s own claude-envoy:
 
 - Z1 and Z2 wait behind S1's held turn, and the driver writes one row that holds both their texts, one per line, as Claude Code folds inputs that waited behind a turn.
   The old bridges hand a queued line over only at a step of the turn running, and the stand-in holds S1's one step open, so Claude Code never folds them itself.
@@ -67,7 +68,7 @@ Every Send is a person's, posted to Dispatch (`POST /api/v1/agents/<session>/mes
 | no Send is lost | at least one main model request carries the Send as its newest user text |
 | no Send reaches the model twice | at most one main model request carries it as its newest user text, no request holds it in two user messages, and the transcript holds at most one user row of it |
 | no Send comes back as a card | every text block that carries the Send's token, in a model request's newest user message or a transcript user row, is the Send's body; any other is the envelope claude-envoy renders for a frame it does not take as the person's own turn, a notice among them |
-| the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), and in M LF's record is dated more than an hour back |
+| the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), and in M and N LF's record is dated more than an hour back |
 | cannot-tell (FM, X, Y, Z) | no main model request carries the Send as its newest user text, Dispatch holds no `written` receipt of it, and the dashboard's outcome of its latest attempt is `not-yet-known`, the cannot-tell reply |
 | the driver's own rows | a row `append-row` wrote (`appended-rows.jsonl`) is left out of every Send's transcript rows, its card check and its count in one model context, since it stands for another input of the same words |
 
@@ -86,7 +87,8 @@ Each row also records Dispatch's attempts of the Send and the dashboard's outcom
 ## The rig
 
 Everything of the head is built from the checkout: `legion`, the Envoy listener, Dispatch, natsd, fixturebuckets and claude-envoy with `packages/claude-envoy/scripts/build.ts --out`.
-The old daemon is `legion` built at `UPGRADE_ROW_OLD_ROOT`, and cases C and D build its claude-envoy too.
+The old daemon is `legion` built at `UPGRADE_ROW_OLD_ROOT`, and cases C, D and N build its claude-envoy too.
+For C, D, N and O that checkout must be `main` at its merge base with this checkout, which the run reads from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md); a checkout of any other commit fails the run before it builds.
 A published package goes in by `UPGRADE_ROW_LEGACY_TGZ` and is held to its sha256.
 Claude Code is the native `@anthropic-ai/claude-code-linux-x64` build of `UPGRADE_ROW_PIN` from the npm registry, held to the registry's integrity and to the binary's sha256.
 Every pane calls a Messages stand-in of the helper's own (`provider`) as its `ANTHROPIC_BASE_URL`; it holds a request whose newest user text names a token the driver delays.
@@ -102,7 +104,7 @@ A `/proc` monitor (`monitor`) records each process of the run: each `legion` wit
 | :--- | :--- | :--- |
 | `UPGRADE_ROW_CASES` | `A,W` | the cases, comma-separated |
 | `UPGRADE_ROW_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
-| `UPGRADE_ROW_OLD_ROOT` | required | a checkout of the old daemon's commit |
+| `UPGRADE_ROW_OLD_ROOT` | required | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout |
 | `UPGRADE_ROW_LEGACY_TGZ` | required for A, W, E and F | the published claude-envoy package: 7.3.0 for A and W, 8.3.3 for E, 9.0.2 for F |
 | `UPGRADE_ROW_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `UPGRADE_ROW_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
@@ -119,6 +121,8 @@ legion-remote-test.sh --one-shot --ref <commit> --second-ref <old daemon> --name
   --artifacts /work/upgrade-row --out <log> \
   --sh 'UPGRADE_ROW_CASES=A,W UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT="$RT_SECOND_ROOT" UPGRADE_ROW_LEGACY_TGZ="$RT_INPUTS/legacy.tgz" UPGRADE_ROW_TMUX_SRC="$RT_INPUTS/tmuxsrc.tgz" UPGRADE_ROW_EVIDENCE=/work/upgrade-row/evidence bash scripts/e2e/upgrade-row.sh'
 ```
+
+For C, D, N and O the second ref is `main`'s merge base with the commit, `git merge-base origin/main <commit>` after `git fetch origin main`, and the run needs no package.
 
 Three cases with their builds ran in about 12 minutes in such a Job, and one case in 6 to 8, at a busiest minute of 5 to 6 cores and a memory peak of 2.8 to 3.1 GiB.
 

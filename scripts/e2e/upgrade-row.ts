@@ -1290,23 +1290,25 @@ async function readTable(args: string[]) {
           ? "PASS"
           : `CHANGED: ${String(first)} then ${String(last)}`;
     // R stages a start the head daemon refused at registration before the start on its plugin
-    // (swap-on-refusal), and M an attempt Dispatch dates more than an hour back (late-frame.json).
+    // (swap-on-refusal), and M and N an attempt Dispatch dates more than an hour back
+    // (late-frame.json).
     const swapped =
       existsSync(join(evidence, caseDir, "watch", "swap.jsonl")) &&
       readFileSync(join(evidence, caseDir, "watch", "swap.jsonl"), "utf8").includes(
         '"plugin-swapped"'
       );
     const lateFrame = readJson(join(evidence, caseDir, "late-frame.json"));
+    const sendsLateFrame = name === "M" || name === "N";
     let verdict = session;
     if (name === "R" && !swapped)
       verdict = "UNSTAGED: the head daemon refused no registration before the start on its plugin";
-    if (name === "M" && field(lateFrame, "staged") !== true)
+    if (sendsLateFrame && field(lateFrame, "staged") !== true)
       verdict = `UNSTAGED: LF's Dispatch record is not dated an hour back (${JSON.stringify(lateFrame ?? null)})`;
     cases.push({
       case: name,
       verdict,
       gate: verdict === "PASS",
-      detail: { first, last, ...(name === "M" ? { lateFrame } : {}) },
+      detail: { first, last, ...(sendsLateFrame ? { lateFrame } : {}) },
     });
   }
   writeFileSync(

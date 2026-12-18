@@ -18,9 +18,10 @@
 #      (UPGRADE_ROW_LEGACY_TGZ, held to its sha256) in LEGION_CLAUDE_PLUGIN_DIR; that daemon
 #      stops, the directory takes this checkout's plugin, and this checkout's daemon boots on the
 #      same state directory, whose stale-plugin lane relaunches the pane.
-#   C  as A, with the claude-envoy of UPGRADE_ROW_OLD_ROOT, a main commit whose bridge keeps no
-#      journal and whose contract is below the head's, behind that commit's daemon: the head
-#      daemon's boot moves the pane onto this checkout's plugin across contracts.
+#   C  as A, with the claude-envoy of UPGRADE_ROW_OLD_ROOT behind that commit's daemon, which must
+#      be main at its merge base with HEAD, as git reads it from origin: its bridge keeps no journal
+#      and its contract is below the head's, so the head daemon's boot moves the pane onto this
+#      checkout's plugin across contracts.
 #   D  as W, with C's plugin and daemon.
 #   E  as A, with claude-envoy 8.3.3 behind the daemon of 8.3.3's own commit (contract 343): the
 #      head daemon's boot moves the pane onto this checkout's plugin across contracts.
@@ -39,16 +40,18 @@
 #   M  as A, with the false-match, count, folded and late-frame Sends behind S1's turn and the
 #      ordinary restart after the relaunch (run_case_M); FM, X, Y and Z are judged cannot-tell, and
 #      every other Send by the ordinary gates.
+#   N  as M, with C's plugin and daemon in place of 7.3.0's, so main's own claude-envoy takes the
+#      moved Sends on the old pane (run_case_N).
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1).
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
 # table.md in the evidence holds the per-Send and per-case table.
 #
-# Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT, UPGRADE_ROW_LEGACY_TGZ (a
-# published claude-envoy package held to its sha256: 7.3.0 for A and W, 8.3.3 for E, 9.0.2 for
-# F), UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read
-# only where no tmux is on PATH), LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and
-# drops its databases on).
+# Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
+# of main's merge base with HEAD), UPGRADE_ROW_LEGACY_TGZ (a published claude-envoy package held to
+# its sha256: 7.3.0 for A and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
+# UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH),
+# LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -156,8 +159,8 @@ fi
 IFS=, read -r -a wanted <<<"$cases"
 for name in "${wanted[@]}"; do
   case $name in
-    A | C | D | E | F | M | O | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
-    *) fail "'$name' is no case; the cases are A, C, D, E, F, M, O, R and W" ;;
+    A | C | D | E | F | M | N | O | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
+    *) fail "'$name' is no case; the cases are A, C, D, E, F, M, N, O, R and W" ;;
   esac
   package=
   case $name in A | M | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
@@ -177,6 +180,15 @@ note "tmux $("$tmux_bin" -V) at $tmux_bin; work $work; evidence $evidence"
 head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
 old_commit=$( [ -z "$old_root" ] || git -C "$old_root" rev-parse HEAD 2>/dev/null || echo unknown)
 note "head $head_commit (parent $(git -C "$root" rev-parse --verify -q 'HEAD^' 2>/dev/null || echo 'not fetched')), old $old_commit, pin $pin, cases $cases"
+if [[ ,$cases, == *,C,* || ,$cases, == *,D,* || ,$cases, == *,N,* || ,$cases, == *,O,* ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh disable=SC1091 # followed under shellcheck -x
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  main_base=$(merge_base_with_main "$root" "$head_commit" "$work") ||
+    fail "git could not read the merge base of main and $head_commit from origin"
+  [ "$old_commit" = "$main_base" ] ||
+    fail "cases C, D, N and O run main's own daemon and plugin at main's merge base with the head, $main_base; UPGRADE_ROW_OLD_ROOT is at $old_commit"
+  note "main's merge base with the head is $main_base, the old daemon's commit"
+fi
 
 # ---- builds -------------------------------------------------------------------------------------
 begin build
@@ -198,7 +210,7 @@ bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/plugins/head" >"
 head_contract=$(bash "$root/scripts/daemon-contract.sh")
 old_contract=
 [ -z "$old_root" ] || old_contract=$(bash "$old_root/scripts/daemon-contract.sh")
-if [[ ,$cases, == *,C,* || ,$cases, == *,D,* ]]; then
+if [[ ,$cases, == *,C,* || ,$cases, == *,D,* || ,$cases, == *,N,* ]]; then
   (cd "$old_root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install-old.log" 2>&1 || fail "bun install at the old checkout failed"
   bun "$old_root/packages/claude-envoy/scripts/build.ts" --out "$work/plugins/old" >"$evidence/logs/plugin-old.log" 2>&1 ||
     fail "the old checkout's claude-envoy did not build; see logs/plugin-old.log"
@@ -849,49 +861,53 @@ run_case_R() {
   end_case R_daemon_head
 }
 
-# ---- case M: the false-match, count, folded, late-frame and ordinary-restart parts ---------------
-# As A, with more Sends behind S1's held turn while no daemon runs: Z1 and Z2, whose words one
-# row holds folded together; FM1, whose words a row that no Legion line names holds; X1 and X2 of
-# one text against one such row; and Y1 to Y3 of one text against two. The old bridges hand a
-# queued line over only at a step of the turn running, and the stand-in holds S1's one step open,
-# so the driver writes each such row itself, after its Sends' creation, inside the rule's window
-# (append-row): the folded row as Claude Code writes inputs that waited behind a turn, one per line.
-# LF is the Send of the stop grace, whose Dispatch record is then dated two
-# hours back, so the plugin recovers an attempt older than an hour. After the relaunch, T0 holds a
-# turn of the head's bridge, TR waits behind it, a row of TR's words is written, and the pane's
-# Claude Code is killed: an ordinary restart, whose journal holds a transcript read, so TR runs once.
+# ---- cases M and N: the false-match, count, folded, late-frame and ordinary-restart parts --------
+# M runs them on 7.3.0 behind 7.3.0's daemon, N on C's plugin and daemon: main's own claude-envoy
+# behind main's, whose bridge also keeps no journal. Each is as A, with more Sends behind S1's held
+# turn while no daemon runs: Z1 and Z2, whose words one row holds folded together; FM1, whose words
+# a row that no Legion line names holds; X1 and X2 of one text against one such row; and Y1 to Y3
+# of one text against two. The old bridges hand a queued line over only at a step of the turn
+# running, and the stand-in holds S1's one step open, so the driver writes each such row itself,
+# after its Sends' creation, inside the rule's window (append-row): the folded row as Claude Code
+# writes inputs that waited behind a turn, one per line. LF is the Send of the stop grace, whose
+# Dispatch record is then dated two hours back, so the plugin recovers an attempt older than an
+# hour. After the relaunch, T0 holds a turn of the head's bridge, TR waits behind it, a row of TR's
+# words is written, and the pane's Claude Code is killed: an ordinary restart, whose journal holds a
+# transcript read, so TR runs once.
 append_row() { helper append-row --claude-config "$state/claude/$token" --session "$session" --text "$1" >>"$cev/appended-rows.jsonl"; }
-run_case_M() {
-  local plugin=$work/plugins/legacy s1 lf gen1 gen z1 z2 fm x y t0 tr text id claude pid watcher
+run_case_M() { restored_rows M "$work/plugins/legacy"; }
+run_case_N() { restored_rows N "$work/plugins/old"; }
+restored_rows() {
+  local name=$1 plugin=$2 s1 lf gen1 gen z1 z2 fm x y t0 tr text id claude pid watcher
   local fm_text x_text y_text z1_text z2_text tr_text
-  across_contracts M "$plugin"
-  case_setup M
+  across_contracts "$name" "$plugin"
+  case_setup "$name"
   put_plugin "$plugin"
   gate_for "$old_root" "$old_contract"
-  start_daemon M_daemon_old "$work/old/legion"
+  start_daemon "${name}_daemon_old" "$work/old/legion"
   the_pane
   anchor A0
   gen1=$(generation)
-  stop_daemon M_daemon_old
-  s1=$(token_of M S1)
+  stop_daemon "${name}_daemon_old"
+  s1=$(token_of "$name" S1)
   delay "$s1" 120000
-  send_now "$(spec S1 "$s1" "Upgrade row case M, Send S1, whose turn is in flight when the head daemon boots: reply with $s1." "$session")" S1
+  send_now "$(spec S1 "$s1" "Upgrade row case $name, Send S1, whose turn is in flight when the head daemon boots: reply with $s1." "$session")" S1
   soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
-  z1=$(token_of M Z1)
-  z2=$(token_of M Z2)
-  z1_text="Upgrade row case M, Send Z1, whose words a folded row holds: reply with $z1."
-  z2_text="Upgrade row case M, Send Z2, whose words a folded row holds: reply with $z2."
+  z1=$(token_of "$name" Z1)
+  z2=$(token_of "$name" Z2)
+  z1_text="Upgrade row case $name, Send Z1, whose words a folded row holds: reply with $z1."
+  z2_text="Upgrade row case $name, Send Z2, whose words a folded row holds: reply with $z2."
   send_now "$(spec Z1 "$z1" "$z1_text" "$session")" Z1
   send_now "$(spec Z2 "$z2" "$z2_text" "$session")" Z2
-  fm=$(token_of M FM1)
-  fm_text="Upgrade row case M, Send FM1, whose words a row no Legion line names holds: reply with $fm."
+  fm=$(token_of "$name" FM1)
+  fm_text="Upgrade row case $name, Send FM1, whose words a row no Legion line names holds: reply with $fm."
   send_now "$(spec FM1 "$fm" "$fm_text" "$session")" FM1
-  x=$(token_of M X)
-  x_text="Upgrade row case M, Sends X1 and X2 of one text, against one row: reply with $x."
+  x=$(token_of "$name" X)
+  x_text="Upgrade row case $name, Sends X1 and X2 of one text, against one row: reply with $x."
   send_now "$(spec X1 "$x" "$x_text" "$session")" X1
   send_now "$(spec X2 "$x" "$x_text" "$session")" X2
-  y=$(token_of M Y)
-  y_text="Upgrade row case M, Sends Y1, Y2 and Y3 of one text, against two rows: reply with $y."
+  y=$(token_of "$name" Y)
+  y_text="Upgrade row case $name, Sends Y1, Y2 and Y3 of one text, against two rows: reply with $y."
   for text in Y1 Y2 Y3; do send_now "$(spec "$text" "$y" "$y_text" "$session")" "$text"; done
   append_row "$fm_text"
   append_row "$x_text"
@@ -900,12 +916,12 @@ run_case_M() {
   append_row "$z1_text"$'\n'"$z2_text"
   put_plugin "$work/plugins/head"
   gate_for "$root" "$head_contract"
-  lf=$(token_of M LF)
-  helper watch-a --log "$evidence/logs/M_daemon_head.log" --claim "$token" --dispatch "$dispatch_url" --user "$person" \
-    --spec "$(spec LF "$lf" "Upgrade row case M, Send LF, sent the moment the head daemon logs the stale-plugin relaunch and dated two hours back: reply with $lf." "$session")" \
+  lf=$(token_of "$name" LF)
+  helper watch-a --log "$evidence/logs/${name}_daemon_head.log" --claim "$token" --dispatch "$dispatch_url" --user "$person" \
+    --spec "$(spec LF "$lf" "Upgrade row case $name, Send LF, sent the moment the head daemon logs the stale-plugin relaunch and dated two hours back: reply with $lf." "$session")" \
     --sent "$cev/sends/LF.json" --out "$cev/watch/watch-a.jsonl" --deadline-ms 900000 &
   watcher=$!
-  start_daemon M_daemon_head "$work/bin/legion"
+  start_daemon "${name}_daemon_head" "$work/bin/legion"
   wait "$watcher" || note "watch-a ended $?: see $cev/watch/watch-a.jsonl"
   # The plugin reads the attempt's age from Dispatch's record of the message (handledAttemptOutcome
   # in packages/pi-shared/src/accept-user-turn.ts), so the record is dated back before the relaunched
@@ -925,12 +941,12 @@ run_case_M() {
   pipe_pane gen2
   quiet 30 300
   anchor A1
-  t0=$(token_of M T0)
+  t0=$(token_of "$name" T0)
   delay "$t0" 600000
-  send_now "$(spec T0 "$t0" "Upgrade row case M, Send T0, whose turn holds TR queued until the ordinary restart: reply with $t0." "$session")" T0
+  send_now "$(spec T0 "$t0" "Upgrade row case $name, Send T0, whose turn holds TR queued until the ordinary restart: reply with $t0." "$session")" T0
   soft_wait 90 "T0's turn to reach the stand-in" requested "$t0" || true
-  tr=$(token_of M TR)
-  tr_text="Upgrade row case M, Send TR, whose words a row written before an ordinary restart holds: reply with $tr."
+  tr=$(token_of "$name" TR)
+  tr_text="Upgrade row case $name, Send TR, whose words a row written before an ordinary restart holds: reply with $tr."
   send_now "$(spec TR "$tr" "$tr_text" "$session")" TR
   sleep 3
   append_row "$tr_text"
@@ -949,7 +965,7 @@ run_case_M() {
   quiet 150 400
   record final
   collect
-  end_case M_daemon_head
+  end_case "${name}_daemon_head"
 }
 
 # The table is read after each case, so a later case's failure keeps the earlier cases' rows; a gate
