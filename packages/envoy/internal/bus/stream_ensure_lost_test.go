@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"math"
 	"sync"
 	"testing"
 	"time"
@@ -28,12 +27,9 @@ import (
 // No wait of the row has a span of its own, and no verdict reads how long the ensure took: a
 // loaded machine can take seconds over the reconnect's run with nothing wrong. What tells a read
 // the cut ended from one that waited out its JetStream wait is that wait itself: the client's
-// request wait is the time left to the shared give-up (answered), so a read that only its wait
-// ends holds the first run, and the run behind it, past the row's own waits, which then fail
-// naming what they waited for. Under -timeout 0 the shared waits have no end and answered keeps
-// the bus's 10 s request wait, which a read that only its wait ends would outlast inside the row,
-// so the row gives the client a request wait of a day there: such a read then hangs the row, as
-// every wait does under -timeout 0, rather than let it pass.
+// request wait runs to the shared give-up (untilGiveUp), so a read that only its wait ends holds
+// the first run, and the run behind it, past the row's own waits, which then fail naming what they
+// waited for.
 func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -41,11 +37,8 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	// The keeper also puts the stream's age back, and the deployed subjects' refresh reads the
 	// stream on the subject the relay drops; a period past the row keeps the one to the ensure and
 	// the other out of the relay's count.
-	options := answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
-	if _, bounded := testwait.GiveUpAt(t); !bounded {
-		options = append(options, WithRequestWait(24*time.Hour))
-	}
-	client, err := ConnectOwningStream([]string{relay.URL()}, options...)
+	client, err := ConnectOwningStream([]string{relay.URL()},
+		answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithRequestWait(untilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -84,7 +77,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	conn := client.Connection()
 	reconnectedAfter := func(what string, before uint64) {
 		t.Helper()
-		testwait.Until(t, what, func() (uint64, bool) {
+		testwait.Until(t, what+" (the last read is its reconnect count)", func() (uint64, bool) {
 			reconnects := conn.Stats().Reconnects
 			return reconnects, reconnects > before
 		})
@@ -92,7 +85,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	// The first cut's reconnect runs the hooks, and the relay drops every read of the stream that
 	// run sends: however late the second cut comes, no resend of the first run (readAgain) is
 	// answered, so the first run cannot put the stream's age back.
-	relay.Arm(math.MaxInt)
+	relay.Arm(1 << 30)
 	reconnects := conn.Stats().Reconnects
 	relay.Drop()
 	reconnectedAfter("the first reconnect through the relay", reconnects)
