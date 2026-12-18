@@ -1,0 +1,20 @@
+-- pgmigrate:non-transactional
+-- 20261218184407_events_subject_project.up.sql
+--
+-- The index led by events' key: once flip slice 3's policy compares subject_project with the
+-- viewer's projects, a page of the event log for a viewer who sees few projects reads that viewer's
+-- events from here rather than filtering every event by the policy, as Supabase's row-level security
+-- guide asks of each column a policy filters on.
+--
+-- It holds one entry for each event, of a key no wider than a project's key and an event's id. No
+-- size was measured: on production's 2,870,703 events (cmd/dispatch/README.md, 2026-12-10), at about
+-- 30 bytes an entry with its page overhead, it would be about 90 MB. The build reads events twice
+-- and sorts one entry for each, against the 30-minute startup probe (infra/gcp/dispatch_kube.go).
+-- Built before the key fill, it makes every update of that fill write an entry here as well, since
+-- the fill changes the column it is led by; the free space read before this release
+-- (cmd/dispatch/README.md, "The key census") counts that.
+--
+-- Built concurrently outside the runner's transaction: the build takes SHARE UPDATE EXCLUSIVE, which
+-- holds off no ordinary read or write of events. A failed build leaves an INVALID index of this name,
+-- which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists events_subject_project on events (subject_project, id);

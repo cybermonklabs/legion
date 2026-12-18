@@ -42,6 +42,12 @@ type keyFill struct {
 // each row of a batch is keyed from its parent's primary key.
 const keyFillBatch = 2000
 
+// eventKeyFillBatch is the batch events' fill starts at, below keyFillBatch: an event's row is
+// wider than those of slice 2k's tables and is keyed through dispatch_subject_of_event, and a batch
+// holds its rows from the outbox's record of them until it commits. A batch that runs out of time
+// halves (keyFill.run).
+const eventKeyFillBatch = 500
+
 // keyFillFloor is the smallest batch a fill halves to after a batch that ran out of time.
 const keyFillFloor = 100
 
@@ -137,6 +143,39 @@ var keyFills = []keyFill{
 		Batch: keyFillBatch,
 		Fill:  agentSessionsFill,
 	},
+	keyedFromIssue("event_write_ids", []string{"write_id::uuid"}, "issue_key", ""),
+	keyedFromIssue("outbox_role_undelivered_notes", []string{"event_id::bigint", "role"}, "issue_key", ""),
+	{
+		Table: "outbox_role_copy_expiries",
+		Batch: keyFillBatch,
+		Fill: keysetFill("outbox_role_copy_expiries", []string{"event_id::bigint", "role", "keep_attempt::integer"}, nil,
+			`project_key = s.subject_project, owner = s.subject_owner, parties = s.subject_parties`,
+			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e"),
+			`t.project_key is null and t.owner is null`),
+		Census: `select count(*) from public.outbox_role_copy_expiries t
+			left join public.events e on e.id = t.event_id
+			left join public.issues i on i.key = e.issue_key
+			where num_nonnulls(t.project_key, t.owner) <> 1
+				or (e.project_key is not null and t.project_key is distinct from e.project_key)
+				or (e.issue_key is not null and t.project_key is distinct from i.project_key)`,
+	},
+	{
+		Table: "project_access_changes",
+		Batch: keyFillBatch,
+		Fill: keysetFill("project_access_changes", []string{"event_id::bigint"}, nil,
+			`project_key = s.subject_project`,
+			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e"),
+			`t.project_key is null`),
+		Census: `select count(*) from public.project_access_changes t
+			left join public.events e on e.id = t.event_id
+			where t.project_key is null or t.project_key is distinct from e.project_key`,
+	},
+	{
+		Table:  "events",
+		Batch:  eventKeyFillBatch,
+		Fill:   eventsFill,
+		Census: eventsCensus,
+	},
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -174,6 +213,55 @@ const agentSessionsFill = `
 		coalesce((select array_agg('session ' || b.id || ' is placed in ' || array_to_string(b.projects, ', ') order by b.id)
 			from batch b where cardinality(b.projects) > 1), '{}'::text[])`
 
+// eventSubjectOf is dispatch_subject_of_event, as s, over the event row named row: the subject its
+// key trigger stores (dispatch_keys_of_event) and that the triggers of the rows keyed from it copy
+// (dispatch_keys_from_event). It passes the payload of an event of no owner alone, the one kind
+// whose subject reads it, so no other event's payload is read out of its TOAST.
+func eventSubjectOf(row string) string {
+	return `public.dispatch_subject_of_event(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id, ` + row + `.type,
+			case when num_nonnulls(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id) = 0 then ` + row + `.payload end) s`
+}
+
+// eventsFill is events' Fill: keysetFill's walk by id, with a batch that carries an event's payload
+// only where its subject reads it (eventSubjectOf). It writes no event whose subject no row gives,
+// an event of an issue or a document that is gone, which the census counts.
+var eventsFill = `
+	with batch as materialized (
+		select t.id, t.project_key, t.issue_key, t.artifact_id, t.type,
+			case when num_nonnulls(t.project_key, t.issue_key, t.artifact_id) = 0 then t.payload end as payload
+		from public.events t
+		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::bigint
+		order by t.id
+		limit $2
+	), keyed as (
+		update public.events t
+		set subject_project = s.subject_project, subject_owner = s.subject_owner, subject_parties = s.subject_parties
+		from batch b cross join lateral ` + eventSubjectOf("b") + `
+		where t.id = b.id and t.subject_project is null and t.subject_owner is null
+			and num_nonnulls(s.subject_project, s.subject_owner) > 0
+		returning 1
+	)
+	select (select count(*) from keyed),
+		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
+		'{}'::text[]`
+
+// eventsCensus counts each event whose subject is not one project or one owner, and each whose
+// project is not the one its own owner columns give: its project_key, its issue's project, or its
+// project document's, and the deployment for the events of no owner that name no project. An event
+// of a session, a message or a conversation file is counted only where it holds neither: a session's
+// project is recorded when it first proves itself (api.recordSessionProject), which can be after the
+// session's first events, and an event keeps the owner it was written with.
+const eventsCensus = `select count(*) from public.events t
+			left join public.issues i on i.key = t.issue_key
+			left join public.artifacts a on a.id = t.artifact_id
+			where num_nonnulls(t.subject_project, t.subject_owner) <> 1
+				or (t.project_key is not null and t.subject_project is distinct from t.project_key)
+				or (t.issue_key is not null and t.subject_project is distinct from i.project_key)
+				or (a.project_key is not null and t.subject_project is distinct from a.project_key)
+				or (num_nonnulls(t.project_key, t.issue_key, t.artifact_id) = 0
+					and t.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
+					and t.subject_owner is distinct from 'deployment')`
+
 // keyedFromIssue is the fill and the census of a table whose project_key is the project of the
 // issue its issueColumn names, and, where targetColumn is not empty, whose target_project_key is
 // that of the issue targetColumn names: the parent read dispatch_keys_from_issue makes. keyset is
@@ -181,12 +269,12 @@ const agentSessionsFill = `
 //
 // The census counts a row whose key is not its issue's, and a row whose issue is gone, which holds
 // no key and which the fill cannot key. Only a table main gives no foreign key to issues can hold
-// such a row (embedding_issue_sources, issue_sessions, issue_task_progress_rules,
-// search_coverage_issues, search_text_versions_spec, each of whose rows may outlive its issue), and
-// no release of Dispatch deletes an issue, so one is a database somebody repaired by hand or
-// restored. The census names it rather than passing over it: a count that left it out would read
-// zero while a row no policy can admit stands, and the flip slice's guard, which raises where a
-// row's key and owner are both null, would refuse the boot on it.
+// such a row (embedding_issue_sources, event_write_ids, issue_sessions, issue_task_progress_rules,
+// outbox_role_undelivered_notes, search_coverage_issues, search_text_versions_spec, each of whose
+// rows may outlive its issue), and no release of Dispatch deletes an issue, so one is a database
+// somebody repaired by hand or restored. The census names it rather than passing over it: a count
+// that left it out would read zero while a row no policy can admit stands, and the flip slice's
+// guard, which raises where a row's key and owner are both null, would refuse the boot on it.
 func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn string) keyFill {
 	set := `project_key = i.project_key`
 	join := `join public.issues i on i.key = b.` + issueColumn

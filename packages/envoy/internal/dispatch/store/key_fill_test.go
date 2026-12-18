@@ -212,6 +212,138 @@ var keySeeds = []keySeed{
 		where:  `text_key = 'seed-person'`,
 		update: `update word_questions set state = 'failed', attempts = attempts + 1, last_error = 'seed' where text_key = 'seed-person'`,
 	},
+	{
+		table: "events", keys: eventSubject, want: []string{"PUB", keyNull, keyNull},
+		insert: `insert into events (issue_key, seq, type, actor, payload, notify)
+			values ('PUB-1', 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{"seed":"issue"}', true)`,
+		where:  `payload->>'seed' = 'issue'`,
+		update: outboxRecordOf(`payload->>'seed' = 'issue'`),
+		// The expiry of a kept copy, as the outbox's recordExpiry writes one: the child whose key is
+		// its event's subject.
+		children: []string{
+			`delete from outbox_role_copy_expiries where dedupe_key = 'child'`,
+			`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+				select id, 'planner', 1, 9, 'child', now(), now(), null, null from events where payload->>'seed' = 'issue'`,
+		},
+		childTable: "outbox_role_copy_expiries", childWhere: `dedupe_key = 'child'`, childWant: []string{"PUB"},
+	},
+	{
+		table: "events", keys: eventSubject, want: []string{"PRIV", keyNull, keyNull},
+		insert: `insert into events (project_key, seq, type, actor, payload, notify)
+			values ('PRIV', 1, 'project.access_changed', '{"kind":"user","id":"alice"}', '{"project":"PRIV","change":"visibility","seed":"project"}', true)`,
+		where:  `payload->>'seed' = 'project'`,
+		update: outboxRecordOf(`payload->>'seed' = 'project'`),
+		// The server's record of the access change, as access.recordProjectChanges writes it in the
+		// event's own transaction; its primary key is the event's, so it takes the seed's place.
+		children: []string{
+			`delete from project_access_changes where event_id = (select id from events where payload->>'seed' = 'project')`,
+			`insert into project_access_changes (event_id, principal, owner, visibility)
+				select e.id, 'child', coalesce(p.owner, ''), p.visibility from events e join projects p on p.key = e.project_key
+				where e.payload->>'seed' = 'project'`,
+		},
+		childTable: "project_access_changes", childWhere: `principal = 'child'`, childWant: []string{"PRIV"},
+	},
+	eventSeed("project document", `insert into events (artifact_id, seq, type, actor, payload, notify)
+		select id, 1, 'artifact.version', '{"kind":"user","id":"alice"}', '{"seed":"project document"}', false
+		from artifacts where ref_key = 'PRIV/notes'`,
+		"PRIV", keyNull, keyNull),
+	eventSeed("conversation file", `insert into events (artifact_id, seq, type, actor, payload, notify)
+		select id, 1, 'artifact.version', '{"kind":"session","id":"ses_free"}', '{"seed":"conversation file"}', false
+		from artifacts where session_id = 'ses_free'`,
+		keyNull, "session:ses_free", "{session:ses_free,person:bob}"),
+	eventSeed("placed session", `insert into events (seq, type, actor, payload, notify)
+		values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_placed","seed":"placed session"}', false)`,
+		"PRIV", keyNull, keyNull),
+	eventSeed("free session", `insert into events (seq, type, actor, payload, notify)
+		values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_free","seed":"free session"}', false)`,
+		keyNull, "session:ses_free", "{session:ses_free,person:bob}"),
+	eventSeed("direct message", `insert into events (seq, type, actor, payload, notify)
+		select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', m.id, 'target', m.target, 'seed', 'direct message'), false
+		from messages m where m.body = 'Seed direct message'`,
+		keyNull, "person:alice", "{person:alice,person:bob,session:ses_free}"),
+	eventSeed("delivery", `insert into events (seq, type, actor, payload, notify)
+		select 0, 'message.delivery', '{"kind":"user","id":"alice"}',
+			jsonb_build_object('message_id', m.id, 'attempt', 1, 'session_id', 'ses_free', 'target', m.target, 'state', 'sent', 'seed', 'delivery'), false
+		from messages m where m.body = 'Seed direct message'`,
+		keyNull, "person:alice", "{person:alice,person:bob,session:ses_free}"),
+	eventSeed("references", `insert into events (seq, type, actor, payload, notify)
+		select 0, 'references.published', '{"kind":"user","id":"alice"}', jsonb_build_object('artifact_id', a.id, 'version', 1, 'seed', 'references'), false
+		from artifacts a where a.ref_key = 'PRIV/notes'`,
+		"PRIV", keyNull, keyNull),
+	eventSeed("priority", `insert into events (seq, type, actor, payload, notify)
+		values (0, 'priority.updated', '{"kind":"user","id":"alice"}', '{"id":"P1","change":"created","seed":"priority"}', false)`,
+		keyNull, "deployment", "{}"),
+	eventSeed("group", `insert into events (seq, type, actor, payload, notify)
+		values (0, 'access_group.changed', '{"kind":"user","id":"alice"}', '{"name":"reviewers","change":"created","seed":"group"}', false)`,
+		keyNull, "deployment", "{}"),
+	eventSeed("repository", `insert into events (seq, type, actor, payload, notify)
+		values (0, 'github_repository.invalidated', '{"kind":"system","id":"github"}', '{"repository_ids":["42"],"every_repository":false,"seed":"repository"}', false)`,
+		keyNull, "deployment", "{}"),
+	{
+		// main has no update writer of event_write_ids: a marked status write inserts its row once.
+		// The update stands for any update a release could make of a column that is no key.
+		table: "event_write_ids", keys: []string{"project_key"}, want: []string{"PUB"},
+		insert: `insert into event_write_ids (write_id, event_id, issue_key)
+			select gen_random_uuid(), id, 'PUB-1' from events where payload->>'seed' = 'issue'`,
+		where:  `issue_key = 'PUB-1'`,
+		update: `update event_write_ids set created_at = now() where issue_key = 'PUB-1'`,
+	},
+	{
+		table: "outbox_role_undelivered_notes", keys: []string{"project_key"}, want: []string{"PUB"},
+		insert: `insert into outbox_role_undelivered_notes (event_id, role, issue_key, artifact_id, event_type, keeps, reason, item_ref, window_opened_at)
+			select id, 'reviewer', 'PUB-1', null, 'issue.updated', 3, 'expired', null, now() from events where payload->>'seed' = 'issue'`,
+		where:  `issue_key = 'PUB-1'`,
+		update: `update outbox_role_undelivered_notes set posted_at = now(), message_id = gen_random_uuid(), next_attempt_at = null where issue_key = 'PUB-1'`,
+	},
+	{
+		table: "outbox_role_copy_expiries", keys: []string{"project_key", "owner", "parties"}, want: []string{"PUB", keyNull, keyNull},
+		insert: `insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 7, 'seed', now(), now(), null, null from events where payload->>'seed' = 'issue'`,
+		where:  `dedupe_key = 'seed'`,
+		update: `update outbox_role_copy_expiries set settled_at = now(), outcome = 'undelivered' where dedupe_key = 'seed' and settled_at is null`,
+	},
+	{
+		table: "outbox_role_copy_expiries", keys: []string{"project_key", "owner", "parties"},
+		want: []string{keyNull, "person:alice", "{person:alice,person:bob,session:ses_free}"},
+		insert: `insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 8, 'seed message', now(), now(), null, null from events where payload->>'seed' = 'direct message'`,
+		where:  `dedupe_key = 'seed message'`,
+		update: `update outbox_role_copy_expiries set settled_at = now(), outcome = 'undelivered' where dedupe_key = 'seed message' and settled_at is null`,
+	},
+	{
+		// main has no update writer of project_access_changes: an access change records its row
+		// once. The update stands for any update a release could make of a column that is no key.
+		table: "project_access_changes", keys: []string{"project_key"}, want: []string{"PRIV"},
+		insert: `insert into project_access_changes (event_id, principal, owner, visibility)
+			select e.id, 'bob', coalesce(p.owner, ''), p.visibility from events e join projects p on p.key = e.project_key
+			where e.payload->>'seed' = 'project'`,
+		where:  `principal = 'bob'`,
+		update: `update project_access_changes set visibility = 'private' where principal = 'bob'`,
+	},
+}
+
+// eventSubject are the key columns of events.
+var eventSubject = []string{"subject_project", "subject_owner", "subject_parties"}
+
+// eventSeed is the keySeed of the one event insert writes, its payload marked with the seed name,
+// whose subject is want: the event as events.Broker's insert writes it, and the outbox's record of
+// it as its update.
+func eventSeed(name, insert string, want ...string) keySeed {
+	where := fmt.Sprintf(`payload->>'seed' = '%s'`, name)
+	return keySeed{table: "events", keys: eventSubject, want: want, insert: insert, where: where, update: outboxRecordOf(where)}
+}
+
+// outboxRecordOf is the outbox's record of the event where selects as published (recordBatch,
+// outbox/publisher.go), each column it writes written as it writes it there. The store's tests
+// cannot call recordBatch, since the outbox imports the store; TestTheOutboxRecordsAnUnfilledEvent
+// (outbox) runs the statement itself.
+func outboxRecordOf(where string) string {
+	return `update events e set
+			published_destinations = e.published_destinations || array['notifications.dispatch.seed'],
+			refused_destinations = e.refused_destinations,
+			published_at = now(), publish_error = null, attempt_count = e.attempt_count, next_attempt_at = null,
+			owed_keys = '{}', owed_seq = e.seq
+		where e.published_at is null and ` + where
 }
 
 // keyTestLog is a logger that writes nowhere, for the fills these tests run.
@@ -230,8 +362,9 @@ func keyExec(t *testing.T, ctx context.Context, q interface {
 }
 
 // seedKeyWorld writes the world every key test reads: the projects, the issues and the documents
-// the seeds name, a project controller's published session, and each seed's row, through its
-// table's triggers.
+// the seeds name, a project controller's published session, a session placed in PRIV (ses_placed)
+// and one of no project tied to bob (ses_free) with a file of its conversation, alice's direct
+// message to ses_free, and each seed's row, through its table's triggers.
 func seedKeyWorld(t *testing.T, ctx context.Context, database *Store) {
 	t.Helper()
 	keyExec(t, ctx, database.Pool, "seed the projects and issues",
@@ -244,7 +377,13 @@ func seedKeyWorld(t *testing.T, ctx context.Context, database *Store) {
 			values ('PRIV-1', 'PRIV', 'verification', 'verification', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values (null, 'PRIV', 'notes', 'notes', 'doc', '{"kind":"user","id":"alice"}')`,
-		`insert into project_controllers (project_key, session) values ('PRIV', 'ses_controller')`)
+		`insert into project_controllers (project_key, session) values ('PRIV', 'ses_controller')`,
+		`insert into agent_sessions (id, project_key) values ('ses_placed', 'PRIV')`,
+		`insert into session_owners (session_id, login) values ('ses_free', 'bob')`,
+		`insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('ses_free', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_free"}')`,
+		`insert into messages (issue_key, author, body, target)
+			values (null, '{"kind":"user","id":"alice"}', 'Seed direct message', 'session:ses_free')`)
 	for _, seed := range keySeeds {
 		keyExec(t, ctx, database.Pool, "seed "+seed.table, seed.insert)
 	}
@@ -270,12 +409,12 @@ func readKeys(t *testing.T, ctx context.Context, q Queryer, table, where string,
 }
 
 // checkSeededKeys fails t for each seed whose row's keys are not the keys it wants, naming the
-// table.
+// table and the row, since a table can have a seed of each kind of its rows (events).
 func checkSeededKeys(t *testing.T, ctx context.Context, database *Store, after string) {
 	t.Helper()
 	for _, seed := range keySeeds {
 		if got := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys); !slices.Equal(got, seed.want) {
-			t.Errorf("%s: %s's row keys %v are %v, want %v", after, seed.table, seed.keys, got, seed.want)
+			t.Errorf("%s: %s's row where %s keys %v are %v, want %v", after, seed.table, seed.where, seed.keys, got, seed.want)
 		}
 	}
 }
@@ -317,13 +456,15 @@ func checkEveryFillHasASeed(t *testing.T) {
 }
 
 // TestEveryKeyIsItsParents: over a world the writers' own statements seed (keySeeds: issues of PUB
-// and of PRIV and a row of every table of keyFills), every keyed row's key is its parent's, each
-// row of no project of word_questions is owned by its person, or by the deployment where it has
-// none, and the census of every table of keyFills counts no row. An insert naming a wrong
-// project_key is overwritten by the trigger, and an update of the parent column derives the key
-// again.
+// and of PRIV, a row of every table of keyFills, and an event of each kind of subject), every keyed
+// row's key is its parent's, each row of no project of word_questions is owned by its person, or by
+// the deployment where it has none, each event of no project by its session, its direct message's
+// root author or the deployment, and the census of every table of keyFills counts no row. An insert
+// naming a wrong project_key is overwritten by the trigger, and an update of the parent column
+// derives the key again.
 //
-// Control: issue_links' key trigger dropped fails it naming issue_links.
+// Controls: issue_links' key trigger dropped fails it naming issue_links; dispatch_subject_of_event's
+// message.* arm removed fails it naming the direct message's event and its delivery's.
 func TestEveryKeyIsItsParents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -435,18 +576,78 @@ func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 	}
 }
 
+// TestTheKeyCensusCountsAnEventKeyedAgainstItsParent: the key census (KeyCensus, which
+// `envoy-dispatch key-census` prints) counts each row of events, and of a table keyed from an event,
+// whose key is not its parent's or that holds neither key nor owner, written over the seeded world
+// as the table owner with no trigger firing: PUB-1's event keyed PRIV, the direct message's event
+// with neither, the expiry of PUB-1's event's copy keyed PRIV, and PRIV's access change keyed PUB.
+// Before those writes it counts no row of any table, so each count is the rows written, and every
+// other table's stays 0.
+//
+// Control: eventsCensus without its issue arm counts 1 row of events, not 2.
+func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	want := map[string]int64{"events": 2, "outbox_role_copy_expiries": 1, "project_access_changes": 1}
+	read := func(after string) map[string]int64 {
+		census, err := KeyCensus(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the key census: %v", after, err)
+		}
+		counts := map[string]int64{}
+		for _, row := range census {
+			counts[row.Table] = row.Rows
+		}
+		for table := range want {
+			if _, listed := counts[table]; !listed {
+				t.Fatalf("%s: the key census reads no row for %s", after, table)
+			}
+		}
+		return counts
+	}
+	for table, rows := range read("after the seed") {
+		if rows != 0 {
+			t.Fatalf("after the seed, the key census counts %d rows of %s, so this test cannot tell the rows it writes", rows, table)
+		}
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the wrong keys: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	keyExec(t, ctx, tx, "write keys that are not their parents'",
+		`set local session_replication_role = replica`,
+		`update events set subject_project = 'PRIV' where payload->>'seed' = 'issue'`,
+		`update events set subject_owner = null, subject_parties = null where payload->>'seed' = 'direct message'`,
+		`update outbox_role_copy_expiries set project_key = 'PRIV' where dedupe_key = 'seed'`,
+		`update project_access_changes set project_key = 'PUB' where principal = 'bob'`)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the wrong keys: %v", err)
+	}
+	for table, rows := range read("after the wrong keys") {
+		if rows != want[table] {
+			t.Errorf("the key census counts %d rows of %s, want %d", rows, table, want[table])
+		}
+	}
+}
+
 // TestAnUnfilledRowTakesTheOldWritersUpdates: for each table of keyFills, a row written as the
 // release before writes it (keySeeds, triggers fired) whose keys are then written null as the
 // owner, as a row stored before the key migration holds them, takes an update of a column that is
 // no key, as the table's writers on main run it; and a child of that unkeyed row, written as its
-// writers on main write one, is admitted and holds its true keys. Two parents have such a child: a
-// check result its retraction, whose keys its key trigger computes, and an issue's component
-// attachment its member, whose project its writer sets. It fails on any error.
+// writers on main write one, is admitted and holds its true keys. The children are a check result's
+// retraction and an event's copy expiry and access change, whose keys their key triggers compute
+// from the parent's own columns, and an issue's component attachment's member, whose project its
+// writer sets. An event's update is the outbox's record of it
+// (outboxRecordOf). It fails on any error.
 //
 // Controls, each on its own fixture: a check added in a key migration fails it naming the table; a
-// key trigger that reads the parent's new key columns fails the retraction's key comparison; and a
-// foreign key from issue_component_members to issue_components' new key column, which only a flip
-// slice may add, refuses the member's insert under its unkeyed attachment.
+// key trigger that reads the parent's new key columns fails the retraction's, or the expiry's, key
+// comparison; and a foreign key from issue_component_members to issue_components' new key column,
+// which only a flip slice may add, refuses the member's insert under its unkeyed attachment.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -534,10 +735,11 @@ var keyUnmoved = map[string]bool{"word_questions": true}
 
 // TestAnIssueMoveTakesEveryRowItOwns: an issue moved to another project, by an update of
 // issues.project_key, takes every row it owns to the new project, in the move's own statement:
-// each seeded row of keySeeds, all of whose parents are PUB-1 but word_questions' (keyUnmoved),
-// holds MOVE wherever it held PUB, whether its key a foreign key's `on update cascade` holds or
-// its trigger alone (issues_rekey_children); a key of PRIV-1, which did not move, stays PRIV; and
-// the census of every table of keyFills counts no row.
+// each seeded row of keySeeds keyed PUB, each one PUB-1's, holds MOVE where it held PUB (word_questions,
+// which keys by its own project, is keyUnmoved), whether its key a foreign key's `on update cascade`
+// holds or its trigger alone (issues_rekey_children, issues_rekey_events); a key of PRIV, which
+// did not move, stays PRIV, and an owner stays; and the census of every table of keyFills counts
+// no row.
 //
 // Control: issues_rekey_children dropped fails it naming the tables whose key only their trigger
 // holds (issue_sessions among them), and the census counts their rows.
@@ -562,7 +764,7 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 		}
 		got := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys)
 		if !slices.Equal(got, want) {
-			t.Errorf("after PUB-1 moved to MOVE, %s's row keys %v are %v, want %v", seed.table, seed.keys, got, want)
+			t.Errorf("after PUB-1 moved to MOVE, %s's row where %s keys %v are %v, want %v", seed.table, seed.where, seed.keys, got, want)
 		}
 		if slices.Contains(want, "MOVE") {
 			moved++
@@ -576,16 +778,16 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 
 // TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom: a move takes, before it locks any
 // issue row, the ROW EXCLUSIVE lock of every table whose key trigger reads its issue `for key
-// share` (issues_move_lock_order), so a writer that holds such a table and waits on an issue never
-// meets a move that holds the issue and waits on the table. The tables are read from the installed
-// triggers: each `<table>_keys` trigger whose function is a dispatch_keys_* function but the
-// unlocked one (search_coverage_issues', which a move must not wait on) and word_questions' (which
-// keys by its own column and reads no issue). A zero-row update of issues.project_key fires the
-// statement trigger, which takes the locks, and the test reads them from pg_locks in that
-// transaction. A key trigger added to a table the statement trigger does not lock fails it,
-// naming the table.
+// share` (issues_move_lock_order, issues_move_lock_order_events), so a writer that holds such a
+// table and waits on an issue never meets a move that holds the issue and waits on the table. The
+// tables are read from the installed triggers: each `<table>_keys` trigger whose function is a
+// dispatch_keys_* function but the unlocked one (search_coverage_issues', which a move must not
+// wait on) and word_questions' (which keys by its own column and reads no issue). A zero-row
+// update of issues.project_key fires the statement triggers, which take the locks, and the test
+// reads them from pg_locks in that transaction. A key trigger added to a table no statement
+// trigger locks fails it, naming the table.
 //
-// Control: issues_move_lock_order dropped, and every table is named.
+// Control: issues_move_lock_order dropped, and every table of slice 2k is named.
 func TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -633,7 +835,7 @@ func TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom(t *testing.T) {
 		}
 	}
 	if len(missing) > 0 {
-		t.Errorf("a move took no ROW EXCLUSIVE lock on %s, whose key trigger locks its issue, before it locked an issue row: add each to issues_move_lock_order's function",
+		t.Errorf("a move took no ROW EXCLUSIVE lock on %s, whose key trigger locks its issue, before it locked an issue row: lock each in a statement trigger on issues before update of project_key (issues_move_lock_order, issues_move_lock_order_events)",
 			strings.Join(missing, ", "))
 	}
 }

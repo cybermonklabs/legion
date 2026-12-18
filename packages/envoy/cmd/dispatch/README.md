@@ -6314,6 +6314,13 @@ The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration
 It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
 The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
 
+`events` keys an event by its project in `subject_project`, or, for an event of no project, by its owner in `subject_owner` and the people who read it beside every full member in `subject_parties` (`dispatch_subject_of_event`): the project the event's own columns, its issue or its document give; a conversation file's session's project, else that session; for an event of no owner, the deployment for a write of a priority, a group or a repository's authority, the document a `references.published` names, a direct message's thread for `message.*`, and else the session its payload names.
+Its fill keys 500 events a batch in the order of their ids.
+The census counts an event whose project is not the one its project, its issue or its project document gives, but an event keyed through a session only where it holds neither a key nor an owner: a session's project is recorded when the session first proves itself, which can be after its first events, and an event keeps the owner it was written with.
+
+Each batch of the `events` fill writes a new version of every event it keys, and each new version adds an entry to `events_subject_project` and to each other index of `events` whose predicate it meets, until vacuum frees the old one, so the fill can grow `events` and its indexes by up to their size.
+Before the release that adds the fill reaches production, an operator reads the database's free disk and the size of `events` (`select pg_total_relation_size('events')`, and `envoy-dispatch key-census --count events` for its rows), and holds the release until the free space is at least twice that size.
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.
