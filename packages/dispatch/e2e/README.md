@@ -186,7 +186,7 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
 The tree assertions, browser reads, stored reads and evidence helpers live under `e2e/task-form/`.
-Its rows run in four groups, one for each Playwright worker: a group's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two pages of one signed-in context that each load once.
+Its rows run in four groups, one for each Playwright worker: a group's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two pages that each load once, each in a signed-in context of its own.
 Each row's fixture is an issue of its own: the row loads it into the priority page's Description with `setMarkdown` from the priority's own text, and opens its version and its paste issue in the issue page by in-app navigation.
 The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:
@@ -206,8 +206,9 @@ records (`GITHUB_SHA` supplies the commit where it is set).
 `DISPATCH_TASK_FORM_CONTROL` labels a control build's records; unset, it is `head`.
 The `task-form control:near:` controls require the form assertion to reject their actual live
 readings.
-Each row runs four of them, each in a step named for its fixture, on a page and document of its own,
-because one control's time spans the slow-row band across runners.
+Each row runs four of them, each in a step named for its fixture, in the group's Description page,
+from the priority's own text; four to a row because one control once spanned the slow-row band
+across runners.
 The paste's complete tree is compared with the live-policy tree after only the changes recorded
 for that fixture in `task-form-paste.json`; only minted block ids are ignored.
 The result names each recorded change and its paste stage, and independent assertions retain

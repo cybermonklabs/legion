@@ -65,8 +65,8 @@ import { keepDocumentView } from "./unread-caret";
 
 /** The rows run in `GROUPS` groups, one for each worker of the browser target that runs this file.
  *  A group's rows run in order in one worker (`mode: "default"`), in one database emptied once
- *  before its first row, and read the browser in one signed-in context whose two pages each load
- *  once (`openTaskFormPages`). Each row's fixture is an issue of its own, drawn in the Description
+ *  before its first row, and read the browser in two pages that each load once, each in a
+ *  signed-in context of its own (`openTaskFormPages`). Each row's fixture is an issue of its own, drawn in the Description
  *  from the text the priority was made with and pasted into an issue of its own, so a row reads
  *  nothing an earlier row of its group wrote. The two fixtures whose block pointers name targets
  *  (`makePointerTargets`) fall in different groups. A row that fails ends its worker, and the
