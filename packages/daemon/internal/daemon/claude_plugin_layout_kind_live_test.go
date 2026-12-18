@@ -333,7 +333,14 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
+		// An issue the operator resumes stands at implementing, the step its suspended implementer
+		// works: a ready worker is given its task only on an open step of its role (workflow's
+		// readyStepOf), and an issue at admitted, where WriteIssue records a new issue, has none.
+		if !configured {
+			if _, err := seedIssueAt(ctx, tx, records, member, phase.Implementing); err != nil {
+				return err
+			}
+		} else if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
