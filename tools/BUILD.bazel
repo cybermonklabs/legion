@@ -38,16 +38,6 @@ exports_files(
 
 # The module of each Go tool under pinned/ that a script, a test or an image builds from that
 # module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
-# keep
-filegroup(
-    name = "pinned_golangci_lint",
-    srcs = [
-        "pinned/golangci-lint/go.mod",
-        "pinned/golangci-lint/go.sum",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
 # modules it links, which the builds of //packages/envoy:merge_window_image and
 # //packages/envoy:smoke_image read in place of a module proxy.
@@ -74,16 +64,6 @@ filegroup(
         "pinned/gopls/go.sum",
     ],
     visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "pinned_nats_server_config_reloader",
-    srcs = [
-        "pinned/nats-server-config-reloader/go.mod",
-        "pinned/nats-server-config-reloader/go.sum",
-    ],
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
 )
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
