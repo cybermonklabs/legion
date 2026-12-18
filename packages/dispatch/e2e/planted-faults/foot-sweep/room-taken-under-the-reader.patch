@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/hooks/useFootInset.ts
++++ b/packages/dispatch/web/src/hooks/useFootInset.ts
+@@ -753,7 +753,7 @@ function clampsABoxItHolds(scroller: HTMLElement, room: number): boolean {
+  * no longer in the page holds no reader.
+  */
+ function standsInRoom(scroller: HTMLElement, room: number): boolean {
+-  if (!scroller.isConnected) return false;
++  if (scroller.isConnected) return false;
+   const byDocument = scroller.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE);
+   const scroll = byDocument ? document.documentElement : scroller;
+   if (scroll.scrollTop > 0 && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < room) {

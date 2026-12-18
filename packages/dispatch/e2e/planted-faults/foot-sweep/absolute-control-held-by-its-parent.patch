@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/foot-probe.ts
++++ b/packages/dispatch/e2e/foot-probe.ts
+@@ -715,7 +715,7 @@
+     const clipOf = (element: Element): Edges => {
+       const { position } = getComputedStyle(element);
+       let holder = element.parentElement;
+-      if (position === "absolute" || position === "fixed") {
++      if (position === "fixed") {
+         while (holder !== null) {
+           const style = getComputedStyle(holder);
+           if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;

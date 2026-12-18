@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/src/whole-text-input.ts
++++ b/packages/proof-editor/src/whole-text-input.ts
+@@ -257,7 +257,11 @@ export const wholeTextInputPlugin = $prose(
+             if (view.composing || event.inputType !== "insertText" || !data) return false;
+             const { selection } = view.state;
+             if (!LINE_BREAK.test(data)) {
+-              if (!acrossTextBlocks(selection)) return false;
++              if (!acrossTextBlocks(selection)) {
++                for (const key of data) typeOver(view, key);
++                event.preventDefault();
++                return true;
++              }
+               typeOver(view, data);
+               event.preventDefault();
+               return true;

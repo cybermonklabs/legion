@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/hooks/useFootInset.ts
++++ b/packages/dispatch/web/src/hooks/useFootInset.ts
+@@ -841,7 +841,7 @@ function clearScrollers(): void {
+     if (room < held.room && standsInRoom(scroller, held.room - room)) kept.add(scroller);
+   }
+   for (const scroller of marks.keys()) {
+-    if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
++    if (!next.has(scroller) && !kept.has(scroller)) kept.add(scroller);
+   }
+   for (const [scroller, taken] of next) if (!kept.has(scroller)) mark(scroller, taken);
+   listenWhileNeeded();

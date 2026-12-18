@@ -1,0 +1,14 @@
+--- a/packages/dispatch/web/src/hooks/useFootInset.ts
++++ b/packages/dispatch/web/src/hooks/useFootInset.ts
+@@ -959,7 +959,10 @@
+   const style = document.documentElement.style;
+   const gap = remPixels();
+   const screen = window.innerHeight;
+-  const obstacles: Band[] = [...pageBands.values()];
++  const writers = new Set([...topWriters.values()].flatMap((each) => [...each]));
++  const obstacles: Band[] = [...pageBands]
++    .filter(([element]) => !writers.has(element))
++    .map(([, band]) => band);
+   const placed: PlacedFloat[] = [];
+   for (const [index, { property }] of FOOT_LAYERS.entries()) {
+     if (property === null) break;

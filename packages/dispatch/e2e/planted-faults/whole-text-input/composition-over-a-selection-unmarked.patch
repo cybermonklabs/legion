@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/authored-tracker.ts
++++ b/packages/proof-editor/src/authored-tracker.ts
+@@ -353,7 +353,7 @@ export const authoredTrackerPlugin = $prose(() => {
+           selected = undefined;
+           const { selection } = view.state;
+           composing =
+-            view.composing || selection.empty
++            view.composing || !selection.empty
+               ? undefined
+               : {
+                   by: getCurrentActor(),

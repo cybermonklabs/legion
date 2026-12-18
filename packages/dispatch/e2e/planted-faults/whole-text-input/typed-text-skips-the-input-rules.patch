@@ -1,0 +1,12 @@
+--- a/packages/proof-editor/src/authored-tracker.ts
++++ b/packages/proof-editor/src/authored-tracker.ts
+@@ -321,7 +321,8 @@ export const authoredTrackerPlugin = $prose(() => {
+       handleTextInput(view, from, to, text) {
+         typed =
+           text === "" ? undefined : { by: getCurrentActor(), doc: view.state.doc, from, text, to };
+-        return false;
++        view.dispatch(view.state.tr.insertText(text, from, to));
++        return true;
+       },
+       handleDOMEvents: {
+         // These run before ProseMirror's own handlers of the same events.
