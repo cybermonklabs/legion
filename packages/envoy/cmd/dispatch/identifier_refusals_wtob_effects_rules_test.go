@@ -1340,14 +1340,26 @@ func wtobFxTestWB11d(t *testing.T) {
 	mark := func(key string) r4TableRow {
 		return wtobFxRow(key, "added", nil, map[string]any{"project_key": "P", "marked_at": wtobFxLWin.Start.Format(time.RFC3339Nano)})
 	}
-	build := func(wRows, bRows []r4TableRow) identifierWToBCase {
+	build := func(wRows, bRows []r4TableRow, route ...string) identifierWToBCase {
 		w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"project_role_holder_marks": wRows}, nil, nil)
 		w.Projects = map[string]string{"K-1": "P"}
 		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"project_role_holder_marks": bRows}, nil, nil)
+		pattern, path := "/api/v1/issues/{key}/role-holders", "/api/v1/issues/K-1/role-holders"
+		if len(route) == 2 {
+			pattern, path = route[0], route[1]
+		}
 		return identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(w, nil), B: wtobFxNeutral(b, nil),
-			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/role-holders", Path: "/api/v1/issues/K-1/role-holders"}}
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: pattern, Path: path}}
 	}
 	wtobFxExpect(t, "W's one project mark", true, wtobFxEffects(compareWToB, build([]r4TableRow{mark("project_key=P")}, []r4TableRow{}), wtobWB11dAnswer))
+	for _, route := range [][2]string{
+		{"/api/v2/issues/{key}/role-holder-set", "/api/v2/issues/K-1/role-holder-set"},
+		{"/api/v2/issues/{key}/role-holder-session-set", "/api/v2/issues/K-1/role-holder-session-set"},
+	} {
+		wtobFxExpect(t, "W's one project mark on "+route[0], true, wtobFxEffects(compareWToB, build([]r4TableRow{mark("project_key=P")}, []r4TableRow{}, route[0], route[1]), wtobWB11dAnswer))
+	}
+	wtobFxExpect(t, "W's mark on another route", false, wtobFxEffects(compareWToB,
+		build([]r4TableRow{mark("project_key=P")}, []r4TableRow{}, "/api/v2/issues/{key}/subscribers", "/api/v2/issues/K-1/subscribers"), wtobWB11dAnswer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, build([]r4TableRow{mark("project_key=P")}, []r4TableRow{}), wtobWB11dAnswer))
 	wtobFxExpect(t, "two W rows", false, wtobFxEffects(compareWToB, build([]r4TableRow{mark("project_key=P"), mark("project_key=Q")}, []r4TableRow{}), wtobWB11dAnswer))
 	wtobFxExpect(t, "a B row", false, wtobFxEffects(compareWToB, build([]r4TableRow{mark("project_key=P")}, []r4TableRow{mark("project_key=P")}), wtobWB11dAnswer))
@@ -1877,4 +1889,15 @@ func wtobFxTestWB21(t *testing.T) {
 	wtobFxExpect(t, "a changed cost value", false, wtobFxR4(compareWToB, inCase(cut, changed), wtobWB21Observation))
 	wtobFxExpect(t, "an error that differs", false, wtobFxR4(compareWToB, inCase(cut, costed("status 500")), wtobWB21Observation))
 	wtobFxExpect(t, "the cost attributes in a window the case does not name", false, wtobFxR4(compareWToB, inCase("r4/cause/webhook_redelivery/short", costed("status 503")), wtobWB21Observation))
+	booted := func(wBoot, wOwn, bBoot, bOwn []r4LogEntry) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: cut,
+			W: r4Observation{Logs: map[string][]r4LogEntry{"cut-crlf|boot|loop-log": wBoot, "cut-crlf|loop-log": wOwn}},
+			B: r4Observation{Logs: map[string][]r4LogEntry{"cut-crlf|boot|loop-log": bBoot, "cut-crlf|loop-log": bOwn}}}
+	}
+	wtobFxExpect(t, "a window whose boot stream holds no failure line on either side", true,
+		wtobFxR4(compareWToB, booted([]r4LogEntry{read}, []r4LogEntry{read, failed}, []r4LogEntry{read}, []r4LogEntry{read, costed("status 503")}), wtobWB21Observation))
+	wtobFxExpect(t, "B's failure line in the boot stream where W's is in the window's own", false,
+		wtobFxR4(compareWToB, booted([]r4LogEntry{read}, []r4LogEntry{read, failed}, []r4LogEntry{costed("status 503")}, []r4LogEntry{read, read}), wtobWB21Observation))
+	wtobFxExpect(t, "a second failure line on B in the window's boot stream", false,
+		wtobFxR4(compareWToB, booted([]r4LogEntry{read}, []r4LogEntry{read, failed}, []r4LogEntry{costed("status 503")}, []r4LogEntry{read, costed("status 503")}), wtobWB21Observation))
 }

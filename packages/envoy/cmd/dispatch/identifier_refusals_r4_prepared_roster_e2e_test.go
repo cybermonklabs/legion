@@ -591,14 +591,16 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	machineOf := func(writerRole string) string {
 		return "idref-" + strings.ToLower(writerRole+"-roster-"+name)
 	}
-	// The list holds B's new agents routes to the roster B's listener stand-in answered and to its
-	// Retry-After; production mode compares W with the head, so there the head's stand-in's.
+	// The list holds B's new agents routes to the roster B's listener stand-in answered, to its
+	// Retry-After and to the status it refuses the list with; production mode compares W with the
+	// head, so there the head's stand-in's.
 	rightFixture := bFixture
 	if bObs == nil {
 		rightFixture = hFixture
 	}
 	wToB := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
 		c.Fixture.Roster, c.Fixture.RetryAfter = rightFixture.Roster, rightFixture.RetryAfter
+		c.Fixture.SessionListStatus = rightFixture.SessionListStatus
 	})
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	for _, pair := range []struct {
@@ -852,10 +854,15 @@ func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Obser
 // refusal of the session list.
 const r4PreparedRosterRetryAfter = "7"
 
+// r4PreparedRosterSilenceStatus is the status, with no body, the silence case's listener stand-in
+// answers each session-list read with.
+const r4PreparedRosterSilenceStatus = http.StatusBadGateway
+
 // r4PreparedRosterObserve is role's observation of roster case name, with writer storing the
 // roster where it differs, and the fixture values the compatibility list reads from the case's
 // listener stand-in: every session row the listener holds at the case's end, as its own GET
-// /v1/sessions answers them, and the Retry-After its refusal sends ("" where it sends none).
+// /v1/sessions answers them, the Retry-After its refusal sends ("" where it sends none) and the
+// status of its bodiless refusal (zero where it sends none).
 func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, writer r4PreparedRole, name string, sessions []r4PreparedRosterSession) (*r4Observation, identifierWToBFixture) {
 	t.Helper()
 	obs := r4PreparedNewObservation(role.Name)
@@ -1029,7 +1036,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 				_, _ = w.Write([]byte(`{"error":"the session list is refilling","code":"refilling"}`))
 				return true
 			}
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(r4PreparedRosterSilenceStatus)
 			return true
 		})
 		run.reads("silent", a)
@@ -1088,8 +1095,11 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		r4PreparedObserveLines(t, obs, s, 0, lines)
 	}
 	r4PreparedObserveSources(t, obs, a)
-	if name == "refill" {
+	switch name {
+	case "refill":
 		fixture.RetryAfter = r4PreparedRosterRetryAfter
+	case "silence":
+		fixture.SessionListStatus = r4PreparedRosterSilenceStatus
 	}
 	roster := r4PreparedListenerRead(t, a, "/v1/sessions?include=unresponsive")
 	rows, err := decodeStrictJSON(roster.body)

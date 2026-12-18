@@ -463,28 +463,26 @@ func (p *r4OnePass) drive(t *testing.T, label string) {
 	}
 }
 
-// r4AwaitCursors waits, before a window opens on pool, until each cursor worker that runs on the
-// stack (snap, the window's first snapshot, holds its cursor) has passed every event committed by
-// then, so that no pass an earlier write woke lands inside the window; it answers whether it
-// waited. A worker that does not pass them within r4WindowSettleBound fails the case, named.
+// r4AwaitCursors waits until each cursor worker that runs on the stack (snap, the window's first
+// snapshot, holds its cursor) has passed every event committed by then (r4CursorsOwed); it answers
+// whether it waited. Before a window opens, it keeps a pass an earlier write woke out of the
+// window; after a request capture's request, it lets the capture's closing snapshot find each
+// cursor at or past every event the window wrote, as the table guard requires
+// (identifierCursorViolations). A worker that does not pass them within r4WindowSettleBound fails
+// the case, named.
 func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identifierEffectSnapshot) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 	defer cancel()
 	var newest int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&newest); err != nil {
-		t.Fatalf("%s R4 window: read the newest event: %v", label, err)
+		t.Fatalf("%s: read the newest event: %v", label, err)
 	}
-	var owed []r4CursorWorker
-	for _, cursor := range r4CursorWorkers {
-		if position, runs := cursor.at(snap); runs && position < newest {
-			owed = append(owed, cursor)
-		}
-	}
+	owed := r4CursorsOwed(snap, newest)
 	if len(owed) == 0 {
 		return false
 	}
-	r4PreparedPoll(t, label+" R4 window's workers passing the events before it", r4WindowSettleBound, func() (string, bool) {
+	r4PreparedPoll(t, label+": the cursor workers passing every event committed by then", r4WindowSettleBound, func() (string, bool) {
 		var behind []string
 		for _, cursor := range owed {
 			ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -492,7 +490,7 @@ func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identif
 			err := pool.QueryRow(ctx, "select "+cursor.passed("$1::bigint"), newest).Scan(&passed)
 			cancel()
 			if err != nil {
-				t.Fatalf("%s R4 window: read where the %s cursor stands: %v", label, cursor.worker, err)
+				t.Fatalf("%s: read where the %s cursor stands: %v", label, cursor.worker, err)
 			}
 			if !passed {
 				behind = append(behind, cursor.worker)
@@ -501,6 +499,18 @@ func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identif
 		return strings.Join(behind, ", "), len(behind) == 0
 	})
 	return true
+}
+
+// r4CursorsOwed is each cursor worker that runs on the stack, by snap, whose cursor there stands
+// before newest, the newest event: each one r4AwaitCursors waits for.
+func r4CursorsOwed(snap identifierEffectSnapshot, newest int64) []r4CursorWorker {
+	var owed []r4CursorWorker
+	for _, cursor := range r4CursorWorkers {
+		if position, runs := cursor.at(snap); runs && position < newest {
+			owed = append(owed, cursor)
+		}
+	}
+	return owed
 }
 
 // r4WindowSettleBound is how long a window's end waits for the request's own rows to settle, and
@@ -1265,10 +1275,18 @@ var (
 )
 
 // at is where the cursor stands in snap, and whether snap holds the cursor at all: a stack whose
-// snapshot holds none runs no such worker. A position that is no number stands at -1, before
-// every event, for the settled condition to read.
+// snapshot holds none runs no such worker. A snapshot that does not compare the cursor's table, as
+// a request capture's, holds its row in the table guard's image (identifierSnapshotImage), keyed
+// as the worker keys it. A position that is no number stands at -1, before every event, for the
+// settled condition to read.
 func (c r4CursorWorker) at(snap identifierEffectSnapshot) (int64, bool) {
-	for _, row := range identifierSnapshotRowsOf(snap, c.table) {
+	rows := identifierSnapshotRowsOf(snap, c.table)
+	if _, compared := snap.Rows[c.table]; !compared {
+		if image, err := identifierSnapshotImage(snap, c.table); err == nil {
+			rows = image.Rows
+		}
+	}
+	for _, row := range rows {
 		if name, _ := identifierLeafText(row[c.keyColumn]); name != c.key {
 			continue
 		}
@@ -4287,6 +4305,133 @@ func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
 		if !strings.Contains(wait.query, ">= events.id") || len(wait.values) != 1 || wait.values[0] != "5" {
 			t.Fatalf("each wait must read the cursor against the event's own id: %s %v", wait.query, wait.values)
 		}
+	}
+}
+
+// TestR4CursorsOwedReadARequestCapturesGuardImages holds the cursor wait (r4CursorsOwed) to a
+// request capture's snapshot, which holds both cursor tables outside its compared set, in its
+// table guard images: a cursor its image holds behind the newest event is owed, one at or past it
+// is not, one whose position cannot be read is owed, and an image with no cursor row, or no image
+// of the table, runs no such worker. A snapshot that compares the table is read from its rows.
+func TestR4CursorsOwedReadARequestCapturesGuardImages(t *testing.T) {
+	t.Parallel()
+	capture := func(fill, facts string) identifierEffectSnapshot {
+		snap := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"events": {PrimaryKey: []string{"id"}}}, Unlisted: map[string]identifierTableFingerprint{}}
+		if fill != "" {
+			snap.Unlisted["search_text_versions_fill"] = identifierTableFingerprint{Rows: 1, Images: fill}
+		}
+		if facts != "" {
+			snap.Unlisted["issue_facts_cursor"] = identifierTableFingerprint{Rows: 1, Images: facts}
+		}
+		return snap
+	}
+	const (
+		fillAt9      = `{"rows":{"1":{"id":1,"event_id":9}}}`
+		fillUnread   = `{"rows":{"1":{"id":1,"event_id":null}}}`
+		factsAt10    = `{"rows":{"events":{"name":"events","position":10}}}`
+		noCursorRow  = `{"rows":{}}`
+		newestEvent  = 10
+		earlierEvent = 9
+	)
+	workers := func(owed []r4CursorWorker) []string {
+		var names []string
+		for _, cursor := range owed {
+			names = append(names, cursor.worker)
+		}
+		return names
+	}
+	if position, runs := r4KeywordFillCursor.at(capture(fillAt9, factsAt10)); position != 9 || !runs {
+		t.Fatalf("the fill cursor in a capture's guard image stands at %d (runs=%t), want 9", position, runs)
+	}
+	if got := workers(r4CursorsOwed(capture(fillAt9, factsAt10), newestEvent)); !slices.Equal(got, []string{r4KeywordFillCursor.worker}) {
+		t.Fatalf("a fill cursor at 9 must be owed against the newest event 10, and a facts cursor at 10 not: %v", got)
+	}
+	if got := workers(r4CursorsOwed(capture(fillAt9, factsAt10), earlierEvent)); len(got) != 0 {
+		t.Fatalf("cursors at or past the newest event owe nothing: %v", got)
+	}
+	if got := workers(r4CursorsOwed(capture(fillUnread, factsAt10), newestEvent)); !slices.Equal(got, []string{r4KeywordFillCursor.worker}) {
+		t.Fatalf("a cursor whose position cannot be read must be owed: %v", got)
+	}
+	if position, runs := r4KeywordFillCursor.at(capture(noCursorRow, "")); position != 0 || runs {
+		t.Fatalf("an image with no cursor row gives (%d, %t), want (0, false)", position, runs)
+	}
+	if position, runs := r4LegionFactsCursor.at(capture("", "")); position != 0 || runs {
+		t.Fatalf("a capture with no image of the table gives (%d, %t), want (0, false)", position, runs)
+	}
+	if got := workers(r4CursorsOwed(capture(noCursorRow, ""), newestEvent)); len(got) != 0 {
+		t.Fatalf("a stack with no cursor row runs no cursor worker: %v", got)
+	}
+	compared := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"search_text_versions_fill": {PrimaryKey: []string{"id"},
+		Rows: map[string]map[string]json.RawMessage{"1": {"id": json.RawMessage(`1`), "event_id": json.RawMessage(`9`)}}}}}
+	if got := workers(r4CursorsOwed(compared, newestEvent)); !slices.Equal(got, []string{r4KeywordFillCursor.worker}) {
+		t.Fatalf("a snapshot that compares the fill cursor's table must be read from its rows: %v", got)
+	}
+}
+
+// TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents holds the wait a request
+// capture takes before its closing snapshot (famMiscSendSettled) to a real database whose cursor
+// tables lie outside the capture's compared set: with both cursors at the newest event it waits
+// for nothing, and once the window writes an event it returns only after each cursor, moved some
+// moments later, stands at that event.
+func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the wait's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	write := func(t *testing.T, statement string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`create table events (id bigint primary key)`,
+		`create table search_text_versions_fill (id int primary key, event_id bigint not null)`,
+		`create table issue_facts_cursor (name text primary key, position bigint not null)`,
+		`insert into events select generate_series(1, 9)`,
+		`insert into search_text_versions_fill values (1, 9)`,
+		`insert into issue_facts_cursor values ('events', 9)`,
+	} {
+		write(t, statement)
+	}
+	before, err := captureEffectTables(ctx, pool, nil, nil)
+	if err != nil {
+		t.Fatalf("the capture's opening snapshot: %v", err)
+	}
+	for _, table := range []string{"search_text_versions_fill", "issue_facts_cursor"} {
+		if _, compared := before.Rows[table]; compared {
+			t.Fatalf("the capture compares %s, which a request capture holds outside its compared set", table)
+		}
+	}
+	if r4AwaitCursors(t, pool, "a capture whose cursors stand at the newest event", before) {
+		t.Fatal("cursors at the newest event must owe no wait")
+	}
+	write(t, `insert into events values (10)`)
+	moved := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_, err := pool.Exec(ctx, `update search_text_versions_fill set event_id = 10`)
+		if err == nil {
+			time.Sleep(300 * time.Millisecond)
+			_, err = pool.Exec(ctx, `update issue_facts_cursor set position = 10 where name = 'events'`)
+		}
+		moved <- err
+	}()
+	if !r4AwaitCursors(t, pool, "a capture whose window wrote event 10", before) {
+		t.Fatal("cursors behind the window's event must be waited for")
+	}
+	var fill, facts int64
+	if err := pool.QueryRow(ctx, `select (select event_id from search_text_versions_fill), (select position from issue_facts_cursor where name = 'events')`).Scan(&fill, &facts); err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	if fill < 10 || facts < 10 {
+		t.Fatalf("the wait returned with the fill cursor at %d and the facts cursor at %d, before the window's event 10", fill, facts)
+	}
+	if err := <-moved; err != nil {
+		t.Fatalf("move the cursors: %v", err)
 	}
 }
 
