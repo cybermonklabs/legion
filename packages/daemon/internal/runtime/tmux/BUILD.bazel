@@ -125,7 +125,6 @@ go_test(
     # (services). So it runs in the sandbox under block-network, reads no server a job runs, and its
     # passes are cached on those binaries' bytes. Its real-tmux tests run the declared tmux (tools),
     # Ubuntu 24.04's build first on PATH.
-    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "omp",
