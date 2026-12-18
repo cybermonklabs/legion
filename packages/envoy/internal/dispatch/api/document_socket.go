@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// documentSocketPattern is the path of the document socket, which register mounts beside the
-// table (documentSocketPath).
 const documentSocketPattern = "/ws/doc/{room}"
 
 // docSocketCredentialRefusal is the message of apicode.DocSocketCredentialRefused. It names no
@@ -78,14 +76,19 @@ type tokenSocketCaller struct {
 	caller atomic.Pointer[model.Actor]
 }
 
-// tokenSocketCallerKey carries a document socket's tokenSocketCaller on its request's context.
 type tokenSocketCallerKey struct{}
 
-// holdTokenSocketCaller puts one empty tokenSocketCaller on the request's context for next: the
-// holder decideDocumentSocketWrite fills and documentSocketStillResolves reads, which share it
-// because the heartbeat's copy of the request is made inside this.
+// holdTokenSocketCaller puts one empty tokenSocketCaller on the context of a request that presents
+// a broker-issued token, for next: the holder decideDocumentSocketWrite fills and
+// documentSocketStillResolves reads, which share it because the heartbeat's copy of the request is
+// made inside this. A request that presents no token gets none, since both take their sign-in
+// branch for it.
 func holdTokenSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, presented := ciphertoken.Presented(r); !presented {
+			next(w, r)
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), tokenSocketCallerKey{}, &tokenSocketCaller{})))
 	}
 }
@@ -95,9 +98,6 @@ func holdTokenSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 // person's browser, or a broker-issued token's caller with the token's credential and its list.
 type documentSocketReaderKey struct{}
 
-// withDocumentSocketCaller is ctx carrying the caller the document service takes for the socket
-// (docs.WithSocketCaller) and reader, whose sight the project check reads the room's project by
-// (seenDocumentSocket).
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, reader model.Actor) context.Context {
 	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, reader)
 }
