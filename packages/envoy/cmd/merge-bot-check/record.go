@@ -205,6 +205,11 @@ type githubGroupsRecord struct {
 	// Fault names the planted fault, empty for the measurement itself.
 	Fault   string  `json:"fault,omitempty"`
 	Ruleset ruleset `json:"ruleset"`
+	// RulesetBypass is current_user_can_bypass on Ruleset as the bot's token reads it, empty when
+	// unread. MainRules are the rules GitHub applies to main, nil when unread: they show whether
+	// Ruleset holds main at all.
+	RulesetBypass string        `json:"current_user_can_bypass"`
+	MainRules     *[]branchRule `json:"main_rules"`
 	// Workflows are the checker's workflow files as main held them for the group, after any setup.
 	Workflows []workflowFile `json:"workflows"`
 	// Setup lands the pull request that wrote the workflows when main lacked one or held another

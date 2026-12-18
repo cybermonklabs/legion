@@ -151,8 +151,15 @@ re-send the write to the repository the old name now names. It then reads the on
 that requires `merge-bot` (`scratchNoQueueRuleset`). That ruleset must be `active` and hold
 `required_linear_history`, a `pull_request` rule whose allowed merge methods are `squash`
 alone, no `merge_queue` rule, and `merge-bot` required from App 5341240 alone. No other
-ruleset may hold a `merge_queue` rule. A ruleset that does not hold all of these gives UNKNOWN
-before any write, and its record replays as FAIL or UNKNOWN.
+ruleset may hold a `merge_queue` rule. The bot's token must read `current_user_can_bypass`
+`never` on that ruleset, since a token that may bypass merges past every rule; GitHub answers
+that field to an installation token (`never` on merge-queue-spike's ruleset 28951581, read on
+2026-12-18). The rules GitHub applies to `main` (`/rules/branches/main`) must hold, from that
+ruleset, `required_linear_history`, a `pull_request` rule with `squash` alone and `merge-bot`
+required from App 5341240, with no `merge_queue` rule from any ruleset: a ruleset that targets
+another branch or a tag holds `main` to none of its rules. A ruleset that does not hold all of
+these gives UNKNOWN before any write, and its record, which keeps the bypass value and `main`'s
+rules, replays as FAIL or UNKNOWN.
 
 The run:
 
@@ -198,10 +205,14 @@ member head, or workflow-run list, or a run list that does not hold the staging 
 staging ref that started no workflow run, or no run of the staging workflow, gives UNKNOWN
 too, since the route's own test is then missing.
 
-`--fault` plants one arm of `c-github-groups`, run alone, and the check must fail naming it:
+`--fault` plants one arm of `c-github-groups` in a live run, run alone, and the check must fail
+naming it. A replay takes the fault from its record, so `--fault` with `--from-file` is a usage
+error:
 
 - `other-app-success` (a): the first member's head carries `merge-bot` from GitHub Actions and
-  none from the bot. GitHub must refuse its merge with 405, and the member stays open.
+  none from the bot. GitHub must refuse its merge with a 405 that names `merge-bot`, and the
+  member stays open. A merge of the planted head reads UNKNOWN: the arm then measured nothing
+  GitHub enforced.
 - `merge-commit` (b): the last member's call sends `merge_method` `merge`, and the
   squash-only ruleset refuses it. A recorded merge that leaves a commit of two parents on
   `main`, or no squash commit for a member, fails too (`two-parents.json`,

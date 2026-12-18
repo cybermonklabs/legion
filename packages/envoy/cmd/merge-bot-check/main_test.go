@@ -94,7 +94,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		facts []string
 	}{
 		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
-		{"github-groups", []string{"staging ref", "ci-ok", "scratch", "reads main", "squash", "App 5341240", "one parent", "staging tree", "no merge group", "5 minutes", "staging run's pass", "workflow-run list", "UNKNOWN", "other-app-success", "untested-order"}},
+		{"github-groups", []string{"staging ref", "ci-ok", "scratch", "reads main", "squash", "App 5341240", "one parent", "staging tree", "no merge group", "5 minutes", "staging run's pass", "workflow-run list", "UNKNOWN", "other-app-success", "untested-order", "a merge of the planted head reads UNKNOWN", "current_user_can_bypass", "the rules GitHub applies to main"}},
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
 		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
