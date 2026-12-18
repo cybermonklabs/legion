@@ -31,10 +31,9 @@ changes: a caller that names no --bind listens where it always did.
 It makes no fetch of its own: every byte it sends upstream is one a client sent it. It is Python
 3 from the runner image, with nothing to install.
 
-How each client meets it. Measured in a Legion issue pod on 2026-11-07 with curl 8.14.1, bun
-1.4.4, gh 2.98.0, git 2.47.3 and node v24.22.1, the git and node lines again on 2026-11-20, against
-a proxy that answers as this one does, counting the proxy's own log lines per request; a runner
-carries other versions.
+How each client meets it, as curl 8.14.1, bun 1.4.4, gh 2.98.0, git 2.47.3 and node v24.22.1 met
+a proxy that answers as this one does, counted from the proxy's own log lines per request; a
+runner carries other versions.
 
   Which variable each reads. curl over plain http reads http_proxy and not HTTP_PROXY. curl, bun,
   gh and git over https read https_proxy and HTTPS_PROXY: with HTTPS_PROXY the only proxy name
