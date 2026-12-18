@@ -848,7 +848,7 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 
 // TestARaiseGivesUpAfterFiveSeconds: an epoch-2 transaction of FENCEA's daemon
 // held at afterFenceGate past the raise's bound makes a raise to 3 wait on the gate and then answer
-// 503 FENCE_BUSY with Retry-After: 1, no sooner than legion.RaiseLockTimeout after it was sent, at
+// 503 FENCE_BUSY with Retry-After: 1, no sooner than 5 s and sooner than 6.5 s after it was sent, at
 // both versions; the fence stays at 2, and the held write commits once released.
 func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 	t.Parallel()
@@ -867,8 +867,9 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 		busy := testwait.Receive(t, version+": the raise to 3", raise)
 		waited := time.Since(sent)
 		requireFenceRefusal(t, version+": the raise to 3 past its bound", busy, http.StatusServiceUnavailable, contracts.FenceBusyCode, "1")
-		if waited < legion.RaiseLockTimeout {
-			t.Errorf("%s: the raise answered FENCE_BUSY %v after it was sent, before its lock wait's bound of %v", version, waited, legion.RaiseLockTimeout)
+		// 5 s is the raise's lock wait; the 1.5 s above it is the request's own path around that wait.
+		if waited < 5*time.Second || waited >= 6500*time.Millisecond {
+			t.Errorf("%s: the raise answered FENCE_BUSY %v after it was sent, want no sooner than 5 s, its lock wait's bound, and sooner than 6.5 s", version, waited)
 		}
 		requireSameFence(t, version+": the fence after FENCE_BUSY", answerLegionFence(rig.fence(t, fenceTestProject)), stood)
 		release()
@@ -1693,6 +1694,29 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 		t.Errorf("the refused write stored the tester %q, want none", got)
 	}
 	rig.requireChecksCounted(t, "the queued write", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+}
+
+// TestTheFirstRaiseCutsAnUnfencedWrite: a write of FENCEA's daemon that names no epoch while the
+// fence stands at 0 passes the first check unfenced and is held there (afterFenceCheck). The
+// project's first raise, to 1, is taken; released, the write's transaction, whose step runs at
+// epoch 0, is refused at that step: the write answers 409 STALE_EPOCH and stores nothing.
+func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	checks := rig.checkCounts(t)
+	request := rig.publishRequest(t, fenceTestProject, 0, "ses-unfenced-before-the-first-raise", "")
+	request.Header.Del(contracts.LegionEpochHeader)
+	reached, release := rig.check.arm(t)
+	write := rig.sent(request)
+	testwait.Receive(t, "the unfenced write to pass the first check", reached)
+	requireFenceAnswer(t, "the project's first raise, to 1", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 1)), fenceTestProject, 1)
+	release()
+	requireFenceRefusal(t, "the unfenced write once the fence stands at 1", testwait.Receive(t, "the held write", write),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	if got := rig.tester(t, fenceTestProject); got != "" {
+		t.Errorf("the refused unfenced write stored the tester %q, want none", got)
+	}
+	rig.requireChecksCounted(t, "the unfenced write", checks, map[string]int64{"request/unfenced": 1, "transaction/stale_epoch": 1})
 }
 
 // TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence: an epoch-2 write of FENCEA's daemon
