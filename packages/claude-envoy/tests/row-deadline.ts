@@ -10,9 +10,10 @@
  *
  * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`, and
  * `beforeTheGuard` names the fact it waited for and what the child wrote. In a row on the
- * command's longer guard they would give up inside `ROW_GUARD_MS`, so no such row waits here: a
- * wait through `@legion/test-fixtures/wait` ends at the row's deadline instead, and `collected`
- * still reads child output for it.
+ * command's longer guard they would give up inside `ROW_GUARD_MS`, so such a row waits here only
+ * for a cleanup after it has failed, as `heldOnTurnRecord` (`./envoy-channel-server.test.ts`)
+ * does; any other wait of such a row goes through `@legion/test-fixtures/wait` and ends at the
+ * row's deadline, and `collected` still reads child output for it.
  */
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import type { Subprocess } from "bun"

@@ -22,7 +22,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { z } from "zod"
@@ -73,9 +73,13 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 // were registered, and a server still running when its directory is removed writes its state back
 // into it (`state/codex-servers/<pid>`), which outlives the row.
 const stops: (() => Promise<void>)[] = []
+const STOPS_GUARD_MS = 60_000
 afterEach(async () => {
+  // A stop's waits end at the row's deadline, which can fall past this hook's own guard: count
+  // them from the hook's start, so a stuck stop fails by its wait's name, not Bun's hook timeout.
+  restartRowGuard(STOPS_GUARD_MS)
   for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
+}, STOPS_GUARD_MS)
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
