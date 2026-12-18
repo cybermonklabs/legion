@@ -943,7 +943,11 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
-The witness reads only the routes, test hooks and tables the server already has and adds no hook of its own, so it measures a build's server and web unchanged.
+The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
+One hook it reads is there for it: each process counts the passes of its schema-admission re-check (`GET /api/v1/artifacts/_test/schema-rechecks`), and after the settled verdict the witness waits until a pass has run on every process, within three live windows of the registry, before it reads the verdict again (`e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
+The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
+A process of a build before the count answers the hook 404, which fails the row: a two-build run's Dispatch B must be a build that counts its passes.
+Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
