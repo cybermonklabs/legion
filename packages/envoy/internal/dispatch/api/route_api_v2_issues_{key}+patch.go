@@ -90,7 +90,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
-			"above the issue has is none of its own. "+
+			"above the issue has is none of its own. "+issueRankText+" "+
 			"advances replaces the whole own-priority set, with [] clearing it. Inherited entries are not the issue's own relations. "+
 			"More than "+countInWords(contracts.MaxIssueAdvances, "priority ID")+" before deduplication, an unknown ID or a gone priority is 400 ADVANCES_INPUT. "+
 			"A stale advances_revision is 409 ADVANCES_REVISION, naming the stored revision. Without a revision, only one relation may change. "+
@@ -189,6 +189,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			rankInvalidRefusal,
+			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 		)...),
 	}
