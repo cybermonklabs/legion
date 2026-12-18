@@ -81,6 +81,12 @@ export async function setLauncherCredentials(
 export async function setMachineLogins(logins: readonly FakeMachineLogin[]): Promise<void> {
   if (!usesFakeBroker)
     test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  await seedMachineLogins(logins);
+}
+
+/** The write `setMachineLogins` makes, outside a Playwright row: the docs shots
+ *  (`docs/site/media/shots.config.ts`) run against the harness's fake broker, always. */
+export async function seedMachineLogins(logins: readonly FakeMachineLogin[]): Promise<void> {
   await fixtureRequest("/__fixture/machine-logins", logins);
 }
 

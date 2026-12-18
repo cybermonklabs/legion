@@ -134,6 +134,15 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The live frames the stubbed layer's builders import by relative path
+# (packages/dispatch/e2e/stub/answers/builders/live.ts), which each browser group's closure action
+# walks (//packages/dispatch:e2e_closure_srcs).
+filegroup(
+    name = "reads_dispatch_closure",
+    srcs = glob(["fixtures/live/**"]),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 filegroup(
     name = "reads_dispatch_web",
     srcs = glob([

@@ -26,6 +26,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
@@ -143,7 +144,15 @@ bun_test(
         source
         for source in _LANE_DATA
         if not ("packages/dispatch/" + source).startswith("packages/dispatch/e2e/acceptance/")
+    ] + [
+        # model-aid-timing.test.ts and model-aid-timing-missing-command.test.ts run
+        # e2e/acceptance/model-aid-timing.sh, which sources lib.sh beside it and reads its aid files
+        # and the saved answers of its fixture.
+        "e2e/acceptance/lib.sh",
+        "e2e/acceptance/model-aid-timing.sh",
     ] + glob([
+        "e2e/acceptance/model-aid-timing.d/**",
+        "e2e/acceptance/model-aid-timing.fixture/**",
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
@@ -360,6 +369,24 @@ bun_script_test(
     script = "census:structure",
 )
 
+# The design rules (`bun run census:ui`, web/scripts/census/groups/design.ts) over the tracked
+# source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
+# install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
+# a change elsewhere reuses its result.
+bun_script_test(
+    name = "census_design",
+    data = glob([
+        "web/scripts/census/**",
+        "web/design-pending/**",
+        "web/src/**",
+    ]) + [
+        "//packages/design:srcs",
+        "//packages/proof-editor:srcs",
+    ],
+    git_index = True,
+    script = "census:ui",
+)
+
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
@@ -488,8 +515,9 @@ filegroup(
 )
 
 # What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
-# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
-# app imports by relative path. Not the specs (each group declares its own), the test files, the
+# with a module's extension, as e2e/browser-imports.ts resolves them, the pmdoc files the web app
+# and the stubbed layer import by relative path, and the live frames of packages/contracts the
+# stubbed layer's builders import. Not the specs (each group declares its own), the test files, the
 # harness's own tests and their fixtures (e2e/__tests__) and the screenshots: no harness module
 # imports one, so a change to one of them reaches no group's closure, unless
 # e2e/browser-reads.bzl lists it. An import of a file outside this list fails the action. A file a
@@ -528,7 +556,10 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ],
-    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+    ) + [
+        "//packages/contracts:reads_dispatch_closure",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
 )
 
 # The files a browser spec group reads that are no module of its import graph: the harness's

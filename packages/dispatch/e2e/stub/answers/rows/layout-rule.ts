@@ -2,6 +2,8 @@
  *  reads, and the document tabs also serve the Yjs document whose contents the layout measures.
  *  The stress state already holds the issue's head and the spec's shown version as read, so the
  *  Conversation and Spec send no mark on any of the sweep's later loads. */
+import { layoutRuleTitle } from "../../../layout-check";
+import { layoutRoutes } from "../../../layout-routes";
 import type { RowSpec } from "../types";
 import {
   LAYOUT_STRESS_EVERY_PAGE,
@@ -284,9 +286,11 @@ const DOCUMENT_ROUTES = [
 ] as const;
 
 function row(route: string, entries: readonly string[], state = "layout-stress"): RowSpec {
+  const layoutRoute = layoutRoutes.find((candidate) => candidate.name === route);
+  if (layoutRoute === undefined) throw new Error(`e2e/layout-routes.ts holds no route ${route}`);
   return {
     file: "layout-rule.stub.e2e.ts",
-    title: `${route} breaks no layout rule from 360 to 1920 px @pr`,
+    title: layoutRuleTitle(layoutRoute),
     state,
     entries,
   };
