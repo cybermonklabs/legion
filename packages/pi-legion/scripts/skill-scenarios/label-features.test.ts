@@ -17,6 +17,7 @@ import {
   attestPlan,
   FEATURE_PLANS,
   keptLabelFeatures,
+  labelFeaturesCommand,
   labelTree,
   readLabelFeatures,
   subOwnerPlan,
@@ -1002,4 +1003,33 @@ test("attestation keeps split required when either several tasks or needs cannot
       ownerCasesCells(scoredFeatureRun(label, label)).find((cell) => cell.cell === "set:split")
     ).toMatchObject({ verdict: "UNKNOWN", count: 24 });
   }
+});
+
+// Catches: a kept build that a later call runs after the program's source changed, so a read runs
+// the program as it was; a source built again at every call; or a build kept under an overlay.
+test("the label-features program is built again in one process when its source changes, kept while it does not, and run by go run under an overlay", () => {
+  requireHostTools("go");
+  const dir = fresh("program");
+  const source = path.join(dir, "main.go");
+  const env = { ...process.env, PATH: `${hostBin}:${process.env.PATH ?? ""}` };
+  const says = (word: string) =>
+    writeFileSync(
+      source,
+      `package main\n\nimport "fmt"\n\nfunc main() { fmt.Println(${JSON.stringify(word)}) }\n`
+    );
+  const run = (argv: readonly string[]) => {
+    const got = Bun.spawnSync([...argv], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+    if (got.exitCode !== 0) throw new Error(got.stderr.toString());
+    return got.stdout.toString().trim();
+  };
+  says("one");
+  const first = labelFeaturesCommand(dir, env, source);
+  expect(run(first)).toBe("one");
+  expect(labelFeaturesCommand(dir, env, source)).toEqual(first);
+  says("two");
+  const second = labelFeaturesCommand(dir, env, source);
+  expect(second).not.toEqual(first);
+  expect(run(second)).toBe("two");
+  const overlay = { ...env, GOFLAGS: `-overlay=${path.join(dir, "overlay.json")}` };
+  expect(labelFeaturesCommand(dir, overlay, source)).toEqual(["go", "run", source]);
 });

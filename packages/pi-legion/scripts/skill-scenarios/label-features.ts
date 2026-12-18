@@ -7,6 +7,7 @@
  * which of those roles attest an implementation task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -183,19 +184,51 @@ function command(label: string, argv: string[], env: Environment) {
   return result.stdout.toString().trimEnd();
 }
 
-let labelFeaturesBinary: string | undefined;
+/** The program readLabelFeatures runs in each label. */
+const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-/** label-features.go, built once in this process: it imports the standard library alone, so one
- * build serves every label, where `go run` loaded and linked it again for each read, most of a
- * second each on a 4-CPU runner. The directory goes as the process exits. */
-function labelFeaturesProgram(env: Environment): string {
-  if (labelFeaturesBinary !== undefined) return labelFeaturesBinary;
-  const dir = mkdtempSync(path.join(os.tmpdir(), "label-features-program-"));
-  process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
-  const binary = path.join(dir, "label-features");
-  command(import.meta.dir, ["go", "build", "-o", binary, "label-features.go"], env);
-  labelFeaturesBinary = binary;
-  return binary;
+/** The variables of a build's environment that change what `go build` makes of one source file. */
+const GO_BUILD_VARIABLES = [
+  "GOFLAGS",
+  "GOOS",
+  "GOARCH",
+  "CGO_ENABLED",
+  "GOEXPERIMENT",
+  "GOTOOLCHAIN",
+] as const;
+
+/** This process's builds of a program, by the sha256 of its source and its GO_BUILD_VARIABLES. */
+const programBuilds = new Map<string, string>();
+let programDirectory: string | undefined;
+
+/**
+ * The command that runs the Go program `source` in `label` under `env`, as `go run <source>` ran
+ * it there: a binary built from `source` in `label`, kept for a later call with the same bytes of
+ * `source` and the same GO_BUILD_VARIABLES, where `go run` loaded and linked the program again for
+ * each read, most of a second each on a 4-CPU runner. Where GOFLAGS names an overlay, whose files
+ * no key here reads, it is `go run` itself. The builds' directory goes as the process exits.
+ */
+export function labelFeaturesCommand(
+  label: string,
+  env: Environment,
+  source = LABEL_FEATURES_GO
+): string[] {
+  if (/(?:^|\s)--?overlay(?:[=\s]|$)/.test(env.GOFLAGS ?? "")) return ["go", "run", source];
+  const key = createHash("sha256")
+    .update(readFileSync(source))
+    .update(JSON.stringify(GO_BUILD_VARIABLES.map((name) => env[name] ?? null)))
+    .digest("hex");
+  const built = programBuilds.get(key);
+  if (built !== undefined) return [built];
+  if (programDirectory === undefined) {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "label-features-program-"));
+    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+    programDirectory = directory;
+  }
+  const binary = path.join(programDirectory, key);
+  command(label, ["go", "build", "-o", binary, source], env);
+  programBuilds.set(key, binary);
+  return [binary];
 }
 
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
@@ -294,7 +327,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(JSON.parse(command(label, [labelFeaturesProgram(env), label], env)));
+      .parse(JSON.parse(command(label, [...labelFeaturesCommand(label, env), label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -398,7 +431,9 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
-            JSON.parse(command(label, [labelFeaturesProgram(env), "-step-roles", label], env))
+            JSON.parse(
+              command(label, [...labelFeaturesCommand(label, env), "-step-roles", label], env)
+            )
           );
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that

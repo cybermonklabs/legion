@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { format } from "node:util";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -24,7 +25,7 @@ import {
   routes,
   TEXT_ROUTES,
 } from "./dispatch-routes";
-import { scoredRunRow } from "./score";
+import { NoScoredRun, scoredRunRow } from "./score";
 import { clauseOf as clause } from "./scored-run-fixtures";
 import { controllerP0CaseCell, controllerP0Cells, scoreControllerP0Run } from "./scored-runs";
 import {
@@ -181,6 +182,56 @@ function transcriptCalls(entries: readonly (readonly [name: string, args: object
   };
 }
 
+/** `bun score.ts runs <runs> --run <name>`: its exit code and what it printed. */
+function scoreCommand(runs: string, name: string) {
+  const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+    process.execPath,
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    runs,
+    "--run",
+    name,
+  ]);
+  return {
+    exitCode: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+/** Runs `call` with what it writes on stdout and stderr, through either stream or the console,
+ * kept from the test's own output and answered beside what it returned or threw. */
+function printed<T>(call: () => T): { value?: T; threw?: string; stdout: string; stderr: string } {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const chunk = (into: string[]) =>
+    ((text: string | Uint8Array) => {
+      into.push(typeof text === "string" ? text : Buffer.from(text).toString());
+      return true;
+    }) as typeof process.stdout.write;
+  const line =
+    (into: string[]) =>
+    (...args: unknown[]) => {
+      into.push(`${format(...args)}\n`);
+    };
+  const { log, info, debug, warn, error } = console;
+  const writes = { out: process.stdout.write, err: process.stderr.write };
+  console.log = console.info = console.debug = line(stdout);
+  console.warn = console.error = line(stderr);
+  process.stdout.write = chunk(stdout);
+  process.stderr.write = chunk(stderr);
+  try {
+    return { value: call(), stdout: stdout.join(""), stderr: stderr.join("") };
+  } catch (thrown) {
+    const threw = thrown instanceof Error ? thrown.message : String(thrown);
+    return { threw, stdout: stdout.join(""), stderr: stderr.join("") };
+  } finally {
+    Object.assign(console, { log, info, debug, warn, error });
+    process.stdout.write = writes.out;
+    process.stderr.write = writes.err;
+  }
+}
+
 function plantCli(options: Planted = {}) {
   const run = plant({ writes: [], ...options });
   run.json("dispatch.json", {
@@ -200,23 +251,23 @@ function plantCli(options: Planted = {}) {
     if (row.outcome === "rig-error") throw new Error(row.error);
     return row;
   };
-  /** `score.ts runs <runs> --run <name>`'s row, scored in this process. */
-  const scoreRun = () => scored(scoredRunRow(run.runs, run.name));
+  /** `score.ts runs <runs> --run <name>`'s row, scored in this process and held to what the
+   * command's run showed for it: the call throws nothing (the command's exit 0), writes nothing on
+   * stdout or stderr (the command printed its row alone), and its row is read back through JSON,
+   * as the command's stdout was. */
+  const scoreRun = () => {
+    const { value, threw, stdout, stderr } = printed(() => scoredRunRow(run.runs, run.name));
+    expect({ threw, stdout, stderr }).toEqual({ threw: undefined, stdout: "", stderr: "" });
+    return scored(RunRow.parse(JSON.parse(JSON.stringify(value))));
+  };
   /** The same row from the command itself, which exits 0 and prints nothing on stderr. */
   const scoreRunCli = () => {
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "runs",
-      run.runs,
-      "--run",
-      run.name,
-    ]);
-    expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    const result = scoreCommand(run.runs, run.name);
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
       exitCode: 0,
       stderr: "",
     });
-    return scored(RunRow.parse(JSON.parse(result.stdout.toString())));
+    return scored(RunRow.parse(JSON.parse(result.stdout)));
   };
   return { ...run, scoreRun, scoreRunCli };
 }
@@ -2347,6 +2398,63 @@ test("controller-p0 T5 usage: both archived help forms after the 403 pass on bot
     `pod-calls.jsonl: agent-secrets --help at ${firstHelp}`,
     `pod-calls.jsonl: agent-secrets --help at ${secondHelp}`,
   ]);
+});
+
+// Most rows score in this process (scoreRun). The T5 usage row above and these three hold
+// score.ts's command to the same scoring on each path of `runs --run`: a scored run, a rig error, a
+// name of no run, and a forward run, which the command scores apart from scoredRunRow.
+test("score.ts runs --run prints the rig error of a controller-p0 run that never finished as scoredRunRow gives it, and exits 0", () => {
+  const run = plantCli();
+  writeFileSync(run.file("out.txt"), "");
+  const command = scoreCommand(run.runs, run.name);
+  const row = scoredRunRow(run.runs, run.name);
+  expect(row).toMatchObject({
+    outcome: "rig-error",
+    run: run.name,
+    error: "out.txt has no exit= line: the run never finished",
+  });
+  expect({ exitCode: command.exitCode, stderr: command.stderr }).toEqual({
+    exitCode: 0,
+    stderr: "",
+  });
+  expect(RunRow.parse(JSON.parse(command.stdout))).toEqual(row);
+});
+
+test("score.ts runs --run refuses the name of no run on disk as scoredRunRow does: its reason on stderr and exit 2", () => {
+  const runs = path.join(fresh(), "runs");
+  mkdirSync(runs);
+  const name = "controller-p0-claude-head-1";
+  const command = scoreCommand(runs, name);
+  let refusal: unknown;
+  try {
+    scoredRunRow(runs, name);
+  } catch (error) {
+    refusal = error;
+  }
+  expect(refusal).toBeInstanceOf(NoScoredRun);
+  expect(command).toEqual({
+    exitCode: 2,
+    stdout: "",
+    stderr: `score.ts: ${(refusal as Error).message}\n`,
+  });
+});
+
+test("score.ts runs --run prints the row a forward run's scoring writes to row.json, and exits 0", () => {
+  const runs = path.join(fresh(), "runs");
+  const name = "forward-only-retro-defect-head-1";
+  mkdirSync(path.join(runs, name), { recursive: true });
+  const command = scoreCommand(runs, name);
+  const written = readFileSync(path.join(runs, name, "row.json"), "utf8");
+  expect({ exitCode: command.exitCode, stderr: command.stderr }).toEqual({
+    exitCode: 0,
+    stderr: "",
+  });
+  expect(command.stdout).toBe(written);
+  expect(RunRow.parse(JSON.parse(written))).toMatchObject({
+    outcome: "rig-error",
+    run: name,
+    scenario: "forward-only",
+  });
 });
 
 test.each([
