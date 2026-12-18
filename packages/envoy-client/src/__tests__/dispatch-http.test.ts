@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   type ArchitectureSource,
+  CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
   type ItemBlocks,
@@ -25,6 +26,7 @@ import {
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { fakeSearchResponse } from "./fake-search-response";
 
@@ -700,7 +702,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues",
-      "/api/v1/issues/DSP-1",
+      "/api/v1/issues/DSP-1?referenced_by_count=none",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v1/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
@@ -714,7 +716,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/versions",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1",
+      "/api/v1/issues/DSP-1?referenced_by_count=none",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
@@ -1353,7 +1355,8 @@ describe("DispatchClient", () => {
         () => "",
         (error: Error) => error.message
       );
-    const request = "GET http://dispatch.test/api/v1/issues/DSP-1 answered ";
+    const request =
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered ";
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
 
     const unauthorized = await refusal(client);
@@ -1494,7 +1497,7 @@ describe("DispatchClient", () => {
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
-      `${configured}/api/v1/issues/DSP-1`,
+      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
       `${configured}/api/v1/issues/DSP-1/messages`,
@@ -1566,7 +1569,7 @@ describe("DispatchClient", () => {
       );
 
       expect(message).toStartWith(
-        "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 with "
+        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with "
       );
     }
   }, 5_000);
@@ -1739,7 +1742,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
@@ -1763,7 +1766,7 @@ describe("DispatchClient", () => {
       )
     ).rejects.toThrow();
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
-      "",
+      "?referenced_by_count=none",
       "?after=0&limit=200",
       "?after=200&limit=200",
     ]);
@@ -1778,7 +1781,7 @@ describe("DispatchClient", () => {
       Array.from({ length: 10 }, (_, index) => index + 1)
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
-      "",
+      "?referenced_by_count=none",
       "?after=40&limit=10",
     ]);
   });
@@ -2299,7 +2302,7 @@ describe("DispatchClient waits out Retry-After", () => {
     ]);
     const { writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
-    const callerKey = "askgate-doc.3f7a91";
+    const callerKey = "caller-doc.3f7a91";
 
     await expect(
       client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
@@ -2755,6 +2758,35 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(state.waits).toEqual([]);
     }
   );
+
+  // A test handoff whose wait for its issue's check states ran out is answered
+  // 503 CHECK_STATES_UNSETTLED: Dispatch's verdict, after which it recorded nothing, and the one
+  // 5xx its keyed layer keeps as a key's answer (`isStoredKeyAnswer`). `dispatch api`'s write of
+  // the handoff (`sendRoute`), which carries no key, is refused with it as it came: sent once,
+  // with no wait, and no write whose outcome is unknown, unlike the 503 DATABASE_BUSY above.
+  test("sendRoute's POST answered 503 CHECK_STATES_UNSETTLED is not sent again and ends as Dispatch's refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, CHECK_STATES_UNSETTLED)]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    const error = await client
+      .sendRoute(
+        "POST",
+        "/api/v1/issues/DSP-1/handoffs/test",
+        JSON.stringify({ actor, body: "{}" })
+      )
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: CHECK_STATES_UNSETTLED, status: 503, fromDispatch: true });
+    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(keysOf(requests)).toEqual([undefined]);
+    expect(state.waits).toEqual([]);
+  });
 
   // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
   // a 503 to that resend can come after an earlier statement of the write committed, so the write
@@ -3391,5 +3423,44 @@ describe("a path value that is empty", () => {
       expect((refusal as Error).message, place).toContain(place);
     }
     expect(asked).toEqual([]);
+  });
+});
+
+describe("write recipients negotiation", () => {
+  test("array writes accept both the negotiated wrapper and an older server's array", async () => {
+    for (const negotiated of [false, true]) {
+      const payload = negotiated
+        ? { value: [], write_recipients: { known: true, items: [], event_ids: [] } }
+        : [];
+      const { fetchImpl, requests } = fakeFetch([jsonResponse(payload)]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+      expect(await client.syncArchitectureSources("CORE")).toEqual(payload);
+      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
+        'return=representation; include="dispatch-recipients"'
+      );
+    }
+  });
+
+  test("bodiless writes accept a new representation and an older server's 204", async () => {
+    for (const negotiated of [false, true]) {
+      const payload = { value: null, write_recipients: { known: true, items: [], event_ids: [] } };
+      const { fetchImpl, requests } = fakeFetch([
+        negotiated ? jsonResponse(payload) : new Response(null, { status: 204 }),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+      const answer = await client.followAsk("ask-1", "session-1", actor);
+      expect(answer).toEqual(negotiated ? payload : undefined);
+      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
+        'return=representation; include="dispatch-recipients"'
+      );
+    }
   });
 });

@@ -25,6 +25,7 @@ import {
   type HasPart,
   HISTORICAL_PRESS_ENDPOINT,
   type Inputs,
+  markServer,
   PRESS_REQUEST_PART,
   PRESS_SERVER_PARTS,
   PRESS_STEPS,
@@ -35,7 +36,10 @@ import {
   type PressStep,
   REQUEST_PARTS,
   REQUEST_TIMING,
+  rowServer,
   type Sample,
+  selectionAssets,
+  selectionLabel,
 } from "./expert-path-schema";
 
 const PRESS_REQUEST_SOURCE = `RUM: the answering attempt's request start through response body, or press to the ${BOUND} bound for a request that had not answered by then`;
@@ -131,13 +135,18 @@ export function collectNamedPresses(
   marks: readonly Mark[],
   collect: Collect
 ): ByCohort<PressCoverage> | undefined {
-  const { build, issues, window } = input;
-  if (build === undefined) return;
+  const { selection, issues, window } = input;
+  if (selection === undefined) return;
+  const build = selectionLabel(selection);
   const requestWindow = namedPressLogWindow(window);
   const byRequest = new Map<string, RequestRow | null>();
-  for (const row of input.requests) {
-    if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
-      byRequest.set(row.requestId, byRequest.has(row.requestId) ? null : row);
+  const marginRequests = input.unmappedMarginRequests ?? [];
+  const marginRows = new Set(marginRequests);
+  for (const requests of [input.requests, marginRequests]) {
+    for (const row of requests) {
+      if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
+        byRequest.set(row.requestId, byRequest.has(row.requestId) ? null : row);
+      }
     }
   }
   const markIds = new Map<string, number>();
@@ -198,7 +207,7 @@ export function collectNamedPresses(
       requestMs !== undefined &&
       requestMs > 0 &&
       requestMs <= pressToMark;
-    const joined =
+    const matched =
       requestFits &&
       row !== undefined &&
       row !== null &&
@@ -207,17 +216,18 @@ export function collectNamedPresses(
       row.route === requestRoute &&
       row.method === (step === "inbox-open" ? "GET" : "POST") &&
       row.caller === mark.login &&
-      row.build === build &&
+      row.build === mark.build &&
       issueMatches &&
       row.elapsed <= requestMs &&
       handlerFitsPress(mark.at, pressToMark, draw, row);
+    const withServer = matched && !marginRows.has(row);
     // A replay with no timing ID has no log line of its own to join: its browser times count, and
     // it gives no server part. One that names a timing ID joins its log line as any request does.
     const replayed = requestFits && mark.requestReplayed === true && requestId === undefined;
     // A run over the bound whose request had not answered has no log line to join.
     const pending = overBound && mark.requestPending === true;
     const accepted =
-      joined || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
+      matched || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
     const bucket =
       !validDraw || !accepted
         ? "excluded"
@@ -234,12 +244,18 @@ export function collectNamedPresses(
       if (bucket === "excluded") continue;
       if ((mark.requestAttempts ?? 1) > 1) ++counts.retried;
       if (mark.requestReplayed === true) ++counts.replayed;
-      if (!joined) ++counts.withoutServer;
+      if (!withServer) ++counts.withoutServer;
     }
     if (!validDraw || !accepted) continue;
     const evidence = [input.sources.rum(mark)];
-    if (joined) evidence.push(input.sources.request(row));
-    const sample: Sample = { at: mark.at, login: mark.login, ms: draw, evidence };
+    if (matched) evidence.push(input.sources.request(row));
+    const sample: Sample = {
+      at: mark.at,
+      login: mark.login,
+      ms: draw,
+      server: markServer(selection, mark),
+      evidence,
+    };
     // A run over the bound ranks above every measured one in the rows it reaches.
     const run: Sample = overBound ? { ...sample, overBound: true } : sample;
     const whole = overBound || render === RENDER_SOURCE.element;
@@ -250,14 +266,15 @@ export function collectNamedPresses(
       pressSource(mark.name, step, whole),
       run
     );
-    if (joined) {
+    if (withServer) {
       collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
         ...sample,
         ms: row.elapsed,
         requestTiming: requestTiming(row),
+        server: rowServer(selection, row),
       });
     }
-    if (joined || replayed) {
+    if (matched || replayed) {
       collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, { ...sample, ms: requestMs });
     } else if (pending) {
       // The request had not answered at the bound, so the record names it as taking the bound.
@@ -278,18 +295,21 @@ export function collectRequestParts(
   collect: Collect,
   hasPart: HasPart
 ): Coverage["historicalAskAnswers"] {
+  const { selection } = input;
   const requestWindow = input.requestWindow ?? input.window;
   const historical =
-    input.build === undefined
+    selection === undefined
       ? {
           listsRead: input.askIssues !== undefined,
           counts: byCohort(() => ({ requests: 0, unassigned: 0 })),
         }
       : undefined;
+  const assets = selection === undefined ? undefined : selectionAssets(selection);
+  const whole = selection === undefined ? undefined : selectionLabel(selection);
   for (const row of input.requests) {
     if (
       !inWindow(row.at, requestWindow) ||
-      (input.build !== undefined && row.build !== input.build)
+      (assets !== undefined && (row.build === undefined || !assets.has(row.build)))
     )
       continue;
     const part = requestReadPart(row, input.issues);
@@ -306,12 +326,13 @@ export function collectRequestParts(
     }
     const serverPart = press === undefined ? undefined : pressServerPart(press, row.route);
     if (part === undefined && serverPart === undefined) continue;
-    const build = row.build ?? BUILD_UNKNOWN;
+    const build = whole ?? row.build ?? BUILD_UNKNOWN;
     const sample = {
       at: row.at,
       login: row.caller,
       ms: row.elapsed,
       requestTiming: requestTiming(row),
+      server: rowServer(selection, row),
       evidence: input.sources.request(row),
     };
     if (part) {
@@ -341,7 +362,7 @@ export function collectRequestParts(
       collect(
         step,
         part,
-        input.build ?? BUILD_UNKNOWN,
+        whole ?? BUILD_UNKNOWN,
         "Request log: no matching successful people’s requests",
         undefined,
         requestWindow
@@ -352,11 +373,12 @@ export function collectRequestParts(
 }
 
 export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart: HasPart): void {
+  const { selection } = input;
   for (const step of PRESS_STEPS) {
     for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
       if (hasPart(step, part)) continue;
       const source =
-        input.build !== undefined
+        selection !== undefined
           ? "Request log: no unique exact request join with a named RUM action"
           : part === ASK_ANSWER_PARTS[ROUTES.askAnswer] && input.askIssues === undefined
             ? "Request log: no issue ask lists to attribute answer requests to this issue"
@@ -364,10 +386,10 @@ export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart:
       collect(
         step,
         part,
-        input.build ?? BUILD_UNKNOWN,
+        selection === undefined ? BUILD_UNKNOWN : selectionLabel(selection),
         source,
         undefined,
-        input.build === undefined ? (input.requestWindow ?? input.window) : input.window
+        selection === undefined ? (input.requestWindow ?? input.window) : input.window
       );
     }
   }

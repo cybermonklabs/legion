@@ -20,6 +20,9 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

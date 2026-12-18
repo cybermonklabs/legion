@@ -8,25 +8,51 @@ The carry applies every map the target added since the branch's merge base B to 
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
 This build handles `file_rename`, `file_split` and `go_decl_extract`.
-A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A build that parses a kind but has no transform for it refuses that kind's maps as `unsupported-kind`.
+A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
 
-Build it from `main`'s `tools/` module, not from the branch you carry, which may predate the tool or a transform a newer move needs:
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
+Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+
+Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
+When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
 
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
-`go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+When you carry a branch of another repository, that repository holds only its move maps under `tools/moves`.
+Build in a clone of cybermonklabs/legion of its own, outside the carried checkout, then run that binary in the carried checkout:
 
-In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+```bash
+src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
+git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
+bin="$HOME/.local/bin/legion-carry"
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+rm -rf -- "$src"
+```
+
+`GOWORK=off` excludes the root workspace from the build.
+Without it, `go mod download` fetches the modules of every workspace member.
+`tools/go.mod` replaces Envoy with `../packages/envoy`.
+Go needs `packages/envoy/go.mod` to load that module graph.
+The sparse checkout and archive include that file beside `tools/`.
+Building `legion-carry` needs no Envoy package source.
+
+`go mod download` checks external modules against `tools/go.sum`.
+The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
+Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
+
+In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
@@ -80,22 +106,22 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+- `symbols` is for references written relative to a module, such as the package paths of a YAML file keyed by module directory.
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
   A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
   In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
   A `#` comment line at column 0 ends no section: it stays in the section above it.
-  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+  In such a file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml
   packages/daemon:
-    daemon-go:
+    lane:
       1:
         - internal/redact
   packages/envoy:
-    envoy-go:
+    lane:
       1:
         - internal/redact
   ```
@@ -269,16 +295,17 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module.
+CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which the leg's history step put in the checkout and `.github/scripts/ci-leg.sh` names in `REGISTRY_BASE_SHA`.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
+On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
-For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
+A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
@@ -321,8 +348,8 @@ A move M and each `priority` pull request P it would break merge in this order: 
    ```
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
-   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`skill://legion-worker/references/tools.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
-   `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`packages/daemon/internal/prompts/roles/pod.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
+   The merge queue finds a conflict or a broken build only between queued entries, and removes whichever is behind; this check finds both while P is not yet queued, so M waits for P rather than breaking it.
 
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
@@ -336,7 +363,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
-One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
+One race is left: a P approved after M's last check is overtaken.
 M lands first and P carries over M with a review of its carried head; P's merge-group run builds P on `main` with M and fails until it does, so nothing broken reaches `main`.
 
 ## Carry a branch across the moves
@@ -351,9 +378,18 @@ Use the Git store from `jj git root` to find the merge base of the issue bookmar
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
 For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
 
-When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+When a case below needs the tool, select the binary on `PATH`:
 
-- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+```bash
+bin=$(command -v legion-carry) || bin=
+```
+
+If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
+Build at most once for one carry.
+For any other refusal, failure or conflict, follow the handling below, and do not build.
+
+- If neither tip adds a map, make a plain merge: one new commit of the issue bookmark and `"$target"` (`jj new "legion/<KEY>" "$target" -m "<message>"`), left as `@`.
 
 - If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
   Use the map's directory name as `<id>`.
@@ -366,9 +402,9 @@ When a case below needs the tool, [build it from the fetched target](#build-legi
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-legion-carry                  # target: origin/main under git, main@origin under jj
-legion-carry <parent head>    # a stacked branch: onto its parent's carried head
-legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
+"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin" <parent head>         # a stacked branch: onto its parent's carried head
+"$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
 `-C <dir>` runs it in another checkout.

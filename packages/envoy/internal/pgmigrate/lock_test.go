@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -26,12 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms,
-// which the census's tests pass as a migration's bound and expect where a migration sets none.
+// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
+// seconds, which Pin and PinSession set as 5000ms, the first lock's timeout at
 // FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
 // IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
 // three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
@@ -67,10 +65,8 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
 		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
 	}
-	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
-		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 5000ms", name, settings)
-		}
+	if settings := zero.pinSettings(); !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
+		t.Errorf("the zero Locking's settings %v hold no lock_timeout of 5000ms", settings)
 	}
 	if got := zero.clock(); got != clock.Real() {
 		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
@@ -135,12 +131,11 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 // Beside those rows are one of 1.5 ms, which lock_timeout would take as 1ms while the errors said
 // 1.5ms, and one of 1 ms, which Pin takes. pg_settings shows the lock_timeout that Pin and
 // PinSession pin as a whole number of milliseconds. Under a Locking that Pin refuses, PinSession,
-// ExecNonTransactional and Census return the same refusal, none of them a *LockTimeoutError:
-// PinSession leaves the session's lock_timeout as it was, ExecNonTransactional builds no index,
-// and Census returns no report. Under a Locking that Pin takes, PinSession pins the same positive
-// number of milliseconds, and that bound is the one the errors name: Exec's *LockTimeoutError holds
-// it as its Timeout, the census refuses a table that another session holds in ACCESS EXCLUSIVE as
-// not read within it, and ExecNonTransactional either builds the index or gives up with a
+// ExecNonTransactional returns the same refusal, not a *LockTimeoutError: PinSession leaves the
+// session's lock_timeout as it was and ExecNonTransactional builds no index. Under a Locking that
+// Pin takes, PinSession pins the same positive number of milliseconds, and that bound is the one
+// the errors name: Exec's *LockTimeoutError holds it as its Timeout, and ExecNonTransactional
+// either builds the index or gives up with a
 // *LockTimeoutError whose Timeout is the Locking's IndexBuildTimeout, the bound it runs the build
 // under.
 //
@@ -157,7 +152,7 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	if _, err := conn.Exec(ctx, "create table held (id integer)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); create table guarded (id integer); create table things (kind text)"); err != nil {
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := connect(t, ctx, url).Begin(ctx)
@@ -166,14 +161,6 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, "lock table held in access share mode"); err != nil {
-		t.Fatal(err)
-	}
-	guard, err := connect(t, ctx, url).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = guard.Rollback(context.Background()) })
-	if _, err := guard.Exec(ctx, "lock table guarded in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
 	// lockTimeoutMillis reads the lock_timeout in force as pg_settings shows it, in milliseconds.
@@ -268,19 +255,6 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 			}
 			if pinErr == nil && timedOut != nil && timedOut.Timeout != pinnedTimeout {
 				t.Errorf("Exec under a Locking of %s, which pins lock_timeout %d ms, gave up with a *LockTimeoutError whose Timeout is %v, want %v, the bound Postgres ran under", row.name, pinnedMillis, timedOut.Timeout, pinnedTimeout)
-			}
-			report, censusErr := locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "alter table guarded add column note text"}}, "schema_migrations", CensusOptions{})
-			if pinErr != nil {
-				if !errors.Is(censusErr, errUnpinnableTimeout) || isLockTimeout(censusErr) || report != nil {
-					t.Errorf("Census under a Locking of %s, which Pin refused, returned %v and a report %v, want Pin's refusal and no report", row.name, censusErr, report != nil)
-				}
-			} else {
-				want := "could not read guarded within " + pinnedTimeout.String()
-				if censusErr != nil {
-					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms: %v", row.name, pinnedMillis, censusErr)
-				} else if len(report.Pending) != 1 || !slices.ContainsFunc(report.Pending[0].Refusals, func(refusal string) bool { return strings.Contains(refusal, want) }) {
-					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms, read %+v, want one pending migration with a refusal containing %q", row.name, pinnedMillis, report.Pending, want)
-				}
 			}
 			buildErr := locking.ExecNonTransactional(ctx, conn, indexMigration(), nil)
 			if pinErr != nil {
@@ -392,7 +366,8 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 					if got := attempts.Load(); got != n {
 						t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
 					}
-					fake.Set(due)
+					// Forward only: the attempt the pause wakes moves the fake on (driveRetry).
+					fake.Advance(due.Sub(fake.Now()))
 					at = due
 				}
 				err := testwait.Receive(t, "the retry to give up after its last attempt", done)
@@ -466,7 +441,11 @@ func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 // due exactly at the budget still runs. Where step 1's last pause wakes a second late, as a pause
 // on the wall clock wakes after its moment, that pause spends the second too and takes the run
 // past the end of its budget: step 1 returns its fourth attempt's lock timeout, after 4 attempts,
-// and makes no fifth, so the start fails there and no step 2 begins. Where step 1's one attempt
+// and makes no fifth, so the start fails there and no step 2 begins. The test wakes it late by
+// setting the retry's clock a second ahead of the fake (clocktest.WithNow) and then moving the
+// fake to the pause's moment. A move of the fake alone a second past that moment does not do it:
+// the move fires the pause at its moment, and the retry can read the fake there before the move
+// goes on, so on a loaded machine the pause spends the budget exactly. Where step 1's one attempt
 // succeeds after 10 min on the clock, as a long index build does, it spends nothing, and step 2
 // makes the five attempts of a whole budget, with pauses of 2 s, 4 s, 8 s and 10 s; a budget that
 // counted the time since the run began fails that row, since step 2 would then make none. The
@@ -483,9 +462,10 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 		// forRun says the Locking runs one budget for both steps (ForRun).
 		forRun bool
 		// step1Pauses are the pauses step 1 arms after its timed-out attempts, before the attempt
-		// that succeeds where step 1 makes it; step1LateWake is how long past its moment the test
-		// wakes step 1's last pause; and step1Last is how long that succeeding attempt takes on
-		// the clock.
+		// that succeeds where step 1 makes it; step1LateWake is how far ahead of the fake the test
+		// sets the retry's clock before it moves the fake to step 1's last pause, so that pause
+		// wakes that long past its moment; and step1Last is how long that succeeding attempt takes
+		// on the clock.
 		step1Pauses   []time.Duration
 		step1LateWake time.Duration
 		step1Last     time.Duration
@@ -507,7 +487,9 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			t.Parallel()
 			start := time.Unix(0, 0).UTC()
 			fake := clocktest.New(start)
-			run := Locking{RetryBudget: 24 * time.Second, Clock: fake}
+			var late atomic.Int64
+			retry := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
+			run := Locking{RetryBudget: 24 * time.Second, Clock: retry}
 			if row.forRun {
 				run = run.ForRun()
 			}
@@ -532,9 +514,10 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				due := at.Add(pause)
 				awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
 				if i == len(row.step1Pauses)-1 {
-					due = due.Add(row.step1LateWake)
+					late.Store(int64(row.step1LateWake))
 				}
-				fake.Set(due)
+				// Forward only: the attempt the last pause wakes moves the fake on (driveRetry).
+				fake.Advance(due.Sub(fake.Now()))
 				at = due
 			}
 			if row.step1GivesUp {
@@ -680,12 +663,13 @@ func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 }
 
 // awaitRetryPause waits until fake holds a timer due at at: the pause that a retry, run on a
-// goroutine whose result done carries, arms between two attempts. what names that pause. Before
-// each reading of fake it reads done, and when the retry has returned it fails at once, naming
-// what and the retry's result: a retry that has returned arms no pause, and the wait would run on
-// until testwait gives up near the binary's deadline, naming the pause and never printing the
-// retry's error. The wait looks for the one deadline, so a pause of another length fails it, and
-// its failure prints the deadlines its last reading saw armed.
+// goroutine whose result done carries, arms between two attempts, or a timer its attempt arms,
+// such as the lock watch's tick or its cut. what names that timer. Before each reading of fake it
+// reads done, and when the retry has returned it fails at once, naming what and the retry's
+// result: a retry that has returned arms no timer, and the wait would run on until testwait gives
+// up near the binary's deadline, naming the timer and never printing the retry's error. The wait
+// looks for the one deadline, so a timer of another length fails it, and its failure prints the
+// deadlines its last reading saw armed.
 func awaitRetryPause(t *testing.T, fake *clocktest.Fake, done <-chan error, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
@@ -717,8 +701,13 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 			return armed, len(armed) > 0
 		})
 		if !returned {
-			pauses = append(pauses, armed[0].Sub(fake.Now()))
-			fake.Set(armed[0])
+			pause := armed[0].Sub(fake.Now())
+			pauses = append(pauses, pause)
+			// Advance, never Set: the pause's timer wakes the retry before the move ends, and the
+			// attempt it wakes can move the fake on (a diagnosis, a wait). Set ends its move at its
+			// target whatever moved the fake meanwhile, so it would move the fake back under the
+			// retry, which then charges and arms from moments that never come again.
+			fake.Advance(pause)
 		}
 	}
 	return pauses, err
@@ -727,16 +716,18 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 // A Locking's Timeout is the lock_timeout Postgres runs a transactional migration under, and its
 // IndexBuildTimeout the one a concurrent build runs under: the zero Locking's are production's five
 // seconds and five minutes, and a Locking's Timeout does not shorten the build's. Exec's migration
-// writes the lock_timeout it runs under into a table, and ExecNonTransactional's build runs under an
+// writes the lock_timeout and statement_timeout it runs under into a table, and the statement bound
+// is MigrationStatementTimeout under every Locking. ExecNonTransactional's build runs under an
 // event trigger that refuses it where its session's lock_timeout is not the row's build bound, its
-// maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it allows a parallel maintenance
-// worker; the session's own lock_timeout, 7s, maintenance_work_mem, 7MB, and
-// max_parallel_maintenance_workers, 3, are its again once ExecNonTransactional returns. The Lockings
-// of 300 ms run on a fake clock that the row never moves, so their lock watch never dials the row's
-// database: a concurrent build waits for each backend there that holds an older snapshot, and a
-// watch's would be one. Each row and each control has a database of its own, so no other row's
-// session holds a snapshot where a build runs. Postgres lets only a superuser create an event
-// trigger, so the build rows need the test database's login to be one, as CI's is.
+// statement_timeout is not 0, its maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it
+// allows a parallel maintenance worker; the session's own lock_timeout, 7s, maintenance_work_mem,
+// 7MB, and max_parallel_maintenance_workers, 3, are its again once
+// ExecNonTransactional returns. The Lockings of 300 ms run on a fake clock that the row never moves,
+// so their lock watch never dials the row's database: a concurrent build waits for each backend
+// there that holds an older snapshot, and a watch's would be one. Each row and each control has a
+// database of its own, so no other row's session holds a snapshot where a build runs. Postgres lets
+// only a superuser create an event trigger, so the build rows need the test database's login to be
+// one, as CI's is.
 func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -754,25 +745,28 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 		t.Run("Exec under "+row.name, func(t *testing.T) {
 			t.Parallel()
 			conn := connect(t, ctx, testpg.URL(t))
-			if _, err := conn.Exec(ctx, "create table seen (lock_timeout text)"); err != nil {
+			if _, err := conn.Exec(ctx, "create table seen (lock_timeout text, statement_timeout text)"); err != nil {
 				t.Fatal(err)
 			}
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := row.locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_seen.up.sql", SQL: "insert into seen select current_setting('lock_timeout')"}, nil); err != nil {
+			if err := row.locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_seen.up.sql", SQL: "insert into seen select current_setting('lock_timeout'), current_setting('statement_timeout')"}, nil); err != nil {
 				t.Fatalf("Exec: %v", err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
-			var seen string
-			if err := conn.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
-				t.Fatalf("read the lock_timeout the migration ran under: %v", err)
+			var seen, statementTimeout string
+			if err := conn.QueryRow(ctx, "select lock_timeout, statement_timeout from seen").Scan(&seen, &statementTimeout); err != nil {
+				t.Fatalf("read the timeouts the migration ran under: %v", err)
 			}
 			if seen != row.want {
 				t.Errorf("the migration ran under lock_timeout %q, want %q", seen, row.want)
+			}
+			if statementTimeout != "5min" {
+				t.Errorf("the migration ran under statement_timeout %q, want 5min", statementTimeout)
 			}
 		})
 		t.Run("ExecNonTransactional under "+row.name, func(t *testing.T) {
@@ -784,6 +778,9 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 					if current_setting('lock_timeout') <> '`+row.wantBuild+`' then
 						raise exception 'build ran under lock_timeout %', current_setting('lock_timeout');
 					end if;
+					if current_setting('statement_timeout') <> '0' then
+						raise exception 'build ran under statement_timeout %', current_setting('statement_timeout');
+					end if;
 					if current_setting('maintenance_work_mem') <> '`+IndexBuildMaintenanceWorkMem+`' then
 						raise exception 'build ran under maintenance_work_mem %', current_setting('maintenance_work_mem');
 					end if;
@@ -793,6 +790,7 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 				end $fn$;
 				create event trigger check_build_lock_timeout on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_lock_timeout();
 				set lock_timeout = '7s';
+				set statement_timeout = '0';
 				set maintenance_work_mem = '7MB';
 				set max_parallel_maintenance_workers = 3`); err != nil {
 				t.Fatal(err)
@@ -804,11 +802,92 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
 				t.Errorf("things_kind = %+v, want %+v", got, want)
 			}
-			var restored, restoredMemory, restoredWorkers string
-			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers')").Scan(&restored, &restoredMemory, &restoredWorkers); err != nil || restored != "7s" || restoredMemory != "7MB" || restoredWorkers != "3" {
-				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, maintenance_work_mem %q and max_parallel_maintenance_workers %q, %v; want 7s, 7MB and 3, as the session set them", restored, restoredMemory, restoredWorkers, err)
+			var restored, restoredStatement, restoredMemory, restoredWorkers string
+			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), current_setting('statement_timeout'), current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers')").Scan(&restored, &restoredStatement, &restoredMemory, &restoredWorkers); err != nil || restored != "7s" || restoredStatement != "0" || restoredMemory != "7MB" || restoredWorkers != "3" {
+				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, statement_timeout %q, maintenance_work_mem %q and max_parallel_maintenance_workers %q, %v; want 7s, 0, 7MB and 3, as the session set them", restored, restoredStatement, restoredMemory, restoredWorkers, err)
 			}
 		})
+	}
+}
+
+// A transactional migration may change MigrationStatementTimeout for itself with SET LOCAL: one
+// second cancels a two-second sleep with SQLSTATE 57014 and an error naming the migration, while
+// ten seconds lets the same sleep apply.
+func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name, timeout string
+		cancelled     bool
+	}{
+		{name: "a shorter bound", timeout: "1s", cancelled: true},
+		{name: "a longer bound", timeout: "10s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := connect(t, ctx, testpg.URL(t))
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '" + row.timeout + "'; select pg_sleep(2)"}
+			err = Exec(ctx, tx, migration, nil)
+			if !row.cancelled {
+				if err != nil {
+					t.Fatalf("Exec under statement_timeout %s: %v", row.timeout, err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit under statement_timeout %s: %v", row.timeout, err)
+				}
+				return
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), migration.Name) {
+				t.Fatalf("Exec under statement_timeout %s = %v, want SQLSTATE 57014 naming %s", row.timeout, err, migration.Name)
+			}
+		})
+	}
+}
+
+// A statement Postgres cancels for its statement_timeout is no lock timeout, and the runner does
+// not try the migration again: a migration that sets its own bound of 100 ms and then sleeps a
+// second, applied through a run's RetryLockTimeouts as Dispatch's store applies each migration,
+// fails after one attempt with SQLSTATE 57014 and Postgres's statement-timeout message, in an
+// error that holds no *LockTimeoutError. The lock watch's cancel of a wait past its attempt's cut
+// ends a statement with the same SQLSTATE (queryCanceled), and watchExec reads a 57014 as a cut
+// only where the watch sent that cancel and the message is not a statement timeout's
+// (isStatementTimeout). The Locking runs on the wall clock under a RetryBudget of threeAttempts,
+// which holds an attempt after the first pause of 2 s, so a runner that took the cancellation for
+// a lock timeout would try again and the count would read more than one. The migration names no
+// table, so it takes no first lock, and it waits on no lock.
+func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	runner := connect(t, ctx, testpg.URL(t))
+	migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '100ms'; select pg_sleep(1)"}
+	run := Locking{RetryBudget: threeAttempts}.ForRun()
+	attempts := 0
+	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+		attempts++
+		return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+			return run.Exec(ctx, tx, migration, nil)
+		})
+	})
+	if attempts != 1 {
+		t.Errorf("RetryLockTimeouts ran its attempt %d times, want once: a statement timeout is no lock timeout to try again", attempts)
+	}
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		t.Fatalf("RetryLockTimeouts = %v, which holds a *LockTimeoutError; want Postgres's statement-timeout cancellation", err)
+	}
+	const message = "canceling statement due to statement timeout"
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled || pgErr.Message != message {
+		t.Fatalf("RetryLockTimeouts = %v, want SQLSTATE %s with the message %q", err, queryCanceled, message)
+	}
+	if !strings.Contains(err.Error(), migration.Name) {
+		t.Errorf("RetryLockTimeouts = %v, want it to name %s", err, migration.Name)
 	}
 }
 
@@ -836,99 +915,6 @@ func TestAConcurrentBuildKeepsALargerMaintenanceMemory(t *testing.T) {
 	var restored string
 	if err := conn.QueryRow(ctx, "select current_setting('maintenance_work_mem')").Scan(&restored); err != nil || restored != "2GB" {
 		t.Errorf("after ExecNonTransactional the session's maintenance_work_mem is %q, %v; want 2GB", restored, err)
-	}
-}
-
-// A Locking's census reads under the Locking's Timeout, as its runner waits under it: a table that
-// another session holds in ACCESS EXCLUSIVE, which the census's reads of the table's size and rows
-// wait behind, is refused once that wait outlasts the Locking's 300 ms, and the refusal and the
-// table's Unread name 300 ms, not production's 5 s. The census runs no lock watch, and the held
-// lock is the one lock any of its statements waits for.
-func TestALockingsCensusReadsItsTimeout(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	conn := connect(t, ctx, url)
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); create table held (id integer)"); err != nil {
-		t.Fatal(err)
-	}
-	holder := connect(t, ctx, url)
-	tx, err := holder.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, "lock table held in access exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	short := Locking{Timeout: 300 * time.Millisecond}
-	report, err := short.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "alter table held add column note text"}}, "schema_migrations", CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if len(report.Pending) != 1 {
-		t.Fatalf("the census read %d pending migrations, want 1: %+v", len(report.Pending), report.Pending)
-	}
-	entry := report.Pending[0]
-	if want := "could not read held within 300ms (SQLSTATE 55P03)"; len(entry.Refusals) != 1 || !strings.HasPrefix(entry.Refusals[0], want) {
-		t.Errorf("refusals = %q, want one starting %q", entry.Refusals, want)
-	}
-	i := slices.IndexFunc(entry.Tables, func(table TableCensus) bool { return table.Name == "held" })
-	if want := "its lock was not granted within 300ms"; i < 0 || entry.Tables[i].Unread != want {
-		t.Errorf("tables = %+v, want held with Unread %q", entry.Tables, want)
-	}
-}
-
-// A Locking's census runs under the Locking's Timeout, the lock_timeout its runner sets, and does
-// not only name it: the migration's own census, which runs inside the census's transaction, counts
-// a row wherever current_setting('lock_timeout') is not the Locking's. A census whose transaction
-// kept production's 5 s under a Locking of 300 ms counts 1 here, and still passes
-// TestALockingsCensusReadsItsTimeout, which writes its refusal's words from the Locking and waits
-// the held table out at whatever lock_timeout Postgres was given.
-//
-// A Locking of 1 ms runs its census under 1ms, the shortest lock_timeout Postgres takes as a
-// bound. A Locking of 500 µs, 10 ns or -1 ns, which lock_timeout would take as 0, no bound at all,
-// or of 1.5 ms, which it would take as 1ms, is one Postgres cannot take: Census returns its
-// refusal and no report, so no census runs under another bound than the one its refusals name.
-// The census's own reads take the Timeout alone, so a Locking whose IndexBuildTimeout is 300 ms
-// still runs it under 5s; and an IndexBuildTimeout that Postgres cannot take is refused as such a
-// Timeout is, since the census judges a non-transactional migration's holders against it.
-func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	conn := connect(t, ctx, testpg.URL(t))
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1)"); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		locking Locking
-		want    string
-	}{
-		{Locking{Timeout: 300 * time.Millisecond}, "300ms"}, {Locking{}, "5s"}, {Locking{Timeout: time.Millisecond}, "1ms"},
-		{Locking{IndexBuildTimeout: 300 * time.Millisecond}, "5s"},
-		// A bound that Postgres cannot take has no lock_timeout to run under: want is empty.
-		{Locking{Timeout: 500 * time.Microsecond}, ""}, {Locking{Timeout: 10 * time.Nanosecond}, ""},
-		{Locking{Timeout: -time.Nanosecond}, ""}, {Locking{Timeout: 1500 * time.Microsecond}, ""},
-		{Locking{IndexBuildTimeout: 500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: -time.Nanosecond}, ""},
-		{Locking{IndexBuildTimeout: 1500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: 2147483648 * time.Millisecond}, ""},
-	} {
-		census := fmt.Sprintf("select count(*) from (select 1) as one where current_setting('lock_timeout') <> '%s'", row.want)
-		report, err := row.locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "select 1", Census: census, CensusName: "0002_note.census.sql"}}, "schema_migrations", CensusOptions{})
-		if row.want == "" {
-			if !errors.Is(err, errUnpinnableTimeout) || report != nil {
-				t.Errorf("the census under a Locking of Timeout %v and IndexBuildTimeout %v returned %v and a report %v, want its refusal of a bound Postgres cannot take and no report", row.locking.Timeout, row.locking.IndexBuildTimeout, err, report != nil)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("census under lock_timeout %s: %v", row.want, err)
-		}
-		if len(report.Pending) != 1 {
-			t.Fatalf("the census under lock_timeout %s read %d pending migrations, want 1", row.want, len(report.Pending))
-		}
-		if entry := report.Pending[0]; entry.Count == nil || *entry.Count != 0 || len(entry.Refusals) != 0 {
-			t.Errorf("a census that counts a row where lock_timeout is not %s refused %q: the census's transaction did not run under the Locking's Timeout", row.want, entry.Refusals)
-		}
 	}
 }
 
@@ -1198,10 +1184,11 @@ func (s *stallAtTheCleanup) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 // outlives the answer: the forwarder is released only by its own cleanup, after the checks below,
 // and those checks fail a call that came back with nothing of its cleanup still held.
 //
-// diagnoseHolders runs on a fake clock, which arms both of its bounds and fires neither until the
-// test moves it. Once the forwarder holds the cleanup, one of the armed deadlines must lie within
-// three seconds of the fake's moment, and the test then moves the fake those three seconds: the
-// cleanup's own bound is what ends the call, and no load on the machine can make it miss.
+// diagnoseHolders runs under the zero Deadline, production's, on a fake clock, which arms both of
+// its bounds at their durations and fires neither until the test moves it. Once the forwarder
+// holds the cleanup, one of the armed deadlines must lie within three seconds of the fake's
+// moment, and the test then moves the fake those three seconds: the cleanup's own bound is what
+// ends the call, and no load on the machine can make it miss.
 func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1229,12 +1216,12 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	config.TLSConfig, config.Fallbacks = nil, nil
 	tracer := &stallAtTheCleanup{forwarder: forwarder}
 	config.Tracer = tracer
-	dial := func(ctx context.Context) (*pgx.Conn, error) {
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 		conn, err := pgx.ConnectConfig(ctx, config)
 		if err == nil {
 			tracer.arm()
 		}
-		return conn, err
+		return conn, nil, err
 	}
 
 	// The bound the cleanup must keep: diagnosisCleanupTimeout's one second and two more, written
@@ -1243,7 +1230,7 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	const bound = 3 * time.Second
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done := make(chan []string, 1)
-	go func() { done <- diagnoseHolders(ctx, fake, dial, []Session{{PID: pid}}) }()
+	go func() { done <- diagnoseHolders(ctx, fake, clock.Deadline{}, dial, []Session{{PID: pid}}) }()
 	testwait.Until(t, "the forwarder to hold the bytes of the diagnosis's cleanup", func() (bool, bool) {
 		held := forwarder.holding()
 		if !held {
@@ -1273,21 +1260,21 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	}
 }
 
-// Exec reads a migration as the census read it, whatever the runner's connection carries, because
+// Exec reads a migration as libpg_query reads it, whatever the runner's connection carries, because
 // it sets the text settings (textSettings) transaction-local before the migration runs. Each row
-// gives the runner's connection one setting at a value the census does not read under: a session
+// gives the runner's connection one setting at a value libpg_query does not read under: a session
 // SET, which an earlier migration can leave on a pooled connection, a connection option, or a
-// database default. The row's migration is one insert of one string constant to the census's
-// parser, and under that setting Postgres reads it as two inserts, or refuses it. Each row applies
-// the migration through Exec in a transaction and commits, then reads the table on a connection of
-// its own in UTF-8: it must hold one row, the constant the census's parser read. A connection left
-// in SJIS cannot read Á back, so the runner's connection does not read the table. The runner's
+// database default. The row's migration is one insert of one string constant to libpg_query, and
+// under that setting Postgres reads it as two inserts, or refuses it. Each row applies the
+// migration through Exec in a transaction and commits, then reads the table on a connection of
+// its own in UTF-8: it must hold one row, the constant libpg_query read. A connection left in SJIS
+// cannot read Á back, so the runner's connection does not read the table. The runner's
 // connection must still carry the row's setting after the commit, since Exec's settings end with
 // its transaction.
-func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
+func TestExecReadsAMigrationUnderItsTextSettings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The census's parser reads each text below as one insert of the one constant after it. Under
+	// libpg_query reads each text below as one insert of the one constant after it. Under
 	// standard_conforming_strings off, \' escapes the quote after it: 'a\'' is a', and the rest of
 	// the text is a second insert and a comment.
 	const backslashBeforeQuote = `insert into r values ('a\'');insert into r values ($$x$$);--')`
@@ -1316,7 +1303,7 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 		runner func(t *testing.T, url string) *pgx.Conn
 		// setting is the setting the row changes, and value its value on the runner's connection.
 		setting, value string
-		// want is the one constant the census's parser reads in sql.
+		// want is the one constant libpg_query reads in sql.
 		sql, want string
 	}{
 		{"a session set of standard_conforming_strings off", sessionSet("set standard_conforming_strings = off"), "standard_conforming_strings", "off", backslashBeforeQuote, backslashBeforeQuoteValue},
@@ -1347,14 +1334,18 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 		{"a session set of backslash_quote off", sessionSet("set backslash_quote = off"), "backslash_quote", "off", escapedQuote, escapedQuoteValue},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			statements, ok := parseStatements(row.sql)
-			if !ok || len(statements) != 1 {
-				t.Fatalf("the census's parser read %d statements (ok %v), want one", len(statements), ok)
+			tree, err := parseTree(row.sql)
+			if err != nil {
+				t.Fatalf("libpg_query refused %q: %v", row.sql, err)
 			}
-			var census []string
-			stringConstants(statements[0].tree, &census)
-			if !reflect.DeepEqual(census, []string{row.want}) {
-				t.Fatalf("the census's parser read the string constants %q, want %q", census, row.want)
+			statements, ok := statementsOf(row.sql, tree)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("libpg_query read %d statements (ok %v), want one", len(statements), ok)
+			}
+			var parsed []string
+			stringConstants(statements[0], &parsed)
+			if !reflect.DeepEqual(parsed, []string{row.want}) {
+				t.Fatalf("libpg_query read the string constants %q, want %q", parsed, row.want)
 			}
 
 			url := testpg.URL(t)
@@ -1401,18 +1392,18 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(stored, census) {
-				t.Fatalf("r holds %q, want %q, the one constant the census's parser read", stored, census)
+			if !reflect.DeepEqual(stored, parsed) {
+				t.Fatalf("r holds %q, want %q, the one constant libpg_query read", stored, parsed)
 			}
 		})
 	}
 }
 
 // Exec resolves a migration's names under the values that RESET gives session_authorization,
-// role and search_path (resetSettings), as the census resolves them, whatever the runner's
+// role and search_path (resetSettings), whatever the runner's
 // connection carries. An earlier migration can leave each of them changed on a pooled connection,
 // by a session SET or through stored code that calls set_config, and a name can then resolve to
-// another object than the census read: search_path lists the schemas a lookup searches, "$user"
+// another object: search_path lists the schemas a lookup searches, "$user"
 // in it names the schema of the session user, and the current user's privileges decide which
 // schemas a lookup can use. Each row changes one or all three for the session of the runner's
 // connection: a SET of search_path, a SET ROLE, and a superuser's SET SESSION AUTHORIZATION to
@@ -1958,21 +1949,19 @@ create trigger b_held_noop after insert on b_held for each statement execute fun
 	}
 }
 
-// The runner's first lock, and the census's first-lock bound, take each table whose autovacuum can
-// hold up a statement that does not name the table (firstLockNames): a plain drop index locks its
-// index's table ACCESS EXCLUSIVE, an alter index … set (fastupdate = …) locks its GIN index ACCESS
-// EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum of the table holds on the index, and a
-// drop table locks each table its foreign keys reference ACCESS EXCLUSIVE as it drops them. Each
-// row reads the tables the census judges against the first lock's bound (lockBoundsOf over the
-// catalog's foreign keys, as Census reads them), then applies the migration with Exec in a
+// The runner's first lock takes each table whose autovacuum can hold up a statement that does not
+// name the table (firstLockNames): a plain drop index locks its index's table ACCESS EXCLUSIVE, an
+// alter index … set (fastupdate = …) locks its GIN index ACCESS EXCLUSIVE, which waits for the ROW
+// EXCLUSIVE a vacuum of the table holds on the index, and a drop table locks each table its foreign
+// keys reference ACCESS EXCLUSIVE as it drops them. Each row applies the migration with Exec in a
 // transaction and reads, before its rollback, the tables its backend holds SHARE UPDATE EXCLUSIVE
-// on, which only the first lock takes: both are the index's table in the two index rows, and the
-// dropped table and the table it references in the other.
+// on, which only the first lock takes: the index's table in the two index rows, and the dropped
+// table and the table it references in the other.
 func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, fixture, sql string
-		// want names the tables both read.
+		// want names the tables the first lock takes.
 		want []string
 	}{
 		{"a plain drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
@@ -1994,28 +1983,6 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			migration := Migration{Version: 1, Name: "0001_drop.up.sql", SQL: row.sql}
-			code := readMigration(migration.SQL).code
-
-			census, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-			if err != nil {
-				t.Fatal(err)
-			}
-			keys, err := foreignKeys(ctx, census)
-			if err != nil {
-				t.Fatal(err)
-			}
-			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys)
-			if err != nil {
-				t.Fatalf("lockBoundsOf: %v", err)
-			}
-			if err := census.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if judged := slices.Sorted(maps.Keys(bounds.firstLocked)); !slices.Equal(judged, want) {
-				t.Errorf("the census judges the holders of the tables %v against the first lock's bound, want %v (%v)", judged, want, row.want)
-			}
-
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -2036,39 +2003,98 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 	}
 }
 
+// A session of another role shows its pid, role and application, and Postgres hides its state
+// and transaction age from a role without pg_read_all_stats; the report says each is hidden
+// rather than printing an empty field. A session that is idle and shows no transaction start was
+// in no transaction, and says so rather than that its age is hidden; one whose state says it is in
+// a transaction or running and that shows none (a WAL sender, whose transaction start Postgres
+// never records) has an age the runner cannot see, and says that. A transaction's age is printed
+// as Postgres measured it, to the microsecond, never rounded.
+func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
+	t.Parallel()
+	age := 59*time.Second + 500123*time.Microsecond
+	for session, want := range map[Session]string{
+		{PID: 79, User: "other"}: `pid 79 (user other, application "", state not visible, transaction age not visible)`,
+		{PID: 464}:               `pid 464 (user not visible, application "", state not visible, transaction age not visible)`,
+		{PID: 85, User: "dispatch", State: "idle"}:                               `pid 85 (user dispatch, application "", idle, in no transaction when read)`,
+		{PID: 82, User: "dispatch", State: "disabled"}:                           `pid 82 (user dispatch, application "", disabled, transaction age not visible)`,
+		{PID: 86, User: "dispatch", State: "idle in transaction"}:                `pid 86 (user dispatch, application "", idle in transaction, transaction age not visible)`,
+		{PID: 87, User: "dispatch", State: "active"}:                             `pid 87 (user dispatch, application "", active, transaction age not visible)`,
+		{PID: 80, User: "dispatch", State: "idle in transaction", XactAge: &age}: `pid 80 (user dispatch, application "", idle in transaction, transaction open 59.500123s)`,
+	} {
+		if got := session.String(); got != want {
+			t.Errorf("Session.String() = %q, want %q", got, want)
+		}
+	}
+}
+
+// Postgres hides a session's query from a role that may not see it by answering the placeholder
+// <insufficient privilege> rather than null, as it does for every other column of that session,
+// so the diagnosis says the query is not visible for both - the three ways a statement can be
+// unreadable read alike. No value is involved: the placeholder holds no literal, number or
+// comment for the redactor to take out. A query that is visible is printed only as redactedQuery
+// leaves it, quoted.
+func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
+	t.Parallel()
+	hidden := "<insufficient privilege>"
+	shown := "select 'ghp_SECRET' from asks where id = 42"
+	for name, tc := range map[string]struct {
+		query *string
+		want  string
+	}{
+		"null, as Postgres answers for a session that has ended": {nil, "not visible"},
+		"the placeholder, for a session the role may not see":    {&hidden, "not visible"},
+		"a query the role may see":                               {&shown, `"select ? from asks where id = ?"`},
+	} {
+		if got := visibleQuery(tc.query); got != tc.want {
+			t.Errorf("%s: visibleQuery() = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 // The diagnosis of a timed-out attempt's lock holders runs after the attempt's transaction has
 // rolled back and any session-level lock around it has been released (DiagnoseLockTimeout), never
 // while the attempt still holds them open. Here a migration's first statement takes ACCESS
 // EXCLUSIVE on table a, and its second waits on table b, which another session holds in ACCESS
 // SHARE, idle in transaction. The attempt takes a session-level advisory lock around
 // pgx.BeginFunc and releases it before returning, as Dispatch's inMigrationLockTx does. The runner
-// applies it through RetryLockTimeouts under a 200 ms lock_timeout and a one-attempt RetryBudget,
-// with a signIn hook that sleeps 1 s before the diagnosis's dial (after the lock watch's own first
-// dial). Once the migration holds a and is queued on b, a reader reads a, another session waits
-// for the session advisory lock, and during the diagnosis's 1 s sleep the test reads the runner's
-// pg_stat_activity.state:
+// applies it through RetryLockTimeouts under a 1 s lock_timeout and a one-attempt RetryBudget.
+// The watch of the migration's statements has no connection when its first reading comes, so it
+// must sign in, connect and read the wait on b inside that bound, which a loaded runner needs a
+// second for. Its signIn hook gives the connections the lock watches and the diagnosis dial a
+// tracer that holds the diagnosis as it begins its read-only transaction, for 2 s and until the
+// test has read the runner's pg_stat_activity.state. No watch begins a transaction,
+// so the hold falls on the diagnosis alone, however many times the watches signed in before it: a
+// watch signs in at its first reading, so the first lock's watch does too whenever the first lock
+// outlasts one watch interval (40 ms here), and a hold on a watch's sign-in would keep that watch
+// from reading the wait. Once the migration holds a and is queued on b, a reader reads a and
+// another session waits for the session advisory lock:
 //
-//   - the runner's state during the diagnosis's dial is idle, not idle in transaction (aborted),
+//   - the runner's state during the diagnosis is idle, not idle in transaction (aborted),
 //     because BeginFunc rolled back before DiagnoseLockTimeout ran;
-//   - the session advisory lock waiter gets the lock within 200 ms plus an allowance of 300 ms,
-//     well under the 1 s sleep, because the attempt released it before returning;
-//   - the reader of a also answers within 200 ms plus 300 ms (this check passes without the
+//   - the session advisory lock waiter gets the lock within 1 s plus an allowance of 300 ms,
+//     well under the 2 s hold, because the attempt released it before returning;
+//   - the reader of a also answers within 1 s plus 300 ms (this check passes without the
 //     deferral too: when statement 2 fails with 55P03, Postgres's AbortTransaction releases the
 //     top-level transaction's relation locks before ROLLBACK);
 //   - the returned error still carries the holder's diagnosis.
 //
-// Control: run diagnoseHolders inside watchExec before Exec returns, and both the state check
-// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 1 s sleep)
-// fail, while the reader of a still answers inside 500 ms.
+// Controls: run diagnoseHolders inside watchExec before Exec returns, and both the state check
+// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 2 s hold)
+// fail, while the reader of a still answers inside 1.3 s. Hold signIn from its second call on,
+// as a count of sign-ins would, with a session holding SHARE UPDATE EXCLUSIVE on a until the
+// first call, so that the first lock's watch signs in first: the hold falls on the watch of the
+// migration's statements, which never reads the wait on b, and the error names no lock and
+// carries no diagnosis.
 //
-// Not parallel: the 500 ms bounds are read on the wall clock, and the package's parallel tests
+// Not parallel: the 1.3 s bounds are read on the wall clock, and the package's parallel tests
 // would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
-		lockWait          = 200 * time.Millisecond
-		allowance         = 300 * time.Millisecond
-		signInSleep       = 1 * time.Second
-		advisoryKey int64 = 9055001
+		lockWait            = 1 * time.Second
+		allowance           = 300 * time.Millisecond
+		diagnosisHold       = 2 * time.Second
+		advisoryKey   int64 = 9055001
 	)
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
@@ -2093,19 +2119,25 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		Name:    "0001_a_then_b.up.sql",
 		SQL:     "alter table a add column c int; alter table b add column c int",
 	}
-	var dials atomic.Int32
-	diagDialing := make(chan struct{}, 1)
-	signIn := func(ctx context.Context, _ *pgx.ConnConfig) error {
-		if n := dials.Add(1); n >= 2 {
-			if n == 2 {
-				diagDialing <- struct{}{}
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(signInSleep):
-			}
+	var signIns atomic.Int32
+	diagnosisBegan := make(chan struct{}, 1)
+	stateRead := make(chan struct{})
+	markStateRead := sync.OnceFunc(func() { close(stateRead) })
+	t.Cleanup(markStateRead)
+	tracer := &watchQueryTracer{onStart: func(sql string) {
+		if !strings.HasPrefix(sql, "begin") {
+			return
 		}
+		select {
+		case diagnosisBegan <- struct{}{}:
+		default:
+		}
+		time.Sleep(diagnosisHold)
+		<-stateRead
+	}}
+	signIn := func(_ context.Context, cfg *pgx.ConnConfig) error {
+		signIns.Add(1)
+		cfg.Tracer = tracer
 		return nil
 	}
 	// A RetryBudget shorter than the 2 s first pause makes one attempt.
@@ -2163,11 +2195,26 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		}
 		advisoryDone <- waitResult{waited, err}
 	}()
-	testwait.Receive(t, "the diagnosis's signIn hook to start its sleep", diagDialing)
+	// A watch that never read the wait leaves no diagnosis to begin, and the attempt returns.
+	testwait.Until(t, "the diagnosis to begin its read-only transaction", func() (bool, bool) {
+		select {
+		case <-diagnosisBegan:
+			return true, true
+		case err := <-done:
+			// The reader and the waiter answer once the attempt has returned; take their answers
+			// before the failure's cleanup closes the connections they are still using.
+			testwait.Receive(t, "reader of a to answer", readDone)
+			testwait.Receive(t, "advisory lock waiter to answer", advisoryDone)
+			t.Fatalf("RetryLockTimeouts returned before any diagnosis began: %v", err)
+		default:
+		}
+		return false, false
+	})
 	var diagState string
 	if err := observer.QueryRow(ctx, "select state from pg_stat_activity where pid = $1", runnerPID).Scan(&diagState); err != nil {
 		t.Fatalf("read runner state during diagnosis: %v", err)
 	}
+	markStateRead()
 	readRes := testwait.Receive(t, "reader of a to answer", readDone)
 	if readRes.err != nil {
 		t.Fatalf("read a while the attempt timed out: %v", readRes.err)
@@ -2178,15 +2225,15 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	}
 	runErr := testwait.Receive(t, "RetryLockTimeouts to return after the diagnosis", done)
 	runElapsed := time.Since(runBegan)
-	t.Logf("reader of a waited %s; advisory waiter waited %s; runner state during diagnosis = %q; RetryLockTimeouts returned after %s (%d dials): %v",
-		readRes.waited.Round(time.Millisecond), advRes.waited.Round(time.Millisecond), diagState, runElapsed.Round(time.Millisecond), dials.Load(), runErr)
+	t.Logf("reader of a waited %s; advisory waiter waited %s; runner state during diagnosis = %q; RetryLockTimeouts returned after %s (%d sign-ins): %v",
+		readRes.waited.Round(time.Millisecond), advRes.waited.Round(time.Millisecond), diagState, runElapsed.Round(time.Millisecond), signIns.Load(), runErr)
 	bound := lockWait + allowance
 	if diagState != "idle" {
-		t.Errorf("runner state during diagnosis dial = %q, want %q: the attempt's transaction stayed open while the diagnosis ran", diagState, "idle")
+		t.Errorf("runner state during the diagnosis = %q, want %q: the attempt's transaction stayed open while the diagnosis ran", diagState, "idle")
 	}
 	if advRes.waited > bound {
-		t.Errorf("advisory lock waiter waited %s, longer than %s (%s lock_timeout + %s allowance): the diagnosis held the session lock during its %s sleep",
-			advRes.waited.Round(time.Millisecond), bound, lockWait, allowance, signInSleep)
+		t.Errorf("advisory lock waiter waited %s, longer than %s (%s lock_timeout + %s allowance): the diagnosis held the session lock during its %s hold",
+			advRes.waited.Round(time.Millisecond), bound, lockWait, allowance, diagnosisHold)
 	}
 	// This check passes without the deferral too because Postgres's AbortTransaction releases a
 	// failed top-level transaction's relation locks before ROLLBACK.
@@ -2194,11 +2241,8 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		t.Errorf("reader of a waited %s, longer than %s (%s lock_timeout + %s allowance)",
 			readRes.waited.Round(time.Millisecond), bound, lockWait, allowance)
 	}
-	if got := dials.Load(); got < 2 {
-		t.Errorf("signIn ran %d times, want at least 2 (the lock watch's dial and the diagnosis's)", got)
-	}
-	if runElapsed < signInSleep {
-		t.Errorf("RetryLockTimeouts returned after %s, before the diagnosis's %s signIn sleep", runElapsed.Round(time.Millisecond), signInSleep)
+	if runElapsed < diagnosisHold {
+		t.Errorf("RetryLockTimeouts returned after %s, before the diagnosis's %s hold", runElapsed.Round(time.Millisecond), diagnosisHold)
 	}
 	var timedOut *LockTimeoutError
 	if !errors.As(runErr, &timedOut) {
@@ -2212,12 +2256,12 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		t.Errorf("error %q lacks %q", runErr, wantDiag)
 	}
 	// DiagnoseLockTimeout runs the pending diagnosis once and does nothing for any other error.
-	before := dials.Load()
+	before := signIns.Load()
 	DiagnoseLockTimeout(ctx, runErr)
 	DiagnoseLockTimeout(ctx, errors.New("not a lock timeout"))
 	DiagnoseLockTimeout(ctx, nil)
-	if after := dials.Load(); after != before {
-		t.Errorf("a second DiagnoseLockTimeout dialed again (%d -> %d)", before, after)
+	if after := signIns.Load(); after != before {
+		t.Errorf("a second DiagnoseLockTimeout signed in again (%d -> %d)", before, after)
 	}
 }
 
@@ -2232,6 +2276,11 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 //
 // Controls: with an unconditional cancel, the concurrent build fails; with a narrow condition
 // (waiting for ACCESS EXCLUSIVE alone), the held-ACCESS-EXCLUSIVE-while-waiting-for-SRE case fails.
+//
+// Each subtest's context is testwait.Context, which ends where the shared waits give up, and no
+// span of the subtest's own: such a span would start before testpg.URL makes the subtest's
+// database, which a loaded machine can take most of, and would then end the migration before its
+// cut, or the wait for the watch's readings past the cut before they came.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2242,8 +2291,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a lock wait running at the deadline", func(t *testing.T) {
 		t.Parallel()
 		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2262,7 +2310,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2304,8 +2352,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a lock wait that starts after the deadline", func(t *testing.T) {
 		t.Parallel()
 		bound := lateSleep + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2330,7 +2377,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (sleep %s, bound %s): %v", elapsed.Round(time.Millisecond), lateSleep, bound, err)
 		var timedOut *LockTimeoutError
@@ -2363,8 +2410,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a concurrent index build waiting on a virtualxid past the deadline is not cancelled", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2414,13 +2460,16 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			}
 			return waiting, waiting
 		})
-		select {
-		case <-seenPastDeadline:
-		case err := <-done:
-			t.Fatalf("ExecNonTransactional ended before post-deadline readings completed: %v", err)
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
-		}
+		testwait.Until(t, "two cancelWaitQuery readings past the cut", func() (struct{}, bool) {
+			select {
+			case <-seenPastDeadline:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("ExecNonTransactional ended before post-deadline readings completed: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit holder: %v", err)
 		}
@@ -2438,8 +2487,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a wait on a row lock while holding access exclusive on a relation the transaction created is not cancelled", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int); insert into t values (1)"); err != nil {
@@ -2488,13 +2536,16 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			}
 			return waiting && holdsNew, waiting && holdsNew
 		})
-		select {
-		case <-seenPastDeadline:
-		case err := <-done:
-			t.Fatalf("the migration ended before the watch's post-deadline readings: %v", err)
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
-		}
+		testwait.Until(t, "two cancelWaitQuery readings past the cut", func() (struct{}, bool) {
+			select {
+			case <-seenPastDeadline:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("the migration ended before the watch's post-deadline readings: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit holder: %v", err)
 		}
@@ -2513,8 +2564,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a wait for share row exclusive while holding access exclusive is cancelled", func(t *testing.T) {
 		t.Parallel()
 		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, `create table graph_nodes (id int primary key);
@@ -2541,7 +2591,7 @@ create table asks (id int primary key)`); err != nil {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2618,17 +2668,23 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 // *LockTimeoutError with RunDeadline true, naming the last wait observed and its holder.
 // Conversely, a 57014 from statement_timeout when the watch sent no cancel must never be taken for
 // a cut.
+//
+// The cut is on a fake clock, which moves only once the migration waits on t: to the watch's first
+// tick, whose reading observes the wait, and then to the cut, before the second tick. On the wall
+// clock, an attempt whose start is slow reaches the cut before any reading, and the cutting
+// reading, whose response is stalled, is then the first and the only one. Each subtest's context
+// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives.
+//
+// Control: forget the observed wait when the cutting Scan fails (watch.run's read, the cancels
+// case), and the error names no wait and no diagnosis.
 func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 	t.Parallel()
 	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
 		t.Parallel()
-		const (
-			budget      = 1 * time.Second
-			lockTimeout = 5 * time.Second // watchInterval = 200ms -> observes wait before D
-		)
-		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		const lockTimeout = 5 * time.Second
+		interval := watchInterval(lockTimeout)
+		budget := interval + interval/2
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2653,6 +2709,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 		forwarder := startForwarder(t, url)
 		var dials atomic.Int32
 		var scanStalled atomic.Bool
+		read := make(chan struct{}, 1)
 		var direct pgx.ConnConfig
 		signIn := func(_ context.Context, cfg *pgx.ConnConfig) error {
 			if dials.Add(1) > 1 {
@@ -2671,16 +2728,57 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 						forwarder.stallResponses()
 					}
 				},
+				onEnd: func(sql string) {
+					if !strings.Contains(sql, "pg_cancel_backend") {
+						select {
+						case read <- struct{}{}:
+						default:
+						}
+					}
+				},
 			}
 			return nil
 		}
 		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
-		run := Locking{Timeout: lockTimeout, RetryBudget: budget}.ForRun()
-		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
-				return run.Exec(ctx, tx, migration, signIn)
+		observer := connect(t, ctx, url)
+		runnerPID := runner.PgConn().PID()
+		fake := clocktest.New(time.Unix(0, 0).UTC())
+		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake}.ForRun()
+		done := make(chan error, 1)
+		go func() {
+			done <- run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+					return run.Exec(ctx, tx, migration, signIn)
+				})
 			})
+		}()
+		testwait.Until(t, "the migration to wait for its lock on t", func() (bool, bool) {
+			select {
+			case err := <-done:
+				t.Fatalf("RetryLockTimeouts returned before the migration waited on t: %v", err)
+			default:
+			}
+			var waiting bool
+			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = 't'::regclass)`, runnerPID).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting
 		})
+		awaitRetryPause(t, fake, done, "the watch's first tick", fake.Now().Add(interval))
+		awaitRetryPause(t, fake, done, "the attempt's cut", fake.Now().Add(budget))
+		fake.Advance(interval)
+		testwait.Until(t, "the watch's first reading", func() (struct{}, bool) {
+			select {
+			case <-read:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("RetryLockTimeouts returned before the watch's first reading ended: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
+		fake.Advance(budget - interval)
+		err = testwait.Receive(t, "RetryLockTimeouts to return after the cut", done)
 		if !scanStalled.Load() || !forwarder.holding() {
 			t.Fatalf("the cutting reading's response was not stalled (stalled=%t, holding=%t); err=%v", scanStalled.Load(), forwarder.holding(), err)
 		}
@@ -2717,8 +2815,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
-				defer cancel()
+				ctx := testwait.Context(t)
 				runner := connect(t, ctx, testpg.URL(t))
 				migration := Migration{Version: 1, Name: "0001_stmt_timeout.up.sql", SQL: row.sql}
 				run := Locking{Timeout: 5 * time.Second, RetryBudget: row.budget}.ForRun()
@@ -2745,58 +2842,63 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 	t.Parallel()
 	t.Run("dial cut at D does not record watchErr and starts cutting reading at D", func(t *testing.T) {
 		t.Parallel()
-		start := time.Unix(0, 0).UTC()
-		fake := clocktest.New(start)
-		const (
-			interval = 200 * time.Millisecond
-			budget   = 1 * time.Second
-		)
-		deadline := start.Add(budget)
-		dialStarted := make(chan struct{}, 1)
-		dialCancelled := make(chan error, 1)
-		secondDial := make(chan struct{}, 1)
-		stopped := make(chan struct{})
-		var dialCount atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, error) {
-			if dialCount.Add(1) == 1 {
-				dialStarted <- struct{}{}
+		testwait.Bubble(t, func(t testing.TB) {
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			const (
+				interval = 200 * time.Millisecond
+				budget   = 1 * time.Second
+			)
+			deadline := start.Add(budget)
+			dialStarted := make(chan struct{}, 1)
+			dialCancelled := make(chan error, 1)
+			secondDial := make(chan struct{}, 1)
+			stopped := make(chan struct{})
+			var dialCount atomic.Int32
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if dialCount.Add(1) == 1 {
+					dialStarted <- struct{}{}
+					<-ctx.Done()
+					dialCancelled <- ctx.Err()
+					return nil, nil, ctx.Err()
+				}
+				select {
+				case secondDial <- struct{}{}:
+				default:
+				}
+				// End the cutting dial on the watch's stop, not its own deadline.
+				<-stopped
 				<-ctx.Done()
-				dialCancelled <- ctx.Err()
-				return nil, ctx.Err()
+				return nil, nil, context.Canceled
 			}
-			select {
-			case secondDial <- struct{}{}:
-			default:
+			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
+			// on the stop and not on its own bound, and a test that fails early still ends the watch.
+			var release sync.Once
+			stop := func() error {
+				w.cancel()
+				release.Do(func() { close(stopped) })
+				_, _, err := w.stop()
+				return err
 			}
-			// A cutting dial's own bound is deadlineCancelTimeout on the wall clock, which a
-			// stalled runner can outlast, so this one ends on the watch's stop instead (stop).
-			<-stopped
-			<-ctx.Done()
-			return nil, context.Canceled
-		}
-		w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
-		// stop ends the watch's context before it lets the cutting dial return, so the dial ends
-		// on the stop and not on its own bound, and a test that fails early still ends the watch.
-		var release sync.Once
-		stop := func() error {
-			w.cancel()
-			release.Do(func() { close(stopped) })
-			_, _, err := w.stop()
-			return err
-		}
-		defer stop()
-		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
-		fake.Advance(interval)
-		testwait.Receive(t, "the pre-D dial to start", dialStarted)
-		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
-		fake.Advance(budget - interval)
-		if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
-		}
-		testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
-		if watchErr := stop(); watchErr != nil {
-			t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
-		}
+			defer stop()
+			fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+			// The watch arms the cut after arming its first tick timer. A move between
+			// reading the fake and arming the cut could put it an interval past D, so wait
+			// for the cut at D before the first move.
+			fake.AwaitArmedAt(t, "the attempt's cut", deadline)
+			fake.Advance(interval)
+			testwait.Receive(t, "the pre-D dial to start", dialStarted)
+			fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
+			fake.Advance(budget - interval)
+			if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
+			}
+			testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+			if watchErr := stop(); watchErr != nil {
+				t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
+			}
+		})
 	})
 
 	t.Run("pre-D reading cut by D leaves no watch failure in LockTimeoutError", func(t *testing.T) {
@@ -2808,13 +2910,52 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		directHost, directPort, directTLS, directFallbacks := config.Host, config.Port, config.TLSConfig, config.Fallbacks
-		preDStalled := make(chan struct{}, 1)
+		// preD carries nil once the pre-D reading's query has started and stalled, or the error of
+		// the dial through the forwarder. The stall arms no timer on the fake, so the test waits for
+		// it here before it reads any timer; a failed dial must be reported here too, or this wait
+		// would last until testwait gives up.
+		preD := make(chan error, 1)
+		reportPreD := func(err error) {
+			select {
+			case preD <- err:
+			default:
+			}
+		}
+		// postDDone is sent once the post-D reading's query has ended, before that reading returns.
 		postDDone := make(chan struct{}, 1)
+		// The cutting reading's dial and query share one bound on the wall clock
+		// (deadlineCancelTimeout). A connect that took that bound up would leave the watch with an
+		// error and no query. So the direct connection is opened here, before the watch starts, and
+		// the bound covers only the query.
+		directConfig := config.Copy()
+		directConfig.Tracer = &watchQueryTracer{
+			onEnd: func(sql string) {
+				if strings.Contains(sql, "pg_cancel_backend") {
+					select {
+					case postDDone <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
+		directConn, err := pgx.ConnectConfig(ctx, directConfig)
+		if err != nil {
+			t.Fatalf("open the direct connection for the post-D reading: %v", err)
+		}
+		direct := make(chan *pgx.Conn, 1)
+		direct <- directConn
+		// The watch closes the connection it was handed; close it here if it never was.
+		defer func() {
+			select {
+			case conn := <-direct:
+				_ = conn.Close(context.Background())
+			default:
+			}
+		}()
 		var dials atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, error) {
-			cfg := config.Copy()
+		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 			if dials.Add(1) == 1 {
+				cfg := config.Copy()
 				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
 				cfg.TLSConfig, cfg.Fallbacks = nil, nil
 				cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
@@ -2822,27 +2963,29 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 					onStart: func(sql string) {
 						if !strings.Contains(sql, "pg_cancel_backend") {
 							forwarder.stallResponses()
-							select {
-							case preDStalled <- struct{}{}:
-							default:
-							}
+							reportPreD(nil)
 						}
 					},
 				}
-				return pgx.ConnectConfig(ctx, cfg)
+				conn, err := pgx.ConnectConfig(ctx, cfg)
+				if err != nil {
+					reportPreD(fmt.Errorf("the pre-D reading's dial through the forwarder: %w", err))
+				}
+				return conn, nil, err
 			}
-			cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = directHost, directPort, directTLS, directFallbacks
-			cfg.Tracer = &watchQueryTracer{
-				onEnd: func(sql string) {
-					if strings.Contains(sql, "pg_cancel_backend") {
-						select {
-						case postDDone <- struct{}{}:
-						default:
-						}
-					}
-				},
+			if err := ctx.Err(); err != nil {
+				// A pre-D tick taken after the move to D dials under the cut, which the fake has
+				// passed: it fails at once, as a connect would, and leaves the connection for the
+				// cutting reading. Were it handed over, that reading's failed query would close it
+				// (lock.go's read), and the cutting reading would find none.
+				return nil, nil, err
 			}
-			return pgx.ConnectConfig(ctx, cfg)
+			select {
+			case conn := <-direct:
+				return conn, nil, nil
+			default:
+				return nil, nil, errors.New("the watch dialed for a second direct connection; the test opened only one")
+			}
 		}
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
@@ -2854,13 +2997,39 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
 		defer w.stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+		// The watch arms the cut after arming its first tick timer. A move between
+		// reading the fake and arming the cut could put it an interval past D, so wait
+		// for the cut at D before the first move.
+		fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 		fake.Advance(interval)
-		testwait.Receive(t, "the pre-D reading to stall", preDStalled)
-		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
+		if err := testwait.Receive(t, "the pre-D reading to stall", preD); err != nil {
+			t.Fatal(err)
+		}
+		// A reading arms the watch's next tick only once it has returned, however it ended
+		// (clock.Ticker; lock.go's watch). So either both timers at D are armed with the stalled
+		// pre-D reading still in flight, or that reading has failed before D and armed its next
+		// tick, an interval after its own.
+		preDNext := start.Add(2 * interval)
+		armed := fake.AwaitArmedWhere(t, "the watch's deadline timer and the pre-D reading's deadline at D, or the pre-D reading's next tick", func(armed []time.Time) bool {
+			return len(slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool { return !at.Equal(deadline) })) >= 2 ||
+				slices.ContainsFunc(armed, preDNext.Equal)
+		})
+		if slices.ContainsFunc(armed, preDNext.Equal) {
+			_, _, watchErr := w.stop()
+			t.Fatalf("the stalled pre-D query ended before D: watchErr = %v", watchErr)
+		}
 		// Advance to D: the stalled pre-D query is cut by D's context, then the post-D reading
-		// succeeds with no rows on a fresh connection.
+		// succeeds with no rows on the direct connection opened above.
 		fake.Advance(budget - interval)
-		testwait.Receive(t, "the post-D reading to finish", postDDone)
+		// The cutting reading arms the next cutting tick once it has returned, however it ended,
+		// and its query, when it sent one, has ended before that.
+		fake.AwaitArmedAt(t, "the cutting reading's next tick", deadline.Add(min(interval, deadlineInterval)))
+		select {
+		case <-postDDone:
+		default:
+			_, _, watchErr := w.stop()
+			t.Fatalf("the cutting reading returned without sending its query: watchErr = %v", watchErr)
+		}
 		wait, _, watchErr := w.stop()
 		if wait != nil {
 			t.Fatalf("wait = %+v, want nil (pid 1 is not waiting)", wait)
@@ -2933,7 +3102,10 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 			running.Load().cancel()
 		}
 	}}
-	dial := func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		return conn, nil, err
+	}
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	deadline := start.Add(time.Second)
@@ -2957,16 +3129,74 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	}
 }
 
-// stringConstants appends to found every string constant of a parse tree: the sval of each String
-// message the walk meets.
-func stringConstants(node *pg_query.Node, found *[]string) {
-	_, m, ok := nodeOf(node)
-	if !ok {
-		return
-	}
-	walk(m, func(msg protoreflect.Message) {
-		if s, ok := msg.Interface().(*pg_query.String); ok {
-			*found = append(*found, s.GetSval())
+// A watch takes no reading once it is stopped, so it never dials, nor signs in through the
+// caller's signIn, after the statement it watched has returned. A reading that outlasts the watch
+// interval leaves the next tick due at once (clock.Ticker's Next), and select chooses at random
+// between that tick and the stop. Here each watch's first dial lasts until the stop, and the fake
+// clock passes the next tick while it does, so that tick is due as the stop comes.
+//
+// Control: take the tick without reading the watch's context, and about half of these watches
+// dial a second time, after their stop.
+func TestAWatchDialsNothingOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const (
+			interval = 8 * time.Millisecond
+			watches  = 64
+		)
+		redialedAfterStop := func() bool {
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			var dials atomic.Int32
+			dialing := make(chan struct{}, 1)
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if dials.Add(1) == 1 {
+					dialing <- struct{}{}
+				}
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
+			defer w.stop()
+			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
+			fake.Advance(interval)
+			testwait.Receive(t, "the watch's first dial", dialing)
+			fake.Advance(2 * interval)
+			w.stop()
+			return dials.Load() > 1
+		}
+		redialed := 0
+		for range watches {
+			if redialedAfterStop() {
+				redialed++
+			}
+		}
+		if redialed > 0 {
+			t.Errorf("%d of %d watches dialed again after they were stopped, want none", redialed, watches)
 		}
 	})
+}
+
+// stringConstants appends to found every string constant of a parse tree: the sval of each String
+// message under node.
+func stringConstants(node *pg_query.Node, found *[]string) {
+	var visit func(protoreflect.Message)
+	visit = func(m protoreflect.Message) {
+		if s, ok := m.Interface().(*pg_query.String); ok {
+			*found = append(*found, s.GetSval())
+		}
+		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			switch {
+			case fd.Kind() != protoreflect.MessageKind:
+			case fd.IsList():
+				for i := range v.List().Len() {
+					visit(v.List().Get(i).Message())
+				}
+			default:
+				visit(v.Message())
+			}
+			return true
+		})
+	}
+	visit(node.ProtoReflect())
 }

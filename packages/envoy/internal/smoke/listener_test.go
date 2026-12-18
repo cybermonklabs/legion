@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -169,8 +170,9 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
 			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own; see the " +
-			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
+			"image that had since changed. In CI the build is a step of its own: in ci.yaml's " +
+			"test-x86_64 job, .github/scripts/ci-leg.sh builds //packages/envoy:smoke_image in " +
+			"the image leg, before it runs //packages/envoy/internal/smoke:smoke_test.")
 	}
 
 	ctx := context.Background()
@@ -192,6 +194,13 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
+	// The buckets the listener copies are there before it starts, as `envoy-infra buckets` leaves a
+	// deployment's: no listener creates one, and one started without them waits at its start.
+	natsURL, err := natsC.ConnectionString(ctx)
+	if err != nil {
+		t.Fatalf("NATS connection string: %v", err)
+	}
+	bustest.ProvisionURL(t, natsURL, 1)
 
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),

@@ -27,6 +27,10 @@ import (
 // whole result. Carrying the row's values through the walk avoids a second read of each issue.
 // Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
 // every descendant once. The outer limit therefore counts unique issues even in a parent cycle.
+//
+// Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
+// across every work-table row instead of using issues_parent_key to find each parent's children.
+// OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
@@ -35,7 +39,13 @@ var issueMapWalkStatement = `
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
-		from issues i join map_subtree s on i.parent_key = s.key
+		from map_subtree s
+		join lateral (
+			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
+			       ` + issueClaimColumns + `, i.updated_at
+			from issues i where i.parent_key = s.key
+			offset 0
+		) i on true
 		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
 	)
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,

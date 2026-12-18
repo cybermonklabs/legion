@@ -1,0 +1,5 @@
+kind: Fixed
+body: A report refused because its claim retired no longer logs a warning.
+time: 2026-12-11T12:57:48.689705065Z
+custom:
+    Issue: pr8953

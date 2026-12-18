@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    `dispatch plans` prints `left out by Dispatch` for an issue's plan, ratings, time or count of
+    failed steps that its answer does not carry, as a read at a cut prints a member it left out. It
+    threw on an answer without the plan or the ratings, and printed `time NaNhNaNm` and
+    `failed steps undefined` for one without the other two. The skill-scenario rig's replay of a
+    case serves such an answer: the plans read as of the case's time, without each member whose
+    value at that time it cannot give.
+time: 2026-12-04T17:00:00Z
+custom:
+    Issue: pr7129
