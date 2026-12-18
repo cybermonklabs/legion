@@ -1405,9 +1405,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// The keyword search section of docs/site/src/content/docs/dispatch/server/search.md holds the
-// measurement, the choice of 16 MB, why a search of every project keeps the default and the memory
-// it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).

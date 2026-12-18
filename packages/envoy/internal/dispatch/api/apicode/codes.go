@@ -176,7 +176,9 @@ var (
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
 	// ArtifactNotFound also answers a caller that cannot see a document's project (access.Resolve),
 	// as do IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
-	// project's key, built from the caller's own spelling of the path; the handler does not run
+	// project's key. A route that reads the document by its id runs its handler, marked
+	// (markDocumentHidden), whose read by id gives the 404 of an id no document has; every other
+	// route is answered before its handler runs, from the caller's own spelling of the path
 	// (withinSeenDocument, missingDocumentAnswer, hiddenDocumentRefs in api's document_project.go).
 	// A short id that only such items carry answers as one that names none, and no candidates list
 	// names an item of a project the caller cannot see.

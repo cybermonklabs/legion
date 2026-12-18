@@ -3,13 +3,10 @@
 // Store.Migrate from the call to its return, prints that time against --bound, and drops the
 // database.
 //
-// Why it is measured, and where: the bound is 20 s on CI's runner.
-// The store's tests build their templates from one cold migration (storetest's Open, and the store
-// package's own templates) in the legs of envoy-go-race that run them, on that runner and under
-// -race, so each of those runs pays the migration's time before the tests that need the schema
-// start. So CI times it there: .github/workflows/ci-job-envoy-go-race.yaml, job
-// envoy-go-race-store, builds this command with -race in store leg 1 on ubuntu-24.04-arm, and runs
-// it on the leg's own Postgres before the leg's tests use that server.
+// Why it is measured: the bound is 20 s on CI's runner. The store's tests build their templates
+// from one cold migration (storetest's Open, and the store package's own templates), so each run of
+// them pays the migration's time before the tests that need the schema start. No CI job runs this
+// command: it measures where someone runs it.
 //
 // It prints two lines on stdout: the count of migrations, the time and the bound, then
 // "cold migration: ok" or "cold migration: OVER THE BOUND: <seconds> s is above <bound>". It exits

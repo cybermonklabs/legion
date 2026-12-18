@@ -139,7 +139,7 @@ What the two processes share, and what each keeps to itself:
   kept, it delivers again at most its own `MaxAckPending` of the messages it had not had acknowledged, 4 for the events durable (`delivery.intakeMaxAckPending`) and 64 for the jobs durable (`delivery.jobMaxAckPending`).
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  The delivery intake's holder also runs the CI record watch under that hold, and each of its take-overs first marks the check states of every issue that holds an open pull request owed (Background loops, below).
+  The delivery intake's holder also runs the CI record watch under that hold, and each of its take-overs first marks the check states of every issue that holds an open pull request owed ([Background loops](/legion/dispatch/server/background-loops/)).
   A process with no GitHub App key runs the watch alone under a hold of its own, `dispatch-ci-record-watch`, taken on the delivery intake's reservation of the lease pool, so it adds no connection and never keeps a process with the key from the durable's hold.
 
 - A delivery a process left behind is sent by another.
@@ -496,7 +496,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **History capability probes across builds.**
-  Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (Routes, below).
+  Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).
   The history support probe therefore keeps `before=probe` and sends `X-Dispatch-Agent-History-Probe: true` (`contracts.DispatchAgentHistoryProbeHeader`).
   A process that understands the header returns `200` with `supported:false` when no valid history reply arrives.
   An older process ignores that header and returns `409 AGENT_HISTORY_NO_ANSWER` in the same case.
@@ -763,7 +763,8 @@ An earlier build's link is its native build spawn and receipt, paired through th
 This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped`, or `cmdtest.Build` for the same-source control, and `build-dispatch-cli.sh`), so that spawn writes a `twobuild-current-build-<uuid>.json` receipt for each built file (`twoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records.
 A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which a stamped binary also carries as its `-X` stamp, and the same-source control's binary does not), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
 It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
-A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` of the CI run whose artifact holds the receipt (the `sha` of that run's `event-fields` artifact).
+A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` in the test spawn's environment, which Bazel's execution log records.
+The twobuild targets inherit `GITHUB_SHA`, the commit CI checked out, into that environment only so that the log records it (`env_inherit` in `packages/envoy/cmd/dispatch/BUILD.bazel`): no test reads it.
 A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
 Neither link shows which sources the compiler read.
 

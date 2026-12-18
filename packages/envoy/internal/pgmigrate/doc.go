@@ -16,7 +16,8 @@
 //     is not applied at boot and needs an up file with the same stem.
 //     Migration-census companions are not admitted.
 //   - A version is not decimal digits of a positive number that fits in a bigint.
-//   - A forward file cannot be read. The loader does not read down files.
+//   - A forward file or a rollback script cannot be read. The loader reads each down file onto
+//     its forward migration (Migration.Down) and applies none.
 //   - A replaces line or non-transactional marker breaks the rules below, or the marked
 //     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
 //
@@ -186,7 +187,7 @@
 // DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], which runs as written. Postgres
 // refuses the rest of what [Load] refuses when it runs the statement, after a build's leftover
 // check below. TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds that reading to
-// libpg_query's on every marked migration of the set, and
+// libpg_query's on every marked migration of Dispatch's set, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,

@@ -39,12 +39,14 @@
 -- and the backfill stores only while the row holds the updated_at it listed
 -- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
 -- (404, or no installation) stores those inputs back, an empty array in place of a null trailer
--- column (delivery.StoreGoneAttributionInputs), so the timeline's metrics keep reading a complete
--- row and the backfill does not ask again. A row whose inputs are stale is the exception: it keeps
--- them and its mark, stays unread, and the issue the newer write gave stands until a read of
--- GitHub answers again (20261215043907 backs such a row off). Only a row whose inputs were never
--- read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is unchanged).
--- The constant default writes the catalog alone.
+-- column, which ends the mark (delivery.StoreAttributionInputs again); only a row whose inputs
+-- were never read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is
+-- unchanged). The constant default writes the catalog alone.
+-- A later release (20261215043907_delivery_pull_requests_head_repo) stored a gone read's inputs
+-- back through delivery.StoreGoneAttributionInputs and made a row whose inputs are stale the
+-- exception: it kept them and its mark and stayed unread, so the issue the newer read gave stood
+-- until a read of GitHub answered again, and that release's attribution_gone_since and
+-- attribution_retry_after backed such a row off.
 --
 -- The ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction
 -- holds it until the commit, so every read and write of the table waits through the `drop index`
@@ -53,6 +55,7 @@
 -- requests, thousands of rows, not millions. This migration refuses and rewrites no row.
 -- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:7101238e87b3df1c99f2a7a309fa03297c23ebebbbf87c5108915ce0f8e8cce9
 -- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:8c56f7446a45a96b51bf76f78fcf1c1ce236349ae868047fd61dd66b3de4c1a3
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:682ac3ba8e040aa45ac979dcd657eaeaa7a9062b8923b8a2d5caa5f18a1f0aac
 --
 -- Both trailer columns are `text[]`. An `edited` envelope that arrives while the backfill reads
 -- prevents it from storing stale inputs; the next pass reads the edited text. If GitHub instead

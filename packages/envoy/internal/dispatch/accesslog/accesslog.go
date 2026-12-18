@@ -25,10 +25,10 @@
 // takes effect writes one, under the route that would have served it or under "unmatched".
 // The 400 FORWARDED_FOR_INVALID refusal writes one under [RefusedRoute].
 //
-// The four timing fields are on every line, immediately after bytes and before the optional
-// fields, and read zero when nothing was counted. The priorities production check
-// (packages/dispatch/e2e/acceptance/priorities-production.sh) reads user_agent, status, elapsed_ms and bytes
-// as adjacent fields; nothing goes between them.
+// The four timing fields are on every line write emits, immediately after bytes and before the
+// optional fields, and read zero when nothing was counted; a member's line (Member) carries none.
+// The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
+// reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 //
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
@@ -876,22 +876,22 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		logger = rec.log()
 	}
 	attrs := []any{
-		"method", http.MethodGet,
-		"route", route,
-		"path", Clip(path),
-		"caller_kind", kind,
-		"caller", Clip(id),
-		"host", Clip(r.Host),
-		"address", Clip(auth.ForwardedAddress(r)),
-		"peer", peerAddress(r),
-		"user_agent", Clip(r.UserAgent()),
-		"status", status,
-		"elapsed_ms", elapsed.Milliseconds(),
-		"bytes", written,
-		"member_of", enclosing,
+		fieldMethod, http.MethodGet,
+		fieldRoute, route,
+		fieldPath, Clip(path),
+		fieldCallerKind, kind,
+		fieldCaller, Clip(id),
+		fieldHost, Clip(r.Host),
+		fieldAddress, Clip(auth.ForwardedAddress(r)),
+		fieldPeer, peerAddress(r),
+		fieldUserAgent, Clip(r.UserAgent()),
+		fieldStatus, status,
+		fieldElapsedMS, elapsed.Milliseconds(),
+		fieldBytesWritten, written,
+		fieldMemberOf, enclosing,
 	}
 	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+		attrs = append(attrs, fieldCredential, credential)
 	}
 	logger.Info(Message, attrs...)
 }
@@ -1084,6 +1084,10 @@ const (
 	// streaming from its store fails after it starts the response. The line is still written
 	// and the panic still reaches net/http.
 	fieldAborted = "aborted"
+
+	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
+	// member answered a server fault, which write never emits.
+	fieldMemberOf = "member_of"
 )
 
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {

@@ -164,8 +164,9 @@ func (c Config) releaseBound() time.Duration {
 // A failed spec-vector batch is logged and retried after the next fill pass.
 //
 // Before each batch it consults sessionanswers.Latency for the answer routes this process
-// serves, timed from the handler chain's start. A batch already in flight is not paused; pauser
-// defers the next one using sessionanswers.SlowRead, sessionanswers.SlowWithin and pauseAskEvery.
+// serves, timed from the handler chain's start. A batch already in flight is not paused;
+// sessionanswers.Pause defers the next one using sessionanswers.SlowRead,
+// sessionanswers.SlowWithin and sessionanswers.PauseAskEvery.
 // In one transaction filler.batch locks or creates search_text_versions_fill, checks the live
 // duty_holds row, writes versions, stores reach and advances event_id. A new holder resumes from
 // that cursor. A lost hold writes no further batches. A reset clears both tables and the

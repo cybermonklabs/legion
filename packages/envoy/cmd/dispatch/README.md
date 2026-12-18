@@ -33,7 +33,7 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 ## Sections that moved
 
-Each heading below is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
+Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
 
 ## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 
@@ -85,7 +85,7 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 
 ### Pre-deploy census
 
-Dispatch no longer has a pre-deploy migration census, so this section's text was removed; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration now.
+Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
 
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
 

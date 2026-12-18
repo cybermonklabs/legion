@@ -361,9 +361,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // so it stays first. The label is the owner's project when the item was written and nothing moves
 // an item or its owner afterwards (TestNothingMovesASearchItemToAnotherProject), so it drops no row
 // the owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
-// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout); the README's keyword search
-// section holds why pg_textsearch 1.5.1 makes this matter for the read, and the production
-// measurements of the read and of the count.
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout);
+// docs/site/src/content/docs/dispatch/server/search.md holds why pg_textsearch 1.5.1 makes this
+// matter for the read, and the production measurements of the read and of the count.
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
 }

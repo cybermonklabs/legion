@@ -727,10 +727,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	if at == nil && len(rest) > 0 {
 		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
 	}
-	// A head whose record was gone that the pass did not reach, a limit or the pass's bound
-	// stopping it short of the head, marks the issues that hold its pull request now, so no state
-	// computed from a record that is gone waits for a later pass (leftUnstamped); a pass that ends
-	// before even that leaves the head's deadline passed for the next pass to find.
+	// A head whose record was gone that a rate limit stopped the pass short of marks the issues
+	// that hold its pull request now, so no state computed from a record that is gone waits for a
+	// later pass (leftUnstamped); a pass that its own bound ended marks nothing, and leaves the
+	// head's deadline passed for the next pass to find.
 	for _, head := range expired {
 		r.leftUnstamped(ctx, writer, head)
 	}

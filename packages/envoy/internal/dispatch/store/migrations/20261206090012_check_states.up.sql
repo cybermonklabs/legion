@@ -1,4 +1,5 @@
 -- replaces: 20261206090012_check_states.up.sql sha256:8dc0a0ee2538159424c159028b69103e723858229fe0b23d2a9c413dc52ee6a5
+-- replaces: 20261206090012_check_states.up.sql sha256:e2d47bc6f9eb5992dbfe0491d1ea089f45d3cbfb5b61e808a7b5e25877ff6a53
 -- 20261206090012_check_states.up.sql
 --
 -- The state of each `before_merge` check at each open head of an issue's open pull requests, and
@@ -25,6 +26,10 @@
 --                        checks with the newest one published.
 --   check_state_serials  one row per issue: how many check.state_changed events it holds, the
 --                        serial the newest one carries.
+--
+-- A later release (PR #9655) withheld check.state_changed, since its rollback target knew no such
+-- type: its settler appended no such event, stored event_seq 0 on every check_states and
+-- check_state_sets row it wrote, and wrote no row to check_state_serials.
 --
 -- check_states_owe(p_issue) marks an issue owed and notifies dispatch_check_states_owed, which
 -- Postgres delivers at the writer's commit and never for a rollback, and which wakes the settler.
