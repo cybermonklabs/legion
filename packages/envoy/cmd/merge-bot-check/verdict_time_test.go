@@ -32,7 +32,11 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-other-app", 1, "#12 changed to free"},
 		{"fork-push-missing", 1, "no journal row for github push of #14"},
 		{"missing-changes-requested", 1, "no journal row for github changes_requested of #14"},
-		{"missing-workflow-result", 1, "no journal row for dispatch result of #12"},
+		{"missing-plan-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T16:45:00.5Z)"},
+		{"missing-step-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T15:30:00.25Z)"},
+		{"plan-write-decided", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
+		{"workflow-route-unreadable", 3, "workflow changes unread"},
+		{"workflow-clock-gap", 0, "PASS: verdict-time"},
 		{"workflow-result-on-github-clock", 1, "dispatch result row of #12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,7 +229,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			if byEnded.Load() == 0 || len(recorded["stagings_ended"].([]any)) != 1 {
 				t.Errorf("the stagings by end day were not read: %d reads, %v", byEnded.Load(), recorded["stagings_ended"])
 			}
-			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 1 {
+			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 2 {
 				t.Errorf("the workflow changes were not recorded: %v", recorded["workflow_changes"])
 			}
 			pull := recorded["issue_pulls"].(map[string]any)
