@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/shell/useDwell.ts
++++ b/packages/dispatch/web/src/features/shell/useDwell.ts
+@@ -148,7 +148,7 @@
+         void Promise.resolve()
+           .then(() => latest.current.onDwell(target))
+           .catch(() => schedule(target));
+-      }, DWELL_MS);
++      }, 0);
+       timers.set(target, timer);
+     };
+     const onEntry = (entry: IntersectionObserverEntry) => {

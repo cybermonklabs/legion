@@ -1,0 +1,107 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -2550,42 +2550,75 @@
+   }
+ });
+ 
+-// SLOW(>=2s): a decision seeded and its document retired, its readiness held past the settle and
+-// the grace while its room is tried, then let go and watched 3 s more.
++// SLOW(>=2s): a decision seeded for each refusal and its document retired, its readiness held past
++// the settle and the grace while its room is tried, then let go and watched 3 s more.
+ test("a retired decision whose readiness is held while its refused room is tried shows nothing to act on and sends no mark, then completes with one mark and tries the room no more", async ({
+   browser,
+ }) => {
+   const alice = await asUser(browser, "alice");
+   try {
+-    const page = await alice.newPage();
+-    const seeded = await seedRetiredDecision(page, "refused-order");
++    const setup = await alice.newPage();
+     const landing = await seedLanding();
+-    const rooms = watchRooms(page);
+-    const releaseReadiness = await holdGets(page, READINESS);
+-    const marks = await pressWithMarks(page, landing, seeded.row);
+-    const pane = inboxPane(page);
+-    await expect
+-      .poll(() => rooms().length, {
+-        message: "SETUP: the page tries the retired document's room while its readiness is held",
+-      })
+-      .toBeGreaterThan(0);
+-    // Past the settle timer and the read grace, a fallback built over the held readiness would show.
+-    await pause(PAST_SETTLE_AND_GRACE_MS);
+-    await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+-    await expectNothingToActOn(pane);
+-    expect(await marks()).toEqual([]);
++    // The server refuses a retired document's socket. A refusal of the live text read that admits
++    // the room fails the document itself, which takes the base's fall-back but for a decision
++    // whose readiness is still out.
++    for (const refused of ["socket", "admission"] as const) {
++      const seeded = await seedRetiredDecision(
++        setup,
++        refused === "socket" ? "refused-order" : "refused-admission",
++        { project: refused === "socket" ? "RETIRED" : "RETADMIT" }
++      );
++      const page = await alice.newPage();
++      const rooms = watchRooms(page);
++      const releaseReadiness = await holdGets(page, READINESS);
++      const liveText = (url: URL) =>
++        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
++        !url.searchParams.has("blocks");
++      let admissionRefused: Promise<unknown> | undefined;
++      if (refused === "admission") {
++        await page.route(liveText, (route) =>
++          route.request().method() === "GET"
++            ? route.fulfill({
++                json: { code: "DOCUMENT_RETIRED", error: "The document was retired." },
++                status: 409,
++              })
++            : route.fallback()
++        );
++        admissionRefused = page.waitForResponse(
++          (response) => liveText(new URL(response.url())) && response.status() === 409
++        );
++      }
++      const marks = await pressWithMarks(page, landing, seeded.row);
++      const pane = inboxPane(page);
++      if (admissionRefused === undefined) {
++        await expect
++          .poll(() => rooms().length, {
++            message: "SETUP: the page tries the retired document's room with its readiness held",
++          })
++          .toBeGreaterThan(0);
++      } else {
++        await admissionRefused;
++      }
++      // Past the settle timer and the read grace, a fallback built over the held readiness would
++      // show.
++      await pause(PAST_SETTLE_AND_GRACE_MS);
++      await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
++      await expectNothingToActOn(pane);
++      expect(await marks()).toEqual([]);
+ 
+-    releaseReadiness();
+-    await expect(retiredContext(pane, seeded.blockId, seeded.askId)).toBeVisible();
+-    const mark = await onlyMark(marks);
+-    expect(mark.notice).toBe(true);
+-    expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
+-    const tried = rooms().length;
+-    // Longer than the first reconnect's 2 s spread, in which a page still holding the room
+-    // would try it again.
+-    await pause(3_000);
+-    expect(rooms(), "a room tried after the question completed").toHaveLength(tried);
+-    await expect(pane.locator(".ProseMirror")).toHaveCount(0);
++      releaseReadiness();
++      await expect(retiredContext(pane, seeded.blockId, seeded.askId)).toBeVisible();
++      const mark = await onlyMark(marks);
++      expect(mark.notice).toBe(true);
++      expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
++      const tried = rooms().length;
++      // Longer than the first reconnect's 2 s spread, in which a page still holding the room
++      // would try it again.
++      await pause(3_000);
++      expect(rooms(), "a room tried after the question completed").toHaveLength(tried);
++      await expect(pane.locator(".ProseMirror")).toHaveCount(0);
++      await page.close();
++    }
+   } finally {
+     await alice.close();
+   }

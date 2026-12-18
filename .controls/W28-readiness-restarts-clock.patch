@@ -1,0 +1,17 @@
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -101,6 +101,14 @@
+         const { fetchStatus, status } = query.state;
+         if (
+           type === "updated" &&
++          open !== undefined &&
++          query.queryKey[0] === "block-readiness" &&
++          status === "success"
++        ) {
++          Object.assign(open.press, { started: performance.now() });
++        }
++        if (
++          type === "updated" &&
+           open?.read?.hash === query.queryHash &&
+           status === "error" &&
+           fetchStatus === "idle"
