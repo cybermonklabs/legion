@@ -1,6 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -72,7 +81,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
-import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
+import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -442,6 +451,19 @@ export function AskBody({
     root,
   });
   const { draft, original } = rewriting;
+  // The box a Rewrite's instructions are typed in, while it is open, and the element a decision
+  // block draws it in (`BlockInstructionsSlot`), null where the card draws it itself.
+  const boxSlot = useContext(BlockInstructionsSlot);
+  const instructionsBox =
+    rewriting.instructions === undefined ? null : (
+      <RewriteInstructionsBox
+        onClose={rewriting.instructions.close}
+        onSend={rewriting.instructions.send}
+        onTextChange={rewriting.instructions.setText}
+        selectAll={rewriting.instructions.selectAll}
+        text={rewriting.instructions.text}
+      />
+    );
   // The card's own wording, which it draws in place of the question: the model's draft while a
   // rewrite runs, else the agent's wording while the reader views it. The options keep theirs.
   const ownWording = draft ?? original?.body;
@@ -939,16 +961,9 @@ export function AskBody({
         place="card"
       >
         {/* The box a Rewrite's instructions are typed in stands between the header and the
-            question, the text it changes, on every surface that draws the card. */}
-        {rewriting.instructions === undefined ? null : (
-          <RewriteInstructionsBox
-            onClose={rewriting.instructions.close}
-            onSend={rewriting.instructions.send}
-            onTextChange={rewriting.instructions.setText}
-            selectAll={rewriting.instructions.selectAll}
-            text={rewriting.instructions.text}
-          />
-        )}
+            question, the text it changes, on every surface that draws the card; a decision
+            block draws it at the end of its own header, above the document's question. */}
+        {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -978,6 +993,7 @@ export function AskBody({
           </div>
         )}
       </AskHeader>
+      {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />

@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useLayoutEffect } from "react";
+import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -8,6 +8,7 @@ import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shel
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
@@ -88,6 +89,9 @@ export const AskBlockCard = memo(function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
+  // Where the card's Rewrite instructions box stands: the header's end, above the question the
+  // document holds (`BlockInstructionsSlot`).
+  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   const malformed = facts.malformedReason !== undefined;
   const answered = facts.state === "answered";
   const hosted = !malformed && !readOnly && ask !== undefined;
@@ -143,6 +147,7 @@ export const AskBlockCard = memo(function AskBlockCard({
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
+          <div data-dispatch-ask-instructions="" ref={setInstructionsSlot} />
         </>,
         host.header
       )}
@@ -155,15 +160,17 @@ export const AskBlockCard = memo(function AskBlockCard({
               </p>
             )
           ) : hosted ? (
-            <AskCard
-              ask={ask}
-              frame="block"
-              markRead
-              onAnswered={onAnswered}
-              owner={owner}
-              thread="collapsed"
-              variant="compact"
-            />
+            <BlockInstructionsSlot.Provider value={instructionsSlot}>
+              <AskCard
+                ask={ask}
+                frame="block"
+                markRead
+                onAnswered={onAnswered}
+                owner={owner}
+                thread="collapsed"
+                variant="compact"
+              />
+            </BlockInstructionsSlot.Provider>
           ) : resolvedRow !== undefined ? (
             <AskCompletionCard
               artifactSlug={undefined}
