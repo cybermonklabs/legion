@@ -25,6 +25,8 @@ go_library(
 ONE_COLLECTION = [
     "TestOneCollectionFailsWhenTheRuleDoesNotHold",
     "TestOneCollectionWithCustomPorts",
+    "TestScratchControlDialsTheHostNATS",
+    "TestScratchControlConnectsToTheHostPostgres",
 ]
 
 go_test(
@@ -32,6 +34,7 @@ go_test(
     srcs = [
         "one_collection_test.go",
         "request_test.go",
+        "scratch_control_test.go",
     ],
     # The one-collection cases are tests3_containers_test's.
     args = [
