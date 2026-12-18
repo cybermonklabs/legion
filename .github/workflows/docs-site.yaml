@@ -192,12 +192,12 @@ jobs:
             docs/site/media/.work/harness
           if-no-files-found: ignore
       # The built site, generated reference pages and copied media captions include no private
-      # deployment repository, company, internal host or Tailscale MagicDNS host. This job runs
+      # deployment repository, company or internal host. This job runs
       # dependency code (Bun, Astro, the Go builds) and holds no secret, so the check runs
       # public-only; docs-pages.yaml's site_names job checks the site it deploys for the
       # deployment's own term list too, in a job of its own. It runs before both uploads below, so
       # docs-pages.yaml's deploy publishes nothing it refused.
-      - name: Check the built site has no private name, internal host or tailnet host
+      - name: Check the built site has no private name or internal host
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

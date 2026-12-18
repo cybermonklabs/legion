@@ -120,9 +120,10 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		}
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
-	// A search of the present's settings: its scan's, then its BM25 read's, after its bound
-	// (beginSearchRead, searchScanSettings), sent in one statement as beginSearchScan sends them.
-	plan.Settings = searchScanSettings(presentSearchScan(scan), SearchStatementBound)
+	// A search of the present's settings: its scan's, then what the search adds to it, after its
+	// bound (searchParameters.readScan, searchScanSettings), sent in one statement as
+	// beginSearchScan sends them.
+	plan.Settings = searchScanSettings(parameters.readScan(scan), SearchStatementBound)
 	if _, err := tx.Exec(ctx, strings.Join(plan.Settings, "; ")); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: set its transaction's settings: %w", err)
 	}
