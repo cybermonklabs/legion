@@ -352,7 +352,7 @@ func backward(s State, at core.Time, b Backward) (State, []Effect) {
 
 // retryScope is the task a retry is of: the task it names, else the task of its claim's run of its
 // role of the highest entry, else the first task whose step at its place is its role's (running, or
-// held before its retro); else the first task, whose works check refuses it.
+// held before its retro, retryRole); else the first task, whose works check refuses it.
 func retryScope(s State, r Retry) int {
 	if r.Task != "" {
 		if ti, ok := taskIndex(s.Tasks, r.Task); ok {
@@ -373,11 +373,23 @@ func retryScope(s State, r Retry) int {
 		}
 	}
 	for i, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskRunning || t.State == TaskHeldForChildren) && step.Role == r.Role {
+		if step, ok := stepAt(t, t.At); ok && (t.State == TaskRunning || t.State == TaskHeldForChildren) && retryRole(t, step) == r.Role {
 			return i
 		}
 	}
 	return 0
+}
+
+// retryRole is the role that works t's step for a retry: for a task held before its retro for its
+// children (TaskHeldForChildren), the implementer of that retro, whether the task stands at its
+// retro or, on the line of the retro beside the merge, at its merge (the engine's record.RunningOf:
+// a parent held for its children runs the implementer's step of its retro on either line); for any
+// other task its step's role.
+func retryRole(t Task, step LineStep) string {
+	if t.State == TaskHeldForChildren {
+		return Implementer
+	}
+	return step.Role
 }
 
 // restartKind names what a retry or a lost worker decides (restart).
@@ -477,7 +489,7 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	ti := retryScope(s, r)
 	t := taskAtIndex(s.Tasks, ti)
 	step, onLine := stepAt(t, t.At)
-	works := onLine && step.Role == r.Role && (t.State == TaskRunning || t.State == TaskHeldForChildren)
+	works := onLine && retryRole(t, step) == r.Role && (t.State == TaskRunning || t.State == TaskHeldForChildren)
 	switch {
 	case s.OutOfWorkflow || !works:
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))

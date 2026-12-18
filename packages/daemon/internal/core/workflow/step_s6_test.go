@@ -342,6 +342,30 @@ func TestStepRetryRefusals(t *testing.T) {
 	}
 }
 
+// A parent held before its retro for its children (TaskHeldForChildren) is retried as the engine
+// read it on either line (held_for_children_lines_test.go's TestAParentHeldForItsChildrenIsReadAsOnTheOldLine):
+// it runs the implementer's step of its retro, whether it stands at its retro or, on the line of the
+// retro beside the merge, at its merge. So the implementer's retry is refused HELD_FOR_CHILDREN and
+// the merger's PHASE_NOT_RESTARTED on both lines.
+func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *testing.T) {
+	t.Parallel()
+	besideMerge := []LineStep{s6Line()[1], s6Line()[3], s6Line()[5]}
+	for _, c := range []struct {
+		name string
+		line []LineStep
+		at   int64
+	}{{"held at its retro", s6Line(), 5}, {"held at its merge, the retro beside it", besideMerge, 3}} {
+		held := s6At(4)
+		held.Tasks[0].Line, held.Tasks[0].At, held.Tasks[0].State = c.line, c.at, TaskHeldForChildren
+		held.Beneath = []string{"L-9"}
+		for role, want := range map[string]string{Implementer: "HELD_FOR_CHILDREN", Merger: "PHASE_NOT_RESTARTED"} {
+			if _, effects := retryAt(held, Retry{Role: role, Reason: "again"}); !slices.Equal(refusalCodes(effects), []string{want}) {
+				t.Errorf("%s: the %s's retry answered %v, want %s", c.name, role, refusalCodes(effects), want)
+			}
+		}
+	}
+}
+
 // heldA is task a holding its implementer start for its busy agent: the start the engine hands the
 // core, on a claim another task's step runs under (the copy's StartHandedOff.busy_waits).
 func heldA(t *testing.T) State {

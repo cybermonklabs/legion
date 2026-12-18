@@ -315,6 +315,10 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 					t.Fatalf("premise: the stored failure holds the issue in %s, want held", got)
 				}
 			}
+			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), tc.start)
+			if got := issuePhase(t, pool); got != phase.Testing {
+				t.Fatalf("after %s the issue is in %s, want testing", tc.name, got)
+			}
 			want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
 				heldIn(claim.RoleTester, phase.Testing, why)}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
