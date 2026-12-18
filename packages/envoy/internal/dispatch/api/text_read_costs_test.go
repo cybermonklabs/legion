@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,11 +156,11 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:    recorded,
-		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(recorded.Pool)},
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
 		settle:   time.Hour,
 	})
 	testwait.Receive(t, "the counted server's boot mark", served.bootMark)
-	generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), "alice")
+	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), "alice")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
 	}
