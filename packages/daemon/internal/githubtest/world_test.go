@@ -528,10 +528,12 @@ func (f *failures) take() []string {
 	return lines
 }
 
-// A write GitHub refuses with 422, whose answer no capture holds, fails the test naming the request,
-// is answered 422 and is stored nowhere: a COMMENT or REQUEST_CHANGES review with no body, a second
-// pending review of one App, and a comment with no body. Its controls (a first pending review, an
-// APPROVE review with no body and a COMMENT review with a body) are stored and fail nothing.
+// A write GitHub refuses with 422, whose answer no capture holds, fails the test naming the request
+// and why, is answered 422 and is stored nowhere: a COMMENT or REQUEST_CHANGES review with no body, a
+// comment with no body, and any review of an App while its pending review on that pull request is
+// open (GitHub: "User can only have one pending review per pull request"), whether pending or
+// submitted. Its controls (an APPROVE review with no body and a COMMENT review with a body, both
+// before the pending review, and a first pending review) are stored and fail nothing.
 func TestAWriteGitHubRefusesFailsTheTest(t *testing.T) {
 	recorder := &failures{TB: t}
 	w := captureWorld(recorder, false)
@@ -544,24 +546,25 @@ func TestAWriteGitHubRefusesFailsTheTest(t *testing.T) {
 	rows := []struct {
 		name, path string
 		request    map[string]string
-		refused    bool
+		refusal    string // what the failure names as the refused write, "" for a control
 	}{
-		{"a first pending review", reviews, map[string]string{"body": "pending"}, false},
-		{"a second pending review", reviews, map[string]string{"body": "pending again"}, true},
-		{"an APPROVE review with no body", reviews, map[string]string{"event": "APPROVE"}, false},
-		{"a COMMENT review with no body", reviews, map[string]string{"event": "COMMENT"}, true},
-		{"a REQUEST_CHANGES review with no body", reviews, map[string]string{"event": "REQUEST_CHANGES"}, true},
-		{"a COMMENT review with a body", reviews, map[string]string{"event": "COMMENT", "body": "a note"}, false},
-		{"a comment with no body", comments, map[string]string{"body": ""}, true},
+		{"an APPROVE review with no body", reviews, map[string]string{"event": "APPROVE"}, ""},
+		{"a COMMENT review with no body", reviews, map[string]string{"event": "COMMENT"}, "no body"},
+		{"a REQUEST_CHANGES review with no body", reviews, map[string]string{"event": "REQUEST_CHANGES"}, "no body"},
+		{"a COMMENT review with a body", reviews, map[string]string{"event": "COMMENT", "body": "a note"}, ""},
+		{"a comment with no body", comments, map[string]string{"body": ""}, "no body"},
+		{"a first pending review", reviews, map[string]string{"body": "pending"}, ""},
+		{"a second pending review", reviews, map[string]string{"body": "pending again"}, "pending review"},
+		{"an APPROVE review while the pending review is open", reviews, map[string]string{"event": "APPROVE", "body": "approved"}, "pending review"},
 	}
 	for _, row := range rows {
 		status, body := sendAs(t, http.MethodPost, w.URL()+row.path, grant.Token, row.request)
 		failed := recorder.take()
 		route := "POST " + row.path
 		switch {
-		case row.refused && (status != http.StatusUnprocessableEntity || len(failed) != 1 || !strings.HasPrefix(failed[0], route)):
-			t.Errorf("%s: answered %d %s and failed the test with %q, want 422 and one failure naming %s", row.name, status, body, failed, route)
-		case !row.refused && (status >= http.StatusMultipleChoices || len(failed) != 0):
+		case row.refusal != "" && (status != http.StatusUnprocessableEntity || len(failed) != 1 || !strings.HasPrefix(failed[0], route) || !strings.Contains(failed[0], row.refusal)):
+			t.Errorf("%s: answered %d %s and failed the test with %q, want 422 and one failure naming %s and %q", row.name, status, body, failed, route, row.refusal)
+		case row.refusal == "" && (status >= http.StatusMultipleChoices || len(failed) != 0):
 			t.Errorf("%s: answered %d %s and failed the test with %q, want it stored and no failure", row.name, status, body, failed)
 		}
 	}
