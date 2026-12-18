@@ -681,6 +681,7 @@ GROUPS = [
         "TestTheRequestReadsAnAddressAgainstThePageOfItsDocument",
         "TestTheRequestReadsEachFormOfANameAsAWholeWord",
         "TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm",
+        "TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit",
         "TestTheScopedMeaningStatementReadsTheProjectIndex",
         "TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn",
         "TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry",
