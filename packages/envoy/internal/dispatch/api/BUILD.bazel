@@ -1850,6 +1850,7 @@ go_test(
         "search_broadening_test.go",
         "search_busy_test.go",
         "search_count_label_guard_test.go",
+        "search_count_statement_test.go",
         "search_coverage_kinds_test.go",
         "search_coverage_test.go",
         "search_deleted_post_test.go",

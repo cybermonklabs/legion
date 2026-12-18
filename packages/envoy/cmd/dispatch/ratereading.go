@@ -66,14 +66,16 @@ const rateReadingCaller = "rate_reading"
 // installations logs one such line carrying how many it held.
 //
 // core_own and graphql_own are this process's own calls on that counter since its last reset, by
-// caller kind. Every GitHub client of the process counts on one githubrate.Counter
+// caller kind. Every githubapp client of the process counts on one githubrate.Counter
 // (githubapp.WithRateCounter): the three that call with an installation token, the API's, which
 // the architecture importer, the delivery intakes, the delivery reconcile with its pull-request
 // close step, and the merge window's reconcile and evaluator share, the CI reconcile's, and the
 // merge-group cancel App's (githubapp.NewCancelClient, built only where
 // DISPATCH_MERGE_GROUP_CANCELS names an entry), and the webhook redelivery sweep's. It learns each
 // token a client mints with its installation, and each call counts under the kind its context
-// carries.
+// carries. The account link's OAuth client (githuboauth) counts on no Counter: GitHub charges
+// none of its calls to an installation, since its /user read spends the person's own limit and
+// its token requests and revocation the App's OAuth client's.
 //
 // The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
 // (the one githubreads.Begin of each pass names its read and tags its calls), architecture_import
