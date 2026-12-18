@@ -1261,8 +1261,8 @@ func (s *server) retryRecord(ctx context.Context, err error, write func(context.
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
 // round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
 // learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. These rows record a write that already committed and marked its key. The commit step
-// can run again here without changing that mark, and a failure is only logged.
+// it. The rows are a check's record and run on the request's own context, so they commit under
+// its attempt and its key's commit step; a failure is only logged.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {

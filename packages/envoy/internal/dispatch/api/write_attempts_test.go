@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -450,4 +451,49 @@ func checkRetryBudget(t *testing.T) {
 			t.Fatalf("waited %v over %d attempts, want %v with no second attempt", elapsed, runs, budget)
 		}
 	})
+}
+
+// A handler can commit after a read of its body failed, as one that decoded what it needs and
+// ignores the error of reading the rest does; a spill failure past keyedBodyInMemory can fail that
+// read. Once the attempt made something durable, its answer stands, as an unread remainder did
+// before attempts; an attempt that made nothing durable is answered the read's own refusal.
+func TestAWriteThatLandedKeepsItsAnswerWhenItsBodyReadFails(t *testing.T) {
+	t.Parallel()
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed=%t", landed), func(t *testing.T) {
+			t.Parallel()
+			var s server
+			runs := 0
+			run := s.writeAttempts(http.MethodPost, "/writes", jsonBodyLimit, nil, func(w http.ResponseWriter, r *http.Request) {
+				runs++
+				decoder := json.NewDecoder(r.Body)
+				var value struct{ Title string }
+				if err := decoder.Decode(&value); err != nil || value.Title != "landed" {
+					t.Fatalf("decoded %+v (%v)", value, err)
+				}
+				if _, err := io.Copy(io.Discard, r.Body); err == nil {
+					t.Fatal("the rest of the body read without its error")
+				}
+				if landed {
+					store.AttemptFrom(r.Context()).RecordDurable("the create committed")
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+			body := io.MultiReader(strings.NewReader(`{"title":"landed"}`), iotest.ErrReader(io.ErrUnexpectedEOF))
+			response := httptest.NewRecorder()
+			run(response, httptest.NewRequest(http.MethodPost, "/writes", body))
+			if runs != 1 {
+				t.Fatalf("ran %d times, want 1", runs)
+			}
+			if landed {
+				if response.Code != http.StatusCreated {
+					t.Fatalf("a write that landed was answered %d %s, want its own 201", response.Code, response.Body.String())
+				}
+				return
+			}
+			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.RequestBodyUnreadable.V1Name() {
+				t.Fatalf("a write that made nothing durable was answered %d %s, want 400 REQUEST_BODY_UNREADABLE", response.Code, response.Body.String())
+			}
+		})
+	}
 }

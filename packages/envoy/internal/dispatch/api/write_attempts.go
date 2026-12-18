@@ -265,9 +265,11 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				trace.EndedAt = s.clock().Now()
 				updateRooms = s.conflictHook.record(r, trace, status, attempt)
 			}
-			if live != nil && live.err != nil && status != http.StatusUnauthorized && !answer.passed {
+			if live != nil && live.err != nil && status != http.StatusUnauthorized && !answer.passed && !attempt.MadeDurable() {
 				// There is no complete prefix to replay. Keep the existing exception for a
-				// 401, and do not replace an answer that already reached the client.
+				// 401, do not replace an answer that already reached the client, and keep the
+				// answer of an attempt that made something durable, which a handler can do
+				// after its read failed (a multipart parse that ended on the failing read).
 				s.writeHandlerError(w, r, live.refusal(limit))
 				return
 			}
