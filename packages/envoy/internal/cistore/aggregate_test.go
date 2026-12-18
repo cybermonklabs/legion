@@ -149,6 +149,39 @@ func TestASettlementWithoutAnAggregateCheckWaits60Seconds(t *testing.T) {
 	}
 }
 
+// ENVOY_CI_AGGREGATE_CHECKS unset: the listener opens its store with the setting as
+// ParseAggregateChecks reads the empty value (WithAggregateChecks), and that store settles a head
+// on the debounce, as before the setting, not after noAggregateQuiet's minute. The head's build
+// finishes as the loop starts, at cmd/listener's debounce and tick on a fake clock: the loop
+// publishes nothing up to the instant before the debounce ends, and once at it.
+func TestAnUnsetAggregateChecksSettingSettlesOnTheDebounce(t *testing.T) {
+	store, fake, passes := openAggregateStore(t, "")
+	pub := &recPub{}
+	h := head{owner: "example-org", repo: "example-repo", number: "43", sha: "bcdef1234567890abcdef1234567890abcdef123"}
+	if err := recordCheck(store, h.owner, h.repo, h.number, h.sha, "build", "850", "https://example.test/850", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
+		t.Fatalf("record the build: %v", err)
+	}
+	waitCacheChecks(t, store, h.owner, h.repo, h.number, h.sha, 1)
+	quietAt := gridInstant(loopStart, loopTick, getState(t, store, h.owner, h.repo, h.number, h.sha).LastEventAt+loopDebounce.Milliseconds())
+	if want := loopStart.Add(loopDebounce); !quietAt.Equal(want) {
+		t.Fatalf("the build's debounce ends at %s, want %s", quietAt.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartSummaryLoop(ctx, store, pub, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("test"))
+	fake.AwaitArmedAt(t, "the loop's first pass", loopStart.Add(loopTick))
+
+	RunSummaryLoopTo(t, fake, passes, quietAt.Add(-time.Nanosecond))
+	if got := pub.count(); got != 0 {
+		t.Fatalf("the head published %d settlements before its debounce ended, want none", got)
+	}
+	RunSummaryLoopAt(t, fake, passes, quietAt, "the loop's pass at the debounce's end")
+	if got := pub.count(); got != 1 {
+		t.Fatalf("the head published %d settlements once its debounce ended, want 1: an unset ENVOY_CI_AGGREGATE_CHECKS keeps the debounce", got)
+	}
+}
+
 // A head of a repository that names an aggregate check, whose every other check finished and whose
 // aggregate check run is not in its record, waits on an end a read of GitHub mends: that run's
 // webhook may be lost. Held past heldBound, it asks Dispatch to read its head, as a head holding a

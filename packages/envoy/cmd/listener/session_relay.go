@@ -629,14 +629,16 @@ type relayRefused struct {
 
 // The ends a refused message's line names when the relay ends the message itself (endRefusal):
 // a role message copied to its role's kept lane and acknowledged (takeOverFrame), an edge frame
-// acknowledged undelivered (acknowledgeWithheld), a frame too large to relay, acknowledged
-// (passTooLarge); and the end of a message whose entry a refusal past the cap dropped
-// (makeRefusalRoom), whose measurement is cut short there.
+// acknowledged undelivered (acknowledgeWithheld), a GitHub event the session is sent none of,
+// acknowledged (withholdGithubFrame), a frame too large to relay, acknowledged (passTooLarge); and
+// the end of a message whose entry a refusal past the cap dropped (makeRefusalRoom), whose
+// measurement is cut short there.
 const (
-	relayRefusalEndKeptLane     = "role_kept_lane"
-	relayRefusalEndEdgeWithheld = "edge_withheld"
-	relayRefusalEndTooLarge     = "too_large"
-	relayRefusalEndEvicted      = "evicted"
+	relayRefusalEndKeptLane       = "role_kept_lane"
+	relayRefusalEndEdgeWithheld   = "edge_withheld"
+	relayRefusalEndGithubWithheld = "github_withheld"
+	relayRefusalEndTooLarge       = "too_large"
+	relayRefusalEndEvicted        = "evicted"
 )
 
 // relayRunAtLeastAsNew reports whether run may take over an entry owner holds: owner is nil, or run
@@ -787,9 +789,9 @@ func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]
 
 // endRefusal ends the refused message of sessionID at seq on the stream streamID, which the relay
 // ended itself rather than send the session a frame of it, and writes its line with end naming how
-// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndTooLarge), unless the
-// session never naked it: no answer of the session's can end it now. It runs on the relay's own
-// goroutine, which writes its other lines too.
+// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndGithubWithheld,
+// relayRefusalEndTooLarge), unless the session never naked it: no answer of the session's can end
+// it now. It runs on the relay's own goroutine, which writes its other lines too.
 func (m *sessionRelays) endRefusal(sessionID, streamID string, seq uint64, end string) {
 	key := relayRefusal{streamID: streamID, seq: seq}
 	m.framesMu.Lock()
@@ -2374,7 +2376,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// this run sends, as for a role message takeOverFrame took.
 		frame := sessionGithubFrame(msg.Subject, msg.Data)
 		if frame.withheld != "" {
-			m.withholdGithubFrame(sessionID, msg, frame.withheld)
+			m.withholdGithubFrame(sessionID, streamID, msg, frame.withheld)
 			continue
 		}
 		if err := m.publishFrame(ctx, run, msg, frame.data, streamID, gap, gapReason, owed); err != nil {

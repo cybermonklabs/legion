@@ -1349,8 +1349,9 @@ var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingInterval
 // CI on a head is done, as comma-separated `<owner>/<name>=<check name>` entries
 // (cistore.ParseAggregateChecks): the CI store settles a head of a named repository once that check
 // has finished, and a head of any other once it has had no check event for a minute
-// (cistore.WithAggregateChecks). It is read when the GitHub webhook route is enabled, and a
-// malformed entry refuses the start, naming the entry.
+// (cistore.WithAggregateChecks). Unset or empty, it names none, and every head settles on
+// ENVOY_CI_DEBOUNCE alone, as before the setting. It is read when the GitHub webhook route is
+// enabled, and a malformed entry refuses the start, naming the entry.
 const ciAggregateChecksEnv = "ENVOY_CI_AGGREGATE_CHECKS"
 
 // copiedBucketNoGrantBackoffBuild shortens the wait in the test binary that waits for a grant.
@@ -1635,15 +1636,21 @@ func main() {
 	// GitHub route opens below settles a head of that repository on, is read here beside the other
 	// settings, so a malformed entry refuses the start before the listener binds or connects,
 	// naming the entry. The line says which repositories wait for a check and that every other
-	// waits for the minute's quiet, so an operator reads from it alone whether the setting took.
+	// waits for the minute's quiet, or, with none named, that every head settles on the debounce as
+	// before, so an operator reads from it alone whether the setting took.
 	var ciAggregateChecks cistore.AggregateChecks
 	if webhookCfg.GitHub != nil {
 		ciAggregateChecks, err = cistore.ParseAggregateChecks(os.Getenv(ciAggregateChecksEnv))
 		if err != nil {
 			log.Fatalf("%s: %v", ciAggregateChecksEnv, err)
 		}
-		logger.Info(ciAggregateChecksEnv+": a head of a repository named settles once its aggregate check has finished, and a head of any other repository once it has had no check event for a minute",
-			slog.String("aggregate_checks", ciAggregateChecks.String()))
+		if ciAggregateChecks.String() == "" {
+			logger.Info(ciAggregateChecksEnv+" names no repository: every head settles once it has had no check event for ENVOY_CI_DEBOUNCE, as before the setting",
+				slog.String("aggregate_checks", ""))
+		} else {
+			logger.Info(ciAggregateChecksEnv+": a head of a repository named settles once its aggregate check has finished, and a head of any other repository once it has had no check event for a minute",
+				slog.String("aggregate_checks", ciAggregateChecks.String()))
+		}
 	}
 
 	// Phase 2: Serve on the socket the listener inherited (ENVOY_LISTEN_FD) or bind its address,
@@ -2603,7 +2610,8 @@ func main() {
 	// head or not; new runs re-arm settlement. A commit of a repository that ENVOY_CI_AGGREGATE_CHECKS
 	// names settles once that repository's aggregate check has finished and the debounce window,
 	// ENVOY_CI_DEBOUNCE (default 5s), has passed with no check event; a commit of any other
-	// repository once a minute has (cistore.WithAggregateChecks). A settlement that repeats the last
+	// repository once a minute has; and with the setting unset, every commit once the debounce
+	// window has, as before the setting (cistore.WithAggregateChecks). A settlement that repeats the last
 	// one published for its commit is not published. The loop runs a pass only on a tick
 	// (listenerCISummaryTick, one second) by which a cached record changed or fell due. It publishes
 	// through the same publisher the webhook routes do: a settlement is a GitHub envelope like any

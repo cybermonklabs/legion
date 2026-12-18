@@ -8,10 +8,11 @@ import (
 )
 
 // noAggregateQuiet is how long a head of a repository that names no aggregate check waits after its
-// last event before it settles, under a store that reads aggregate checks (WithAggregateChecks), or
-// the debounce where that is longer (quietFor). Without an aggregate check nothing says that a
-// head's CI is done, so its settlement waits out a longer quiet than the debounce, which a run that
-// starts after a short gap would otherwise follow with a second settlement.
+// last event before it settles, under a store whose aggregate checks name another repository
+// (WithAggregateChecks), or the debounce where that is longer (quietFor). Without an aggregate
+// check nothing says that a head's CI is done, so its settlement waits out a longer quiet than the
+// debounce, which a run that starts after a short gap would otherwise follow with a second
+// settlement.
 const noAggregateQuiet = 60 * time.Second
 
 // AggregateChecks names, for each repository that has one, its aggregate check: the check run
@@ -21,7 +22,8 @@ const noAggregateQuiet = 60 * time.Second
 // settles only once that check run is in its record and finished, besides being ready
 // (SettlementReady) and quiet for the debounce; a head of any other repository settles once ready
 // and quiet for noAggregateQuiet. Neither moves the handover band (legacyBacklog) or the claim
-// window (claimWindow), which stay measured from the debounce. The zero value names none.
+// window (claimWindow), which stay measured from the debounce. The zero value names none, and a
+// store given it reads none: every head settles on the debounce alone (WithAggregateChecks).
 type AggregateChecks struct {
 	// entries are the configured entries, in configured order. A deployment names a few, so a
 	// lookup walks them (check).

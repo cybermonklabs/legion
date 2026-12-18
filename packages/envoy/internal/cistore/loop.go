@@ -48,8 +48,8 @@ type SummaryObserver interface {
 // request's current head or not: a head whose push carried GitHub's skip-checks
 // trailer runs no CI, so the settlement that stands for it is the earlier
 // head's, which can settle after the new head arrives. Consumers decide which
-// SHA a settlement stands for. Under a store opened with aggregate checks
-// (WithAggregateChecks), a commit of a repository that names one settles only once
+// SHA a settlement stands for. Under a store opened with aggregate checks that
+// name a repository (WithAggregateChecks), a commit of a repository that names one settles only once
 // that check run is in its record and finished, and a commit of any other
 // repository only once it has been quiet for noAggregateQuiet; the debounce is the
 // quiet of every other commit (quietFor). A settlement whose content repeats the

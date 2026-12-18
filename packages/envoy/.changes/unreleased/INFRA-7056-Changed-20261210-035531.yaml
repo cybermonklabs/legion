@@ -4,9 +4,10 @@ body: |-
   check where the new listener setting `ENVOY_CI_AGGREGATE_CHECKS` names one, as
   comma-separated `<owner>/<name>=<check name>` entries (`cybermonklabs/legion=ci-ok`): a commit of
   a named repository settles only once that check run is in its record and finished, and then once
-  it has had no check event for `ENVOY_CI_DEBOUNCE` (default 5 seconds). A commit of any other
-  repository settles once it has had no check event for 60 seconds, where it waited the debounce
-  alone before; unset, every repository waits the 60 seconds. A malformed entry refuses the start,
+  it has had no check event for `ENVOY_CI_DEBOUNCE` (default 5 seconds). Where the setting names a
+  repository, a commit of any other repository settles once it has had no check event for 60
+  seconds, where it waited the debounce alone before. Unset or empty, the setting changes nothing:
+  every commit settles on the debounce alone, as before. A malformed entry refuses the start,
   naming the variable and the entry, and the start logs the entries it read. The claim window and
   the handover band stay measured from `ENVOY_CI_DEBOUNCE`. A commit that waits for its aggregate
   check for 10 minutes with no check event is named in `checks held a head` with

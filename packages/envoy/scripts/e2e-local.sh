@@ -9,7 +9,8 @@
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
 # production settle logic, and ENVOY_CI_AGGREGATE_CHECKS names the fixtures' build run as
 # example-org/example-repo's aggregate check, which every head that settles below holds finished,
-# so each settles on that debounce rather than after the minute a repository without one waits.
+# so each settles through the aggregate-check wait, on that debounce, as a head of a deployment
+# that names its repository's aggregate check does.
 #
 # Role messages: the run proves the listener's kept lane end to end. A publish to a role nobody
 # holds is kept rather than refused and answered 202 with kept_reason unclaimed; that kept message

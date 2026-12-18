@@ -569,8 +569,8 @@ type Store struct {
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
 	// aggregate is the aggregate check of each repository that names one (WithAggregateChecks),
-	// which each row's gate is read from (rowOf, gateOf), and nil in a store opened without them,
-	// whose records settle on the debounce alone.
+	// which each row's gate is read from (rowOf, gateOf), and nil in a store opened without them or
+	// with checks that name none, whose records settle on the debounce alone.
 	aggregate *AggregateChecks
 	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
 	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
@@ -658,11 +658,19 @@ func WithVerify(on bool) Option {
 // WithAggregateChecks has the summary loop settle a head of a repository that names an aggregate
 // check only once that check run is in the head's record and finished, and a head of any other
 // repository only once its record has had no event for noAggregateQuiet (AggregateChecks,
-// ENVOY_CI_AGGREGATE_CHECKS). A store opened without it settles every head on the debounce alone,
-// as every listener before ENVOY_CI_AGGREGATE_CHECKS did; the listener opens its store with it
-// whatever the setting names, none included.
+// ENVOY_CI_AGGREGATE_CHECKS). checks that name no repository, as ParseAggregateChecks reads an
+// unset or empty ENVOY_CI_AGGREGATE_CHECKS, leave the store as one opened without it: every head
+// settles on the debounce alone, as every listener before ENVOY_CI_AGGREGATE_CHECKS did. The
+// listener opens its store with it whatever the setting names, so an unset setting keeps that
+// timing.
 func WithAggregateChecks(checks AggregateChecks) Option {
-	return func(o *openOpts) { o.aggregate = &checks }
+	return func(o *openOpts) {
+		if len(checks.entries) == 0 {
+			o.aggregate = nil
+			return
+		}
+		o.aggregate = &checks
+	}
 }
 
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run

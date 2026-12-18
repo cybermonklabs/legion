@@ -143,16 +143,19 @@ func pullRequestWithoutBody(payload map[string]json.RawMessage, data []byte) ses
 
 // withholdGithubFrame acknowledges msg, a GitHub event the relay sends sessionID none of
 // (sessionGithubFrame), counts it under reason and logs it at debug level: the consumer holds it
-// no longer, and nothing else is ever sent for it. An acknowledgement that fails is logged at
-// WARN and counts nothing: the consumer delivers the event again, and the relay withholds it
-// again.
-func (m *sessionRelays) withholdGithubFrame(sessionID string, msg bus.SessionMessage, reason string) {
+// no longer, and nothing else is ever sent for it, so a refusal of it the relay holds ends there,
+// with its line naming github_withheld (endRefusal; streamID is the stream msg was pulled from),
+// as a frame an earlier listener sent and the session refused does once this one withholds it.
+// An acknowledgement that fails is logged at WARN, counts nothing and keeps that refusal: the
+// consumer delivers the event again, and the relay withholds it again.
+func (m *sessionRelays) withholdGithubFrame(sessionID, streamID string, msg bus.SessionMessage, reason string) {
 	if err := msg.Ack(); err != nil {
 		m.logger.Warn("session relay could not acknowledge a GitHub event it withholds from the session; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("reason", reason), slog.String("error", err.Error()))
 		return
 	}
+	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndGithubWithheld)
 	m.cfg.sessionGithubWithheld.Inc([2]string{"reason", reason})
 	m.logger.LogEvent(slog.LevelDebug, "session relay withheld a GitHub event from the session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq),
