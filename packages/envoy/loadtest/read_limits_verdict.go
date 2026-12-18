@@ -66,11 +66,13 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return noVerdict(err)
 	}
-	if err := reconcileReadLimits(sum, report, expected, *mode); err != nil {
-		printReadLimitsRoutes(stdout, expected, report.Routes, *mode, false)
-		return noVerdict(err)
-	}
-	if printReadLimitsRoutes(stdout, expected, report.Routes, *mode, true) {
+	reconcileErr := reconcileReadLimits(sum, report, expected, *mode)
+	failed := printReadLimitsRoutes(stdout, expected, report.Routes, *mode, reconcileErr == nil)
+	_, _ = fmt.Fprintf(stdout, "\n%s\n", report.PoolWaits)
+	switch {
+	case reconcileErr != nil:
+		return noVerdict(reconcileErr)
+	case failed:
 		_, _ = fmt.Fprintln(stdout, "\nVerdict: fail")
 		return 1
 	}
@@ -142,23 +144,43 @@ func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
 	return pattern, nil
 }
 
+// readLimitsPattern is one server pattern of the mix: the requests per second the mix drives it at,
+// ten times its baseline requests per second, whether it is driven at the floor instead, and the
+// delivered load reconcileReadLimits adds to it.
 type readLimitsPattern struct {
-	Rate                 float64
-	Floor                int
+	Rate, TenTimes       float64
+	Floor                bool
 	Scheduled, Transport int
 }
 
 type readLimitsMix struct {
 	Lines    map[string]string // mix name to the server's method and pattern
 	Patterns map[string]readLimitsPattern
-	Baseline float64 // 10× the baseline requests per second, excluding the floor rows
-	Floor    int     // one extra request per second for each zero-baseline line
+	Baseline float64 // ten times the baseline requests per second of the patterns not at the floor
+	Floor    int     // the patterns at the floor, each driven at 1 request per second
 }
 
 func (m readLimitsMix) rate() float64 { return m.Baseline + float64(m.Floor) }
 
 const dailyRatePrefix = "# requests_per_day="
 
+const (
+	// tenTimesDay is the requests_per_day that ten times the baseline turns into 1 request/s (a
+	// day's 86,400 s over ten); a line's weight over it is the requests per second it is driven at.
+	tenTimesDay = 8640
+	// floorRequests is the fewest requests a route's ten-times rate may give in the 30-minute
+	// window. A route under it is driven at 1 request/s instead, so that its p99 is a percentile of
+	// 1,800 requests and not its slowest few.
+	floorRequests = 1000
+	// mixWeightTolerance allows for a weight written to six decimal places, as a floor line's share is.
+	mixWeightTolerance = 1e-6
+)
+
+// readVerdictMix reads the judged mix and maps each line to its server pattern, a route. A route is
+// driven at ten times its baseline, each line at the weight of its requests_per_day, unless that
+// gives it fewer than floorRequests requests in the window: then it is driven at 1 request/s, its
+// lines' weights summing to tenTimesDay in proportion to their requests_per_day (equally where its
+// baseline is 0). A line whose weight is not that is refused.
 func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 	out := readLimitsMix{Lines: make(map[string]string), Patterns: make(map[string]readLimitsPattern)}
 	b, err := os.ReadFile(path)
@@ -170,6 +192,12 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 	if err != nil {
 		return out, err
 	}
+	type mixLine struct {
+		name          string
+		at            int
+		daily, weight float64
+	}
+	byPattern := make(map[string][]mixLine)
 	var daily float64
 	hasDaily := false
 	n := 0
@@ -200,20 +228,46 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 			return out, err
 		}
 		out.Lines[route.Name] = pattern
-		p := out.Patterns[pattern]
-		if daily == 0 {
-			out.Floor++
-			p.Floor++
-			p.Rate++
-		} else {
-			rate := daily / 8640
-			out.Baseline += rate
-			p.Rate += rate
-		}
-		out.Patterns[pattern] = p
+		byPattern[pattern] = append(byPattern[pattern], mixLine{name: route.Name, at: i + 1, daily: daily, weight: route.Weight})
 	}
 	if hasDaily {
 		return out, fmt.Errorf("%s: last requests_per_day comment has no mix line", path)
+	}
+	for _, pattern := range slices.Sorted(maps.Keys(byPattern)) {
+		lines := byPattern[pattern]
+		var baseline float64
+		for _, l := range lines {
+			baseline += l.daily
+		}
+		// Multiplying before dividing keeps a whole baseline of 4,800 a day at exactly 1,000, as
+		// read-limits.sh's rate_of computes it.
+		windowRequests := baseline * readLimitsWindowS / tenTimesDay
+		p := readLimitsPattern{Rate: baseline / tenTimesDay, TenTimes: baseline / tenTimesDay, Floor: windowRequests < floorRequests}
+		if p.Floor {
+			p.Rate = 1
+			out.Floor++
+		} else {
+			out.Baseline += p.Rate
+		}
+		for _, l := range lines {
+			want := l.daily
+			switch {
+			case p.Floor && baseline == 0:
+				want = tenTimesDay / float64(len(lines))
+			case p.Floor:
+				want = tenTimesDay * l.daily / baseline
+			}
+			switch {
+			case math.Abs(l.weight-want) <= mixWeightTolerance:
+			case p.Floor:
+				return out, fmt.Errorf("%s line %d: %s has weight %g, want %.6f: ten times the baseline of %s gives %.2f requests in 30 minutes, fewer than %d, so its lines' weights sum to %d (1 request/s) in proportion to their requests_per_day",
+					path, l.at, l.name, l.weight, want, pattern, windowRequests, floorRequests, tenTimesDay)
+			default:
+				return out, fmt.Errorf("%s line %d: %s has weight %g, want its requests_per_day %g: ten times the baseline of %s gives %.2f requests in 30 minutes, at least %d",
+					path, l.at, l.name, l.weight, want, pattern, windowRequests, floorRequests)
+			}
+		}
+		out.Patterns[pattern] = p
 	}
 	return out, nil
 }
@@ -335,9 +389,10 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 }
 
 func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]latencyStats, mode string, reconciled bool) (failed bool) {
-	_, _ = fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times baseline", mix.rate(), mix.Baseline)
+	_, _ = fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times the baseline", mix.rate(), mix.Baseline)
 	if mix.Floor > 0 {
-		_, _ = fmt.Fprintf(w, "; %d floor rows at 1 request/s each because of a baseline rate of zero", mix.Floor)
+		_, _ = fmt.Fprintf(w, "; %s at 1 request/s each because ten times their baseline gives fewer than %s requests in 30 minutes",
+			plural(mix.Floor, "route"), num(floorRequests, 0))
 	}
 	_, _ = fmt.Fprint(w, ").\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | 429 | Other 4xx | Transport | Scheduled/s | Mix/s | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
 	for _, pattern := range slices.Sorted(maps.Keys(mix.Patterns)) {
@@ -350,8 +405,8 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 		failed = failed || strings.HasPrefix(decision, "fail:")
 		writeLatencyCells(w, pattern, s)
 		rate := fmt.Sprintf("%.6f", p.Rate)
-		if p.Floor > 0 {
-			rate += " (floor)"
+		if p.Floor {
+			rate += fmt.Sprintf(" (floor; %.6f at ten times)", p.TenTimes)
 		}
 		if reconciled {
 			_, _ = fmt.Fprintf(w, " %d | %d | %d | %.6f | %s | %s |\n", s.Throttled, s.ClientErrors, p.Transport, float64(p.Scheduled)/readLimitsWindowS, rate, decision)

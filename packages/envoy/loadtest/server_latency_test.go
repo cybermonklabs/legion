@@ -645,3 +645,75 @@ func TestTheReducerMatchesTheWindowsRequestsOneForOne(t *testing.T) {
 		t.Fatalf("a second line of request 41: %v, want a refusal naming it", err)
 	}
 }
+
+// TestTheServerLatencyReducerCountsPoolWaits holds the report's one line of the run's waits for a
+// pooled connection (db_wait_ms) to the request lines it reduces: a wait of 100 ms counts and one of
+// 99 does not, across routes, beside the longest wait; and a line with no db_wait_ms leaves no count.
+func TestTheServerLatencyReducerCountsPoolWaits(t *testing.T) {
+	const end = "2026-12-03T08:00:01.500Z"
+	windowed := func(t *testing.T, v *verdictWitness, log string) (latencyResult, latencyReport) {
+		t.Helper()
+		writeLatencyInput(t, v.window, v.windowText.String())
+		writeLatencyInput(t, v.log, log)
+		r := serverLatencyTo(t, v.latency, "--log", v.log, "--window", v.window)
+		report, err := readLatencyReport(v.latency)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, report
+	}
+
+	t.Run("with --window, waits of 100 ms or more across routes and the longest", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		for _, w := range []struct {
+			name, pattern string
+			waitMs        int
+		}{
+			{askMixName, askPattern, 0},
+			{askMixName, askPattern, 99},
+			{"plain GET /api/v1/asks/open", "GET /api/v1/asks/open", 100},
+			{"plain GET /api/v1/asks/open", "GET /api/v1/asks/open", 7001},
+		} {
+			v.request(w.name, w.pattern, 200, 0, false, false)
+			v.logRequestAt(end, v.n, w.pattern, 200, w.waitMs+5, w.waitMs)
+		}
+		r, report := windowed(t, v, v.logText.String())
+		if want := (poolWaits{Waited: 2, LongestMs: 7001}); report.PoolWaits != want {
+			t.Errorf("data block pool waits %+v, want %+v", report.PoolWaits, want)
+		}
+		if !strings.Contains(r.out, "\nPool waits: 2 requests waited 100 ms or more for a pool connection; the longest waited 7,001 ms.\n") {
+			t.Errorf("the report does not give 2 waits of 100 ms or more and the longest of 7,001 ms:\n%s", r.out)
+		}
+	})
+
+	t.Run("with --window, a line with no db_wait_ms is named and leaves no count", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		for _, waitMs := range []int{150, 0} {
+			v.request(askMixName, askPattern, 200, 0, false, false)
+			v.logRequestAt(end, v.n, askPattern, 200, 10, waitMs)
+		}
+		r, report := windowed(t, v, strings.Replace(v.logText.String(), " db_wait_ms=150", "", 1))
+		r.wantPass(t)
+		r.wantCells(t, askPattern, map[string]string{"count": "2"})
+		if want := (poolWaits{NoDBWait: 1}); report.PoolWaits != want {
+			t.Errorf("data block pool waits %+v, want %+v", report.PoolWaits, want)
+		}
+		if !strings.Contains(r.out, "request line 1 has no db_wait_ms") || strings.Contains(r.out, "waited 100 ms or more") {
+			t.Errorf("want request line 1 named for its missing db_wait_ms and no count of waits:\n%s", r.out)
+		}
+	})
+
+	t.Run("without --window, a line with no db_wait_ms is reduced and leaves no count", func(t *testing.T) {
+		base := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
+		var b strings.Builder
+		at := latencyWindowStart
+		logLines(&b, &at, base, 2, 200, 5)
+		logLines(&b, &at, strings.Replace(base, " db_wait_ms=0", "", 1), 1, 200, 5)
+		r := serverLatencyOver(t, b.String(), "--from", latencyWindowStart.Format(time.RFC3339Nano), "--routes", routesFile(t, questionMapRoute))
+		r.wantPass(t)
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "3"})
+		if !strings.Contains(r.out, "1 request line with no db_wait_ms") || strings.Contains(r.out, "waited 100 ms or more") {
+			t.Errorf("want the line with no db_wait_ms counted and no count of waits:\n%s", r.out)
+		}
+	})
+}

@@ -69,18 +69,22 @@ func newVerdictWitness(t *testing.T) *verdictWitness {
 	return v
 }
 
-func (v *verdictWitness) mixLine(name string, day int, trees bool) {
+// mixLine adds one line to the mix whose weight is its baseline share, as on a route driven at ten
+// times its baseline.
+func (v *verdictWitness) mixLine(name string, day float64, trees bool) {
+	v.weightedMixLine(name, day, day, trees)
+}
+
+// weightedMixLine adds one line to the mix with its baseline share and a weight of its own, as on a
+// route at the floor; the generator drives it at weight/8640 requests/s.
+func (v *verdictWitness) weightedMixLine(name string, day, weight float64, trees bool) {
 	caller, template, _ := strings.Cut(name, " GET ")
 	option := ""
 	if trees {
 		option = " trees"
 	}
-	v.mixText += fmt.Sprintf("# requests_per_day=%d\n1 %s person GET %s%s\n", day, caller, template, option)
-	if day == 0 {
-		v.summary.Config.RequestsPerS++
-	} else {
-		v.summary.Config.RequestsPerS += float64(day) / 8640
-	}
+	v.mixText += fmt.Sprintf("# requests_per_day=%g\n%g %s person GET %s%s\n", day, weight, caller, template, option)
+	v.summary.Config.RequestsPerS += weight / 8640
 }
 
 func (v *verdictWitness) request(name, pattern string, status, ms int, transport, logLine bool) {
@@ -102,11 +106,11 @@ func (v *verdictWitness) request(name, pattern string, status, ms int, transport
 }
 
 func (v *verdictWitness) logRequest(n int, pattern string, status, ms int) {
-	v.logRequestAt("2026-12-03T08:00:01.500Z", n, pattern, status, ms)
+	v.logRequestAt("2026-12-03T08:00:01.500Z", n, pattern, status, ms, 0)
 }
 
-func (v *verdictWitness) logRequestAt(end string, n int, pattern string, status, ms int) {
-	fmt.Fprintf(&v.logText, `time=%s level=INFO msg="dispatch: request" method=GET route=%s user_agent="loadgen/1 s1 %d" status=%d elapsed_ms=%d bytes=52 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`+"\n", end, strings.TrimPrefix(pattern, "GET "), n, status, ms)
+func (v *verdictWitness) logRequestAt(end string, n int, pattern string, status, ms, waitMs int) {
+	fmt.Fprintf(&v.logText, `time=%s level=INFO msg="dispatch: request" method=GET route=%s user_agent="loadgen/1 s1 %d" status=%d elapsed_ms=%d bytes=52 db_ms=0 db_calls=0 db_wait_ms=%d roster_wait_ms=0`+"\n", end, strings.TrimPrefix(pattern, "GET "), n, status, ms, waitMs)
 }
 
 func (v *verdictWitness) run(mode string) (int, string) {
@@ -139,11 +143,11 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		change(&r)
 		v.summary.Requests.Routes[askMixName] = r
 	}
-	subscriber := func(pattern string, status, ms, day int) func(*verdictWitness) {
+	subscriber := func(pattern string, status, ms int, day float64) func(*verdictWitness) {
 		return func(v *verdictWitness) {
 			good(v)
 			name := "agent " + pattern
-			v.mixLine(name, day, false)
+			v.weightedMixLine(name, day, 8640, false)
 			v.request(name, pattern, status, ms, false, true)
 		}
 	}
@@ -182,22 +186,29 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 			ask(v, 1, 503, 10)
 			v.request(askMixName, askPattern, 0, 0, true, false)
 		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
-		{"no request line for a route", func(v *verdictWitness) { good(v); v.mixLine("plain GET /api/v1/asks/open", 1, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
+		{"no request line for a route", func(v *verdictWitness) { good(v); v.weightedMixLine("plain GET /api/v1/asks/open", 1, 8640, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
 		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
 		{"arrival at 07:59:59.999 with server start and end past 08:00:00", func(v *verdictWitness) {
 			v.request(askMixName, askPattern, 200, 1, false, false)
 			// The driver's window contains sequence 1. Its server start is 08:00:00.001Z.
-			v.logRequestAt("2026-12-03T08:00:00.002Z", v.n, askPattern, 200, 1)
+			v.logRequestAt("2026-12-03T08:00:00.002Z", v.n, askPattern, 200, 1, 0)
 		}, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1 | 1"}},
 		{"outside sequence left out", func(v *verdictWitness) { good(v); v.logRequest(2, askPattern, 503, 1001) }, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
 		{"in-window answer missing its line", func(v *verdictWitness) { good(v); v.request(askMixName, askPattern, 200, 10, false, false) }, "judged", 2, []string{"no verdict", "request 2", askMixName}},
 		{"429 counts as an error", func(v *verdictWitness) { ask(v, 998, 200, 10); ask(v, 2, 429, 10) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
 		{"slow subscriber reported", subscriber(v1SubscriberPattern, 200, 1001, 1), "reported", 0, []string{"Verdict: pass", v1SubscriberPattern, "report-only"}},
 		{"slow subscriber judged", subscriber(v1SubscriberPattern, 200, 1001, 1), "judged", 1, []string{"Verdict: fail", v1SubscriberPattern, "p99"}},
-		{"me threads floor misses", subscriber(threadFloorPattern, 200, 1001, 0), "reported", 1, []string{"Verdict: fail", threadFloorPattern, "baseline rate of zero", "p99"}},
-		{"v2 subscriber floor judged", subscriber(v2SubscriberPattern, 200, 1001, 0), "judged", 1, []string{"Verdict: fail", v2SubscriberPattern, "baseline rate of zero", "p99"}},
-		{"v2 subscriber floor reported", subscriber(v2SubscriberPattern, 200, 1001, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "baseline rate of zero", "report-only"}},
+		{"me threads floor misses", subscriber(threadFloorPattern, 200, 1001, 0), "reported", 1, []string{"Verdict: fail", threadFloorPattern, "p99"}},
+		{"v2 subscriber floor judged", subscriber(v2SubscriberPattern, 200, 1001, 0), "judged", 1, []string{"Verdict: fail", v2SubscriberPattern, "p99"}},
+		{"v2 subscriber floor reported", subscriber(v2SubscriberPattern, 200, 1001, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "report-only"}},
 		{"listener 503 reported without changing other verdicts", subscriber(v2SubscriberPattern, 503, 10, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "report-only"}},
+		{"pool waits of the whole run", func(v *verdictWitness) {
+			good(v)
+			for _, wait := range []int{99, 100, 2500} {
+				v.request(askMixName, askPattern, 200, 10, false, false)
+				v.logRequestAt("2026-12-03T08:00:01.500Z", v.n, askPattern, 200, 10, wait)
+			}
+		}, "judged", 0, []string{"Verdict: pass", "Pool waits: 2 requests waited 100 ms or more", "the longest waited 2,500 ms"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := newVerdictWitness(t)
@@ -242,5 +253,51 @@ func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
 	v.mixLine("person GET /api/v2/missing/{ask_id}", 8640, false)
 	if code, out := v.run("judged"); code == 0 || !strings.Contains(out, "/api/v2/missing/{ask_id}") {
 		t.Fatalf("unmatched template: exit %d, %s", code, out)
+	}
+}
+
+// TestTheReadLimitsVerdictNamesEachRouteAtTheFloor drives GET /api/v1/asks/open at 4,799 requests a
+// day, which at ten times gives 999.79 requests in 30 minutes, split 4,000:799 over its two lines,
+// and GET /api/v1/comments/{id} at 4,800 a day, which gives 1,000: the first is driven at 1
+// request/s and named with both rates, and the second keeps its ten-times rate.
+func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
+	const (
+		openProject, openSession = "agent GET /api/v1/asks/open?project={project}", "person GET /api/v1/asks/open?author_session=ses-ask-seed"
+		comment                  = "agent GET /api/v1/comments/{comment_id}"
+	)
+	v := newVerdictWitness(t)
+	v.mixLine(askMixName, 8640, false)
+	v.weightedMixLine(openProject, 4000, 7201.500313, false)
+	v.weightedMixLine(openSession, 799, 1438.499687, false)
+	v.mixLine(comment, 4800, false)
+	v.request(askMixName, askPattern, 200, 10, false, true)
+	v.request(openProject, "GET /api/v1/asks/open", 200, 10, false, true)
+	v.request(openSession, "GET /api/v1/asks/open", 200, 10, false, true)
+	v.request(comment, "GET /api/v1/comments/{id}", 200, 10, false, true)
+	code, out := v.run("judged")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	row := func(pattern string) string {
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "| `"+pattern+"` |") {
+				return line
+			}
+		}
+		t.Fatalf("no row for %s:\n%s", pattern, out)
+		return ""
+	}
+	if got := row("GET /api/v1/asks/open"); !strings.Contains(got, "| 1.000000 (floor; 0.555440 at ten times) |") {
+		t.Errorf("4,799 requests a day: want 1 request/s at the floor beside 0.555440 at ten times:\n%s", got)
+	}
+	if got := row("GET /api/v1/comments/{id}"); !strings.Contains(got, "| 0.555556 |") {
+		t.Errorf("4,800 requests a day: want 0.555556 requests/s at ten times:\n%s", got)
+	}
+	_, mix, _ := strings.Cut(out, "\nMix: ")
+	mix, _, _ = strings.Cut(mix, "\n")
+	for _, want := range []string{"2.555556 requests/s", "1.555556 at ten times", "1 route at 1 request/s"} {
+		if !strings.Contains(mix, want) {
+			t.Errorf("Mix line lacks %q: %s", want, mix)
+		}
 	}
 }

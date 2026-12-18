@@ -141,20 +141,17 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	if dismissedReaders != 2 {
 		t.Fatalf("verified dismissed threads for %d readers, want both", dismissedReaders)
 	}
-	for _, path := range []string{"routes-read-limits.txt", "routes-read-limits-rare.txt"} {
-		t.Run(path, func(t *testing.T) {
-			mix, err := loadRouteMix(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			preflightReads.Store(0)
-			if err := runLoad(append(args, "--preflight-mix", "reported", "--route-mix", path, "--readers", filepath.Join(dir, seedReadersFile))); err != nil {
-				t.Fatal(err)
-			}
-			if got := int(preflightReads.Load()); got != len(mix.Routes) {
-				t.Fatalf("preflight sent %d requests for %d mix lines", got, len(mix.Routes))
-			}
-		})
+	const path = "routes-read-limits.txt"
+	mix, err := loadRouteMix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflightReads.Store(0)
+	if err := runLoad(append(args, "--preflight-mix", "reported", "--route-mix", path, "--readers", filepath.Join(dir, seedReadersFile))); err != nil {
+		t.Fatal(err)
+	}
+	if got := int(preflightReads.Load()); got != len(mix.Routes) {
+		t.Fatalf("preflight sent %d requests for %d mix lines", got, len(mix.Routes))
 	}
 }
 

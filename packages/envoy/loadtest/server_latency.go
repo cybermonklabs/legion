@@ -56,6 +56,12 @@ import (
 // run sends no If-None-Match, so a 304 read no row), or where a sent request has no request line. A
 // step that summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict:
 // each route's verdict is the set-aside reason, and the command exits non-zero.
+//
+// The report also gives one line for the whole run of the request lines it reduces: how many waited
+// 100 ms or more for a pooled connection (db_wait_ms, internal/dispatch/store's pool tracer) and the
+// longest wait, the same two numbers in the --window data block. A line with no db_wait_ms is still
+// reduced, but leaves no count, since one over the other lines would be partial; with --window the
+// report names each such line.
 
 const (
 	latencyP95LimitMs = 300
@@ -77,13 +83,15 @@ type routeKey struct{ method, route string }
 func (k routeKey) String() string { return k.method + " " + k.route }
 
 // requestLine is what the reduction reads of one request line; agent is its user_agent, "" for a
-// line that carries none.
+// line that carries none, and hasDBWait whether it carries db_wait_ms.
 type requestLine struct {
 	at time.Time
 	routeKey
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	dbWaitMs  int64
+	hasDBWait bool
 	agent     string
 }
 
@@ -146,15 +154,15 @@ func clipField(s string) string {
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
 // parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms, and
-// its user_agent where it has one. It returns the time it read even when the line fails, so that a
-// broken line outside the window is not counted as one in it; at is zero when the time itself did
-// not parse.
+// its user_agent and db_wait_ms where it has them. It returns the time it read even when the line
+// fails, so that a broken line outside the window is not counted as one in it; at is zero when the
+// time itself did not parse.
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
 		field := slices.Index(requestLineFields[:], key)
-		if field < 0 && key != "user_agent" {
+		if field < 0 && key != "user_agent" && key != "db_wait_ms" {
 			return nil
 		}
 		if quoted {
@@ -178,6 +186,9 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "db_wait_ms":
+			r.dbWaitMs, err = strconv.ParseInt(value, 10, 64)
+			r.hasDBWait = err == nil
 		case "user_agent":
 			r.agent = value
 		}
@@ -265,13 +276,16 @@ type malformedLine struct {
 	reason string
 }
 
-// latencyLog is what a dispatch.log holds of the window.
+// latencyLog is what a dispatch.log holds of the window: waits holds the pool waits of the lines
+// that carry db_wait_ms, and noDBWait the line numbers of those that do not.
 type latencyLog struct {
 	routes    map[routeKey]*routeLatency
 	inWindow  int
 	outside   int
 	other     int
 	malformed []malformedLine
+	waits     poolWaits
+	noDBWait  []int
 }
 
 // readLatencyLog reduces the request lines of r whose time is in [from, to] and, with a window,
@@ -307,6 +321,14 @@ func readLatencyLog(r io.Reader, from, to time.Time, window *requestWindow) (lat
 			}
 		}
 		out.inWindow++
+		if req.hasDBWait {
+			if req.dbWaitMs >= poolWaitMs {
+				out.waits.Waited++
+			}
+			out.waits.LongestMs = max(out.waits.LongestMs, req.dbWaitMs)
+		} else {
+			out.noDBWait = append(out.noDBWait, n)
+		}
 		rl := out.routes[req.routeKey]
 		if rl == nil {
 			rl = &routeLatency{}
@@ -343,11 +365,39 @@ type latencyWindowRoute struct {
 }
 
 // latencyReport is the report's data block: the step the window's lines name, each route's row by
-// `<METHOD> <pattern>`, and each mix line of the window.
+// `<METHOD> <pattern>`, each mix line of the window, and the run's pool waits.
 type latencyReport struct {
-	Step   string
-	Routes map[string]latencyStats
-	Window map[string]latencyWindowRoute
+	Step      string
+	Routes    map[string]latencyStats
+	Window    map[string]latencyWindowRoute
+	PoolWaits poolWaits
+}
+
+// poolWaitMs is the wait for a pooled connection from which the report counts a request.
+const poolWaitMs = 100
+
+// poolWaits is the run's waits for a pooled connection: how many requests waited poolWaitMs or
+// more and the longest wait, or, where NoDBWait request lines carry no db_wait_ms, neither.
+type poolWaits struct {
+	Waited    int
+	LongestMs int64
+	NoDBWait  int
+}
+
+func (p poolWaits) String() string {
+	if p.NoDBWait > 0 {
+		return fmt.Sprintf("Pool waits: not counted, as the run has %s with no db_wait_ms.", plural(p.NoDBWait, "request line"))
+	}
+	return fmt.Sprintf("Pool waits: %s waited %d ms or more for a pool connection; the longest waited %s ms.",
+		plural(p.Waited, "request"), poolWaitMs, num(float64(p.LongestMs), 0))
+}
+
+// poolWaits is the log's figure of pool waits, which a line with no db_wait_ms leaves out.
+func (lg latencyLog) poolWaits() poolWaits {
+	if n := len(lg.noDBWait); n > 0 {
+		return poolWaits{NoDBWait: n}
+	}
+	return lg.waits
 }
 
 const latencyDataBlock = "\n```json\n"
@@ -470,7 +520,7 @@ func (w *requestWindow) missing() string {
 
 // report is the window's data block over the routes of lg.
 func (w *requestWindow) report(lg latencyLog) latencyReport {
-	out := latencyReport{Step: w.step, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines}
+	out := latencyReport{Step: w.step, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines, PoolWaits: lg.poolWaits()}
 	for key, rl := range lg.routes {
 		out.Routes[key.String()] = rl.stats()
 	}
@@ -893,6 +943,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		md.row(append(append([]string{mdEscape(row.key.String())}, row.cells(withSchedule)...), row.verdict())...)
 	}
 	md.line("")
+	md.line("%s\n", lg.poolWaits())
 	if withSchedule {
 		md.line("Mix lines of %s, each credited to the listed route its path matches:", *scheduledPath)
 		for _, line := range append(credited, refused...) {
@@ -902,6 +953,11 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	}
 	for _, m := range lg.malformed {
 		md.line("malformed request line %d: %s", m.line, m.reason)
+	}
+	if windowed {
+		for _, n := range lg.noDBWait {
+			md.line("request line %d has no db_wait_ms", n)
+		}
 	}
 	var verdict error
 	switch {

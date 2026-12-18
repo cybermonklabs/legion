@@ -88,7 +88,7 @@ same step before and after its change, and compares the two rows.
 | `cgrouptables.go` | How `tables` and `curves` read a step's `cgroup.json` and `step-failed.json` |
 | `curves.go` | `loadgen curves`: `CURVES.md`, `curves.csv`, `KNEES.md` and `refine.txt` from cluster step directories (the pass rule, the knee rule and the refinement factors) |
 | `stepcheck.go` | `loadgen step-check`: one step directory judged against acceptance A3 of dispatch://INFRA-988, one line per clause, exit 1 on a failed one (The step directory, below) |
-| `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, in a time window or of the requests of the step's `window-requests.txt` (`--window`, joined by the sequence number of each request's user agent), its verdict per route, with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below), and with `--window` the JSON data block `read-limits-verdict` reads |
+| `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, in a time window or of the requests of the step's `window-requests.txt` (`--window`, joined by the sequence number of each request's user agent), its verdict per route, the run's count of requests that waited 100 ms or more for a pooled connection and its longest wait, with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below), and with `--window` the JSON data block `read-limits-verdict` reads |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
@@ -118,7 +118,7 @@ same step before and after its change, and compares the two rows.
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
-| `routes-read-limits.txt`, `routes-read-limits-rare.txt` | The judged mix and the separate supplemental mix for routes with few requests in the judged window. |
+| `routes-read-limits.txt` | The judged mix: each route at ten times its baseline, or at 1 request/s where that gives fewer than 1,000 requests in 30 minutes (The read-limits run, below). |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
 | `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
 | `testdata/request-lines-production-reads.txt`, `testdata/request-lines-window.txt`, `testdata/window-requests.txt` | Dispatch's request lines of the read routes, with documentation values for hosts, addresses and callers; and a stack's request lines of one step's window with that window's `window-requests.txt`, which `server_latency_test.go` reads |
@@ -127,7 +127,7 @@ same step before and after its change, and compares the two rows.
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
-| `read-limits.sh` | Prepare the census seed, run the judged and supplemental read steps, and write their separate reports. |
+| `read-limits.sh` | Prepare the census seed, run the judged read step and write its reports (The read-limits run, below). |
 | `compare-answers.sh` | Compare `/api/v1` answers across builds from copies of the same database. |
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
@@ -854,10 +854,13 @@ stops it with no report. The read limits count a 429 as an error, so with `--win
 table has a 429 column, a route passes at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx or
 429 per 1,000 requests, and Dispatch's `unmatched` lines are not judged. Set
 `--subscribers reported` to report the v1 and v2 issue and artifact subscriber routes without
-judging them. The report ends with a JSON data block that the read-limits verdict reads. A sent
-request with no line takes the run's verdict away, and the report is still written, so the
-read-limits verdict can check the driver's transport counts. It exits 0 when every judged route
-passes, and 1 when a route fails or the run takes no verdict.
+judging them. The report gives one line for the whole run: how many requests waited 100 ms or
+more for a pooled connection (`db_wait_ms`) and the longest wait. A request line with no
+`db_wait_ms` leaves no count, and the report names it. The report ends with a JSON data block that
+the read-limits verdict reads, the pool waits among it. A sent request with no line takes the
+run's verdict away, and the report is still written, so the read-limits verdict can check the
+driver's transport counts. It exits 0 when every judged route passes, and 1 when a route fails or
+the run takes no verdict.
 
 ## Delivered read load and limits (`read-limits-verdict`)
 
@@ -871,12 +874,16 @@ packages/envoy/loadtest/stack.sh loadgen read-limits-verdict --summary "$STEP_DI
 ```
 
 Use the route indexes from the tested Dispatch build. Add a `# requests_per_day=<decimal>`
-comment before each judged mix row, with that row's share of the baseline day's requests.
-Positive shares contribute `requests_per_day / 8640` requests per second (ten times the
-baseline); `# requests_per_day=0` gives that row a floor of one request per second. Sum
-these rates for `loadgen run --requests`. If a route has several forms or callers, divide
-its baseline count among their rows; keep separate caller labels for plain and `trees`
-lines of the same template.
+comment before each judged mix row, with that row's share of the baseline day's requests. A
+route, the server pattern its rows map to, is driven at ten times its baseline: each row at
+`requests_per_day / 8640` requests per second, its weight its `requests_per_day`. A route that
+ten times its baseline gives fewer than 1,000 requests in 30 minutes (fewer than 4,800 requests a
+day), a route with no baseline request among them, is driven at one request per second instead:
+its rows' weights sum to 8640, split in proportion to their `requests_per_day` (equally where the
+route's baseline is 0) and written to six decimal places. The verdict refuses a mix whose weights
+are otherwise. Sum the routes' rates for `loadgen run --requests`; `read-limits.sh --rate FILE`
+prints that sum. If a route has several forms or callers, divide its baseline count among their
+rows; keep separate caller labels for plain and `trees` lines of the same template.
 
 The verdict checks that the run used the mix's rate, the seed's readers file and a
 30-minute window on the single schedule segment `1x:30m`. It checks sent, scheduled and
@@ -884,7 +891,10 @@ dropped counts for each mix row, and matches the answered count to the server re
 lines. A transport failure without an HTTP answer can account for a missing line, but
 still counts against the route's error limit. The verdict maps each row to its server
 pattern with Go's HTTP mux, then reports the combined count and percentiles per pattern,
-with the scheduled rate beside the mix rate.
+with the scheduled rate beside the mix rate. The `Mix:` line gives how many routes are driven
+at one request per second, and the Mix/s cell of each such route gives its rate at ten times
+its baseline beside it, as `1.000000 (floor; 0.420139 at ten times)`. Under the table the
+verdict gives the report's pool-wait line.
 
 Exit 0 is a pass. Exit 1 means a judged route had no lines or exceeded a limit; 429 and
 transport failures count alongside 5xx. Exit 2 means the load cannot be judged: for example,
@@ -1047,12 +1057,15 @@ It reads Dispatch's request lines, the one line each served request writes
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
-most 1,000 ms, and 1,000 × 5xx at most the count.
+most 1,000 ms, and 1,000 × 5xx at most the count. Under the table one line gives, for the whole
+run, how many of the request lines it reduces waited 100 ms or more for a pooled connection
+(`db_wait_ms`) and the longest wait.
 
 - `--window` reads the request lines of the step's `window-requests.txt` instead, whatever their
   time (Server latency, above), and ends the report with the data block `read-limits-verdict`
-  reads. With it alone the table has a 429 column, the error limit is 1,000 × (5xx + 429) at most
-  the count, and a route Dispatch matched to no pattern (`route=unmatched`) is not judged.
+  reads, the pool waits among it. With it alone the table has a 429 column, the error limit is
+  1,000 × (5xx + 429) at most the count, and a route Dispatch matched to no pattern
+  (`route=unmatched`) is not judged.
 - `--subscribers reported` reports the v1 and v2 issue and artifact subscriber routes as
   `report-only` and judges neither.
 - `--out` writes the report to a file rather than to standard output.
@@ -1060,7 +1073,8 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
   request line names them (blank lines and `#` lines skipped). A listed route with no line fails
   the run, and a route it does not list is reported as `not listed` and not judged.
 - A request line that does not parse is counted and named by its line number, and fails the run.
-  A line that is no request line is skipped and counted.
+  A line that is no request line is skipped and counted. A request line with no `db_wait_ms` is
+  reduced, but the report then gives no count of pool waits, and with `--window` names that line.
 - `--scheduled` reads the step's `summary.json` and needs `--routes`. Each mix line of
   `requests.routes`, keyed `<caller> GET <template>`, is credited to the one listed route whose
   pattern its template's path (before its `?`) matches segment by segment, a `{...}` segment of
@@ -1349,10 +1363,10 @@ packages/envoy/loadtest/read-limits.sh "$DISPATCH_COMMIT" --subscribers-commit "
 ```
 
 Run the command above from the repository root.
-`--dry-run` with a commit prints both steps and their commands without starting a stack.
+`--dry-run` with a commit prints the step and its commands without starting a stack.
 `--subscribers-commit` leaves the four subscriber routes report-only if omitted,
 empty, or not an ancestor of the tested commit. It does not change their load.
-`--duration WINDOW` (a whole number of `s`, `m` or `h`; default `30m`) sets both steps' windows.
+`--duration WINDOW` (a whole number of `s`, `m` or `h`; default `30m`) sets the step's window.
 `read-limits-verdict` gives no verdict for a window under 30 minutes, and `server-latency.md` still
 judges each route: `c-limits`' negative control of dispatch://INFRA-7291 runs `--duration 5m`
 against a server that adds 400 ms to each node load of the references read.
@@ -1381,25 +1395,25 @@ against a server that adds 400 ms to each node load of the references read.
    enables `LOADTEST_PG_STAT_STATEMENTS=1`: setup checks that the native installation supplies the extension, start
    preloads it, preflight creates it in the reset database, and `stack.sh pg-statements reset`
    clears its counters just before the window. The wrapper saves `stack.sh pg-statements table`
-   as `pg-statements.csv` before the supplemental reset.
-5. The judged window is `1x:30m`, with no excluded request warmup, at **105.9736 reads/s**:
-   **102.9736** is ten times the positive baseline and three routes absent from it get **1 read/s**
-   each. `routes-read-limits.txt` names the pinned baseline, the daily shares and the largest
-   objects' shares. `--readers FILE` selects the seeded person logins, rather than the seven
-   default people. Each file's `# route=` lines give the required access-log patterns;
-   `read-limits.sh --list-routes FILE` prints those patterns.
+   as `pg-statements.csv` after the window.
+5. The judged window is `1x:30m`, with no excluded request warmup, at **113.5208 reads/s**.
+   **102.5208** is ten times the baseline of the 8 routes that it gives 1,000 requests or more in
+   30 minutes. Each of the other 11 routes, the three absent from the baseline among them, gets
+   **1 read/s**, so that its p99 is a percentile of 1,800 requests and not its slowest few.
+   `routes-read-limits.txt` names the pinned baseline, the daily shares and the largest objects'
+   shares. `--readers FILE` selects the seeded person logins, rather than the seven default
+   people. The file's `# route=` lines give the required access-log patterns;
+   `read-limits.sh --list-routes FILE` prints those patterns, and `read-limits.sh --rate FILE`
+   the generator's rate.
 6. Under `$LOADTEST_ROOT/read-limits-<commit>-<timestamp>/`, `loadgen server-latency --log FILE
    --window FILE --routes FILE --subscribers judged|reported --out FILE` writes
    `server-latency.md`, matching the access log to `window-requests.txt`. When the reducer writes
    a report, including on exit 1, the wrapper runs `loadgen read-limits-verdict --summary FILE
    --latency FILE --mix FILE --readers FILE --routes-v1 FILE --routes-v2 FILE --subscribers
    judged|reported`. `verdict.md` records delivery and latency, with the two route indexes taken
-   from the tested binary.
-7. The supplemental step resets again, repeats the preflight and uses the same readers. For 30
-   minutes it sends one request per second to each route with fewer than 1,000 expected requests
-   in the judged run, using `routes-read-limits-rare.txt`. It writes and prints `supplemental.md`
-   separately. Its latency and error counts do not affect the judged verdict, but a missing
-   supplemental report makes the wrapper exit nonzero.
+   from the tested binary. It names each route driven at 1 read/s with its rate at ten times its
+   baseline, and gives the run's count of requests that waited 100 ms or more for a pooled
+   connection and the longest wait.
 
 ## The references census
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the judged and supplemental Dispatch read steps on the local stack.
+# Run the judged Dispatch read step on the local stack.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -9,13 +9,23 @@ source "$here/common.sh"
 
 usage() {
   printf '%s\n' 'Usage: read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>] [--dry-run]' \
-    'Run two read steps (30 minutes each unless --duration names another window) against Dispatch built at <commit>.' \
+    'Run the judged read step (30 minutes unless --duration names another window) against Dispatch built at <commit>.' \
     'Judge subscriber routes only when <commit> includes the supplied subscriber merge.' \
     'A window under 30 minutes gets no verdict from read-limits-verdict; server-latency still judges each route.' \
     'Use --dry-run with a commit to print the commands without starting the stack.'
 }
 
 routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
+
+# rate_of MIX prints the generator's requests/s: for each # route= block, ten times its baseline
+# (the sum of its requests_per_day over 8640), or 1 where that gives fewer than 1,000 requests in 30
+# minutes. read-limits-verdict computes the same rate (readVerdictMix) and refuses a run at another.
+rate_of() {
+  LC_ALL=C awk -F= '
+    /^# route=/ { route = substr($0, 9) }
+    /^# requests_per_day=/ { daily[route] += $2 }
+    END { for (r in daily) rate += (daily[r] * 1800 / 8640 < 1000) ? 1 : daily[r] / 8640; printf "%.4f\n", rate }' "$1"
+}
 
 # shellcheck disable=SC2329 # run_preflight calls this function through "$command".
 run_command() { "$@"; }
@@ -38,6 +48,11 @@ fi
 if [ "${1:-}" = --list-routes ]; then
   [ "$#" = 2 ] || die "--list-routes needs a mix file"
   routes_of "$2"
+  exit
+fi
+if [ "${1:-}" = --rate ]; then
+  [ "$#" = 2 ] || die "--rate needs a mix file"
+  rate_of "$2"
   exit
 fi
 if [[ ${1:-} = --help || ${1:-} = -h ]]; then usage; exit 0; fi
@@ -81,16 +96,13 @@ if [ -n "$merge_rev" ]; then
 fi
 
 mix=$here/routes-read-limits.txt
-rare=$here/routes-read-limits-rare.txt
 asks=$here/asks-census-2026-12-03.json
 listener=$here/listener-census-2026-12-03.json
 readers=$ROOT/seed-readers.txt
 sessions=$(jq -er '.ranges.live_sessions | ((.min + .max) / 2 | floor)' "$listener")
-rate=$(LC_ALL=C awk -F= '/^# requests_per_day=/ { if ($2 == 0) floors++; else daily += $2 } END { printf "%.4f", daily / 8640 + floors }' "$mix")
-rare_rate=$(LC_ALL=C awk '$1 ~ /^[0-9]/ { rate += $1 } END { printf "%.10g", rate }' "$rare")
+rate=$(rate_of "$mix")
 run=$ROOT/read-limits-${commit:0:12}-$(date -u +%Y%m%dT%H%M%SZ)
 judged=$run/judged
-supplemental=$run/supplemental
 
 words() { printf '%q ' "$@"; }
 print_command() { words "$@"; printf '\n'; }
@@ -148,19 +160,13 @@ if $dry; then
   reducer_args "$judged" "$run/server-latency.md"
   print_command "${reducer[@]}"
   file_command "$run/verdict.md" "${verdict[@]}"
-  step_args read-limits-supplemental "$rare" "$rare_rate" "$supplemental"
-  print_command "${step[@]}"
-  run_preflight print_command "$rare" "$readers" "$mode"
-  file_command "$supplemental/routes.txt" "$here/read-limits.sh" --list-routes "$rare"
-  reducer_args "$supplemental" "$run/supplemental.md"
-  print_command "${reducer[@]}"
   exit
 fi
 
 check_cpu_pinning
 lock_root "$ROOT"
 prepare_stack --asks-census "$asks"
-# Both steps inherit the lock and use the checked build and seed.
+# The step inherits the lock and uses the checked build and seed.
 export LOADTEST_SERIES_BUILD=$BUILD
 mkdir -- "$run"
 route_indexes
@@ -198,22 +204,5 @@ if ((stats_status != 0)); then
 fi
 preflight_refusals "$judged/preflight.log" >>"$run/verdict.md"
 cat -- "$run/verdict.md"
-
-step_args read-limits-supplemental "$rare" "$rare_rate" "$supplemental"
-"${step[@]}" || note "supplemental step exited $?: see $supplemental"
-if [ -s "$supplemental/window-requests.txt" ]; then
-  routes_of "$rare" >"$supplemental/routes.txt"
-  reducer_args "$supplemental" "$run/supplemental.md"
-  "${reducer[@]}" || note "supplemental server-latency exited $?: see $run/supplemental.md if it was written"
-fi
-if [ -s "$run/supplemental.md" ]; then
-  # Preserve the reducer's embedded JSON, but keep its table distinct from the judged report.
-  { printf '# Supplemental: rare routes at one request per second\n\n'; cat -- "$run/supplemental.md"; } >"$run/supplemental.labelled.md"
-  mv -- "$run/supplemental.labelled.md" "$run/supplemental.md"
-  cat -- "$run/supplemental.md"
-else
-  note "no supplemental report: see $supplemental"
-  if ((rc == 0)); then rc=2; fi
-fi
 note "reports: $run"
 exit "$rc"

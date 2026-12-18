@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -57,13 +58,15 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const judgedFile, rareFile = "routes-read-limits.txt", "routes-read-limits-rare.txt"
+	const judgedFile = "routes-read-limits.txt"
 	judged, err := readVerdictMix(judgedFile, mux)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if judged.Floor != 3 || math.Abs(judged.Baseline-889692./8640) > 1e-10 {
-		t.Errorf("baseline %g plus %d floors, want 889692/8640 plus 3", judged.Baseline, judged.Floor)
+	// Eleven routes have fewer than 4,800 baseline requests a day, so fewer than 1,000 in 30
+	// minutes at ten times; the other eight total 885,780 a day.
+	if judged.Floor != 11 || math.Abs(judged.Baseline-885780./8640) > 1e-10 {
+		t.Errorf("baseline %g plus %d routes at the floor, want 885780/8640 plus 11", judged.Baseline, judged.Floor)
 	}
 	judgedRows, err := loadRouteMix(judgedFile)
 	if err != nil {
@@ -113,13 +116,18 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 			t.Errorf("%s has an unexpected form %q", pattern, query)
 		}
 		weight := dailyRows[i]
-		if want.daily == 0 {
-			if weight != 0 {
-				t.Errorf("%s had no baseline row but declares a positive daily rate", route.Name)
-			}
-			weight = 8640
+		if want.daily == 0 && weight != 0 {
+			t.Errorf("%s had no baseline row but declares a positive daily rate", route.Name)
 		}
-		if route.Weight != weight {
+		if want.daily < 4800 {
+			// A route at the floor splits 8640 over its lines by their baseline; each route with no
+			// baseline request has one line.
+			weight = 8640
+			if want.daily > 0 {
+				weight = 8640 * dailyRows[i] / want.daily
+			}
+		}
+		if math.Abs(route.Weight-weight) > 1e-6 {
 			t.Errorf("%s has driver weight %g, want %g", route.Name, route.Weight, weight)
 		}
 		f := form{pattern, query}
@@ -137,38 +145,18 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 		}
 	}
 
-	rares, err := loadRouteMix(rareFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rareRates := make(map[string]float64)
-	for _, route := range rares.Routes {
-		pattern, err := verdictRoutePattern(mux, route.Template)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := inventory[pattern]; !ok {
-			t.Errorf("extra supplemental route %s", pattern)
-		}
-		rareRates[pattern] += route.Weight
-	}
 	for pattern, want := range inventory {
 		got, included := judged.Patterns[pattern]
 		if !included {
 			t.Errorf("judged mix omits %s", pattern)
 			continue
 		}
-		rate := want.daily / 8640
-		if want.daily == 0 {
-			if got.Floor != 1 {
-				t.Errorf("%s has %d floor rows, want one", pattern, got.Floor)
-			}
+		rate, floor := want.daily/8640, want.daily < 4800
+		if floor {
 			rate = 1
-		} else if got.Floor != 0 {
-			t.Errorf("%s has a floor but a positive baseline", pattern)
 		}
-		if math.Abs(got.Rate-rate) > 1e-10 {
-			t.Errorf("%s rate is %g/s, want %g/s", pattern, got.Rate, rate)
+		if got.Floor != floor || math.Abs(got.Rate-rate) > 1e-10 || math.Abs(got.TenTimes-want.daily/8640) > 1e-10 {
+			t.Errorf("%s: %g/s, %g/s at ten times, floor %t; want %g/s, %g/s, %t", pattern, got.Rate, got.TenTimes, got.Floor, rate, want.daily/8640, floor)
 		}
 		for _, query := range want.queries {
 			f := form{pattern, query}
@@ -179,32 +167,85 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 				t.Errorf("%s?%s: got %g daily trees requests, want equal share of %g", pattern, query, got, want.user)
 			}
 		}
-		wantRare := 0.
-		if rate*readLimitsWindowS < 1000 {
-			wantRare = 1
-		}
-		if math.Abs(rareRates[pattern]-wantRare) > 1e-10 {
-			t.Errorf("%s supplemental rate is %g/s, want %g/s", pattern, rareRates[pattern], wantRare)
-		}
 	}
 
-	for _, file := range []string{judgedFile, rareFile} {
-		out, err := exec.Command("bash", "read-limits.sh", "--list-routes", file).CombinedOutput()
-		if err != nil {
-			t.Fatalf("--list-routes %s: %v: %s", file, err, out)
+	out, err := exec.Command("bash", "read-limits.sh", "--list-routes", judgedFile).CombinedOutput()
+	if err != nil {
+		t.Fatalf("--list-routes %s: %v: %s", judgedFile, err, out)
+	}
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	slices.Sort(got)
+	if want := slices.Sorted(maps.Keys(inventory)); !slices.Equal(got, want) {
+		t.Errorf("%s --routes:\n got %q\nwant %q", judgedFile, got, want)
+	}
+	out, err = exec.Command("bash", "read-limits.sh", "--rate", judgedFile).CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != "113.5208" {
+		t.Errorf("read-limits.sh --rate %s: %q, %v; want 113.5208 (885780/8640 + 11)", judgedFile, got, err)
+	}
+}
+
+// floorMix holds three routes about the floor: GET /api/v1/asks/open at 4,799 requests a day,
+// 999.79 in 30 minutes at ten times, driven at 1 request/s with its two lines' weights split
+// 4,000:799; GET /api/v1/comments/{id} at 4,800 a day, 1,000 in 30 minutes, at ten times its
+// baseline; and GET /api/v2/asks/{id}, with no baseline request, at 1 request/s split equally.
+const floorMix = `# route=GET /api/v1/asks/open
+# requests_per_day=4000
+7201.500313 agent agent GET /api/v1/asks/open?project={project}
+# requests_per_day=799
+1438.499687 agent agent GET /api/v1/asks/open?author_session=ses-ask-seed
+
+# route=GET /api/v1/comments/{id}
+# requests_per_day=4800
+4800 agent agent GET /api/v1/comments/{comment_id}
+
+# route=GET /api/v2/asks/{id}
+# requests_per_day=0
+4320 agent agent GET /api/v2/asks/{ask_id}
+# requests_per_day=0
+4320 agent agent GET /api/v2/asks/{ask_id}?include=thread
+`
+
+func TestTheReadLimitsMixDrivesARouteUnder1000WindowRequestsAt1PerSecond(t *testing.T) {
+	mux := http.NewServeMux()
+	for _, pattern := range []string{"GET /api/v1/asks/open", "GET /api/v1/comments/{id}", "GET /api/v2/asks/{id}"} {
+		if err := registerVerdictPattern(mux, pattern); err != nil {
+			t.Fatal(err)
 		}
-		got := strings.Split(strings.TrimSpace(string(out)), "\n")
-		slices.Sort(got)
-		var want []string
-		for pattern := range inventory {
-			if file == judgedFile || rareRates[pattern] > 0 {
-				want = append(want, pattern)
+	}
+	path := writeTemp(t, "routes.txt", floorMix)
+	mix, err := readVerdictMix(path, mux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]readLimitsPattern{
+		"GET /api/v1/asks/open":     {Rate: 1, TenTimes: 4799. / 8640, Floor: true},
+		"GET /api/v1/comments/{id}": {Rate: 4800. / 8640, TenTimes: 4800. / 8640},
+		"GET /api/v2/asks/{id}":     {Rate: 1, Floor: true},
+	}
+	if mix.Floor != 2 || mix.Baseline != 4800./8640 || !maps.Equal(mix.Patterns, want) {
+		t.Errorf("got %d routes at the floor, %g/s at ten times, %+v; want 2, %g/s, %+v", mix.Floor, mix.Baseline, mix.Patterns, 4800./8640, want)
+	}
+	out, err := exec.Command("bash", "read-limits.sh", "--rate", path).CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != "2.5556" {
+		t.Errorf("read-limits.sh --rate: %q, %v; want 2.5556 (1 + 4800/8640 + 1)", got, err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		replace []string
+		line    int
+	}{
+		{"a route at the floor split equally, not by its baseline", []string{"7201.500313 agent", "4320 agent", "1438.499687 agent", "4320 agent"}, 3},
+		{"a route at the floor weighted by its baseline", []string{"7201.500313 agent", "4000 agent", "1438.499687 agent", "799 agent"}, 3},
+		{"a route at 1,000 requests in the window driven at the floor", []string{"4800 agent", "8640 agent"}, 9},
+		{"a route with no baseline request at 8640 a line", []string{"4320 agent", "8640 agent"}, 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTemp(t, "routes.txt", strings.NewReplacer(tc.replace...).Replace(floorMix))
+			if _, err := readVerdictMix(path, mux); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%s line %d:", path, tc.line)) {
+				t.Errorf("got %v, want a refusal of line %d", err, tc.line)
 			}
-		}
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("%s --routes:\n got %q\nwant %q", file, got, want)
-		}
+		})
 	}
 }
 
