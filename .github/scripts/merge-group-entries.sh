@@ -10,8 +10,13 @@
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.
 # Staging uses the migration-base supplied by the caller. The base is what
-# .github/scripts/edited-migrations-base.sh prints. That run is bounded at `base_seconds` (below),
-# the bound of ci.yaml's base step, so a fetch that hangs leaves its job the rest of its time.
+# .github/scripts/edited-migrations-base.sh prints. That script fetches nothing: it reads the
+# history of the repository this script runs in, which holds HEAD's whole history and main's at
+# refs/remotes/origin/main, and refuses a shallow one. In CI that repository is the job's checkout
+# after the step that runs .github/scripts/fetch-main-history.sh. The run is bounded at
+# `base_seconds` (below), the bound of ci.yaml's base step: it bounds git's reads of that history,
+# all of them in the repository's own object store, since the base script reads with lazy fetching
+# off, so a read that hangs leaves the job the rest of its time.
 # Main's queue squashes each pull request into one commit whose subject ends
 # with ` (#<number>)`, so each commit of the range names its pull request there, and the queue
 # builds a group as one line of those commits, so the oldest one's parent is main's commit under

@@ -3368,7 +3368,7 @@ It stops at the end of that list, when the process shuts down, or when the kept 
 It runs as the server's detached work, so shutdown waits for the build in flight to end before the database pool closes.
 A list it could not build is logged at WARN and left to its first read.
 
-**The search table's worker and fills** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunBM25CountsFill`, Search below) keep `search_items` and the BM25 word counts of its long texts, and none has one of the three shapes above.
+**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -3378,8 +3378,6 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
-Once the search items fill's pass returns, the same goroutine makes the BM25 counts fill's pass (migration `20261213152844_search_items_bm25_counts`, Database migrations below) under the same lease `search-items-fill` and its reservation, so at most one process makes either pass at a time.
-That pass takes nothing and writes nothing until the process serves, as the keyword fill (below) waits, because its pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -5074,31 +5072,15 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
 This non-unique index refuses and rewrites no row.
 
-Migration `20261213152844_search_items_bm25_counts` creates `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes (`search_items_bm25_min_bytes()`), and the record of the fill that writes them, `search_items_bm25_fill`.
-It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search.
-The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again.
-A database that holds no search item records the fill done at once.
-An insert of a long text writes its counts, and an update that changes the text replaces them or, at or below the threshold, deletes them; a write that leaves the text as it was fires neither trigger, and older binaries' writes fire them the same way.
-A check refuses a NULL vector or length, and a row whose vectors and lengths differ in number.
-The background fill runs after the search items fill, under its lease, once the process serves, resumes from its committed cursor, rests after each batch and waits while answers reads are slow.
-It writes the counts of each long text that has none or carries another fingerprint, deletes those of each text at or below the threshold, and holds each item it writes `FOR SHARE`, so a text written meanwhile is the one counted or replaces the fill's counts through its trigger.
-A finished fill costs each boot one read of its record and takes no lease.
-Search continues to score the original text.
-
-The fingerprint covers the text-search configuration, its parser and dictionary mappings, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-Each boot reopens a finished fill from the first key when the smallest or the largest stored fingerprint differs from the current one, so an upgrade of any of those repairs its counts at the next boot with no operator step.
-The fingerprint assumes Snowball updates ship in PostgreSQL major releases.
-After a parser, dictionary or index configuration change, rebuild the BM25 indexes; the next boot reopens the count fill.
-The Dispatch index builder sets the `text_config` reloption to the configuration used to build the index; changing the reloption alone does not change the metapage.
+Migration `20261213152844_search_items_bm25_counts` created `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes, and the record of the fill that wrote them, `search_items_bm25_fill`, together with the two triggers that wrote the counts inside each write of a long text.
+Migration `20261217064910_drop_search_items_bm25_counts` drops both tables, the triggers, and the five functions only they and the closed reader used, and keeps `search_items_bm25_config`, which the index builder still uses.
+The read that was to score candidates from the stored counts never shipped, so each write of a long item paid to tokenize its text for a table no read took; search scores each candidate from its text, or from the scan that found it.
+Dropping the triggers and the counts table, whose foreign key keeps its action triggers on `search_items`, takes `ACCESS EXCLUSIVE` on `search_items`: it waits for every open reader and writer of the table, each search of the present included, and new searches queue behind it while it waits.
+A 500 ms lock timeout bounds that wait and so the stall each attempt gives the searches behind it; the runner then pauses and tries again within its three-minute budget (`pgmigrate.LockTimeoutRetryBudget`), and a boot whose budget runs out exits and the next start tries again, while the older processes go on serving.
+The migration drops the fill's record first, so it waits for an older build's fill batch, which holds that record's row, before it takes any lock on `search_items`.
+A process of the older build that still runs its fill during a roll stops that fill for good on its next read of the dropped record, and logs it; nothing else of that process changes.
+The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
-To rebuild counts for all texts over 4096 bytes, reset the cursor with `update search_items_bm25_fill set kind = '', id = '', done = false, force = true, completed_at = null` and restart the serving processes.
-`select kind, id, done, force, completed_at from search_items_bm25_fill` shows progress; the fill clears `force` when it finishes.
-To repair missing or stale counts for long texts only, reset the cursor with `force = false`.
-
-On a disposable local test database, run `DISPATCH_BM25_WRITE_MEASURE=1 go test -v -count=1 -run '^TestBM25CountsSyntheticWriteCost$' ./internal/dispatch/store` from `packages/envoy`.
-It reports three alternating trials of changed and unchanged worker upserts with counts off, on for all text, and on only above 4096 bytes.
-It also reports the paced fill's rows per second and cluster-wide WAL bytes; concurrent database activity contributes to the WAL figure.
-This mixed-size synthetic corpus is not a production workload.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;

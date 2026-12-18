@@ -27,6 +27,27 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
+# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
+# set), fetches the release tarball from its primary under the row's max_time, falls back to its
+# second source, refuses a tarball of another digest, and takes the binary out of it.
+# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
+# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
+# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
+# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
+# What it says goes to standard output where it succeeds and to standard error where it fails.
+daemon_go_nats_server() {
+  local dir=$1 said fetch
+  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
+  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
+    printf '%s\n' "$said" >&2
+    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+    return 1
+  fi
+  printf '%s\n' "$said"
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
   local -a verdict_rows=() step_codes=()
@@ -64,7 +85,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.4
+    daemon_go_nats_server "$scratch/bin" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"

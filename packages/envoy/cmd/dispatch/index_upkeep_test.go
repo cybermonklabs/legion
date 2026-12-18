@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -242,6 +245,64 @@ func TestIndexUpkeepWarningsKeepTheirAgesAndReasonAcrossRestarts(t *testing.T) {
 func TestIndexUpkeepRetriesARebuildWhoseSharedMemoryIsRefused(t *testing.T) {
 	t.Parallel()
 	upkeepScenario(t, "o")
+}
+
+// A cycle copy whose build setting asks for a parallel segment the scratch server cannot hold is
+// refused before its copy is built, as a prerequisite that names what it read. Otherwise each
+// rebuild of the cycle ends at once with SQLSTATE 53100, the cycle never completes, and the run
+// reports cycle_within_limit as the head's behaviour. The server's default build setting, 4 workers
+// and 44 GB, is such a setting on any server whose segments go to a /dev/shm smaller than 44 GiB,
+// as the builds runner's sidecar's 1 GiB /dev/shm and this test's server's are.
+func TestACycleCopyWhoseBuildSegmentTheServerCannotHoldIsAPrerequisiteFailure(t *testing.T) {
+	t.Parallel()
+	h := upkeepHarness(t, 1)
+	requirePosixSharedMemory(t, h.DB)
+	evidence := t.TempDir()
+	err := h.CycleCopy(testwait.Context(t), upkeeptest.CycleCopyOptions{
+		Copy: upkeeptest.CopyOptions{Root: t.TempDir(), Dir: evidence, LiveRows: 1000, Parts: 1, SetupMemory: "64MB",
+			Migrated: true, Output: io.Discard},
+		Mix: "today", Scale: 1, CycleLimit: time.Minute})
+	var failure *upkeeptest.Failure
+	if err == nil || errors.As(err, &failure) {
+		t.Fatalf("a cycle copy at the default build setting on a server whose /dev/shm cannot hold its segment returned %v, want a prerequisite refusal", err)
+	}
+	for _, read := range []string{"dynamic_shared_memory_type", "/dev/shm"} {
+		if !strings.Contains(err.Error(), read) {
+			t.Fatalf("the refusal does not name %s: %v", read, err)
+		}
+	}
+	if started, readErr := os.ReadDir(evidence); readErr != nil || len(started) > 0 {
+		t.Fatalf("the copy began before the refusal: %d files in its evidence directory (%v)", len(started), readErr)
+	}
+}
+
+// The control of the test above: on the same server, a build setting whose segment that server can
+// hold is admitted, and so is one with no workers, which takes no segment. Both go on to the copy,
+// which needs minutes of work and a python3 with numpy and psycopg2, so each runs under a context
+// already ended and is judged by what it did not answer: the refusal above names
+// dynamic_shared_memory_type, and a check that refused every server would answer it here too.
+func TestACycleCopyWhoseBuildSegmentTheServerHoldsIsAdmitted(t *testing.T) {
+	t.Parallel()
+	h := upkeepHarness(t, 1)
+	requirePosixSharedMemory(t, h.DB)
+	for _, row := range []struct{ name, workers, memory string }{
+		{"a segment the /dev/shm holds", "2", "16MB"},
+		{"no workers, so no segment", "0", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ended, cancel := context.WithCancel(testwait.Context(t))
+			cancel()
+			err := h.CycleCopy(ended, upkeeptest.CycleCopyOptions{
+				Copy: upkeeptest.CopyOptions{Root: t.TempDir(), Dir: t.TempDir(), LiveRows: 1000, Parts: 1, SetupMemory: "64MB",
+					Migrated: true, Output: io.Discard},
+				Mix: "today", Scale: 1, CycleLimit: time.Minute,
+				BuildWorkers: row.workers, BuildMemory: row.memory})
+			if err == nil || strings.Contains(err.Error(), "dynamic_shared_memory_type") {
+				t.Fatalf("a cycle copy at %s answered %v, want the copy's own error: the check must admit this server", row.name, err)
+			}
+		})
+	}
 }
 
 func TestIndexUpkeepLetsARebuildRunPastTheCycleDeadline(t *testing.T) {
