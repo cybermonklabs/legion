@@ -291,11 +291,12 @@ if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
   title_status=1
 fi
-# The merge queue's squash commit carries the title, and GitHub starts no push run of a commit
-# whose message holds a skip marker: the merge bot's CI of a final tree no staging tested is the
-# push run of that commit, so a marker in a title would leave its check without a run.
+# A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
+# sends no commit_title, takes the title as main's commit subject, and GitHub starts no push run of
+# a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
+# push starts.
 if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
-  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). The merge queue's commit carries the title, and GitHub starts no push run of a commit that holds one, so the merge bot's CI of an untested final tree would never start."
+  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
   title_status=1
 fi
 
