@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -490,6 +491,132 @@ func TestWGAcceptOwnerLockCostBeforeAndAfterTheGateRetirement(t *testing.T) {
 		t.Logf("the control's gate-free check: %v", err)
 		if err == nil {
 			t.Errorf("the gate-free check passed a database whose owner_lock still runs the gate: the after reading cannot see the gate")
+		}
+	})
+}
+
+// wgRoundTrips sends the before side's statement on one connection of before and the after side's
+// on one connection of after, wgCostCalls times each, one call of each side per round, each call in
+// a transaction of its own, the side that goes first alternating by round, so the runner's drift
+// falls on both sides alike. It answers each side's round trips, in rounds.
+func wgRoundTrips(t *testing.T, before, after *Store, beforeSQL string, beforeArgs []any, afterSQL string, afterArgs []any) ([]time.Duration, []time.Duration) {
+	t.Helper()
+	ctx := t.Context()
+	side := func(database *Store, statement string, args []any) func() time.Duration {
+		conn, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+		return func() time.Duration {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := time.Now()
+			rows, err := tx.Query(ctx, statement, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			roundTrip := time.Since(sent)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return roundTrip
+		}
+	}
+	first, second := side(before, beforeSQL, beforeArgs), side(after, afterSQL, afterArgs)
+	for range 500 {
+		first()
+		second()
+	}
+	beforeTrips, afterTrips := make([]time.Duration, wgCostCalls), make([]time.Duration, wgCostCalls)
+	for round := range wgCostCalls {
+		if round%2 == 0 {
+			beforeTrips[round] = first()
+			afterTrips[round] = second()
+		} else {
+			afterTrips[round] = second()
+			beforeTrips[round] = first()
+		}
+	}
+	return beforeTrips, afterTrips
+}
+
+// wgGain is the mean of before less after over the rounds, in ms, and its standard error.
+func wgGain(before, after []time.Duration) (mean, standardError float64) {
+	n := float64(len(before))
+	differences := make([]float64, len(before))
+	for round := range before {
+		differences[round] = ms(before[round] - after[round])
+		mean += differences[round] / n
+	}
+	var squares float64
+	for _, difference := range differences {
+		squares += (difference - mean) * (difference - mean)
+	}
+	return mean, math.Sqrt(squares/(n-1)) / math.Sqrt(n)
+}
+
+// wgGainShown is nil when after's round trip is shorter than before's by more than three standard
+// errors of the paired difference: a gain the runner's noise does not explain.
+func wgGainShown(before, after []time.Duration) error {
+	mean, standardError := wgGain(before, after)
+	if mean > 3*standardError {
+		return nil
+	}
+	return fmt.Errorf("the round trip fell by %.4f ms at the mean, standard error %.4f ms: within three standard errors of no change", mean, standardError)
+}
+
+// The client's round trip of one owner lock, read with both sides interleaved so the order of the
+// readings cannot make the gain: the previous release's statement on a database the migration has
+// not retired against this head's statement on one it has, one call of each per round. The gain
+// must exceed three standard errors of the paired difference. The control reads two databases the
+// migration has not retired the same way, with this head's statement on the second, and must show
+// no gain.
+func TestWGAcceptOwnerLockRoundTripInterleaved(t *testing.T) {
+	gated := func() *Store {
+		database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
+		wgSeedFleet(t, database)
+		return database
+	}
+	previousArgs := []any{OwnerLockNamespace, []string{"issue:WG-COST"}, OwnerLockLegacyWindow.Seconds(), time.Hour.Seconds()}
+	headArgs := []any{OwnerLockNamespace, []string{"issue:WG-COST"}}
+	report := func(name string, before, after []time.Duration) {
+		mean, standardError := wgGain(before, after)
+		percentile := func(samples []time.Duration, p float64) float64 {
+			sorted := slices.Clone(samples)
+			slices.Sort(sorted)
+			return ms(sorted[min(len(sorted)-1, int(float64(len(sorted))*p))])
+		}
+		t.Logf("%s: before mean %.4f p50 %.4f p95 %.4f p99 %.4f ms; after mean %.4f p50 %.4f p95 %.4f p99 %.4f ms; gain %.4f ms, standard error %.4f ms",
+			name, ms(wgMean(before)), percentile(before, .5), percentile(before, .95), percentile(before, .99),
+			ms(wgMean(after)), percentile(after, .5), percentile(after, .95), percentile(after, .99), mean, standardError)
+	}
+
+	retired := gated()
+	if err := retired.migrate(t.Context(), migrationsThrough(t, ownerLockGateRetiredVersion)); err != nil {
+		t.Fatalf("retire the gate: %v", err)
+	}
+	before, after := wgRoundTrips(t, gated(), retired, wgPreviousExclusive, previousArgs, ownersLock, headArgs)
+	report("the gate's schema and the previous release's statement, against the retired schema and this head's statement", before, after)
+	if err := wgGainShown(before, after); err != nil {
+		t.Errorf("the gate's retirement shows no round-trip gain: %v", err)
+	}
+
+	t.Run("control: two databases the migration has not retired", func(t *testing.T) {
+		before, after := wgRoundTrips(t, gated(), gated(), wgPreviousExclusive, previousArgs, ownersLock, headArgs)
+		report("control", before, after)
+		err := wgGainShown(before, after)
+		t.Logf("the control's gain check: %v", err)
+		if err == nil {
+			t.Errorf("the gain check found a round-trip gain between two databases that both run the gate: the comparison cannot tell the retirement from a difference between the two sides")
 		}
 	})
 }
