@@ -286,14 +286,15 @@ tools:
   # The digest is of that member, the binary itself, so the primary and the second source are held
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
-  # A change of the release or of the binary this row or the -aarch64 row pins verifies the new
-  # archive's attestation in ci.yaml's targets job (.github/scripts/jj-pin-attestation.sh), against
-  # the bundle committed as .github/ci-tools-attestations/sha256-<primary_digest>.jsonl: made in the
-  # repository the row names, by the workflow `signer_workflow` names, in a run on the ref
-  # `source_ref` names, since an attestation of the repository alone is one any of its workflows
-  # could have made, on any ref. So a change that moves this pin commits the new archives' bundles
-  # with it (the script's refusal names the command). Both archives of this release carry one that
-  # .github/workflows/sami-build.yml made on refs/heads/sami, and both bundles are committed.
+  # A change of the release, the binary or the archive this row or the -aarch64 row pins verifies
+  # the new archive's attestation in ci.yaml's targets job (.github/scripts/jj-pin-attestation.sh),
+  # offline, against the bundle committed as .github/ci-tools-attestations/sha256-<primary_digest>.jsonl
+  # and the trusted root committed beside it: made in the repository the row names, by the workflow
+  # `signer_workflow` names, in a run on the ref `source_ref` names, since an attestation of the
+  # repository alone is one any of its workflows could have made, on any ref. So a change that moves
+  # this pin commits the new archives' bundles with it (the script's refusal names the command).
+  # Both archives of this release carry one that .github/workflows/sami-build.yml made on
+  # refs/heads/sami, and both bundles are committed.
   # why: .github/ci-notes/ci-job-targets.md#a-jj-pin-change-proves-its-archives-provenance
   - name: jj
     version: 0.46.0-sami.20261209-063922

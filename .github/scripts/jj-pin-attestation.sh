@@ -5,50 +5,22 @@
 # archive is one that the workflow publishing its repository's releases attested, in a run on the
 # ref it publishes from (dispatch://INFRA-8091, R4).
 #
-# A row's pin is the release it names, github:<owner>/<repo>@<version> as pin_of below
-# prints it, and the binary its `digest` holds. Where neither moved from the base commit in either
-# row, it says so and reads nothing more: no archive and no attestation. Where one moved, the row
-# must name `signer_workflow`, the path of that workflow in <owner>/<repo>, and `source_ref`, the
-# ref its runs publish from; a changed row that names either not at all, or in another shape, fails
-# before any read. Then it fetches the row's archive from the row's `primary`, the release download
-# address, held to the row's `primary_digest` (ci_tools_fetch_primary), and verifies it against the
-# attestations committed beside the pin, .github/ci-tools-attestations/sha256-<archive's sha256>.jsonl
-# (GitHub's attestations of that archive, one bundle a line, as the error below says how to make):
-#   gh attestation verify <archive> --bundle <that file> --repo <owner>/<repo> \
-#     --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> \
-#     --source-ref <source_ref> --deny-self-hosted-runners
-# --cert-identity compares the certificate's whole SubjectAlternativeName, the workflow and the ref
-# its run was on, where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with
-# the one named (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb), and
-# --source-ref is the ref the run was started on. A bundle is signed data: a changed one, or one of
-# another archive, does not verify. A verification that fails is followed by one more of the same
-# bundle, `--repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`,
-# which says why, so each failure names its cause, naming the row:
-#   - an archive with no bundle committed: the message names the release and the command that
-#     writes the bundle from GitHub's attestations API, and says that where GitHub holds none, a
-#     person decides that release;
-#   - an attestation that a run on another ref made: gh's own words name the ref it was made on;
-#   - an attestation that another workflow made: the message names the identity the attestation
-#     carries beside the one the row holds it to;
-#   - an attestation that does not verify, and any other failure of the verification: the message
-#     says the attestation does not verify, with gh's own last line;
-#   - an archive the primary does not serve, or whose sha256 is not the row's `primary_digest`,
-#     which the helper refuses in its own words.
-# The fields a primary is read by (`primary`, `primary_digest`, `primary_member`) and the two that
-# name its signer are no pin of their own: the archive they name is the release's, and the binary
-# in it is the row's `digest`. So a row that only begins to name them for the release it already
-# pinned reads nothing.
+# It verifies offline. The targets job holds no token (#10104's ci-route test refuses GH_TOKEN in
+# any step of it), and an anonymous API read from CI is held to 60 requests an hour per address,
+# which shared runners exhaust; so the attestation bundles of each pinned archive, and the trusted
+# root gh holds them to, are committed beside the pin, and gh reads neither the API nor a TUF
+# repository: a Sigstore outage cannot fail a valid pin change, nor a warm cache pass one.
+# --cert-identity holds the certificate's whole SubjectAlternativeName, the workflow and its ref,
+# where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with the one named
+# (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb). gh answers an attestation
+# another workflow made in the words it answers one that does not verify, so a failure is read
+# once more, held to the repository and the ref alone, to name its cause.
 #
 # The base is the commit the run is measured against, the targets job's base.txt
-# (.github/ci-notes/ci-job-targets.md#the-comparison-base). That job has already fetched HEAD's
-# and main's history without files (fetch-main-history.sh), so the checkout holds the base's
-# commit, and where the base's manifest differs from HEAD's, reading it fetches it from origin.
-# That read prints git's and the server's text inside a stop-commands block (guarded), so a line
-# the server sent is text to the runner and never a workflow command.
-# The step holds no GH_TOKEN: gh verifies a bundle the commit carries and asks GitHub's API
-# nothing, and #10104's ci-route test requires that no step of the targets job sets GH_TOKEN. Over
-# the network gh reads only the Sigstore and GitHub trusted roots (tuf-repo-cdn.sigstore.dev and
-# tuf-repo.github.com), which no GitHub API rate limit governs.
+# (.github/ci-notes/ci-job-targets.md#the-comparison-base). The checkout holds the base's commit
+# and HEAD's files (fetch-main-history.sh), so where the base's manifest differs from HEAD's,
+# reading it fetches it from origin; that read's text stays inside a stop-commands block (guarded),
+# so a line the server sent is never a workflow command.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
 #
@@ -65,6 +37,7 @@ cd "$(dirname "$0")/../.."
 
 manifest=.github/ci-tools.yaml
 bundles=.github/ci-tools-attestations
+trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
 
 # guarded <command…>: the command, with what it writes to standard error inside a stop-commands
@@ -113,16 +86,25 @@ github_repo() {
   return 1
 }
 
-# pin_of <manifest> <row>: that row's pin in that manifest, `github:<owner>/<repo>@<version>` and
-# the binary's sha256, or nothing where the manifest holds no row of that name.
+# field_of <row> <field>: that field of the row, or nothing where the row names none.
+field_of() {
+  ci_tools_field "$1" "$2" 2>/dev/null || true
+}
+
+# pin_of <manifest> <row>: that row's pin in that manifest - `github:<owner>/<repo>@<version>`, the
+# binary's sha256, and the archive the row reads it from with that archive's sha256 - or nothing
+# where the manifest holds no row of that name. An archive replaced under the same release, the
+# same binary in it, is a pin that moved.
 pin_of() {
-  local file=$1 row=$2 listed repo version digest
+  local file=$1 row=$2 listed repo version digest primary archive
   listed=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
   grep -qxF -- "$row" <<<"$listed" || return 0
   repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
   version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
   digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
-  printf 'github:%s@%s, binary sha256 %s\n' "$repo" "$version" "$digest"
+  primary=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary)
+  archive=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary_digest)
+  printf 'github:%s@%s, binary sha256 %s, archive %s sha256 %s\n' "$repo" "$version" "$digest" "$primary" "$archive"
 }
 
 changed=()
@@ -144,11 +126,6 @@ if [ "${#changed[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# field_of <row> <field>: that field of the row, or nothing where the row names none.
-field_of() {
-  ci_tools_field "$1" "$2" 2>/dev/null || true
-}
-
 # The guard, before any read: each changed row names the workflow and the ref its attestation is
 # held to, each in the one shape gh is handed.
 missing=0
@@ -165,6 +142,10 @@ for row in "${changed[@]}"; do
   fi
 done
 [ "$missing" -eq 0 ] || exit 1
+if [ ! -s "$trusted_root" ]; then
+  echo "::error::jj-pin-attestation: no trusted root is committed at $trusted_root, which gh verifies the committed attestations against with no network read: commit it, written by: gh attestation trusted-root > $trusted_root" >&2
+  exit 1
+fi
 
 failed=0
 for row in "${changed[@]}"; do
@@ -192,7 +173,7 @@ for row in "${changed[@]}"; do
     continue
   fi
   verify_status=0
-  answer=$(gh attestation verify "$archive" --bundle "$bundle" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
+  answer=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$trusted_root" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
     echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle verifies for $repo, made by $identity on $ref"
     continue
@@ -202,7 +183,7 @@ for row in "${changed[@]}"; do
   # verify, so a second read of the same bundle, held to the repository and the ref alone, tells
   # them apart.
   second_status=0
-  found=$(gh attestation verify "$archive" --bundle "$bundle" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
+  found=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$trusted_root" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
   second=$(cat "$scratch/second.err")
   made_by=''
   if [ "$second_status" -eq 0 ]; then
