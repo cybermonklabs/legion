@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
-  `.omp-pin` moves from `v18.18.6-sami.20261216-034156` to Oh My Pi `v18.18.6-sami.20261218-014014`
-  (`eceee3e9`) of cybermonklabs/oh-my-pi, for worker images. That release, a hotfix on
-  `…034156`, carries these member changes:
+  `.omp-pin` moves from `v18.18.6-sami.20261216-034156` to Oh My Pi `v18.18.6-sami.20261218-062443`
+  (`12664cc5`) of cybermonklabs/oh-my-pi, for worker images. The two releases since the previous
+  pin, each a hotfix on the one before, carry these member changes:
+
+  `20261218-014014` (`eceee3e9`):
 
   - The SQLite lock shim no longer reads `/proc/locks` when a connection takes its first lock on a
     file (`13c6f5d6`). When it installs, before the first database opens, it lists the process's
@@ -28,7 +30,23 @@ body: |-
     under either, to a temporary directory of the test process (`bfa287e1`). Other paths, and the
     paths of an omp that Bun's test runner does not run, such as a session's, are unchanged.
 
-  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `20261218-062443` (`12664cc5`):
+
+  - In a session tree of many subagent transcripts, an `agent://` or `history://` read, a message to
+    a parked agent and a subagent start no longer wait for a rescan of the whole roster after each
+    subagent that ends (`3cde59e4`). The rescan awaits filesystem calls only for the transcripts it
+    registers and yields to the event loop every 16 ms, and an `agent://` lookup or completion
+    lists the agents' output directories in place instead of awaiting each in turn. In a busy
+    process with 2,341 transcripts those calls had waited 15 minutes to 2 hours; with 2,400
+    transcripts and the event loop blocked 20 ms a turn, a rescan took about 1.2 s instead of 113 s.
+  - The roster scan asks whether a live session holds each transcript by querying its session lease
+    instead of taking and releasing it (`session-storage.ts`), so it no longer creates a lock file
+    per transcript in the session-owners directory; a first scan of 2,400 transcripts took about
+    2.7 s instead of 90 s. On Windows, and where the lease cannot be queried, it still takes it.
+
+  The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
+  `docs/session.md` are the same at `…034156` and `…062443`; the one changed file under
+  `src/session/` is `session-storage.ts`, the lease query above), so a deployment already on
   `18.18.6-sami.20261216-034156` needs no run of the session database's owner login (which makes a
   new table before agent logins use it) before this one.
 time: 2026-12-18T03:43:11Z
