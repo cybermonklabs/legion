@@ -45,9 +45,10 @@
 # commit, and where the base's manifest differs from HEAD's, reading it fetches it from origin.
 # That read prints git's and the server's text inside a stop-commands block (guarded), so a line
 # the server sent is text to the runner and never a workflow command.
-# The step holds no token: gh verifies a bundle the commit carries, reading no GitHub API, so the
-# targets job keeps no GH_TOKEN (ci.yaml's gate alone holds the run's token). It reads Sigstore's
-# trusted root over the network, which no GitHub rate limit governs.
+# The step holds no GH_TOKEN: gh verifies a bundle the commit carries and asks GitHub's API
+# nothing, and #10104's ci-route test requires that no step of the targets job sets GH_TOKEN. Over
+# the network gh reads only the Sigstore and GitHub trusted roots (tuf-repo-cdn.sigstore.dev and
+# tuf-repo.github.com), which no GitHub API rate limit governs.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
 #
@@ -186,7 +187,7 @@ for row in "${changed[@]}"; do
   read -r sha256 _ < <(sha256sum -- "$archive")
   bundle="$bundles/sha256-$sha256.jsonl"
   if [ ! -s "$bundle" ]; then
-    echo "::error::jj-pin-attestation: $row: no attestation of $asset (sha256 $sha256), the archive of the release v$version of $repo, is committed: commit GitHub's attestations of it as $bundle with: gh api repos/$repo/attestations/sha256:$sha256 --jq '.attestations[].bundle | tojson' > $bundle. Where GitHub holds none, the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release" >&2
+    echo "::error::jj-pin-attestation: $row: no attestation of $asset (sha256 $sha256), the archive of the release v$version of $repo, is committed: commit GitHub's attestations of it as $bundle with: b=\$(gh api repos/$repo/attestations/sha256:$sha256 --jq '.attestations[].bundle | tojson') && printf '%s\\n' \"\$b\" > $bundle. Where GitHub holds none, gh exits 1 and that writes nothing: the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release" >&2
     failed=1
     continue
   fi

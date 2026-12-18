@@ -387,10 +387,10 @@ jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64)
 check "exits 1" "$(is "$status" 1)"
 check "after it fetched each archive, held to its row" "$(is "$(wc -l <<<"$curl_calls")" 2)"
 check "and asked gh nothing" "$(is "$gh_calls" "")"
-check "names the archive, the release and the bundle the change must commit" \
-  "$(contains "$out" "^::error::jj-pin-attestation: jj: no attestation of jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), the archive of the release v0.46.0-sami.20261128-120945 of sjawhar/jj, is committed: commit GitHub's attestations of it as .github/ci-tools-attestations/sha256-$jj_x86.jsonl with: gh api repos/sjawhar/jj/attestations/sha256:$jj_x86 --jq ")"
+check "names the archive, the release and the bundle the change must commit, with a command that writes nothing when gh fails" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: no attestation of jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), the archive of the release v0.46.0-sami.20261128-120945 of sjawhar/jj, is committed: commit GitHub's attestations of it as .github/ci-tools-attestations/sha256-$jj_x86.jsonl with: b=\$(gh api repos/sjawhar/jj/attestations/sha256:$jj_x86 --jq '.attestations\[\]\.bundle | tojson') && printf '%s\\\\n' \"\$b\" > .github/ci-tools-attestations/sha256-$jj_x86.jsonl\. ")"
 check "and says a person decides a release with none" \
-  "$(contains "$out" "Where GitHub holds none, the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release$")"
+  "$(contains "$out" "Where GitHub holds none, gh exits 1 and that writes nothing: the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release$")"
 check "and names no other cause" \
   "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
 
