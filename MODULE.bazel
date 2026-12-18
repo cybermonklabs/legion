@@ -57,6 +57,17 @@ oci.pull(
     ],
 )
 
+# Never merged (INFRA-8857 t-spikes): the playwright row, for the spike's test.
+oci.pull(
+    name = "ci_playwright",
+    digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
 # The busybox row: the container the requires-docker canary runs
 # (//packages/envoy/internal/dockercanary).
 oci.pull(
@@ -85,6 +96,7 @@ use_repo(
     "ci_busybox",
     "ci_nats_2_10",
     "ci_pgvector_textsearch",
+    "ci_playwright",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which

@@ -1,0 +1,60 @@
+# Never merged: INFRA-8857 t-spikes step 1. One job, started by a push to its branch alone.
+name: Scratch spike test-docker
+on:
+  push:
+    branches: [scratch/spike-test-docker]
+permissions:
+  contents: read
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: 'true'
+      - name: Check the test Docker's contract
+        run: bazel test --config=ci --lockfile_mode=update //packages/envoy/internal/dockercanary:dockercanary_test
+      - name: Run the spike's requires-docker test
+        run: |
+          set +e
+          start=$SECONDS
+          bazel test --config=ci --lockfile_mode=update --nozip_undeclared_test_outputs \
+            --test_output=all //scratch/spike:spike_test_docker
+          echo "bazel status=$? seconds=$((SECONDS - start))"
+          exit 0
+      - name: The same screenshot on the job's own Docker
+        run: |
+          set -euo pipefail
+          outputs=$(bazel info --config=ci --lockfile_mode=update bazel-testlogs)/scratch/spike/spike_test_docker/test.outputs
+          mkdir -p "$RUNNER_TEMP/job" && cp -R scratch/spike/site/. "$RUNNER_TEMP/job/" && chmod -R a+rwX "$RUNNER_TEMP/job"
+          python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$RUNNER_TEMP/job" > "$RUNNER_TEMP/http.log" 2>&1 &
+          sleep 1
+          port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$RUNNER_TEMP/http.log" | head -n 1)
+          image=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+          docker pull -q "$image"
+          docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" --cpus 2 --memory 4g \
+            -v "$RUNNER_TEMP/job:$RUNNER_TEMP/job" -e HOME=/tmp "$image" sh -c '
+              chrome=$(ls -d /ms-playwright/chromium-*/chrome-linux*/chrome | head -n 1)
+              "$chrome" --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+                --force-device-scale-factor=1 --window-size=800,600 --screenshot="$0" "$1"' \
+            "$RUNNER_TEMP/job/shot-job.png" "http://127.0.0.1:$port/index.html"
+          cp "$RUNNER_TEMP/job/shot-job.png" "$RUNNER_TEMP/"
+          sha256sum "$outputs"/shot-*.png "$RUNNER_TEMP/shot-job.png" || true
+          for shot in "$outputs"/shot-*.png; do
+            echo "$(basename "$shot") vs job: $(compare -metric AE "$shot" "$RUNNER_TEMP/shot-job.png" null: 2>&1 || true) pixels differ"
+          done
+      - name: Keep the spike's outputs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spike-test-docker
+          path: |
+            bazel-testlogs/scratch/spike/spike_test_docker/
+            ${{ runner.temp }}/shot-job.png
+          if-no-files-found: warn
+          retention-days: 7

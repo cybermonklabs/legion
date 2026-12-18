@@ -1,0 +1,24 @@
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# Never merged: INFRA-8857 t-spikes step 1, what the test Docker allows a requires-docker test.
+tool_harness_test(
+    name = "spike_test_docker",
+    src = "spike.test.sh",
+    data = glob(["site/**"]),
+    env = {
+        "SPIKE_BUSYBOX": IMAGE_TAGS["//bazel/images:ci_busybox"],
+        "SPIKE_PG": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "SPIKE_PLAYWRIGHT": IMAGE_TAGS["//bazel/images:ci_playwright"],
+    },
+    images = [
+        "//bazel/images:ci_busybox",
+        "//bazel/images:ci_pgvector_textsearch",
+        "//bazel/images:ci_playwright",
+    ],
+    tags = [
+        "manual",
+        "requires-docker",
+    ],
+    timeout = "long",
+)
