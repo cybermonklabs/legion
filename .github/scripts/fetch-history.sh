@@ -7,8 +7,10 @@
 # tip and its history, for a job that reads main as it is now (the two-build wrappers'
 # `git merge-base HEAD origin/main`). No other branch or tag is fetched: a full checkout's 10,000
 # branches and 6,500 tags took a release job up to 594 s
-# (.github/ci-notes/release.md, "Why each release job fetches only the run's history and its own
-# tags"). A tag is taken as origin holds it (`+`), and git's line for each of the thousand tags is
+# (.github/ci-notes/release-envoy-listener.md, "Why the release jobs fetch only the run's history
+# and the release tags"; .github/ci-notes/release.md, "Why each release job fetches only the run's
+# history and its own tags"). A tag is taken as origin holds it (`+`), and git's line for each of
+# the thousand tags is
 # left out (`--quiet`).
 #
 # Each of three attempts gets 30 s and a 5 s kill grace; one that runs out leaves its git and
