@@ -266,7 +266,7 @@ func mentionClaimArrays(claims []mentionClaim) (comments, targets []string, atte
 // therefore less than a lease after the claim it names.
 func (s *server) refreshMentionClaims(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
 	comments, targets, attempts, claimed := mentionClaimArrays(queued)
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.deps.System.Pool.Query(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
 			as queued(comment_id, target, attempt, claimed_at)
@@ -290,7 +290,7 @@ func (s *server) refreshMentionClaims(ctx context.Context, queued []mentionClaim
 // what it answers.
 func (s *server) rereadMentionClaims(ctx context.Context, unsure []mentionClaim) ([]mentionClaim, error) {
 	comments, targets, attempts, claimed := mentionClaimArrays(unsure)
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.deps.System.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, d.claimed_at
 		from comment_deliveries d
 		join unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
@@ -320,7 +320,7 @@ func collectMentionClaims(rows pgx.Rows) ([]mentionClaim, error) {
 // killed process's claims do, and the delivery sweep then takes the attempt.
 func (s *server) releaseMentionClaims(ctx context.Context, held []mentionClaim) error {
 	comments, targets, attempts, claimed := mentionClaimArrays(held)
-	_, err := s.deps.Store.Pool.Exec(ctx, `
+	_, err := s.deps.System.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = null
 		from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
 			as held(comment_id, target, attempt, claimed_at)

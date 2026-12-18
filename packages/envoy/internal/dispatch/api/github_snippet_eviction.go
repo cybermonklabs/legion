@@ -28,11 +28,11 @@ const gitHubSnippetEvictionRetry = time.Second
 // and grants nothing, so an entry that waits for the next signal serves no reader more than its
 // durable authority allows.
 func (s *server) runGitHubSnippetEvictions(ctx context.Context, wake <-chan struct{}) {
-	pool, err := s.readyPool()
-	if err != nil {
-		slog.Warn("dispatch: the GitHub snippet eviction loop has no database and does not run", "error", err)
+	if s.deps.System == nil || s.deps.System.Pool == nil {
+		slog.Warn("dispatch: the GitHub snippet eviction loop has no database and does not run")
 		return
 	}
+	pool := s.deps.System.Pool
 	var retry <-chan time.Time
 	for {
 		select {

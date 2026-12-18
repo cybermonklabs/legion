@@ -22,14 +22,19 @@ const (
 	whySystemViewer    = "whether the server has a system store to resolve the request's caller and viewer on, before any request statement; it reads no row"
 	whySystemRecipient = "the write's whole audience as the outbox records it, never one the caller's viewer narrowed"
 	whySystemCatalogue = "the store's types and the lens catalogue, the deployment's own nodes of no project, which a caller with no credential reads as any other does"
+	whySystemSweep     = "the delivery sweep (Background.ResumeDeliveries), a background loop that no request runs"
+	whySystemMentions  = "the mention sender's claims, which only the sender register starts on the server's lifetime reads and writes"
+	whySystemEvictions = "the GitHub snippet eviction loop (Background.RunGitHubSnippetEvictions), which no request runs"
+	whySystemWarm      = "the comment-list warm-up (Background.WarmCommentLists), which no request runs"
+	whySystemRewrite   = "the Rewrite run, a goroutine the server starts on its own context (postContext), which only that goroutine reaches"
 )
 
 // apiSystemSites is the reviewed list of every use of the system store (Deps.System) in the api
 // package's non-test files, keyed "<file> <function> <kind>#<ordinal>": the kind is System (a
 // `.System` selector, which in this package's non-test files is only Deps.System or
-// DepsInput.System) or systemWork (a call of it); the ordinal counts that kind's sites in that
-// function in source order. The walk, not this list, is the authority: a site it finds that the
-// list does not hold fails, and so does an entry it does not find.
+// DepsInput.System) or systemWork (a `.systemWork` selector, called or not); the ordinal counts
+// that kind's sites in that function in source order. The walk, not this list, is the authority:
+// a site it finds that the list does not hold fails, and so does an entry it does not find.
 var apiSystemSites = map[string]string{
 	"server.go NewDeps System#1":                     "NewDeps' refusal of an input with a Store and no system store; it reads no row",
 	"server.go NewDeps System#2":                     "whether the input names a system store for the GitHub client's limits",
@@ -99,6 +104,40 @@ var apiSystemSites = map[string]string{
 	"write_recipients.go server.addRecordedWriteRecipients System#3":       "the person an ask asks: " + whySystemRecipient,
 	"write_recipients.go server.addHumanWriteRecipients System#1":          "the people whose Inbox holds the thread: " + whySystemRecipient,
 	"write_recipients.go server.addHumanWriteRecipients System#2":          "the root author of a session's direct-message thread: " + whySystemRecipient,
+
+	"check_states.go newCheckStatesSettler System#1":                       "whether the server has a system store for the check-state settler (Background.RunCheckStates), a background loop that no request runs",
+	"check_states.go newCheckStatesSettler System#2":                       "the check-state settler's pool, every statement of its loop (Background.RunCheckStates)",
+	"github_snippet_eviction.go server.runGitHubSnippetEvictions System#1": "whether the server has a system store for " + whySystemEvictions,
+	"github_snippet_eviction.go server.runGitHubSnippetEvictions System#2": "whether the server has a system store for " + whySystemEvictions,
+	"github_snippet_eviction.go server.runGitHubSnippetEvictions System#3": "the pool of " + whySystemEvictions,
+	"comment_mention_claims.go server.refreshMentionClaims System#1":       "the claims' refresh: " + whySystemMentions,
+	"comment_mention_claims.go server.rereadMentionClaims System#1":        "the claims' reread: " + whySystemMentions,
+	"comment_mention_claims.go server.releaseMentionClaims System#1":       "the claims' release: " + whySystemMentions,
+	"comment_list_warm.go server.warmCommentLists System#1":                "whether the server has a system store for " + whySystemWarm,
+	"comment_list_warm.go server.warmCommentLists System#2":                "the issues to warm: " + whySystemWarm,
+	"delivery_sweep.go server.resumeOwedDelivery System#1":                 "an owed comment's row: " + whySystemSweep,
+	"delivery_sweep.go server.resumeOwedDelivery System#2":                 "an owed comment's created event: " + whySystemSweep,
+	"delivery_sweep.go server.resumeOwedDelivery System#3":                 "an owed message's row: " + whySystemSweep,
+	"delivery_sweep.go server.owedDeliveries System#1":                     "the owed message attempts: " + whySystemSweep,
+	"delivery_sweep.go server.owedDeliveries System#2":                     "the keyed sends no attempt holds: " + whySystemSweep,
+	"delivery_sweep.go server.owedDeliveries System#3":                     "the owed comment attempts: " + whySystemSweep,
+	"delivery_sweep.go server.owedDeliveries System#4":                     "the owed side questions: " + whySystemSweep,
+	"delivery_sweep.go server.settleSupersededMentions System#1":           "the superseded mention attempts: " + whySystemSweep,
+	"delivery_sweep.go server.settleSupersededMention System#1":            "a superseded attempt's comment: " + whySystemSweep,
+	"delivery_sweep.go server.settleLapsedSideQuestions System#1":          "the lapsed side questions' settle: " + whySystemSweep,
+	"delivery_sweep.go server.undeliverableDeliveries System#1":            "the mention attempts nothing can send: " + whySystemSweep,
+	"delivery_sweep.go server.settleUndeliverableMention System#1":         "an undeliverable attempt's comment: " + whySystemSweep,
+	"delivery_sweep.go server.settleUndeliverableMention System#2":         "the settle's transaction: " + whySystemSweep,
+	"definitions.go server.resumeSideQuestion System#1":                    "an owed side question, which only the delivery sweep resumes: " + whySystemSweep,
+	"ask_rewrite.go server.runAskRewrite System#1":                         "the ask's subject: " + whySystemRewrite,
+	"ask_rewrite.go server.runAskRewrite System#2":                         "the ask's record: " + whySystemRewrite,
+	"ask_rewrite.go server.recordAskRewriteCalls System#1":                 "the run's model calls: " + whySystemRewrite,
+	"ask_rewrite.go server.awaitRewriteSideQuestion System#1":              "the side question's message: " + whySystemRewrite,
+	"ask_rewrite.go server.awaitSideAnswer System#1":                       "the side question's answer: " + whySystemRewrite,
+	"ask_rewrite.go server.refineTakes System#1":                           "the ask the refine reads: " + whySystemRewrite,
+	"ask_rewrite.go server.refineTakes System#2":                           "the run's row the refine reads: " + whySystemRewrite,
+	"ask_rewrite.go server.writeRunRewrite System#1":                       "the rewrite's transaction: " + whySystemRewrite,
+	"ask_rewrite.go server.writeAskRewriteFailure System#1":                "the failure's transaction: " + whySystemRewrite,
 }
 
 // apiSystemSite is one use of the system store the walk found.
@@ -112,10 +151,10 @@ func (site apiSystemSite) key() string {
 }
 
 // TestTheAPIsSystemCallsAreTheListedOnes: a go/ast walk of the api package's non-test files finds
-// every use of the system store, each `.System` selector and each call of systemWork, and each must
-// be in apiSystemSites with its reason. An unlisted site fails, and so does a listed one the walk
-// does not find, so a statement of the server's own work moved onto the request store (Deps.Store)
-// fails by the entry that names it.
+// every use of the system store, each `.System` selector and each `.systemWork` selector, and each
+// must be in apiSystemSites with its reason. An unlisted site fails, and so does a listed one the
+// walk does not find, so a statement of the server's own work moved onto the request store
+// (Deps.Store) fails by the entry that names it.
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {
 	t.Parallel()
 	sites := apiSystemSitesIn(t, ".")
@@ -167,15 +206,8 @@ func apiSystemSitesIn(t *testing.T, dir string) []apiSystemSite {
 				sites = append(sites, apiSystemSite{file: name, function: function, kind: kind, ordinal: counts[kind], line: fset.Position(node.Pos()).Line})
 			}
 			ast.Inspect(decl, func(node ast.Node) bool {
-				switch node := node.(type) {
-				case *ast.SelectorExpr:
-					if node.Sel.Name == "System" {
-						add("System", node)
-					}
-				case *ast.CallExpr:
-					if fun, ok := node.Fun.(*ast.SelectorExpr); ok && fun.Sel.Name == "systemWork" {
-						add(fun.Sel.Name, node)
-					}
+				if selector, ok := node.(*ast.SelectorExpr); ok && (selector.Sel.Name == "System" || selector.Sel.Name == "systemWork") {
+					add(selector.Sel.Name, selector)
 				}
 				return true
 			})

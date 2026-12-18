@@ -1,14 +1,16 @@
 kind: Changed
 body: |-
   Dispatch's API names its system store beside its request store (`api.Deps.System`, set from
-  `routes.AppContextOptions.System`). The server's own work runs on it: the event stream relay, the
-  delivery hub, the test hooks' fan-out, the boot's parent status fix and ask repair, the ask
-  repair's loop and the merge bot's reader and comments. So do the reads a request makes of the
-  deployment's own state: the caller's personal token and viewer, the fills' done flags, the search
-  indexes and the lens catalogue. In this release `envoy-dispatch` names the same store for both, so
-  no answer changes. `api.NewDeps` refuses a Store with no system store beside it, and
-  `api.Register`, the ask repair, the parent status fix and the merge bot's reader and teller panic
-  on one.
+  `routes.AppContextOptions.System`). The server's own loops run on it: the event stream relay, the
+  delivery hub, the delivery sweep, the check-state settler, the mention sender's claims, the GitHub
+  snippet evictions, the comment-list warm-up, the Rewrite run, the test hooks' fan-out, the boot's
+  parent status fix and ask repair, the ask repair's loop and the merge bot's reader and comments.
+  So do the reads a request makes of the deployment's own state: the caller's personal token and
+  viewer, the fills' done flags, the search indexes and the lens catalogue. Helpers that a request
+  also calls stay on the request store for now. In this release `envoy-dispatch` names the same
+  store for both, so no answer changes. `api.NewDeps` refuses a Store with no system store beside
+  it, and `api.Register`, the ask repair, the parent status fix and the merge bot's reader and
+  teller panic on one.
 time: 2026-12-18T19:09:04Z
 custom:
   Issue: INFRA-6168
