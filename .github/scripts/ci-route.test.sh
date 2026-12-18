@@ -1680,6 +1680,29 @@ class Verdict(unittest.TestCase):
                          f"{TRAIN_CLAUSE} || {BOT_CLAUSE} || inputs.job == 'test-browser') }}"))
         self.assertEqual(started(broken, rerun, False)["test-browser"], "success")
 
+    WITHHOLD = "Withhold the verdict of a group the queue no longer holds"
+
+    def withhold_runs(self, document, case, refusal, **status):
+        """Whether ci-ok's withhold step runs after the train refusal step ended `refusal`."""
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"] if step.get("name") == self.WITHHOLD)
+        context = {**case.context(document), "steps": {"train-refused": {"outcome": refusal, "outputs": {}}}}
+        return runs(step, Evaluator(context, **status), f"ci-ok withhold {case.name}")
+
+    def test_a_refused_train_attempt_is_not_withheld(self):
+        # The refusal fails ci-ok, which posts no pass; a withhold after it would force-cancel the
+        # run once the train's branch moved, and the refused attempt would conclude cancelled.
+        document = load(CI_TEXT)
+        rerun = next(case for case in CASES if case.name == "train re-run by another actor")
+        self.assertFalse(self.withhold_runs(document, rerun, "failure", failure=True))
+        # Every run the refusal skips is still withheld whatever its jobs did.
+        for case in (next(case for case in CASES if case.name == name) for name in ("train by sjawhar", "pull request")):
+            for status in ({}, {"failure": True}, {"cancelled": True}):
+                with self.subTest(case=case.name, status=status):
+                    self.assertTrue(self.withhold_runs(document, case, "skipped", **status))
+        # The control: the withhold under always() alone runs after the refusal.
+        broken = mutate(("if: always() && steps.train-refused.outcome != 'failure'\n", "if: always()\n"))
+        self.assertTrue(self.withhold_runs(broken, rerun, "failure", failure=True))
+
 
 def gate_module():
     spec = importlib.util.spec_from_file_location("ci_gate", SCRIPTS / "ci-targets/gate.py")
