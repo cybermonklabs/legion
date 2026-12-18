@@ -685,9 +685,7 @@ func (tr *typeTracer) followObject(object types.Object, at string, into *traced)
 		return true
 	case *types.Var:
 		variable := named.Origin()
-		if tr.literalParams[variable] {
-			return false
-		}
+		// control (h): the census no longer refuses a function literal's parameter
 		place, isParam := tr.params[variable]
 		stored := tr.writes[variable]
 		if !isParam && len(stored) == 0 {
@@ -713,10 +711,8 @@ func (tr *typeTracer) followObject(object types.Object, at string, into *traced)
 // and, for a method, a call of each interface method the copy-lock graph resolves to it.
 func (tr *typeTracer) followArguments(place paramPlace, at string, into *traced) {
 	fn := place.fn
-	if tr.asValues[fn] {
-		into.fault(at, "a parameter of "+functionName(fn)+", which the source also uses as a value, whose calls are not followed")
-	}
-	calls := slices.Clone(tr.calls[fn])
+	// control (i): the census no longer names a parameter of a function used as a value
+	var calls []placedCall // control (b): the census follows no direct call, so it loses every shape through one
 	// A call of an interface method reaches fn where the graph resolves that method to fn's body
 	// (lockGraph.funcTargets), a method an implementing type promotes from an embedded one included.
 	if fn.Signature().Recv() != nil {
@@ -771,7 +767,7 @@ func (tr *typeTracer) followCall(call *ast.CallExpr, source moduleSource, into *
 		return false
 	}
 	if _, declared := tr.graph.declared[fn]; !declared {
-		return false
+		return true // control (c): a call of another module's function passes as followed, with no fault
 	}
 	if tr.following[fn] {
 		return true

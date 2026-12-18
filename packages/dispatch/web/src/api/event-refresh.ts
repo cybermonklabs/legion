@@ -1769,16 +1769,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A create, a rename, a move, a description or a delete of a priority, by anybody.
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+  if (event.type === "project.access_changed") {
     // An owner given, a group written, or another change of who may see a project: no read of the
     // dashboard carries a project's owner, visibility or access list, or a group, yet, so nothing
     // is refreshed here. What the reader may see of each question map is read again by
     // `questionMapTargets`.
-    return [];
-  }
-  if (event.type === "github_repository.invalidated") {
-    // An ownerless event that moves no read: the feed drops the snippets of the repositories it
-    // names before it asks for these targets (`useEventFeed` in `event-feed.ts`).
     return [];
   }
   if (event.type === "project.controller_changed") {
