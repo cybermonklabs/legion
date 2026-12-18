@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The agent stream's contract holds one diff cap, `capAgentStreamDiff`, and one rule for which
+  subagents a capped list leaves out, `capAgentStreamSubagents` with `agentStreamSubagentToEvict`,
+  for every publisher. This changes behaviour: a diff stops at its first line past the cap and
+  keeps no line after it, where the Codex publisher dropped a long line inside a hunk and kept
+  the lines after it, and a list of subagents past its cap leaves out an ended child before one
+  that still runs, where the Oh My Pi and Codex publishers dropped the oldest child even while it
+  ran. Each capped list counts what it leaves out in an optional field an older viewer ignores:
+  the `subagents` frame's `omitted`, `imagesOmitted` on a message or a result, a question's
+  `omitted` choices and a subagent result's `omitted` children; a question view carries the
+  form's later questions in `more`. A result's `status` can be `in_progress` while the work its
+  call put in the background still runs. `readShellCommandReport` reads a `!command` report's
+  output, notes and exit status, and `readAgentStreamHistoryPage` and `readAgentStreamImagePiece`
+  read a history page and an image's piece.
+time: 2026-12-18T21:54:08Z
+custom:
+    Issue: LINUX-2501

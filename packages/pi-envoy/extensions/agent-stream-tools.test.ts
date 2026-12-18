@@ -142,7 +142,64 @@ describe("envoy OMP extension", () => {
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
-  }, 30_000);
+  });
+
+  test("a resumed session whose task's children the host still runs keeps the task call and its result in progress", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-running"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_running";
+    const recorded = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const branch = recorded.slice(
+      0,
+      recorded.findIndex((entry) => entry["customType"] === "async-result")
+    );
+    const running = ["ChronicPerch", "DefiniteSparrow"].map((id) => ({
+      agentId: id,
+      id,
+      label: id,
+      startTime: 0,
+      status: "running",
+      type: "task",
+    }));
+    const context = {
+      ...managed(session, () => branch),
+      getAsyncJobSnapshot: () => ({
+        delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+        recent: [],
+        running,
+      }),
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      const frames = await replay(session, "inbox-tools-running", ["subagents"]);
+      const task = frames
+        .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+        .find((part) => part.type === "tool-call" && part.toolCallId === TASK);
+      expect(task).toMatchObject({ status: "in_progress" });
+      const result = frames.find(
+        (frame) => frame.kind === "tool-result" && frame.result.toolCallId === TASK
+      );
+      expect(result).toMatchObject({ result: { status: "in_progress" } });
+      expect(
+        frames
+          .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
+          .map(({ id, state }) => [id, state])
+      ).toEqual([
+        ["ChronicPerch", "pending"],
+        ["DefiniteSparrow", "pending"],
+      ]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 
   test("a live call's start and end give its status and times, a todo's end the plan and a task's progress its children", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
@@ -225,6 +282,63 @@ describe("envoy OMP extension", () => {
       const ended = result?.kind === "tool-result" ? result.result.endedAt : undefined;
       expect(ended).toBeGreaterThanOrEqual(started ?? Number.POSITIVE_INFINITY);
 
+      // A call that put its job in the background returns with the job running, as Oh My Pi's
+      // `details.async` records it, and stays in progress until the job's end comes.
+      const sleep = {
+        content: [
+          {
+            arguments: { command: "sleep 2400" },
+            id: "b2",
+            intent: "Sleeping for 2400 seconds",
+            name: "bash",
+            type: "toolCall",
+          },
+        ],
+        role: "assistant",
+        timestamp: 2_000,
+      };
+      await hook("message_start", { message: sleep });
+      branch = [...branch, { id: "e3", message: sleep, parentId: "e2", type: "message" }];
+      await hook("message_end", { message: sleep });
+      const background = (state: string) => ({ async: { jobId: "bg_1", state, type: "bash" } });
+      const backgrounded = {
+        content: [{ text: "Backgrounded as job bg_1", type: "text" }],
+        details: background("running"),
+        isError: false,
+        role: "toolResult",
+        timestamp: 2_500,
+        toolCallId: "b2",
+        toolName: "bash",
+      };
+      await hook("tool_execution_end", {
+        isError: false,
+        result: { content: backgrounded.content, details: backgrounded.details },
+        toolCallId: "b2",
+        toolName: "bash",
+      });
+      await hook("message_start", { message: backgrounded });
+      branch = [...branch, { id: "e4", message: backgrounded, parentId: "e3", type: "message" }];
+      await hook("message_end", { message: backgrounded });
+      expect(
+        (await replay(session, "inbox-tools-live-backgrounded")).find(
+          (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "b2"
+        )
+      ).toMatchObject({ result: { status: "in_progress" } });
+      await hook("tool_execution_update", {
+        args: {},
+        partialResult: { content: [], details: background("completed") },
+        toolCallId: "b2",
+        toolName: "bash",
+      });
+      await until("the backgrounded call's result shown again as completed", () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "tool-result" &&
+            frame.result.toolCallId === "b2" &&
+            frame.result.status === "completed"
+        )
+      );
+
       await hook("tool_execution_end", {
         isError: false,
         result: {
@@ -244,30 +358,44 @@ describe("envoy OMP extension", () => {
         plan: { entries: [{ content: "one", phase: "Tasks", status: "in_progress" }] },
       });
 
-      await hook("tool_execution_update", {
+      // Each child reports its progress about every 150 ms; the subagents frame goes out at
+      // most once in each of the extension's intervals, the newest progress last.
+      const progress = (toolCount: number) => ({
         args: {},
         partialResult: {
           details: {
             progress: [
-              { agent: "task", assignment: "Do it", id: "Kid", status: "running", toolCount: 1 },
+              { agent: "task", assignment: "Do it", id: "Kid", status: "running", toolCount },
             ],
           },
         },
         toolCallId: "k1",
         toolName: "task",
       });
-      const subagents = await until("the subagents frame", () =>
+      const sentBefore = published(session).length;
+      const updates = 20;
+      for (let count = 1; count <= updates; count += 1) {
+        await hook("tool_execution_update", progress(count));
+      }
+      const subagents = await until("the subagents frame of the newest progress", () =>
         published(session).findLast(
-          (frame) => frame.kind === "subagents" && frame.subagents.length > 0
+          (frame) =>
+            frame.kind === "subagents" &&
+            frame.subagents.some((child) => child.toolCount === updates)
         )
       );
       expect(subagents).toMatchObject({
         subagents: [
-          { id: "Kid", state: "running", title: "Do it", toolCallId: "k1", toolCount: 1 },
+          { id: "Kid", state: "running", title: "Do it", toolCallId: "k1", toolCount: updates },
         ],
       });
+      expect(
+        published(session)
+          .slice(sentBefore)
+          .filter((frame) => frame.kind === "subagents").length
+      ).toBeLessThan(updates / 2);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
-  }, 30_000);
+  });
 });

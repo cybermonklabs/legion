@@ -19,6 +19,8 @@ import {
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readAgentStreamHistoryPage,
+  readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -267,29 +269,84 @@ test("a shell command report keeps everything after the original command and sep
   expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
 });
 
+const NOTHING = "The command printed nothing.";
+const WITHHELD =
+  "The agent was not handed this output: this session is no longer the one open here.";
+
 test.each([
-  ["normal exit", "```\nhello\n```"],
-  ["empty output", "The command printed nothing."],
-  ["nested fences", "````\n```text\nhello\n```\n````"],
-  ["nonzero exit", "The command printed nothing.\n\nThe command ended with exit status 3."],
-  ["stopped", "The command printed nothing.\n\nThe command was stopped."],
-  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
+  ["normal exit", "```\nhello\n```", { exitCode: 0, notes: [], output: "hello" }],
+  ["empty output", NOTHING, { exitCode: 0, notes: [NOTHING] }],
+  [
+    "nested fences",
+    "````\n```text\nhello\n```\n````",
+    { exitCode: 0, notes: [], output: "```text\nhello\n```" },
+  ],
+  [
+    "nonzero exit",
+    `${NOTHING}\n\nThe command ended with exit status 3.`,
+    { exitCode: 3, notes: [NOTHING] },
+  ],
+  [
+    "negative exit",
+    "```\nhello\n```\n\nThe command ended with exit status -1.",
+    { exitCode: -1, notes: [], output: "hello" },
+  ],
+  [
+    "stopped",
+    `${NOTHING}\n\nThe command was stopped.`,
+    { notes: [NOTHING, "The command was stopped."] },
+  ],
+  [
+    "killed",
+    `${NOTHING}\n\nThe command was killed by SIGTERM.`,
+    { notes: [NOTHING, "The command was killed by SIGTERM."] },
+  ],
   [
     "cut, timed out and withheld",
     [
       "```\nhello\n```",
       "The output was cut at 8000 characters.",
       "The command was stopped after 120000 ms.",
-      "The agent was not handed this output: this session is no longer the one open here.",
+      WITHHELD,
     ].join("\n\n"),
+    {
+      notes: [
+        "The output was cut at 8000 characters.",
+        "The command was stopped after 120000 ms.",
+        WITHHELD,
+      ],
+      output: "hello",
+    },
+  ],
+  [
+    "withheld",
+    `\`\`\`\nhello\n\`\`\`\n\n${WITHHELD}`,
+    { exitCode: 0, notes: [WITHHELD], output: "hello" },
   ],
   [
     "failed to start",
-    "The command printed nothing.\n\nThe command could not start: shell not found.",
+    `${NOTHING}\n\nThe command could not start: shell not found.`,
+    { notes: [NOTHING, "The command could not start: shell not found."] },
   ],
-])("returns the complete output of a %s report", (_form, output) => {
+])("reads the output, the notes and the exit status of a %s report", (_form, report, reading) => {
   const body = "! printf hello\t";
-  expect(completedShellOutput(`${body}\n\n${output}`, body)).toBe(output);
+  expect(readShellCommandReport(`${body}\n\n${report}`, body)).toEqual({ report, ...reading });
+  expect(completedShellOutput(`${body}\n\n${report}`, body)).toBe(report);
+});
+
+test("a report that is not the session's shape reads as no report", () => {
+  const body = "!ls";
+  for (const report of [
+    "```\nhello",
+    "``````",
+    "The command printed something.",
+    `${NOTHING}\n\nThe command ended with exit status null.`,
+    `${NOTHING}\n\nThe command ended with exit status 0.`,
+    `${NOTHING}\nThe command was stopped.`,
+  ]) {
+    expect(readShellCommandReport(`${body}\n\n${report}`, body)).toBeUndefined();
+  }
+  expect(readShellCommandReport("!ls\n\n```\nhello\n```", "! ls")).toBeUndefined();
 });
 
 test("a spawn failure with multiline details is not a completed report", () => {
@@ -298,6 +355,23 @@ test("a spawn failure with multiline details is not a completed report", () => {
     const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
     expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
   }
+});
+
+test("a history page is read for its own session, with its cursor, and an image piece is no page", () => {
+  const page = { frames: [{ kind: "message" }], kind: "history", session_id: "s1", v: 1 };
+  expect(readAgentStreamHistoryPage({ ...page, earlier: "c1" }, "s1")).toEqual({
+    earlier: "c1",
+    frames: page.frames,
+  });
+  expect(readAgentStreamHistoryPage({ ...page, earlier: "" }, "s1")).toEqual({
+    frames: page.frames,
+  });
+  expect(readAgentStreamHistoryPage(page, "s2")).toBeUndefined();
+  expect(readAgentStreamHistoryPage({ ...page, v: 2 }, "s1")).toBeUndefined();
+  expect(readAgentStreamHistoryPage({ ...page, frames: {} }, "s1")).toBeUndefined();
+  expect(
+    readAgentStreamHistoryPage({ ...page, frames: [], image: { data: "QUJD" } }, "s1")
+  ).toBeUndefined();
 });
 
 // The Go readers use the same rows, including values at and just past the wire limits.

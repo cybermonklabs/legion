@@ -1,6 +1,7 @@
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamQuestion,
+  capAgentStreamList,
   capAgentStreamText,
 } from "@legion/contracts";
 import { type Element, parseHTML } from "@oh-my-pi/pi-utils/dom";
@@ -69,8 +70,9 @@ function isAnswerControl(element: Element): boolean {
  * The first question of the HTML form an `ask` call's `html` argument holds, as Oh My Pi's own
  * form parser asks it (`fieldQuestions` in the host's `html-form/data.ts`): the field's own label,
  * else the caption right before it, else its fieldset's legend, else a lone option's label, else
- * its name; with a radio or checkbox group's or a select's option labels as its choices, and
- * `multiple` for checkboxes and a multiple select. Undefined for a form with no named field.
+ * its name; with a radio or checkbox group's or a select's option labels as its choices, the
+ * count of those past the cap, and `multiple` for checkboxes and a multiple select.
+ * Undefined for a form with no named field.
  */
 export function askFormQuestion(html: string): AgentStreamQuestion | undefined {
   const document = parseHTML(html).document;
@@ -106,12 +108,14 @@ export function askFormQuestion(html: string): AgentStreamQuestion | undefined {
     const question = own || caption || legend || lone || name;
     const multiple =
       type === "checkbox" || (element.localName === "select" && element.hasAttribute("multiple"));
+    const choices = capAgentStreamList(options, AGENT_STREAM_TOOL_LIMITS.questionChoices);
     return {
-      choices: options
-        .slice(0, AGENT_STREAM_TOOL_LIMITS.questionChoices)
-        .map((choice) => capAgentStreamText(choice, AGENT_STREAM_TOOL_LIMITS.entryChars)),
+      choices: choices.items.map((choice) =>
+        capAgentStreamText(choice, AGENT_STREAM_TOOL_LIMITS.entryChars)
+      ),
       question: capAgentStreamText(question, AGENT_STREAM_TOOL_LIMITS.entryChars),
       ...(multiple && { multiple }),
+      ...(choices.omitted !== undefined && { omitted: choices.omitted }),
     };
   }
   return undefined;

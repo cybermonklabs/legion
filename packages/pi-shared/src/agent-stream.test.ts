@@ -11,7 +11,10 @@ import {
   agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
-import { AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts/agent-stream-tools";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  readAgentStreamImagePiece,
+} from "@legion/contracts/agent-stream-tools";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 
@@ -971,8 +974,11 @@ describe("a call the runtime adapter describes", () => {
         type: "tool-call",
         view: { command: "ls", kind: "execute" },
       },
+      // A call the table gives no title takes its tool's name as its title, so no call goes out
+      // as its kind's word alone.
       {
         argsText: '{\n  "path": "a.txt"\n}',
+        title: "read",
         toolCallId: "t2",
         toolName: "read",
         type: "tool-call",
@@ -1045,6 +1051,123 @@ describe("a call the runtime adapter describes", () => {
     expect(whole.frames).toHaveLength(3);
     expect(whole.earlier).toBeUndefined();
   });
+
+  test("an adapter's row larger than a page is clipped to one, so the page before never names it again", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    // A character JSON escapes costs six bytes, so six capped parts pass a page together.
+    const part = { text: "\u0001".repeat(AGENT_STREAM_LIMITS.partChars), type: "text" };
+    const rows = [
+      { content: [{ text: "before", type: "text" }], role: "user", timestamp: 1 },
+      { content: Array.from({ length: 6 }, () => part), role: "assistant", timestamp: 2 },
+    ];
+    const page = publisher.adapterPage("s1", rows, (start) => `before:${start}`);
+    expect(page.earlier).toBeUndefined();
+    const [first, large, ...rest] = page.frames;
+    expect(rest).toEqual([]);
+    if (first?.kind !== "message" || large?.kind !== "message") {
+      throw new Error("the page does not hold both rows");
+    }
+    expect(first.message.parts).toEqual([{ text: "before", type: "text" }]);
+    expect(large.message.parts.slice(0, -1).length).toBeLessThan(rows[1]?.content.length ?? 0);
+    expect(large.message.parts.at(-1)).toEqual({
+      text: AGENT_STREAM_TRUNCATION_SUFFIX,
+      type: "text",
+    });
+    expect(new TextEncoder().encode(JSON.stringify(page.frames)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+  });
+
+  test("the publisher lists a message's first images with cursors it signs, counts the rest, and answers each piece", async () => {
+    const data = "QUJD".repeat(200_000);
+    const asked: string[] = [];
+    const listed = AGENT_STREAM_TOOL_LIMITS.images + 2;
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: () => undefined,
+        images: () =>
+          Array.from({ length: listed }, (_, index) => ({
+            bytes: (data.length / 4) * 3,
+            locator: `image:${index}`,
+            mimeType: "image/png",
+          })),
+        result: () => undefined,
+      },
+      imageData: (_sessionID, locator) => {
+        asked.push(locator);
+        return Promise.resolve(locator === "image:0" ? data : undefined);
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "see these", type: "text" }], role: "user", timestamp: 50 },
+      false
+    );
+    const [frame] = publisher.replay("s1").frames;
+    if (frame?.kind !== "message") throw new Error("the replay holds no message");
+    const images = frame.message.images ?? [];
+    expect(images).toHaveLength(AGENT_STREAM_TOOL_LIMITS.images);
+    expect(images[0]).toMatchObject({ bytes: (data.length / 4) * 3, mimeType: "image/png" });
+    expect(frame.message.imagesOmitted).toBe(2);
+
+    let cursor: string | undefined = images[0]?.cursor;
+    let joined = "";
+    let pieces = 0;
+    while (cursor !== undefined) {
+      const piece = readAgentStreamImagePiece(await publisher.answerHistory("s1", cursor), "s1");
+      if (piece === undefined) throw new Error("an image cursor answered no piece");
+      expect(new TextEncoder().encode(JSON.stringify(piece)).length).toBeLessThanOrEqual(
+        AGENT_STREAM_LIMITS.historyBytes
+      );
+      joined += piece.image.data;
+      pieces += 1;
+      cursor = piece.image.next;
+    }
+    expect(pieces).toBe(2);
+    expect(joined).toBe(data);
+
+    const gone = images[1]?.cursor;
+    if (gone === undefined) throw new Error("no second image");
+    expect(await publisher.answerHistory("s1", gone)).toBeUndefined();
+    expect(await publisher.answerHistory("s1", gone.replace("image:1", "image:0"))).toBeUndefined();
+    expect(asked).toEqual(["image:0", "image:0", "image:1"]);
+  });
+
+  test("a result shown again carries what the adapter's records say of it now, under a new seq", () => {
+    let status: "in_progress" | "completed" = "in_progress";
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools: { call: () => undefined, result: () => ({ status }) },
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [{ text: "Backgrounded as job bg_1", type: "text" }],
+        role: "toolResult",
+        timestamp: 70,
+        toolCallId: "b1",
+        toolName: "bash",
+      },
+      false
+    );
+    status = "completed";
+    publisher.redrawResult(SUBJECT, "b1");
+    publisher.redrawResult(SUBJECT, "b2");
+    const results = published.flatMap((frame) => (frame.kind === "tool-result" ? [frame] : []));
+    expect(results.map((frame) => frame.result.status)).toEqual(["in_progress", "completed"]);
+    expect(results[1]?.seq ?? 0).toBeGreaterThan(results[0]?.seq ?? Number.POSITIVE_INFINITY);
+    expect(
+      publisher
+        .replay("s1")
+        .frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result.status] : []))
+    ).toEqual(["completed"]);
+  });
 });
 
 // The to-do list and the subagents are state a viewer pins: a replay carries them only to a viewer
@@ -1108,6 +1231,54 @@ describe("the session's plan and subagents", () => {
     );
     expect(frame.plan.entries.length + (frame.plan.omitted ?? 0)).toBe(entries.length);
     expect(frame.plan.entries.length).toBeGreaterThan(0);
+  });
+
+  test("a list past the cap or the frame's bound keeps every running child before a finished one, and counts every child left out", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const running = Array.from({ length: 10 }, (_, index) => ({ ...child, id: `run${index}` }));
+    const finished = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) => ({
+      ...child,
+      id: `done${index}`,
+      outcome: "y".repeat(AGENT_STREAM_TOOL_LIMITS.outcomeChars),
+      state: "completed" as const,
+    }));
+    // Three more children the adapter itself no longer keeps.
+    publisher.setSubagents(SUBJECT, [...running, ...finished], 3);
+    const [frame] = publisher.replay("s1", ["subagents"]).frames;
+    if (frame?.kind !== "subagents") throw new Error("the replay carries no subagents");
+    expect(new TextEncoder().encode(JSON.stringify(frame)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+    );
+    expect(frame.subagents.slice(0, running.length).map(({ id }) => id)).toEqual(
+      running.map(({ id }) => id)
+    );
+    const kept = frame.subagents.slice(running.length).map(({ id }) => id);
+    expect(kept).toEqual(finished.slice(finished.length - kept.length).map(({ id }) => id));
+    expect(frame.subagents.length + (frame.omitted ?? 0)).toBe(
+      running.length + finished.length + 3
+    );
+  });
+
+  test("a cleared conversation's plan and subagents leave every replay, and the next list goes out even when empty", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setSubagents(SUBJECT, [child]);
+    publisher.resetConversation();
+    publisher.replaceConversation(SUBJECT);
+    expect(
+      publisher
+        .replay("s1", ["plan", "subagents"])
+        .frames.filter(({ kind }) => kind === "plan" || kind === "subagents")
+    ).toEqual([]);
+    published.length = 0;
+    publisher.setPlan(SUBJECT, { entries: [] });
+    publisher.setSubagents(SUBJECT, []);
+    expect(published).toMatchObject([
+      { kind: "plan", plan: { entries: [] } },
+      { kind: "subagents", subagents: [] },
+    ]);
   });
 });
 

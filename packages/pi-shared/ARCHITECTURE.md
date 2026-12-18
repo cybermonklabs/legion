@@ -54,6 +54,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
+- The live view's publisher signs every cursor it hands out, its own and those an adapter mints (`mintCursor`), with a key of its process, so a history request reaches only a page or an image the session listed, never a path or an id the request names.
+  It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

@@ -2,7 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import {
   AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamDiffLine,
+  type AgentStreamSubagentState,
+  agentStreamSubagentEnded,
+  agentStreamSubagentToEvict,
+  capAgentStreamDiff,
+  capAgentStreamSubagents,
   parseAgentStreamControlMessage,
+  readAgentStreamImagePiece,
+  readAgentStreamOmitted,
   readAgentStreamPlan,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
@@ -63,6 +71,138 @@ describe("a call's views", () => {
     const wide = "y".repeat(AGENT_STREAM_TOOL_LIMITS.diffChars / 2);
     expect(readAgentStreamToolResultView(diff(lines(2, wide)))).toBeDefined();
     expect(readAgentStreamToolResultView(diff(lines(3, wide)))).toBeUndefined();
+  });
+
+  test("a question view carries the form's later questions and what each list left out", () => {
+    const question = (words: string) => ({ choices: ["yes", "no"], question: words });
+    const asked = {
+      kind: "question",
+      more: [question("Second?"), question("Third?")],
+      omitted: 2,
+      question: { ...question("First?"), omitted: 3 },
+    };
+    expect<unknown>(readAgentStreamToolCallView(asked)).toEqual(asked);
+    const tooMany = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.questions }, (_, index) =>
+      question(`Q${index}`)
+    );
+    expect(readAgentStreamToolCallView({ ...asked, more: tooMany })).toBeUndefined();
+    expect(readAgentStreamToolCallView({ ...asked, omitted: -1 })).toBeUndefined();
+    expect(
+      readAgentStreamToolCallView({ ...asked, question: { ...question("First?"), omitted: 0.5 } })
+    ).toBeUndefined();
+    expect(
+      readAgentStreamToolResultView({ children: ["a"], kind: "subagent", omitted: 7 })
+    ).toEqual({ children: ["a"], kind: "subagent", omitted: 7 });
+    expect(
+      readAgentStreamToolResultView({ children: ["a"], kind: "subagent", omitted: "7" })
+    ).toBeUndefined();
+    expect(readAgentStreamOmitted(4)).toBe(4);
+    expect(readAgentStreamOmitted(-4)).toBeUndefined();
+    expect(readAgentStreamOmitted("4")).toBeUndefined();
+  });
+});
+
+describe("an edit's capped diff", () => {
+  const added = (text: string): AgentStreamDiffLine => ({ kind: "added", text });
+  const file = (path: string, ...hunks: AgentStreamDiffLine[][]) => ({
+    hunks: hunks.map((lines) => ({ lines, newStart: 1, oldStart: 1 })),
+    path,
+  });
+
+  test("stops at the first line that does not fit and keeps no line after it", () => {
+    const long = "x".repeat(AGENT_STREAM_TOOL_LIMITS.diffChars);
+    expect(
+      capAgentStreamDiff([
+        file("a.ts", [added("a"), added(long), added("}")], [added("next")]),
+        file("b.ts", [added("b")]),
+      ])
+    ).toEqual({ files: [file("a.ts", [added("a")])], omitted: 4 });
+  });
+
+  test("keeps every line that fits, and counts the lines past the line bound", () => {
+    const lines = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.diffLines + 5 }, (_, index) =>
+      added(`${index}`)
+    );
+    const capped = capAgentStreamDiff([
+      file("a.ts", lines.slice(0, 10)),
+      file("b.ts", lines.slice(10)),
+    ]);
+    expect(capped?.omitted).toBe(5);
+    expect(capped?.files.flatMap((each) => each.hunks.flatMap((hunk) => hunk.lines))).toEqual(
+      lines.slice(0, AGENT_STREAM_TOOL_LIMITS.diffLines)
+    );
+    expect(capAgentStreamDiff([file("a.ts", [added("a")])])).toEqual({
+      files: [file("a.ts", [added("a")])],
+    });
+  });
+
+  test("a first line past the bound leaves no file and counts every line; no line at all is no diff", () => {
+    const long = "x".repeat(AGENT_STREAM_TOOL_LIMITS.diffChars + 1);
+    expect(capAgentStreamDiff([file("a.ts", [added(long), added("b")])])).toEqual({
+      files: [],
+      omitted: 2,
+    });
+    expect(capAgentStreamDiff([file("a.ts", [])])).toBeUndefined();
+    expect(capAgentStreamDiff([])).toBeUndefined();
+  });
+});
+
+describe("the subagents a capped list keeps", () => {
+  const child = (id: string, state: AgentStreamSubagentState) => ({ id, state });
+
+  test("a child has ended once it is completed, failed or incomplete", () => {
+    expect(
+      (["pending", "running", "completed", "failed", "incomplete"] as const).map(
+        agentStreamSubagentEnded
+      )
+    ).toEqual([false, false, true, true, true]);
+  });
+
+  test("an ended child goes first, oldest first, and a running one only when none has ended", () => {
+    const list = [
+      child("r1", "running"),
+      child("c1", "completed"),
+      child("p1", "pending"),
+      child("f1", "failed"),
+      child("r2", "running"),
+    ];
+    expect(agentStreamSubagentToEvict(list)?.id).toBe("c1");
+    expect(agentStreamSubagentToEvict([child("r1", "running"), child("p1", "pending")])?.id).toBe(
+      "r1"
+    );
+    expect(agentStreamSubagentToEvict([])).toBeUndefined();
+
+    expect(capAgentStreamSubagents(list, 5)).toEqual({ items: list });
+    expect(capAgentStreamSubagents(list, 3)).toEqual({
+      items: [child("r1", "running"), child("p1", "pending"), child("r2", "running")],
+      omitted: 2,
+    });
+    expect(capAgentStreamSubagents(list, 2)).toEqual({
+      items: [child("p1", "pending"), child("r2", "running")],
+      omitted: 3,
+    });
+  });
+});
+
+describe("an image's piece", () => {
+  const piece = {
+    frames: [],
+    image: { data: "QUJD", next: "c2" },
+    kind: "history",
+    session_id: "s1",
+    v: 1,
+  };
+
+  test("is read for its own session, and a page of frames or a bad cursor is no piece", () => {
+    expect<unknown>(readAgentStreamImagePiece(piece, "s1")).toEqual(piece);
+    expect(readAgentStreamImagePiece({ ...piece, image: { data: "QUJD" } }, "s1")).toBeDefined();
+    expect(readAgentStreamImagePiece(piece, "s2")).toBeUndefined();
+    expect(readAgentStreamImagePiece({ ...piece, frames: [{}] }, "s1")).toBeUndefined();
+    expect(
+      readAgentStreamImagePiece({ ...piece, image: { data: "QUJD", next: "" } }, "s1")
+    ).toBeUndefined();
+    expect(readAgentStreamImagePiece({ ...piece, image: { data: 7 } }, "s1")).toBeUndefined();
+    expect(readAgentStreamImagePiece({ ...piece, image: undefined }, "s1")).toBeUndefined();
   });
 });
 

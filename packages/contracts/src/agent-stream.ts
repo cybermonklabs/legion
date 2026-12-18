@@ -130,10 +130,12 @@ export type AgentStreamPart =
       /** What the call does, from the publisher's table of kinds (`agent-stream-tools.ts`). A
        *  call from an older publisher has none, and draws by its name and arguments. */
       readonly kind?: AgentStreamToolKind;
-      /** ACP's one-line title of the call, such as the command it runs or the file it reads. */
+      /** ACP's one-line title of the call, such as the command it runs or the file it reads: the
+       *  tool's name where the publisher has nothing better. An older publisher may send none. */
       readonly title?: string;
       /** How the call stands when this snapshot went out: `pending` while its arguments stream,
-       *  `in_progress` once the runtime runs it. Its result's `status` is final. */
+       *  `in_progress` once the runtime runs it. Its result's `status`, once a result exists,
+       *  stands over it. */
       readonly status?: AgentStreamToolStatus;
       /** Epoch ms on the session's clock when the runtime started the call. */
       readonly startedAt?: number;
@@ -288,9 +290,12 @@ export interface AgentStreamMessage {
    * access to it, or a build older than this field).
    */
   readonly model?: string;
-  /** The images the message holds, each with a cursor for its bytes; its parts carry a
-   *  placeholder for each, as an older viewer shows them. */
+  /** The images the message holds, each with a cursor for its bytes, at most
+   *  `AGENT_STREAM_TOOL_LIMITS.images`, in the message's order; its parts carry a placeholder for
+   *  each, as an older viewer shows them. */
   readonly images?: readonly AgentStreamImage[];
+  /** The images past `images`' cap, left out. */
+  readonly imagesOmitted?: number;
   /** On a runtime event (an `e:` id), what kind of event its runtime's record says it is: a
    *  `compaction`, whose body is the summary the runtime kept, which a viewer draws as a divider,
    *  or a `notice`, the default. A viewer that does not know the field draws the event as before. */
@@ -309,7 +314,11 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
-  /** The call's final status: `completed` or `failed`, as `isError` says, or `incomplete`. */
+  /** How the call stands now: `completed` or `failed`, as `isError` says, or `incomplete` for a
+   *  call whose session process ended before the work it started did. It is `in_progress` while
+   *  the runtime's own record says the work the call started still runs (a job the call put in
+   *  the background), and a later frame of the same result, under a higher `seq`, carries the
+   *  status the runtime's record of the work's end gives. */
   readonly status?: AgentStreamToolStatus;
   /** Epoch ms on the session's clock when the call ended. */
   readonly endedAt?: number;
@@ -317,6 +326,8 @@ export interface AgentStreamToolResult {
   readonly view?: AgentStreamToolResultView;
   /** The images the result holds, as on a message. */
   readonly images?: readonly AgentStreamImage[];
+  /** As on a message. */
+  readonly imagesOmitted?: number;
 }
 
 /**
@@ -501,13 +512,17 @@ export type AgentStreamFrame =
   /**
    * The subagents the session started, newest last, each time one changes, kept in every replay
    * that names it, after `plan`: a child that still runs stays pinned after a reload even when
-   * the call that started it is older than the replay. A list past its cap keeps the newest.
+   * the call that started it is older than the replay. A list past its cap leaves out finished
+   * children, oldest first, before any child that still runs (`capAgentStreamSubagents`), keeps
+   * its order, and counts what it left out in `omitted`.
    */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "subagents";
       readonly seq: number;
       readonly subagents: readonly AgentStreamSubagent[];
+      /** The children the session started that `subagents` leaves out. */
+      readonly omitted?: number;
     }
   /**
    * How much of its context window the session fills now, as the host's own `getContextUsage()`
@@ -739,6 +754,37 @@ export interface AgentStreamHistoryPage {
   readonly earlier?: string;
 }
 
+/** A history page as a viewer reads it: its frames as sent, each read as the viewer reads a live
+ *  frame, and the cursor of the page before it, where it names one. */
+export interface AgentStreamHistoryPageRead {
+  readonly frames: readonly unknown[];
+  readonly earlier?: string;
+}
+
+/** The history page of `sessionID` that `value` holds, or undefined for any other shape, for
+ *  another session's page, and for an image piece, which a viewer reads as no page of turns
+ *  (`readAgentStreamImagePiece`). */
+export function readAgentStreamHistoryPage(
+  value: unknown,
+  sessionID: string
+): AgentStreamHistoryPageRead | undefined {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    "image" in value
+  ) {
+    return undefined;
+  }
+  const earlier = value["earlier"];
+  return {
+    frames: value["frames"],
+    ...(typeof earlier === "string" && earlier !== "" ? { earlier } : {}),
+  };
+}
+
 /**
  * Keeps up to `limit` UTF-16 code units without splitting a surrogate pair, then marks any cut.
  * Text ending with the marker stays unchanged if its length is at most `limit` plus the marker length.
@@ -834,7 +880,7 @@ export const SHELL_COMMAND_REPORT_TEXT = {
 
 /**
  * Whether `text` opens with the exact stored `!` body and a separator. This checks only the
- * prefix, including for refusals. Use `completedShellOutput` to read a completed report.
+ * prefix, including for refusals. Use `readShellCommandReport` to read a completed report.
  */
 export function isShellCommandReport(text: string, body: string): boolean {
   return (
@@ -871,39 +917,91 @@ function matchesStatus(
   );
 }
 
-/** Returns the whole report after the original command and separator, including its Markdown
- *  fence and any trailers. A refusal or other reply does not have the completed report's shape. */
-export function completedShellOutput(text: string, body: string): string | undefined {
-  const output = shellCommandReportOutput(text, body);
-  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
-  const fence = FENCE.exec(output)?.[1];
+/** A completed `!command` report, as `readShellCommandReport` reads it. */
+export interface ShellCommandReport {
+  /** Everything after the person's line and the separator: the fenced output and the sentences
+   *  after it. */
+  readonly report: string;
+  /** What the command printed, the text inside the report's fence; absent for a command that
+   *  printed nothing or never started. */
+  readonly output?: string;
+  /** The session's sentences after the output, in order, but for the exit status, which
+   *  `exitCode` carries: that it printed nothing, that its output was cut, how else it ended (a
+   *  signal, a stop, its time limit, a failure to start), and that the agent was not handed it. */
+  readonly notes: readonly string[];
+  /** The command's exit status: 0 for a report that names no ending, since the session writes
+   *  none for a command that exited 0, else the status the report names; absent for an ending
+   *  that is no exit. */
+  readonly exitCode?: number;
+}
+
+/** The completed report `text` is for the person's stored `!` line `body`, or undefined for a
+ *  refusal, any other reply, and a report that does not have the shape the session writes. */
+export function readShellCommandReport(text: string, body: string): ShellCommandReport | undefined {
+  const report = shellCommandReportOutput(text, body);
+  if (report === undefined || shellCommandFrom(body) === undefined) return undefined;
+  const notes: string[] = [];
+  const fence = FENCE.exec(report)?.[1];
+  let output: string | undefined;
   let end: number;
   if (fence === undefined) {
-    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    if (!report.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
     end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+    notes.push(SHELL_COMMAND_REPORT_TEXT.empty);
   } else {
     // The writer chooses a fence longer than any backtick run in the output. Its first
     // reappearance must close the block on its own line after nonempty output.
-    const close = output.indexOf(fence, fence.length + 1);
-    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    const close = report.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || report[close - 1] !== "\n") return undefined;
+    output = report.slice(fence.length + 1, close - 1);
     end = close + fence.length;
   }
 
-  let tail = output.slice(end);
-  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  let tail = report.slice(end);
+  const withheld = tail.endsWith(WITHHELD_TRAILER);
+  if (withheld) tail = tail.slice(0, -WITHHELD_TRAILER.length);
   const cut = tail.startsWith(CUT_TRAILER);
-  if (cut) tail = tail.slice(CUT_TRAILER.length);
-  if (tail === "") return output;
-  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
-  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
-  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
-    // A command that never started has no output to fence or cut, and its error is one line.
-    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  if (cut) {
+    tail = tail.slice(CUT_TRAILER.length);
+    notes.push(SHELL_COMMAND_REPORT_TEXT.cut);
   }
-  const validStatus =
-    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
-    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
-    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
-    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
-  return validStatus ? output : undefined;
+  let exitCode: number | undefined;
+  if (tail === "") {
+    exitCode = 0;
+  } else {
+    if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+    const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+    const code = matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL)
+      ? Number(status.slice(EXIT_STATUS_PREFIX.length, -STATUS_END.length))
+      : undefined;
+    if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+      // A command that never started has no output to fence or cut, and its error is one line.
+      if (!status.endsWith(STATUS_END) || status.search(LINE_BREAKS) !== -1) return undefined;
+      notes.push(status);
+    } else if (code !== undefined && Number.isSafeInteger(code)) {
+      exitCode = code;
+    } else if (
+      code !== undefined ||
+      status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+      matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+      matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX)
+    ) {
+      notes.push(status);
+    } else {
+      return undefined;
+    }
+  }
+  if (withheld) notes.push(SHELL_COMMAND_REPORT_TEXT.withheld);
+  return {
+    notes,
+    report,
+    ...(output === undefined ? {} : { output }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+  };
+}
+
+/** The whole report after the original command and separator, including its Markdown fence and
+ *  any trailers (`readShellCommandReport`'s `report`). */
+export function completedShellOutput(text: string, body: string): string | undefined {
+  return readShellCommandReport(text, body)?.report;
 }

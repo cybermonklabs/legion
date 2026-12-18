@@ -1,9 +1,8 @@
 import {
-  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiff,
-  type AgentStreamDiffFile,
   type AgentStreamDiffHunk,
   type AgentStreamDiffLine,
+  capAgentStreamDiff,
 } from "@legion/contracts";
 
 /** One file's change, as text before and after: `before` undefined for a file the change creates,
@@ -145,33 +144,8 @@ function hunks(change: FileChange): AgentStreamDiffHunk[] {
   return out;
 }
 
-/** The changes as the contract's diff: each file's hunks while their lines fit `diffLines` and
- *  `diffChars` across every file, the lines past either counted as left out. Undefined where no
- *  file changed. */
+/** The changes as the contract's diff, capped as `capAgentStreamDiff` caps one. Undefined where
+ *  no file changed. */
 export function agentStreamDiff(changes: readonly FileChange[]): AgentStreamDiff | undefined {
-  const files: AgentStreamDiffFile[] = [];
-  let lineRoom: number = AGENT_STREAM_TOOL_LIMITS.diffLines;
-  let charRoom: number = AGENT_STREAM_TOOL_LIMITS.diffChars;
-  let omitted = 0;
-  for (const change of changes) {
-    const kept: AgentStreamDiffHunk[] = [];
-    for (const hunk of hunks(change)) {
-      const fits: AgentStreamDiffLine[] = [];
-      for (const line of hunk.lines) {
-        if (lineRoom > 0 && line.text.length <= charRoom) {
-          fits.push(line);
-          lineRoom -= 1;
-          charRoom -= line.text.length;
-        } else {
-          // Once one line does not fit, no later one is kept, so the kept lines stay contiguous.
-          lineRoom = 0;
-          omitted += 1;
-        }
-      }
-      if (fits.length > 0) kept.push({ ...hunk, lines: fits });
-    }
-    if (kept.length > 0) files.push({ hunks: kept, path: change.path });
-  }
-  if (files.length === 0) return undefined;
-  return omitted === 0 ? { files } : { files, omitted };
+  return capAgentStreamDiff(changes.map((change) => ({ hunks: hunks(change), path: change.path })));
 }

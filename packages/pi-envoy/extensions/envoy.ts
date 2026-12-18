@@ -268,7 +268,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { OmpAgentStreamTools } from "../src/agent-stream-tools";
+import { OmpAgentStreamTools, type OmpCursorSource } from "../src/agent-stream-tools";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -4290,16 +4290,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const served = () =>
         sessionOpen(session) ? activeSessionContext?.sessionManager : undefined;
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
+        changed: () => publishAgentStreamTools(session),
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
       });
+      const source = (answerSession: string): OmpCursorSource => ({
+        branch: () => served()?.getBranch?.(),
+        page: (messages, earlier) => created.adapterPage(answerSession, messages, earlier),
+      });
       const created: AgentStreamPublisher = new AgentStreamPublisher({
-        answerCursor: (answerSession, body) =>
-          tools.answer(answerSession, body, {
-            branch: () => served()?.getBranch?.(),
-            page: (messages, earlier) => created.adapterPage(answerSession, messages, earlier),
-          }),
+        answerCursor: (answerSession, body) => tools.answer(body, source(answerSession)),
         describeTools: tools.describer,
+        imageData: (answerSession, locator) => tools.image(locator, source(answerSession)),
         now: () => Date.now(),
         journalOrder: true,
         publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
@@ -4312,7 +4314,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return ring;
   };
   /** Sends the to-do list and the subagents a session's records hold, each kept for a replay
-   *  that names it and published at once when it changed while a viewer watches. */
+   *  that names it and published at once when it changed while a viewer watches, and shows again
+   *  each result whose background job a record settled. */
   const publishAgentStreamTools = (session: string): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
@@ -4321,7 +4324,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { plan, toolCallId } = tools.plan();
     try {
       ring.setPlan(subject, plan, toolCallId);
-      ring.setSubagents(subject, tools.subagents());
+      ring.setSubagents(subject, tools.subagents(), tools.omittedSubagents());
+      for (const moved of tools.takeRedraws()) ring.redrawResult(subject, moved);
     } catch (error) {
       // A live-view failure must not fail the host's event.
       logger.warn("envoy: could not stream the to-do list and subagents", {
@@ -4330,23 +4334,46 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     }
   };
-  /** Reads `branch` into the tool records of `ring` again, its live part from `liveStart`. */
+  /** The least time between two publishes a call's live updates make: a `task` call's children
+   *  each report about every 150 ms, and the subagents frame can hold 48 KiB. */
+  const AGENT_STREAM_UPDATE_MS = 500;
+  const agentStreamUpdates = new Map<string, { last: number; timer?: NodeJS.Timeout }>();
+  /** `publishAgentStreamTools` for a live update: at once where none went out within
+   *  `AGENT_STREAM_UPDATE_MS`, else once at its end, with whatever the records say by then. */
+  const publishAgentStreamUpdate = (session: string): void => {
+    const held = agentStreamUpdates.get(session) ?? { last: 0 };
+    agentStreamUpdates.set(session, held);
+    if (held.timer !== undefined) return;
+    const wait = held.last + AGENT_STREAM_UPDATE_MS - Date.now();
+    const publish = () => {
+      held.timer = undefined;
+      held.last = Date.now();
+      publishAgentStreamTools(session);
+    };
+    if (wait <= 0) {
+      publish();
+      return;
+    }
+    held.timer = setTimeout(publish, wait);
+    held.timer.unref?.();
+  };
+  /** Reads `branch` into the tool records of `ring` again, its live part from `liveStart`, with
+   *  the jobs the host runs and has just ended. */
   const restoreAgentStreamTools = (
     ring: AgentStreamPublisher,
     context: SessionContext,
     branch: readonly unknown[],
     liveStart: number
   ): void => {
-    // A child its host no longer runs is one whose process ended with no record of its end.
-    const running = context.getAsyncJobSnapshot?.()?.running;
+    const snapshot = context.getAsyncJobSnapshot?.();
     agentStreamTools
       .get(ring)
       ?.restore(
         branch,
         liveStart,
-        running === undefined
+        snapshot === undefined || snapshot === null
           ? undefined
-          : (id) => running.some((job) => job.agentId === id || job.id === id)
+          : [...snapshot.running, ...snapshot.recent]
       );
   };
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
@@ -5598,7 +5625,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("tool_execution_update", async (event, context) => {
     const found = agentStreamToolsFor(context);
     if (found?.tools.updated(event.toolCallId, event.toolName, event.partialResult) === true) {
-      publishAgentStreamTools(found.session);
+      publishAgentStreamUpdate(found.session);
     }
   });
   pi.on("tool_execution_end", async (event, context) => {

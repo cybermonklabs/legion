@@ -1,18 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_LIMITS,
-  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
-  type AgentStreamImagePiece,
   type AgentStreamPart,
   type AgentStreamPlanStatus,
   type AgentStreamToolResult,
+  readAgentStreamImagePiece,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
-import { OmpAgentStreamTools } from "./agent-stream-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { OmpAgentStreamTools, type OmpCursorSource, type OmpJob } from "./agent-stream-tools";
 import { transcriptMessages } from "./transcript-messages";
 
 // Cut from a recorded Oh My Pi 18.18.6 session: a `todo` list worked through, one `task` call that
@@ -20,6 +22,8 @@ import { transcriptMessages } from "./transcript-messages";
 // second's by a `wait` result, and each child's own session file beside the parent's.
 const FIXTURE = path.join(import.meta.dir, "../test/fixtures/omp-subagents");
 const SESSION_FILE = path.join(FIXTURE, "session.jsonl");
+
+const scratch = temporaryDirectories("omp-child-calls");
 
 const TODO_INIT = "toolu_01Qp61yCmycChJ46FaGLHY6P";
 const TASK = "toolu_0139ELP6Uw79tYSxqVy41nYw";
@@ -68,19 +72,25 @@ function startOf(branch: readonly Entry[], toolCallId: string): number {
 }
 
 /** A publisher and the records it describes calls by and answers cursors from, as the extension
- *  pairs them, over `branch`. */
-function session(branch: readonly unknown[]) {
+ *  pairs them, over `branch`; `changed` stands for the extension's publish of the state frames. */
+function session(
+  branch: readonly unknown[],
+  sessionFile = SESSION_FILE,
+  changed: () => void = () => undefined
+) {
   const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
+    changed,
     mint: (body) => publisher.mintCursor(body),
-    sessionFile: () => SESSION_FILE,
+    sessionFile: () => sessionFile,
+  });
+  const source = (sessionID: string): OmpCursorSource => ({
+    branch: () => branch,
+    page: (messages, earlier) => publisher.adapterPage(sessionID, messages, earlier),
   });
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
-    answerCursor: (sessionID, body) =>
-      tools.answer(sessionID, body, {
-        branch: () => branch,
-        page: (messages, earlier) => publisher.adapterPage(sessionID, messages, earlier),
-      }),
+    answerCursor: (sessionID, body) => tools.answer(body, source(sessionID)),
     describeTools: tools.describer,
+    imageData: (sessionID, locator) => tools.image(locator, source(sessionID)),
     journalOrder: true,
     now: () => 1_000,
     publish: () => undefined,
@@ -115,6 +125,37 @@ function results(frames: readonly AgentStreamFrame[]): Map<string, AgentStreamTo
     if (frame.kind === "tool-result") found.set(frame.result.toolCallId, frame.result);
   }
   return found;
+}
+
+/** An assistant message holding one call, as Oh My Pi's journal keeps it. */
+function assistantCall(id: string, name: string, intent: string, timestamp: number) {
+  return {
+    content: [{ arguments: {}, id, intent, name, type: "toolCall" }],
+    role: "assistant",
+    timestamp,
+  };
+}
+
+function toolResult(toolCallId: string, toolName: string, timestamp: number, details: unknown) {
+  return {
+    content: [{ text: "", type: "text" }],
+    details,
+    isError: false,
+    role: "toolResult",
+    timestamp,
+    toolCallId,
+    toolName,
+  };
+}
+
+/** `message` as the journal entry that holds it. */
+function journal(message: { readonly timestamp: number }) {
+  return {
+    id: `e${message.timestamp}`,
+    message,
+    timestamp: new Date(message.timestamp).toISOString(),
+    type: "message",
+  };
 }
 
 describe("Oh My Pi's tool calls in the live view", () => {
@@ -164,6 +205,23 @@ describe("Oh My Pi's tool calls in the live view", () => {
       endedAt: resultOf(branch, READ).timestamp,
       status: "completed",
     });
+  });
+
+  test("a task call whose children run in the background is in progress until a record ends each child", () => {
+    const branch = recorded();
+    const firstEnd = branch.findIndex((each) => each.customType === "async-result");
+    const lastEnd = branch.findIndex((each) => each.message?.toolCallId === WAIT);
+    const { publisher, tools } = restored(branch.slice(0, firstEnd));
+    const frames = publisher.replay("s1").frames;
+    expect(calls(frames).get(TASK)?.status).toBe("in_progress");
+    expect(results(frames).get(TASK)?.status).toBe("in_progress");
+
+    for (const entry of branch.slice(firstEnd, lastEnd)) tools.entry(entry);
+    expect(tools.takeRedraws()).toEqual([]);
+    tools.entry(branch[lastEnd]);
+    expect(tools.takeRedraws()).toEqual([TASK]);
+    expect(tools.takeRedraws()).toEqual([]);
+    expect(results(publisher.replay("s1").frames).get(TASK)?.status).toBe("completed");
   });
 
   test("a todo result's whole list is its view and the session's plan, each entry as its phase holds it", () => {
@@ -238,14 +296,22 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  test("a child the host no longer runs reads incomplete on restore, one it runs keeps its state", () => {
+  test("on restore a child the host lists as ended takes the job's end, one it lists nowhere reads incomplete, and one it runs keeps its state", () => {
     const branch = recorded();
     const beforeEnds = branch.slice(
       0,
       branch.findIndex((each) => each.type === "custom_message")
     );
+    const ended = Date.parse("2026-12-18T08:47:06.000Z");
     const { tools } = session(beforeEnds);
-    tools.restore(beforeEnds, 0, (id) => id === "DefiniteSparrow");
+    tools.restore(beforeEnds, 0, [
+      { agentId: "ChronicPerch", endTime: ended, id: "ChronicPerch", status: "completed" },
+    ]);
+    expect(tools.subagents().map(({ endedAt, id, state }) => [id, state, endedAt])).toEqual([
+      ["ChronicPerch", "completed", ended],
+      ["DefiniteSparrow", "incomplete", undefined],
+    ]);
+    tools.restore(beforeEnds, 0, [{ id: "DefiniteSparrow", status: "running" }]);
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([
       ["ChronicPerch", "incomplete"],
       ["DefiniteSparrow", "pending"],
@@ -393,34 +459,223 @@ describe("Oh My Pi's tool calls in the live view", () => {
       },
     ];
     const { publisher, tools } = session(branch);
+    tools.restore(branch, 0);
+    publisher.restore(transcriptMessages(branch, branch).messages);
     publisher.noteViewer();
-    const images = tools.describer.images?.(user, user.content) ?? [];
+    const [frame] = publisher.replay("s1").frames;
+    if (frame?.kind !== "message") throw new Error("the replay holds no message");
+    const images = frame.message.images ?? [];
     expect(images).toMatchObject([{ bytes: (data.length / 4) * 3, mimeType: "image/png" }]);
 
     let cursor: string | undefined = images[0]?.cursor;
     let joined = "";
     let pieces = 0;
     while (cursor !== undefined) {
-      const piece = (await publisher.answerHistory("s1", cursor)) as
-        | AgentStreamImagePiece
-        | undefined;
-      if (piece === undefined) throw new Error("an image cursor answered nothing");
-      const { image, ...page } = piece;
-      expect(page).toEqual({
-        frames: [],
-        kind: "history",
-        session_id: "s1",
-        v: AGENT_STREAM_PROTOCOL,
-      });
+      const piece = readAgentStreamImagePiece(await publisher.answerHistory("s1", cursor), "s1");
+      if (piece === undefined) throw new Error("an image cursor answered no piece");
       expect(Buffer.byteLength(JSON.stringify(piece))).toBeLessThanOrEqual(
         AGENT_STREAM_LIMITS.historyBytes
       );
-      joined += image.data;
+      joined += piece.image.data;
       pieces += 1;
-      cursor = image.next;
+      cursor = piece.image.next;
     }
     expect(pieces).toBe(2);
     expect(joined).toBe(data);
+  });
+
+  test("a call whose job runs in the background is in progress until a record ends the job", () => {
+    const { publisher, tools } = session([]);
+    tools.restore([], 0);
+    publisher.noteViewer();
+    const background = (state: string) => ({ async: { jobId: "bg_1", state, type: "bash" } });
+    const call = assistantCall("b1", "bash", "Sleeping for 2400 seconds", 1_000);
+    const result = toolResult("b1", "bash", 1_500, background("running"));
+    tools.started("b1", "Sleeping for 2400 seconds", 1_100);
+    publisher.record("frames", call, false, undefined, "journal");
+    tools.ended("b1", "bash", result, false, 1_500);
+    tools.entry(journal(result));
+    publisher.record("frames", result, false, undefined, "journal");
+    const statuses = () => {
+      const frames = publisher.replay("s1").frames;
+      return [calls(frames).get("b1")?.status, results(frames).get("b1")?.status];
+    };
+    expect(statuses()).toEqual(["in_progress", "in_progress"]);
+    expect(tools.takeRedraws()).toEqual([]);
+
+    // Output the job streams after the call returned moves nothing.
+    expect(tools.updated("b1", "bash", { details: background("running") })).toBe(false);
+    expect(tools.updated("b1", "bash", { details: background("completed") })).toBe(true);
+    expect(tools.takeRedraws()).toEqual(["b1"]);
+    expect(statuses()).toEqual(["completed", "completed"]);
+    expect(tools.takeRedraws()).toEqual([]);
+  });
+
+  test("a background job ends as its async-result says, one the process outlived reads incomplete, and so does one the restored host no longer lists", () => {
+    const running = toolResult("b1", "bash", 1_500, {
+      async: { jobId: "bg_1", state: "running", type: "bash" },
+    });
+    const branch = [journal(assistantCall("b1", "bash", "Sleeping", 1_000)), journal(running)];
+    const settled = (ending: unknown, jobs?: readonly OmpJob[]) => {
+      const whole = ending === undefined ? branch : [...branch, ending];
+      const { publisher, tools } = session(whole);
+      tools.restore(whole, 0, jobs);
+      publisher.restore(transcriptMessages(whole, whole).messages);
+      publisher.noteViewer();
+      return results(publisher.replay("s1").frames).get("b1")?.status;
+    };
+    expect(settled(undefined)).toBe("in_progress");
+    expect(
+      settled({
+        customType: "async-result",
+        details: { jobs: [{ jobId: "bg_1", status: "cancelled", type: "bash" }] },
+        type: "custom_message",
+      })
+    ).toBe("failed");
+    expect(settled({ customType: "session_exit", type: "custom" })).toBe("incomplete");
+    expect(settled(undefined, [])).toBe("incomplete");
+    expect(settled(undefined, [{ id: "bg_1", status: "running" }])).toBe("in_progress");
+    expect(settled(undefined, [{ endTime: 2_000, id: "bg_1", status: "completed" }])).toBe(
+      "completed"
+    );
+  });
+
+  test("a child whose work was done but whose merge failed reads completed, and one that failed reads failed", () => {
+    const { tools } = session([]);
+    tools.restore([], 0);
+    tools.ended(
+      TASK,
+      "task",
+      {
+        details: {
+          results: [
+            { error: "merge conflict in a.txt", exitCode: 0, id: "Merged", output: "Done." },
+            { error: "exited", exitCode: 1, id: "Broke", output: "" },
+            { aborted: true, exitCode: 0, id: "Stopped", output: "" },
+          ],
+        },
+      },
+      false,
+      2_000
+    );
+    expect(tools.subagents().map(({ id, outcome, state }) => [id, state, outcome])).toEqual([
+      ["Merged", "completed", "Done."],
+      ["Broke", "failed", "exited"],
+      ["Stopped", "failed", undefined],
+    ]);
+  });
+
+  test("a child's last calls take their status from its own file, a backgrounded one in progress until the file records its job's end", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    const lines = (...entries: unknown[]) =>
+      entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    writeFileSync(
+      childFile,
+      lines(
+        {
+          ...journal(assistantCall("k1", "bash", "Sleeping for 2400 seconds", 10)),
+          id: "c1",
+          parentId: null,
+        },
+        {
+          ...journal(
+            toolResult("k1", "bash", 20, {
+              async: { jobId: "bg_1", state: "running", type: "bash" },
+            })
+          ),
+          id: "c2",
+          parentId: "c1",
+        }
+      )
+    );
+    let changes = 0;
+    const { tools } = session([], sessionFile, () => {
+      changes += 1;
+    });
+    tools.restore([], 0);
+    const progress = (status: string) => ({
+      details: {
+        progress: [
+          {
+            assignment: "Sleep",
+            id: "Kid",
+            recentTools: [{ endMs: 20, intent: "Sleeping for 2400 seconds", tool: "bash" }],
+            status,
+          },
+        ],
+      },
+    });
+    tools.updated(TASK, "task", progress("running"));
+    await until("the child's file read", () => changes >= 1);
+    expect(tools.subagents()[0]?.recentCalls).toEqual([
+      {
+        kind: "execute",
+        status: "in_progress",
+        title: "Sleeping for 2400 seconds",
+        toolName: "bash",
+      },
+    ]);
+
+    appendFileSync(
+      childFile,
+      lines({
+        customType: "async-result",
+        details: { jobs: [{ jobId: "bg_1", status: "completed", type: "bash" }] },
+        id: "c3",
+        parentId: "c2",
+        type: "custom_message",
+      })
+    );
+    tools.updated(TASK, "task", progress("completed"));
+    await until("the child's file read again", () => changes >= 2);
+    expect(tools.subagents()[0]?.recentCalls).toMatchObject([
+      { status: "completed", toolName: "bash" },
+    ]);
+  });
+
+  test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {
+    const { tools } = session([], "");
+    tools.restore([], 0);
+    const count = AGENT_STREAM_TOOL_LIMITS.subagents + 2;
+    const progress = Array.from({ length: count }, (_, index) => ({
+      assignment: `Task ${index}`,
+      id: `Kid${index}`,
+      status: index < 2 ? "running" : "completed",
+    }));
+    tools.updated(TASK, "task", { details: { progress } });
+    const ids = tools.subagents().map(({ id }) => id);
+    expect(ids.slice(0, 2)).toEqual(["Kid0", "Kid1"]);
+    expect(ids).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents);
+    expect(ids).not.toContain("Kid2");
+    expect(ids).not.toContain("Kid3");
+    expect(tools.omittedSubagents()).toBe(2);
+
+    const result = toolResult(TASK, "task", 3_000, { progress });
+    expect(tools.describer.result(result, result.content)?.view).toMatchObject({
+      kind: "subagent",
+      omitted: count - AGENT_STREAM_TOOL_LIMITS.subagentTasks,
+    });
+  });
+
+  test("a call Oh My Pi recorded no intent for goes out titled by its tool's name", () => {
+    const { publisher, tools } = session([]);
+    tools.restore([], 0);
+    publisher.noteViewer();
+    publisher.record(
+      "frames",
+      {
+        content: [{ arguments: { path: "a.txt" }, id: "r1", name: "read", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 1_000,
+      },
+      false,
+      undefined,
+      "journal"
+    );
+    expect(calls(publisher.replay("s1").frames).get("r1")?.title).toBe("read");
   });
 
   test("an edit's result draws the change its details record, and an ask call its form's question", () => {

@@ -19,6 +19,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamControlMessage,
+  capAgentStreamText,
 } from "./agent-stream";
 
 /** The kinds a call takes: ACP's `ToolKind` subset Legion's runtimes need, and Legion's `plan`
@@ -74,8 +75,9 @@ export type AgentStreamSubagentState = (typeof AGENT_STREAM_SUBAGENT_STATES)[num
 export const AGENT_STREAM_STATE_FRAMES = ["plan", "subagents"] as const;
 export type AgentStreamStateFrameName = (typeof AGENT_STREAM_STATE_FRAMES)[number];
 
-/** Caps on each structured field. A list past its cap keeps its first items and counts the rest
- *  in `omitted`; a text past its cap is cut as `capAgentStreamText` cuts it. */
+/** Caps on each structured field. A list past its cap keeps its first items, or the subagents
+ *  `capAgentStreamSubagents` keeps, in their order, and counts the rest in a count beside it
+ *  (`omitted`, `imagesOmitted`); a text past its cap is cut as `capAgentStreamText` cuts it. */
 export const AGENT_STREAM_TOOL_LIMITS = {
   /** A call's one-line title, a path, a URL, a query or a command. */
   lineChars: 2_000,
@@ -85,10 +87,13 @@ export const AGENT_STREAM_TOOL_LIMITS = {
   /** One plan entry's words, and each of its other texts. */
   planEntryChars: 500,
   questionChoices: 50,
+  /** The questions one form asks; Claude Code's form asks four at most. */
+  questions: 4,
   /** Lines of one edit's diff, across its files. */
   diffLines: 400,
   /** Characters of one edit's diff lines, across its files, as `toolChars` bounds its arguments. */
   diffChars: 16_000,
+  /** Subagents in one `subagents` frame, and those a session's adapter keeps. */
   subagents: 64,
   /** A subagent's last tool calls, as Happy shows them. */
   recentCalls: 3,
@@ -101,8 +106,8 @@ export const AGENT_STREAM_TOOL_LIMITS = {
   /** Images on one message or result. */
   images: 16,
   /** One `plan` or `subagents` frame, as JSON: both ride in every replay that names them, beside
-   *  the conversation, inside its 512 KiB. A publisher keeps a plan's first entries, and a list
-   *  of subagents' newest, that fit. */
+   *  the conversation, inside its 512 KiB. A publisher keeps a plan's first entries, and the
+   *  subagents `capAgentStreamSubagents` keeps first, that fit. */
   stateFrameBytes: 48 * 1024,
 } as const;
 
@@ -158,6 +163,8 @@ export interface AgentStreamQuestion {
   readonly question: string;
   readonly choices: readonly string[];
   readonly multiple?: boolean;
+  /** Choices past `questionChoices`, left out. */
+  readonly omitted?: number;
 }
 
 /** What a call's arguments say, by the call's kind. */
@@ -173,7 +180,15 @@ export type AgentStreamToolCallView =
   | { readonly kind: "edit"; readonly path: string; readonly diff?: AgentStreamDiff }
   | { readonly kind: "search"; readonly query: string; readonly path?: string }
   | { readonly kind: "fetch"; readonly url: string }
-  | { readonly kind: "question"; readonly question: AgentStreamQuestion }
+  | {
+      readonly kind: "question";
+      /** The form's first question, which an older viewer draws alone. */
+      readonly question: AgentStreamQuestion;
+      /** The form's later questions, in order, where it asks more than one. */
+      readonly more?: readonly AgentStreamQuestion[];
+      /** Questions past `questions`, counting the first, left out. */
+      readonly omitted?: number;
+    }
   | {
       readonly kind: "subagent";
       readonly tasks: readonly { readonly title: string; readonly agent?: string }[];
@@ -189,8 +204,9 @@ export type AgentStreamToolResultView =
   | { readonly kind: "edit"; readonly diff: AgentStreamDiff }
   /** The whole list after this update. */
   | { readonly kind: "plan"; readonly plan: AgentStreamPlan }
-  /** The ids of the children this call started (`AgentStreamSubagent.id`). */
-  | { readonly kind: "subagent"; readonly children: readonly string[] };
+  /** The ids of the children this call started (`AgentStreamSubagent.id`), with the count of
+   *  those past `subagentTasks` left out. */
+  | { readonly kind: "subagent"; readonly children: readonly string[]; readonly omitted?: number };
 
 /** An image a message or a result holds. Its bytes stay off the stream: the viewer asks for them
  *  with the existing history request, `before` set to `cursor`, and each answer
@@ -368,7 +384,8 @@ function isQuestion(value: unknown): value is AgentStreamQuestion {
     Array.isArray(value["choices"]) &&
     value["choices"].length <= AGENT_STREAM_TOOL_LIMITS.questionChoices &&
     value["choices"].every((choice) => isText(choice, AGENT_STREAM_TOOL_LIMITS.entryChars)) &&
-    optional(value["multiple"], (v): v is boolean => typeof v === "boolean")
+    optional(value["multiple"], (v): v is boolean => typeof v === "boolean") &&
+    optional(value["omitted"], isCount)
   );
 }
 
@@ -404,8 +421,17 @@ export function readAgentStreamToolCallView(value: unknown): AgentStreamToolCall
         : undefined;
     case "fetch":
       return isLine(value["url"]) ? (value as AgentStreamToolCallView) : undefined;
-    case "question":
-      return isQuestion(value["question"]) ? (value as AgentStreamToolCallView) : undefined;
+    case "question": {
+      const more = value["more"];
+      return isQuestion(value["question"]) &&
+        (more === undefined ||
+          (Array.isArray(more) &&
+            more.length < AGENT_STREAM_TOOL_LIMITS.questions &&
+            more.every(isQuestion))) &&
+        optional(value["omitted"], isCount)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    }
     case "subagent": {
       const tasks = value["tasks"];
       return Array.isArray(tasks) &&
@@ -449,7 +475,8 @@ export function readAgentStreamToolResultView(
       const children = value["children"];
       return Array.isArray(children) &&
         children.length <= AGENT_STREAM_TOOL_LIMITS.subagentTasks &&
-        children.every(isLine)
+        children.every(isLine) &&
+        optional(value["omitted"], isCount)
         ? (value as AgentStreamToolResultView)
         : undefined;
     }
@@ -475,6 +502,37 @@ export function readAgentStreamImages(value: unknown): readonly AgentStreamImage
     value.every(isImage)
     ? value
     : undefined;
+}
+
+/** The piece of an image's bytes `value` holds, answered on `sessionID`'s history request for an
+ *  image's cursor, or undefined for any other shape, another session's answer and a page that
+ *  holds frames. */
+export function readAgentStreamImagePiece(
+  value: unknown,
+  sessionID: string
+): AgentStreamImagePiece | undefined {
+  if (
+    !isObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    value["frames"].length > 0 ||
+    !isObject(value["image"])
+  ) {
+    return undefined;
+  }
+  const { data, next } = value["image"];
+  return typeof data === "string" &&
+    (next === undefined || (typeof next === "string" && next !== ""))
+    ? (value as unknown as AgentStreamImagePiece)
+    : undefined;
+}
+
+/** The count of what a capped list left out (`omitted`, `imagesOmitted`), or undefined for any
+ *  value that is no such count. */
+export function readAgentStreamOmitted(value: unknown): number | undefined {
+  return isCount(value) ? value : undefined;
 }
 
 function isSubagentCall(value: unknown): value is AgentStreamSubagentCall {
@@ -560,4 +618,85 @@ export function capAgentStreamList<T>(
   return items.length <= limit
     ? { items }
     : { items: items.slice(0, limit), omitted: items.length - limit };
+}
+
+/** `files` as one edit's diff: its lines in order while they fit `diffLines` and `diffChars`
+ *  across every file, up to the first line that does not fit, so the diff keeps no line past one
+ *  it left out. Each line from that one on is counted as left out, and a hunk or a file that
+ *  keeps no line goes with its lines. Undefined where no file has a line. */
+export function capAgentStreamDiff(
+  files: readonly AgentStreamDiffFile[]
+): AgentStreamDiff | undefined {
+  const { diffChars, diffLines, lineChars } = AGENT_STREAM_TOOL_LIMITS;
+  let lines = 0;
+  let chars = 0;
+  let omitted = 0;
+  let full = false;
+  let changed = false;
+  const kept: AgentStreamDiffFile[] = [];
+  for (const file of files) {
+    const hunks: AgentStreamDiffHunk[] = [];
+    for (const hunk of file.hunks) {
+      let fit = 0;
+      for (const line of hunk.lines) {
+        if (full || lines === diffLines || chars + line.text.length > diffChars) {
+          full = true;
+          break;
+        }
+        lines += 1;
+        chars += line.text.length;
+        fit += 1;
+      }
+      changed ||= hunk.lines.length > 0;
+      omitted += hunk.lines.length - fit;
+      if (fit === hunk.lines.length && fit > 0) hunks.push(hunk);
+      else if (fit > 0) hunks.push({ ...hunk, lines: hunk.lines.slice(0, fit) });
+    }
+    if (hunks.length > 0) kept.push({ hunks, path: capAgentStreamText(file.path, lineChars) });
+  }
+  if (!changed) return undefined;
+  return omitted === 0 ? { files: kept } : { files: kept, omitted };
+}
+
+/** Whether a subagent in `state` has ended, so the bar no longer pins it. */
+export function agentStreamSubagentEnded(state: AgentStreamSubagentState): boolean {
+  return state !== "pending" && state !== "running";
+}
+
+/** The child a list of subagents past its cap leaves out first: the oldest that has ended, else
+ *  the oldest. A child that still runs goes only once no ended one is left, never for its place
+ *  in the list alone. */
+export function agentStreamSubagentToEvict<T extends { readonly state: AgentStreamSubagentState }>(
+  children: Iterable<T>
+): T | undefined {
+  let oldest: T | undefined;
+  for (const child of children) {
+    if (agentStreamSubagentEnded(child.state)) return child;
+    oldest ??= child;
+  }
+  return oldest;
+}
+
+/** `subagents` cut to `limit` as `agentStreamSubagentToEvict` leaves children out, in their
+ *  order, with the count it left out. */
+export function capAgentStreamSubagents<T extends { readonly state: AgentStreamSubagentState }>(
+  subagents: readonly T[],
+  limit: number = AGENT_STREAM_TOOL_LIMITS.subagents
+): { readonly items: readonly T[]; readonly omitted?: number } {
+  const excess = subagents.length - limit;
+  if (excess <= 0) return { items: subagents };
+  const ended = subagents.filter((child) => agentStreamSubagentEnded(child.state)).length;
+  let endedLeft = Math.min(excess, ended);
+  let runningLeft = excess - endedLeft;
+  const items = subagents.filter((child) => {
+    if (agentStreamSubagentEnded(child.state)) {
+      if (endedLeft === 0) return true;
+      endedLeft -= 1;
+      return false;
+    }
+    if (runningLeft === 0) return true;
+    runningLeft -= 1;
+    return false;
+  });
+  return { items, omitted: excess };
 }
