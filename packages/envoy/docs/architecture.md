@@ -825,7 +825,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `content_type_not_json` (`apiAuth`): a body whose `Content-Type` is not `application/json`, answered 415.
 
-- `caller_address_missing` (`listenerAPIAuth.readEdgeCaller`): an edge listener's request from the load balancer's proxies names no forwarded caller address, answered 400.
+- `caller_address_missing` (`listenerAPIAuth.readForwardedCaller`): a request from a forwarding proxy (`ENVOY_TRUSTED_PROXY_RANGES`, and Google's front ends at an edge listener) names no forwarded caller address, answered 400.
+
+- `proxied_without_broker_token` (`refuseProxiedWithoutBrokerToken`): a request through a trusted proxy (`ENVOY_TRUSTED_PROXY_RANGES`) presents no broker token the listener verifies, answered 401.
 
 - `tokens_opening` (`refuseBrokerToken`): a broker token presented while the listener's broker token check is still opening, answered 503 `service starting`; fault-only
 

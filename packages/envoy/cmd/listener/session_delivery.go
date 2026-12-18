@@ -1029,7 +1029,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	defer cancel()
 	streamID, firstSeq, err := m.consumers.StreamIDAndFirstSequence(ctx)
 	for bus.Reconnected(ctx, err) {
-		streamID, err = m.consumers.StreamID(ctx)
+		streamID, firstSeq, err = m.consumers.StreamIDAndFirstSequence(ctx)
 	}
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
