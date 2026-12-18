@@ -1,31 +1,34 @@
 --- a/packages/proof-editor/src/file-insertion.ts
 +++ b/packages/proof-editor/src/file-insertion.ts
-@@ -66,9 +66,7 @@
+@@ -66,9 +66,9 @@
  }
  
  function insertPendingPictures(view: EditorView, pos: number, files: readonly File[]): void {
 -  if (view.isDestroyed || !view.editable || files.length === 0) return;
--  const host = insertHostOf(view);
--  if (!host) return;
 +  if (view.isDestroyed || files.length === 0) return;
+   const host = insertHostOf(view);
+-  if (!host) return;
++  if (!host && view.editable) return;
    const { doc, schema, tr } = view.state;
    const insertions: FileInsertion[] = files.map((file) => ({
      file,
-@@ -81,7 +79,7 @@
+@@ -81,7 +81,9 @@
    const insertion = acceptsImage(doc.resolve(pos))
      ? content
      : schema.nodes.paragraph.create(null, content);
 -  if (dispatchInsertion(view, tr.insert(pos, insertion))) host.receiveFiles(insertions);
-+  dispatchInsertion(view, tr.insert(pos, insertion));
++  if (dispatchInsertion(view, tr.insert(pos, insertion)) && view.editable) {
++    host?.receiveFiles(insertions);
++  }
  }
  
  export function takeChosenFiles(view: EditorView, files: readonly File[]): void {
-@@ -106,7 +104,7 @@
+@@ -106,7 +108,7 @@
          handleDOMEvents: {
            paste(view, event) {
              const files = event.clipboardData?.files;
 -            if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
-+            if (!files?.length || view.isDestroyed) {
++            if (!files?.length || view.isDestroyed || (view.editable && !insertHostOf(view))) {
                return false;
              }
              if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
