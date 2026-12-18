@@ -105,10 +105,14 @@ filegroup(
 # (src/dispatch-api*.generated.ts), which git ignores, built once from the committed entries by
 # gen-api.ts under the output directory at their paths from the root. A target that reads them
 # takes this directory as its overlay (bazel/bun/defs.bzl's API_GENERATED), copied onto its copy,
-# in place of running gen-api.ts there.
+# in place of running gen-api.ts there. Bun reads the package's tsconfig.json when it loads the
+# generator (its paths would change what an import resolves to); the manifest is the install's.
 bun_output(
     name = "api_generated",
-    srcs = [":api_documents"],
+    srcs = [
+        "tsconfig.json",
+        ":api_documents",
+    ],
     command = [
         "bun",
         "packages/contracts/scripts/gen-api.ts",
