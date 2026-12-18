@@ -1570,6 +1570,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
 - A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+  Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do: the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
+  The pass runs with no deadline of its own, so without that bound a write the bus does not answer would hold the lease for the bucket handle's own wait, 10 s; at the bound the write fails, the pass logs it and goes on, and the lease goes with the pass's end.
   It answers the verify requests in two groups, each oldest first: first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
   A head Dispatch holds no row of, or whose row it cannot read, counts as open, and every request of either group still gets its whole GitHub read.
   Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
@@ -3403,7 +3405,7 @@ It stops at the end of that list, when the process shuts down, or when the kept 
 It runs as the server's detached work, so shutdown waits for the build in flight to end before the database pool closes.
 A list it could not build is logged at WARN and left to its first read.
 
-**The search table's worker and fills** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunBM25CountsFill`, Search below) keep `search_items` and the BM25 word counts of its long texts, and none has one of the three shapes above.
+**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -3413,8 +3415,6 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
-Once the search items fill's pass returns, the same goroutine makes the BM25 counts fill's pass (migration `20261213152844_search_items_bm25_counts`, Database migrations below) under the same lease `search-items-fill` and its reservation, so at most one process makes either pass at a time.
-That pass takes nothing and writes nothing until the process serves, as the keyword fill (below) waits, because its pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -3544,6 +3544,10 @@ A recorded or a refused read is logged at INFO, `dispatch delivery: read a CI-re
 The hand-off and that recovery come in the same release, so no such envelope is acknowledged without a pass that reads its run: the pass's next listing stores the read of a run created since its watermark, and the next sweep, which goes on from where it stopped (CI reconcile, above), stores that of a later attempt of an older run.
 A settlement of a pull request's checks, which the listener's CI summary loop publishes once every check run of a commit has finished, marks the check states owed of every issue that holds the pull request open, the issue its head row is attributed to and each issue whose link names it (`Intake.handleChecksEnvelope`, `check_states_owe_pull_request` under the repository the settlement names), in a statement of its own whose commit wakes the check states settler (above), whether or not `delivery_settings` holds a row.
 A pull request whose row that wins across the case spellings of its repository is not open, or that no issue holds, marks nothing, and the settlement's own fields decide nothing past the pull request it names: the settler reads the record again.
+A `closed` envelope of a pull request, and a settlement, whose head row holds the pull request merged at that head keep the runs the listener's CI record holds of it in `ci_merged_head_runs` (migration `20261217024204`), whether or not `delivery_settings` holds a row: the record leaves its bucket a week after its last write (`delivery.RecordMergedHeadCI`, `Intake.keepMergedHeadCI`).
+The record is read as the check states settler reads it, every key of the head under any case of its repository's name, and folded into the kept runs as the settler folds the keys (`cistore.MergeStates`), one transaction under an advisory lock of the head: a kept run moves only to one that ranks higher, so a settlement after the merge carries a run that finished before the merge whose webhook or settlement arrived after it, and a delivery seen again writes nothing kept already, with no claim in `applied_deliveries`.
+A run that ends, or is rerun, after the merge reaches no record and so no settlement, unless its suite's `head_branch` is `refs/pull/<n>/head`: GitHub names only open pull requests on a check run, and the listener records a CI delivery that names none only by that head branch (`contracts.GithubCIObservations`).
+A head with no record keeps nothing; NATS with no CI bucket keeps nothing and logs a `WARN` naming the bucket and the pull request; a record that overflowed keeps nothing and logs a `WARN` naming the head.
 A `synchronize` envelope's `before`, the head its push replaced, is recorded as a former head of the pull request (`pull_request_former_heads`) in the head write's own transaction (`delivery.UpsertPullRequestHead`), while the row is open and the push belongs to the current open lifetime: no bound is set, or the push's time is strictly after the later of `closed_at`, which each close or merge moves to its event time, and `opened_at`, which only a `reopened` envelope moves (migration `20261206090014`).
 The push's own head is the row's head, with its `before` as `head_before_sha`, and a push delivered after a newer one still records the head it replaced.
 A close or a reopen deletes each former head whose push is not strictly after the new bound, so no head of an ended lifetime stands in a later one, in any order of arrival; GitHub's times count whole seconds, so a push of the very second a pull request closed or reopened records no former head.
@@ -3555,12 +3559,17 @@ A GitHub delivery can reach the intake more than once.
 `applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.
 A `pull_request` envelope's head write claims its effect before it writes anything, so a delivery seen again also writes no lifetime bound and no former head, and marks no check state through them; a settlement's mark claims no effect, so each delivery of a settlement marks again.
 The intake and the reconcile store only the conclusions the columns take, `success`, `failure` and `cancelled` in `delivery_runs` and `skipped` and `timed_out` too in `delivery_run_jobs`, and any other as none (`mapRunConclusion`, `mapJobConclusion`), so no measure sees `startup_failure`, `action_required` or `stale`.
-Every envelope is acknowledged once its handler has run, whatever the handler made of it, with three exceptions, each handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of it, and acknowledged with an error at the last of them (`Intake.deliver`):
-a `pull_request` envelope whose pull request's head row could not be stored at all (`ErrHeadNotStored`), a merge group envelope of a repository `DISPATCH_MERGE_GROUP_CANCELS` names whose record for the merge-group cancel could not be written (`errMergeGroupNotRecorded`, Merge-group cancel, above), and a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`).
+Every envelope is acknowledged once its handler has run, whatever the handler made of it, but for one whose handler failed to make a write nothing else makes, which is handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s) (`Intake.deliver`).
+These are handed back for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of each, and acknowledged with an error at the last of them:
+a `pull_request` envelope whose pull request's head row could not be stored at all (`ErrHeadNotStored`), a merge group envelope of a repository `DISPATCH_MERGE_GROUP_CANCELS` names whose record for the merge-group cancel could not be written (`errMergeGroupNotRecorded`, Merge-group cancel, above), a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`), a push of a branch the architecture importer could not take (`errPushNotHandedOver`, above), and a merge or a settlement of a merged head whose runs could not be kept, the record's read or the write having failed (`errMergedHeadCINotKept`).
+A GitHub authority event whose application failed (`errGitHubAuthorityNotApplied`) is handed back with no cap, logged at `ERROR` once past the cap's count, since an acknowledged one would let a stale visibility decision stand.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
 Nothing else records such a merge group event either: acknowledged, the envelope would lose its group's cancel, and that group's runs would be left to CI.
-A redelivery of a `pull_request` envelope whose head write had in fact landed writes nothing, since the write's claim (`claimEffect`, `effectPullRequestHead`) committed with it, and one whose write did not land writes it whole.
-No table stores a CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
+A redelivery of a `pull_request` envelope whose head write had in fact landed writes nothing for the head and reads nothing for it, since the write's claim (`claimEffect`, `effectPullRequestHead`) committed with it and is read before the attribution; one whose write did not land writes it whole.
+A merge whose CI runs could not be kept is redelivered after its head write landed: for an author in the delivery population, its completion then pages the pull request's commits itself, once, where the first delivery's head write would have handed it the messages.
+The keep runs before that completion, so a merge acknowledged at the bound writes no delivery row, and the reconcile's merged-PR search writes it later.
+No table stores an open head's CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
+Nothing else keeps a merged head's runs once its record expires.
 A redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
 Each hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
 a process whose hold has lapsed publishes nothing, and the next holder's take-over, which recreates the durable at its ack floor or keeps it, hands it that envelope once.
@@ -4300,6 +4309,9 @@ Migration `20261216090829_architecture_sources_succeeded_at` adds `architecture_
 A pass of the architecture import skips a source whose `succeeded_at` equals its `last_sync_at` and is under an hour old while a delivery intake holds its durable (Background loops, above), and a failed import and a save of the source write `last_sync_at` alone, which moves it away from `succeeded_at`; a push that reached an importer and that no import covered sets `succeeded_at` to null.
 The column is nullable with no default, so the migration writes the catalog alone, under `architecture_sources`' `ACCESS EXCLUSIVE` lock for milliseconds, and refuses and rewrites no row.
 The release before neither reads nor writes it, and each of its writes of a sync or a save sets `last_sync_at` alone, so a pass of either build reads a source that release wrote as before.
+
+Migration `20261217024204_ci_merged_head_runs` creates `ci_merged_head_runs`, the CI runs Dispatch keeps of each merged pull request's final head, one row per run name keyed by `(lower(repo), head_sha, check_key)`, which the GitHub intake writes (Background loops, above).
+A new table: the release before neither reads nor writes it, and rolling back past it is an image rollback alone.
 
 Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` move meaning search's coverage into the server (Search, below).
 `0118` adds `embeddings.pending_since` (`not null default now()`:
@@ -5109,31 +5121,15 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
 This non-unique index refuses and rewrites no row.
 
-Migration `20261213152844_search_items_bm25_counts` creates `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes (`search_items_bm25_min_bytes()`), and the record of the fill that writes them, `search_items_bm25_fill`.
-It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search.
-The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again.
-A database that holds no search item records the fill done at once.
-An insert of a long text writes its counts, and an update that changes the text replaces them or, at or below the threshold, deletes them; a write that leaves the text as it was fires neither trigger, and older binaries' writes fire them the same way.
-A check refuses a NULL vector or length, and a row whose vectors and lengths differ in number.
-The background fill runs after the search items fill, under its lease, once the process serves, resumes from its committed cursor, rests after each batch and waits while answers reads are slow.
-It writes the counts of each long text that has none or carries another fingerprint, deletes those of each text at or below the threshold, and holds each item it writes `FOR SHARE`, so a text written meanwhile is the one counted or replaces the fill's counts through its trigger.
-A finished fill costs each boot one read of its record and takes no lease.
-Search continues to score the original text.
-
-The fingerprint covers the text-search configuration, its parser and dictionary mappings, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-Each boot reopens a finished fill from the first key when the smallest or the largest stored fingerprint differs from the current one, so an upgrade of any of those repairs its counts at the next boot with no operator step.
-The fingerprint assumes Snowball updates ship in PostgreSQL major releases.
-After a parser, dictionary or index configuration change, rebuild the BM25 indexes; the next boot reopens the count fill.
-The Dispatch index builder sets the `text_config` reloption to the configuration used to build the index; changing the reloption alone does not change the metapage.
+Migration `20261213152844_search_items_bm25_counts` created `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes, and the record of the fill that wrote them, `search_items_bm25_fill`, together with the two triggers that wrote the counts inside each write of a long text.
+Migration `20261217064910_drop_search_items_bm25_counts` drops both tables, the triggers, and the five functions only they and the closed reader used, and keeps `search_items_bm25_config`, which the index builder still uses.
+The read that was to score candidates from the stored counts never shipped, so each write of a long item paid to tokenize its text for a table no read took; search scores each candidate from its text, or from the scan that found it.
+Dropping the triggers and the counts table, whose foreign key keeps its action triggers on `search_items`, takes `ACCESS EXCLUSIVE` on `search_items`: it waits for every open reader and writer of the table, each search of the present included, and new searches queue behind it while it waits.
+A 500 ms lock timeout bounds that wait and so the stall each attempt gives the searches behind it; the runner then pauses and tries again within its three-minute budget (`pgmigrate.LockTimeoutRetryBudget`), and a boot whose budget runs out exits and the next start tries again, while the older processes go on serving.
+The migration drops the fill's record first, so it waits for an older build's fill batch, which holds that record's row, before it takes any lock on `search_items`.
+A process of the older build that still runs its fill during a roll stops that fill for good on its next read of the dropped record, and logs it; nothing else of that process changes.
+The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
-To rebuild counts for all texts over 4096 bytes, reset the cursor with `update search_items_bm25_fill set kind = '', id = '', done = false, force = true, completed_at = null` and restart the serving processes.
-`select kind, id, done, force, completed_at from search_items_bm25_fill` shows progress; the fill clears `force` when it finishes.
-To repair missing or stale counts for long texts only, reset the cursor with `force = false`.
-
-On a disposable local test database, run `DISPATCH_BM25_WRITE_MEASURE=1 go test -v -count=1 -run '^TestBM25CountsSyntheticWriteCost$' ./internal/dispatch/store` from `packages/envoy`.
-It reports three alternating trials of changed and unchanged worker upserts with counts off, on for all text, and on only above 4096 bytes.
-It also reports the paced fill's rows per second and cluster-wide WAL bytes; concurrent database activity contributes to the WAL figure.
-This mixed-size synthetic corpus is not a production workload.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
@@ -5608,6 +5604,12 @@ The release before this one runs its pass each second beside this one, and reads
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 A `test` handoff of a release that appends `check.state_changed` stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends none, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
 
+Migration `20261217042125_handoffs_step_session` adds `handoffs.step_session`, a nullable `text` with no default, and its check (blank text is refused) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
+The Legion daemon of an issue's own project writes the handoff a step's completion carries once that step's session has gone: it writes the record as itself, the author being the session its own broker token proves, and names the step's session there (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+Any other caller naming it is `403 HANDOFF_FORBIDDEN`, and blank text `400 HANDOFF_INPUT`.
+A handoff an agent writes of its own step holds null there, as does every handoff the release before this one writes, which a read leaves out.
+The way back is an image rollback alone: that release neither reads nor writes the column.
+
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
@@ -5883,6 +5885,12 @@ With it, "dismissed" is what it is on the other half
 — a mark exists — so no read compares two times, and the Inbox's own reads leave a dismissed root out without reading its thread, which was 66 ms of the Inbox read's 69 at 10,000 dismissed Agent threads.
 `create function` takes no table lock and `create trigger ... after insert on messages` takes `SHARE ROW EXCLUSIVE` on `messages` for the one catalogue write, blocking that table's writers and no reader; neither reads or rewrites a row.
 None of the run refuses or rewrites a stored row, and each up-file names the lock it takes and the row count its window was judged against.
+
+Migration `20261217054951_drop_user_threads_readthrough_bak` drops `user_threads_readthrough_bak_20261105` where a database holds it: a copy of `user_threads`' `login`, `thread_id` and `read_through` that a person made by hand, which no migration creates and no build of any release reads or writes.
+`if exists` makes the migration nothing on a database the migrations alone made.
+On a database that holds the copy, the runner's first lock takes it `SHARE UPDATE EXCLUSIVE` and the drop `ACCESS EXCLUSIVE`, which no build waits for; the drop has no `cascade`, so an object that depends on the copy refuses it, and the boot with it.
+No copy of the rows is kept, and the migration has no `.down.sql`.
+The store's check that each table a migration touches is one the set creates names the copy among the tables no migration made (`handMadeTables`, `internal/dispatch/store/store_test.go`).
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
@@ -7011,7 +7019,7 @@ The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
-The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`beginSearchRead`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
+The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`searchParameters.readScan`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
 The same settings set `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.
 Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (production's Cloud SQL as a database flag, test servers on their command line) until Dispatch requires `pg_textsearch` 1.6.0:
@@ -7123,6 +7131,14 @@ The total adds the hits that count leaves out and that the fused lists hold befo
 an issue named by key alone, and a hit the meaning list alone found.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 A search at a past time counts every match in `total`, with no cap.
+The count tests each row's project label first, before its owner, access and visibility tests, in its read through the GIN index and in its count of the fused hits alone while that index is missing (`TestTheCappedCountTestsItsRowsProjectLabelFirst`, `TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout`); the words are the GIN index's condition, so the count still reads each row of another project that holds one, at one comparison.
+A search of the present that names a project, or several, also sets `work_mem` to 16 MB (`searchCountWorkMemSize` and `searchParameters.readScan` in `api/search.go`), so the count's bitmap stays exact: at production's default of 4 MB it goes lossy, and the count then tests the words again on every row of each lossy block.
+On production on 2026-12-17 the count was 97 to 99% of the meaning statement of a search of a small project ([the plans](dispatch://INFRA-8556/artifact/infra8556-meaning-explain-production-txt)); in second runs of the count alone, eight searches of JASON (537 items) and VLX (20,771) took 5.18 to 7.50 s, 1.56 to 2.36 s with the label first ([measurement](dispatch://INFRA-8556/artifact/infra8556-count-explain-production-txt)), and 0.17 to 0.31 s with it at 16 MB ([measurement](dispatch://INFRA-8556/artifact/infra8556-workmem-explain-production-txt)), with the same answers; 32 and 64 MB were no faster, and 8 MB was not measured.
+A search of every project, a search at a cut and a related-item check keep the server's `work_mem`.
+An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not; a filtered one, or one by a member who sees few projects, waits on a measurement of its walks, since the setting lasts the whole transaction and so also raises the scan-memory cap of the meaning arms' HNSW walks (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first).
+On production that cap changed nothing for scoped searches: [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
+`work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement: at 16 MB a meaning statement's ceiling is about 1 GB, and production ran at most 36 searches at once ([from its records](dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt)).
+A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is the count's bitmap: about 7.5 MB at the largest measured, 118,177 pages, against about 262,000 that 16 MB holds exactly.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.

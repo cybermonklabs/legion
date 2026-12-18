@@ -377,8 +377,8 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 	return conflict, nil
 }
 
-// seenConflictIssues is issues without each issue of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), and without each issue of a
+// seenConflictIssues is issues without each issue of a project that caller, the one project the
+// request's credential names, does not cover (seenBy), and without each issue of a
 // project the request's viewer does not see (seenByViewer). The rule has judged every pair already,
 // so a conflict refuses the write whatever this leaves, and its list can be empty. Every builder
 // of a conflict that can list such an issue answers through here (parentStatusConflictOf,
@@ -387,7 +387,7 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
 	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
 	if caller != "" {
-		issues = seenBy(caller, issues, projectOf)
+		issues = seenBy(ctx, caller, issues, projectOf)
 	}
 	return seenByViewer(ctx, issues, projectOf)
 }
@@ -405,17 +405,20 @@ func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (stri
 	})
 }
 
-// seenBy is items without each item of a private project that caller, the one project a
-// request's credential names, does not name (access.CredentialCovers), projectOf reading an item's
-// project and whether that project is private. An answer that can name an issue of such a project
-// leaves it out through here: the issues of a 409 PARENT_STATUS_CONFLICT (seenConflictIssues), the
-// children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), and the checks that a result's
-// check value matches (resolveCheck). Each caller answers a caller that names no project, "",
-// before it calls this, since such a caller sees every item.
-func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
+// seenBy is items without each item of a project that caller, the one project a request's
+// credential names, does not cover (access.CredentialCovers over listedCredential: a private
+// project it does not name, and for a restricted member's credential any project it does not
+// name), projectOf reading an item's project and whether that project is private. An answer that
+// can name an issue of such a project leaves it out through here: the issues of a 409
+// PARENT_STATUS_CONFLICT (seenConflictIssues), the children of a 409 FOREIGN_CHILD_OPEN
+// (seenForeignChildren), and the checks that a result's check value matches (resolveCheck). Each
+// caller answers a caller that names no project, "", before it calls this, since such a caller
+// sees every item.
+func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
+	credential := listedCredential(ctx, caller)
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+		if project, private := projectOf(item); access.CredentialCovers(credential, project, private) {
 			seen = append(seen, item)
 		}
 	}
