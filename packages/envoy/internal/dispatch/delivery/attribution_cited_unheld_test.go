@@ -74,7 +74,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		if key != tc.want || source != tc.from {
 			t.Errorf("%s: resolved %q from %q, want %q from %q", tc.name, key, source, tc.want, tc.from)
 		}
-		inputs := NewAttributor().attributionInputsFrom(facts)
+		inputs := attributionInputsFrom(facts)
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: facts.Repo, Number: tc.number, Title: facts.Title, URL: facts.URL,
 			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(facts.Repo, inputs),
