@@ -292,17 +292,10 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // of that kind alone has a scan on the wide path only (searchStatements.bm25ReadNames,
 // TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing).
 //
-// rescore is the depth of the wide body scans' rescore (searchBM25BodyScan): production passes
-// searchBM25RescoreDepth, and TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText passes 2.
-// cutoff is the most rows of a kind a query's condition may meet for the read to answer them in
-// place of the kind's ordered scan of its own index (searchBM25ConditionFirst): production passes
-// searchBM25ConditionCutoff, and TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan
-// passes 2. candidates is the most rows the condition's words may meet for any kind to read its
-// rows that way (searchBM25ConditionCandidates): production passes
-// searchBM25ConditionCandidateLimit, and
-// TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans passes 10. The read's WITH holds
-// those reads, its only CTEs.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, rescore, cutoff, candidates int) (read string, names bool) {
+// depths are the read's three depths, by name (searchBM25Depths): production passes
+// searchBM25ProductionDepths, and a test copies it and changes the one it measures. The read's
+// WITH holds the reads of the condition's rows, its only CTEs.
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
@@ -316,11 +309,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if body, ok := searchBM25BodyScan(kind, anyWord, filters, path, missing, rescore); ok {
+		if body, ok := searchBM25BodyScan(kind, anyWord, filters, path, missing, depths.rescore); ok {
 			scored = append(scored, kind)
 			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
 				var condition string
-				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, cutoff, candidates)
+				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths.cutoff, depths.candidates)
 				conditions = append(conditions, condition)
 			}
 			scans = append(scans, body)
@@ -369,7 +362,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	}
 	with := ""
 	if len(conditions) > 0 {
-		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), candidates)}, conditions...)
+		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
 		with = "with " + strings.Join(conditions, ",\n     ") + "\n"
 	}
 	return with + `select list, kind, id, written_at
@@ -497,13 +490,32 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 // searchBM25ConditionCandidateLimit is the most rows a query's condition's words may meet for the
 // read's kinds to read their condition-first rows (searchBM25ConditionGate); more, and each kind
 // reads its ordered scan, as before. Reading a condition's rows costs about what its candidates
-// cost, and the ordered scans do not: on production on 2026-12-18, over 94 operator queries
-// (dispatch://INFRA-8556/artifact/infra8556-condreal-part1-production-txt and its seven siblings;
-// second runs), the first condition-first read took 15.2 s for 218,163 candidates where the ordered
-// scans took 0.9 s, 7.1 s for 221,162 against 2.6 s, and 6.3 s for 94,095 against 1.0 s, and
-// no query of 5,000 candidates or fewer read more than 0.5 s slower than its ordered scans, where
-// 10,000 let one do so and 20,000 three.
-const searchBM25ConditionCandidateLimit = 5000
+// cost, and the ordered scans do not; and a higher limit costs the gate more where its words scan
+// is sequential. On production on 2026-12-18 (second runs of
+// dispatch://INFRA-8556/artifact/infra8556-gate-production-txt), over the 11 searches whose words
+// more than 5,000 rows held, at 20,000 the six of 5,214 to 18,492 candidates read 0.12 to 6.73 s
+// faster, each with the ordered scans' keyword list in its order, and no search read more than
+// 0.41 s slower; at 50,000 two read 0.65 and 0.90 s slower, from a sequential scan of the words to
+// 50,001 rows, and at 250,000 a search whose words 198,765 rows held read 4.23 s slower.
+const searchBM25ConditionCandidateLimit = 20000
+
+// searchBM25Depths are the bm25 read's three depths (searchBM25ReadSQL), named so that no caller
+// passes one in another's place: rescore, the rows of each wide body scan scored from their text
+// (searchBM25BodyScan); cutoff, the most rows of a kind a query's condition may meet for the read to
+// answer them in place of the kind's ordered scan (searchBM25ConditionFirst); and candidates, the most
+// rows the condition's words may meet for any kind to read its rows that way
+// (searchBM25ConditionCandidates). TestTheReadsTheServerBuildsHoldEachDepthWhereItBelongs holds the
+// server's reads to them.
+type searchBM25Depths struct {
+	rescore, cutoff, candidates int
+}
+
+// searchBM25ProductionDepths are the depths every read the server runs takes.
+var searchBM25ProductionDepths = searchBM25Depths{
+	rescore:    searchBM25RescoreDepth,
+	cutoff:     searchBM25ConditionCutoff,
+	candidates: searchBM25ConditionCandidateLimit,
+}
 
 // searchBM25BodyScan is kind's body scan on path, and whether one runs. On the wide path, with the
 // index over every kind built, it is the ordered scan of that index, rescored to the depth rescore
@@ -552,9 +564,8 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // condition_<kind>, which the read's WITH holds, and scan the two branches of the read's union that
 // take ordered's place. pg_textsearch 1.5.1 tests a query's condition on the rows a scan hands back,
 // after the scan, and drives the scan deeper until enough pass, so a condition few rows meet made a
-// kind's ordered scan walk most of the kind's postings of the query's words: on production on
-// 2026-12-17 the comments' scan walked 324,000 to 502,000 rows for such a condition, and the
-// documents' 52,000 to 85,000 (dispatch://INFRA-8556/artifact/infra8556-operator-explain-production-txt).
+// kind's ordered scan walk most of the kind's postings of the query's words (cmd/dispatch/README.md
+// holds the measurement).
 //
 // The CTE is kind's rows that pass every test ordered makes of a row, the any-word test with the
 // project label (anyWord) and filters (searchBM25Filters: the owner and access tests, the status,
@@ -608,25 +619,19 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // at must, as the condition joins them, a phrase's words joined by AND
 // (searchBM25ConditionCandidateTest), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
-// is read through the GIN index once, where each kind read it itself before: on production on
-// 2026-12-18 that read ran a phrase's heap recheck five times over the same rows, 15.0 s of the
-// 15.2 s the read of `"rows not filed"` took, where its ordered scans took 0.9 s
-// (dispatch://INFRA-8556/artifact/infra8556-condreal-part1-production-txt and its seven siblings;
-// TestTheKindsReadTheConditionOnce).
+// is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
+// each read it ran a phrase's heap recheck once a kind (searchBM25ConditionCandidateLimit holds the
+// measurement).
 //
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
-// past limit however many rows hold the words: on production after the 2026-12-18 repack the gate
-// alone took 4.9 ms at the median, 37.8 ms at the 90th percentile and 105 ms at most over the 94
-// operator queries (dispatch://INFRA-8556/artifact/infra8556-condreal2-part1-production-txt and its
-// seven siblings). A condition that negates (`!`) has no such bound, since its words need not be in
-// a row it meets, so it reads nothing here and its kinds read their ordered scans.
+// past limit however many rows hold the words; cmd/dispatch/README.md holds the gate's time on
+// production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded).
 //
 // The candidates are of every project and reader, so the gate counts rows its reader may not read,
 // as INFRA-6722 spec v17's R5 lets the keyword statistics do; they feed the gate and never the
-// answer, since each kind reads its own rows from them with the label, the owner and every other
-// test its ordered scan makes (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
+// answer (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 //
 // The scan of the words is a CTE of its own, condition_words, and the limit is outside it. Postgres
 // plans a CTE for every row it can return and runs it only as far as its reader reads, so the scan
@@ -639,10 +644,10 @@ func searchBM25ConditionCandidates(must string, limit int) string {
 	return fmt.Sprintf(`%[1]s as materialized (
   select s.kind, s.ctid as item
     from search_items s
-   where %[3]s <> '' and strpos(%[3]s, '!') = 0 and %[4]s),
+   where %[3]s and %[4]s),
      %[2]s as materialized (
   select words.kind, words.item from %[1]s words
-   limit %[5]d)`, searchBM25ConditionWordsName, searchBM25ConditionCandidatesName, must, searchBM25ConditionCandidateTest(must), limit+1)
+   limit %[5]d)`, searchBM25ConditionWordsName, searchBM25ConditionCandidatesName, searchBM25ConditionBounded(must), searchBM25ConditionCandidateTest(must), limit+1)
 }
 
 // searchBM25ConditionWordsName is the CTE of the scan of a read's condition's words, which the
@@ -664,11 +669,22 @@ func searchBM25CandidatesOf(kind string) string {
 }
 
 // searchBM25ConditionGate is the test that lets the read's kinds read their condition-first rows:
-// the query writes a condition, bound at must, that negates nothing, and its candidates are at most
-// limit (searchBM25ConditionCandidates).
+// the query's condition, bound at must, is one its words bound (searchBM25ConditionBounded), and its
+// candidates are at most limit (searchBM25ConditionCandidates).
 func searchBM25ConditionGate(must string, limit int) string {
-	return fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0 and (select count(*) from %[2]s) <= %[3]d`,
-		must, searchBM25ConditionCandidatesName, limit)
+	return fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`,
+		searchBM25ConditionBounded(must), searchBM25ConditionCandidatesName, limit)
+}
+
+// searchBM25ConditionBounded is the test that the query writes a condition, bound at must, whose
+// words bound the rows it meets: one that negates nothing (`!`), since a negated word need not be in
+// a row the condition meets. The words scan reads nothing (searchBM25ConditionCandidates) and the
+// gate fails (searchBM25ConditionGate) where it does not hold; both take it from here, since were
+// the gate to let through a condition the words scan refused, it would count no candidates, pass and
+// answer each kind's empty condition-first rows (TestAConditionThatNegatesReadsTheOrderedScans). It
+// tests must, a literal in the read's text, first, so Postgres folds it where it plans the read.
+func searchBM25ConditionBounded(must string) string {
+	return fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must)
 }
 
 // searchBM25RescoredScan is scan, a wide body scan that selects each row's text after its score,

@@ -893,7 +893,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 // under searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and over
 // pgx's simple protocol with its values written into its text, the name query among them where the
 // path's reads bind it (searchBM25ReadArguments, searchStatements.bm25ReadNames), so the plan is the
-// one a search's read takes. It is read under settings as well, set before the read's own, in a
+// one a search's read takes. It is read under settings as well, set after the read's own, in a
 // transaction of its own, after search_items_queue is drained (drainSearchItems).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
 	parameters searchParameters, settings ...string) json.RawMessage {
@@ -908,7 +908,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range append([]string{searchBM25ReadPlanSettings}, settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
