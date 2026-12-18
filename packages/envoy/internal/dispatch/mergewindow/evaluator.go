@@ -264,6 +264,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if !e.settingsReadable(ctx, lease) {
 		return next
 	}
+	e.removeOwnLabels(ctx, lease, e.clock().Now())
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -825,9 +826,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, e.clock().Now()); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 	}
+	e.setLabels(ctx, lease, m.repo, s, decisions)
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
 		// Bot metadata is optional to the window. The single statement uses the already-held

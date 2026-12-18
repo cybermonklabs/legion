@@ -146,6 +146,10 @@ type PullRequest struct {
 	Unread                            []string
 	QueueStay                         bool
 	Mergeable                         string
+	// Labels is the pull request's label names as the reconcile last read them, or as GitHub
+	// answered the window's own write of HeldLabel; nil where no read has read them. No verdict
+	// reads them: the CI gate compares them with each verdict (Evaluator.CIGate).
+	Labels []string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in

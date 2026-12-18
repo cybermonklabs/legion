@@ -788,9 +788,11 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
-// membership, so no per-pull-request REST read is needed, and the mergeable answer, whether the
-// pull request's merge conflicts with its base (writePull).
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+// membership, so no per-pull-request REST read is needed, the mergeable answer, whether the
+// pull request's merge conflicts with its base (writePull), and its labels, which the CI gate
+// compares with each verdict (mergewindow.Evaluator.CIGate): a first page of them, the labels
+// of a pull request with more left as the last read that read them whole wrote them.
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -965,6 +967,7 @@ type windowGitHubPull struct {
 	ReviewsUnread       bool                       `json:"-"`
 	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
 	ApprovalCheckUnread bool                       `json:"-"`
+	Labels              *windowLabels              `json:"labels"`
 }
 
 // approved is whether p holds an opinionated approval at any commit.
@@ -1497,6 +1500,12 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
+	}
+	if names := p.Labels.names(); names != nil {
+		if _, err := tx.Exec(ctx, `update pull_request_window_facts set labels = $3 where repo = $1 and number = $2`,
+			repo.full, p.Number, names); err != nil {
+			return false, err
+		}
 	}
 	// A refresh may have checked for queue work before it saw the new base.
 	if refreshQueue {
