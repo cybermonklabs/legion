@@ -837,6 +837,10 @@ func TestTheDrainFinishesInOnePassBesideVectorWritesUnderGenericPlans(t *testing
 	execFixture(t, ctx, db, "the planner's statistics", `analyze meaning_vectors_default`)
 	pages := defaultPartitionPages(t, db)
 	forceGenericPlans(t, db)
+	for _, function := range []string{"meaning_vectors_sync(text, text, text)", "meaning_vectors_embedding_delete_stmt()", "meaning_vectors_embedding_clear_stmt()",
+		"meaning_vectors_repair_owner_batch(text, text, text, text, integer)", "meaning_vectors_repair_owner(text, text)"} {
+		execFixture(t, ctx, db, "ctl-11: the generic form of "+function, `alter function `+function+` reset plan_cache_mode`)
+	}
 	passer := genericPlanStore(t, db)
 	writers := make([]*Store, len(owners))
 	for index := range owners {
