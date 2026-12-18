@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,17 @@ func holdChainRuns(r *stagingRig) {
 // its run unfinished, and group B, members, staged on A's staging commit while A runs.
 func newChainRig(t *testing.T, members []mergebot.Member) (r *stagingRig, a, b mergebot.Staging) {
 	t.Helper()
+	return newChainRigIn(t, mergebot.ModeStage, members)
+}
+
+// newChainRigIn is newChainRig in mode; in land mode the queue and tree reads are the landing rig's.
+func newChainRigIn(t *testing.T, mode string, members []mergebot.Member) (r *stagingRig, a, b mergebot.Staging) {
+	t.Helper()
 	r = newStagingRig(t)
+	r.b.Modes[stagingRepo] = mode
+	if mode == mergebot.ModeLand {
+		wireLandingRig(r)
+	}
 	r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: 2}
 	holdChainRuns(r)
 	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}
@@ -150,8 +161,9 @@ func TestMergeBotRecoveryAnOutsideCancelAheadKeepsTheFollower(t *testing.T) {
 }
 
 // The third cancel of the group ahead ends it with its cause and discards the follower. The
-// follower adds no cancel count, gets no cooldown and no departure, and its late results restart
-// nothing: it keeps its slot unended until its run ends, then ends discarded.
+// follower adds no cancel count, gets no cooldown and no blame, only a notice per member naming the
+// group ahead and its run, and its late results restart nothing: it keeps its slot unended until
+// its run ends, then ends discarded.
 func TestMergeBotRecoveryTheThirdCancelAheadDiscardsTheFollower(t *testing.T) {
 	t.Parallel()
 	r, a, b := newChainRig(t, groupB())
@@ -167,8 +179,11 @@ func TestMergeBotRecoveryTheThirdCancelAheadDiscardsTheFollower(t *testing.T) {
 	if follower.DiscardedAt.IsZero() || !follower.EndedAt.IsZero() || follower.Verdict != "" || len(follower.Cancels) != 0 || len(follower.Pushes) != 1 {
 		t.Fatalf("the follower was not discarded with its run kept unended: %+v", follower)
 	}
-	if left := departuresOf(t, r, b.ID); len(left) != 0 {
-		t.Fatalf("the discarded follower's members got departures: %+v", left)
+	aheadRun := ahead.Pushes[len(ahead.Pushes)-1].Run
+	if left := departuresOf(t, r, b.ID); len(left) != 2 || slices.ContainsFunc(left, func(l mergebot.StagingLeft) bool {
+		return l.Reason != mergebot.LeftDiscarded || l.Run != aheadRun || !strings.Contains(l.Test, a.ID.String())
+	}) {
+		t.Fatalf("the discarded follower's members got blame, or no notice naming group ahead %s and its run %d: %+v", a.ID, aheadRun, left)
 	}
 	if cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, b.Members); err != nil || cooldown.Active {
 		t.Fatalf("the discarded follower's members cool down: %+v %v", cooldown, err)
@@ -227,13 +242,19 @@ func TestMergeBotStagingADiscardedFollowerKeepsItsSlotUntilItsRunEnds(t *testing
 }
 
 // A one-unit follower whose run fails with an unknown cause ran on a speculative base, which proves
-// nothing about it: it is not held, and it runs again alone on the actual main, once no group is
-// in flight ahead of it, before any hold.
+// nothing about it: it is judged once its group ahead passed, it is not held, and it runs again
+// alone on the actual main, once no group is in flight ahead of it, before any hold.
 func TestMergeBotStagingAOneUnitFollowerWithAnUnknownCauseRunsAloneOnMainBeforeAnyHold(t *testing.T) {
 	t.Parallel()
 	unit := []mergebot.Member{{Number: 3, Head: "head-3"}}
-	r, a, b := newChainRig(t, unit)
+	r, a, b := newChainRigIn(t, mergebot.ModeLand, unit)
 	r.g.jobs[runOf(t, r, b, 1)] = redStagingJobs()
+	r.step(t)
+	if follower := stagingOf(t, r, b.ID); follower.Verdict != "" {
+		t.Fatalf("the follower's run was judged before its group ahead passed: %+v", follower)
+	}
+	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+	r.step(t) // A passes and lands; the follower's run is judged once A passed.
 	r.step(t)
 	follower := stagingOf(t, r, b.ID)
 	if follower.EndedAt.IsZero() || follower.Verdict == mergebot.StagingUnknown {
@@ -245,8 +266,10 @@ func TestMergeBotStagingAOneUnitFollowerWithAnUnknownCauseRunsAloneOnMainBeforeA
 	if chain, _, err := r.s.InFlightStagings(t.Context(), stagingRepo); err != nil || len(chain) != 1 || chain[0].ID != a.ID {
 		t.Fatalf("the unit ran again on a speculative base: %+v, %v", chain, err)
 	}
-	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
-	r.step(t) // A passes and ends.
+	// A lands.
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=clock_timestamp() where repo=$1 and id=$2`, stagingRepo, a.ID); err != nil {
+		t.Fatal(err)
+	}
 	r.step(t)
 	alone, _, found, err := r.s.InFlightStaging(t.Context(), stagingRepo)
 	if err != nil || !found || alone.Ahead != uuid.Nil || alone.BaseSHA != r.group.BaseSHA || !slices.EqualFunc(alone.Members, unit, sameMember) {
@@ -297,5 +320,312 @@ func TestMergeBotStagingRecordsTheNextGroupOfTheChain(t *testing.T) {
 			group.LeftOut[0].Reason != wantReason || group.LeftOut[1].Reason != wantReason {
 			t.Fatalf("depth %d: recorded group holds %v and leaves out\n%v\nwant %v and the rest %s", depth, botMembers(group), leftOutText(group.LeftOut), wantMembers, wantReason)
 		}
+	}
+}
+
+// onlyDiscardNotices is whether every departure in left is a discarded notice.
+func onlyDiscardNotices(left []mergebot.StagingLeft) bool {
+	return !slices.ContainsFunc(left, func(l mergebot.StagingLeft) bool { return l.Reason != mergebot.LeftDiscarded })
+}
+
+// At depth 2 in land mode, group A's members stand in GitHub's queue while follower B runs on A's
+// staging commit. When A's landing fails (a queued member's head moved), B can no longer merge as
+// tested: it is discarded in that step, before any move of its own, so it counts no cancel and
+// restarts nothing. The control keeps A's landing going, and B's outside cancel restarts it.
+func TestMergeBotRecoveryALandingFailureAheadDiscardsTheFollowerBeforeItMoves(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		fail, cancelled bool
+	}{
+		{"control_landing_goes_on", false, true},
+		{"landing_fails_follower_cancelled", true, true},
+		{"landing_fails_follower_idle", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: 2}
+			read, _ := wireLandingRig(r)
+			holdChainRuns(r)
+			all := r.group.Members
+			r.group.Members = all[:2]
+			r.recordGroup(t)
+			r.step(t)
+			r.group.Members = all[2:]
+			r.recordGroup(t)
+			r.step(t)
+			a, b := chainPair(t, r)
+			r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+			for range 3 {
+				r.step(t)
+				r.b.TreeStepForTest(t.Context(), stagingRepo)
+			}
+			if got := queuedNumbers(read); !slices.Equal(got, []int{1, 2}) {
+				t.Fatalf("queue = %v; want group A's [1 2] queued; %s", got, r.logs.String())
+			}
+			if follower := stagingOf(t, r, b.ID); follower.Verdict != "" || len(follower.Pushes) != 1 || len(follower.Cancels) != 0 || !follower.DiscardedAt.IsZero() {
+				t.Fatalf("the follower moved before its group ahead's landing step: %+v", follower)
+			}
+			if tc.cancelled {
+				r.g.jobs[runOf(t, r, b, 1)] = cancelledStagingJobs()
+			}
+			if tc.fail {
+				p := read.pull[2]
+				p.Head = "moved"
+				read.pull[2] = p
+			}
+			r.step(t)
+			follower := stagingOf(t, r, b.ID)
+			if !tc.fail {
+				if !follower.DiscardedAt.IsZero() || len(follower.Pushes) != 2 || follower.Cancels["test-x86_64 (2)"] != 1 {
+					t.Fatalf("control: the follower of a landing group did not restart on its outside cancel: %+v", follower)
+				}
+				return
+			}
+			if ahead := stagingOf(t, r, a.ID); ahead.DiscardedAt.IsZero() {
+				t.Fatalf("A's landing did not fail: %+v; %s", ahead, r.logs.String())
+			}
+			if follower.DiscardedAt.IsZero() || len(follower.Cancels) != 0 || len(follower.Pushes) != 1 || !onlyDiscardNotices(departuresOf(t, r, b.ID)) {
+				t.Fatalf("in the step A's landing failed, the follower was not discarded before it moved: %+v, departures %+v", follower, departuresOf(t, r, b.ID))
+			}
+		})
+	}
+}
+
+// runCausesOf is how many run causes the bot recorded for run.
+func runCausesOf(t *testing.T, r *stagingRig, run int64) int {
+	t.Helper()
+	var n int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_run_causes where repo=$1 and run=$2`, stagingRepo, run).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The group ahead's landing fails in the same pass that would judge its follower's finished red run:
+// the follower is discarded before that judgement, so its result blames no member and records no
+// run cause. The control keeps the group ahead's landing healthy, and the red result is judged.
+func TestMergeBotStagingALandingFailureAheadDiscardsTheFollowerBeforeItsJudgement(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control_ahead_waits", true: "ahead_landing_fails"}[fail], func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: 2}
+			wireLandingRig(r)
+			holdChainRuns(r)
+			all := r.group.Members
+			r.group.Members = all[:1] // A: #1
+			r.recordGroup(t)
+			r.step(t)
+			r.group.Members = all[1:3] // B: #2 and #3; the fixture's failed test reaches #2 alone
+			r.recordGroup(t)
+			r.step(t)
+			a, b := chainPair(t, r)
+			// A passes; no head check is posted (no tree step), so its landing waits before entry.
+			r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+			r.step(t)
+			r.step(t)
+			if got := stagingOf(t, r, a.ID); got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() {
+				t.Fatalf("A = %+v; want passed and landing", got)
+			}
+			// B's run ends red while a newer window input is pending: its completion is recorded
+			// and its judgement waits for the window.
+			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='newer-input' where repo=$1`, stagingRepo); err != nil {
+				t.Fatal(err)
+			}
+			run := runOf(t, r, b, 1)
+			r.g.jobs[run] = pushRedJobs()
+			r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+			r.step(t)
+			if got := stagingOf(t, r, b.ID); got.Verdict != "" || got.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("B = %+v; want its completion recorded and no verdict yet", got)
+			}
+			// The window input settles. Here A's member #1 moved to another head, so A's landing
+			// fails in the pass that would judge B.
+			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='' where repo=$1`, stagingRepo); err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				r.g.pull[1] = mergebot.PullRequestState{Head: "head-1-moved"}
+			}
+			r.step(t)
+			ahead, follower, left := stagingOf(t, r, a.ID), stagingOf(t, r, b.ID), departuresOf(t, r, b.ID)
+			if !fail {
+				if follower.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || runCausesOf(t, r, run) != 1 {
+					t.Fatalf("control: B = %+v, departures %+v, run causes %d; want #2 to leave on its own failed test", follower, left, runCausesOf(t, r, run))
+				}
+				return
+			}
+			if ahead.DiscardedAt.IsZero() {
+				t.Fatalf("A's landing did not fail: %+v; %s", ahead, r.logs.String())
+			}
+			if follower.DiscardedAt.IsZero() || !onlyDiscardNotices(left) || runCausesOf(t, r, run) != 0 {
+				t.Fatalf("B's result was judged after its group ahead's landing failed in the same pass: B = %+v, departures %+v, run causes %d", follower, left, runCausesOf(t, r, run))
+			}
+		})
+	}
+}
+
+// A follower's finished run is judged only once its group ahead passed: a red run on the
+// speculative base blames no member while the group ahead may still end red, which discards the
+// follower with no blame, and its completed run does not stall while it waits. The control: the
+// group ahead passes, and the follower's own failed test removes #2.
+func TestMergeBotStagingAFollowersRunIsJudgedOnlyOnceItsGroupAheadPassed(t *testing.T) {
+	t.Parallel()
+	for _, passes := range []bool{true, false} {
+		t.Run(map[bool]string{true: "control_group_ahead_passes", false: "group_ahead_ends_red"}[passes], func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: 2}
+			wireLandingRig(r)
+			holdChainRuns(r)
+			all := r.group.Members
+			r.group.Members = all[:1] // A: #1, one unit
+			r.recordGroup(t)
+			r.step(t)
+			r.group.Members = all[1:3] // B: #2 and #3; the fixture's failed test reaches #2 alone
+			r.recordGroup(t)
+			r.step(t)
+			a, b := chainPair(t, r)
+			run := runOf(t, r, b, 1)
+			r.g.jobs[run] = pushRedJobs()
+			r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+			r.step(t)
+			if got := stagingOf(t, r, b.ID); got.Verdict != "" || got.Pushes[0].CompletedAt.IsZero() || len(departuresOf(t, r, b.ID)) != 0 {
+				t.Fatalf("the follower = %+v, departures %+v; want its completion recorded and no judgement while its group ahead runs", got, departuresOf(t, r, b.ID))
+			}
+			// Its 30 minutes do not run while the group ahead has no verdict.
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=completed_at-interval '31 minutes' where repo=$1 and staging=$2`, stagingRepo, b.ID); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			if got := stagingOf(t, r, b.ID); got.Verdict != "" {
+				t.Fatalf("the waiting follower ended %s: %+v", got.Verdict, got)
+			}
+			if passes {
+				r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+			} else {
+				r.g.jobs[runOf(t, r, a, 1)] = redStagingJobs() // no failed-targets file: an unknown cause holds #1
+			}
+			r.step(t)
+			r.step(t)
+			follower, left := stagingOf(t, r, b.ID), departuresOf(t, r, b.ID)
+			if passes {
+				if follower.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure {
+					t.Fatalf("control: the follower = %+v, departures %+v; want #2 to leave on its own failed test once A passed", follower, left)
+				}
+				return
+			}
+			if ahead := stagingOf(t, r, a.ID); ahead.Verdict != mergebot.StagingUnknown {
+				t.Fatalf("A = %+v; want it ended unknown", ahead)
+			}
+			if follower.DiscardedAt.IsZero() || follower.Verdict != mergebot.StagingDiscarded || len(left) != 2 || !onlyDiscardNotices(left) {
+				t.Fatalf("the follower of a group ahead that ended red = %+v, departures %+v; want it discarded with notices and no blame", follower, left)
+			}
+		})
+	}
+}
+
+// In stage mode a passed group ends at once without merging, so its follower can no longer merge as
+// tested: it is discarded when its group ahead passes, and the next group, which holds the group
+// ahead's still-ready pull requests again, is not built on the follower's commit, which already
+// applies them.
+func TestMergeBotStagingAGroupAheadThatPassedInStageModeDiscardsItsFollower(t *testing.T) {
+	t.Parallel()
+	r, a, b := newChainRig(t, groupB())
+	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+	r.step(t)
+	if ahead := stagingOf(t, r, a.ID); ahead.Verdict != mergebot.StagingPassed || ahead.EndedAt.IsZero() {
+		t.Fatalf("group A did not pass and end in stage mode: %+v", ahead)
+	}
+	if follower := stagingOf(t, r, b.ID); follower.DiscardedAt.IsZero() || !follower.EndedAt.IsZero() || !onlyDiscardNotices(departuresOf(t, r, b.ID)) {
+		t.Fatalf("the follower of a group ahead that passed in stage mode = %+v; want it discarded with its run kept unended", follower)
+	}
+	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 5, Head: "head-5"}}
+	r.recordGroup(t)
+	r.step(t)
+	chain, _, err := r.s.InFlightStagings(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range chain {
+		if s.Ahead == b.ID {
+			t.Fatalf("staging %s is built on the discarded follower %s: members %+v", s.ID, b.ID, s.Members)
+		}
+	}
+}
+
+// A group ahead that passed in drain ends at once without merging. Its follower is discarded then,
+// so after the bot returns to land mode the follower neither waits for a merge that never comes
+// nor holds the chain: its run ends it discarded, and nothing of it enters the queue.
+func TestMergeBotStagingAGroupAheadThatPassedInDrainDiscardsItsFollower(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: 2}
+	read, _ := wireLandingRig(r)
+	holdChainRuns(r)
+	all := r.group.Members
+	r.group.Members = all[:2]
+	r.recordGroup(t)
+	r.step(t)
+	r.group.Members = all[2:]
+	r.recordGroup(t)
+	r.step(t)
+	a, b := chainPair(t, r)
+	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+	r.step(t)
+	r.step(t)
+	if ahead := stagingOf(t, r, a.ID); ahead.Verdict != mergebot.StagingPassed || ahead.EndedAt.IsZero() || !ahead.DiscardedAt.IsZero() {
+		t.Fatalf("A did not pass and end unmerged in drain: %+v", ahead)
+	}
+	if follower := stagingOf(t, r, b.ID); follower.DiscardedAt.IsZero() {
+		t.Fatalf("the follower of a group ahead that passed in drain was kept: %+v", follower)
+	}
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[runOf(t, r, b, 1)] = greenStagingJobs()
+	for range 3 {
+		r.step(t)
+		r.b.TreeStepForTest(t.Context(), stagingRepo)
+	}
+	if follower := stagingOf(t, r, b.ID); follower.Verdict != mergebot.StagingDiscarded || follower.EndedAt.IsZero() || len(read.queue) != 0 {
+		t.Fatalf("the follower = %+v, queue %v; want it ended discarded and nothing queued", follower, read.queue)
+	}
+}
+
+// A group ahead whose completed run gets no verdict within 30 minutes ends stalled, and that ending
+// discards its follower in the same step (spec "Recovery and cooldowns"): no cancel count, no
+// cooldown and no blame for the follower's members.
+func TestMergeBotRecoveryAStalledGroupAheadDiscardsTheFollower(t *testing.T) {
+	t.Parallel()
+	r, a, b := newChainRig(t, groupB())
+	// A's run ends while the window judges a newer input, so its verdict waits.
+	if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='newer-input' where repo=$1`, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+	r.step(t)
+	if ahead := stagingOf(t, r, a.ID); ahead.Verdict != "" || ahead.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("A = %+v; want its completion recorded and its verdict waiting", ahead)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=completed_at-interval '31 minutes' where repo=$1 and staging=$2`, stagingRepo, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if ahead := stagingOf(t, r, a.ID); ahead.Verdict != mergebot.StagingStalled {
+		t.Fatalf("A = %+v; want it ended stalled", ahead)
+	}
+	follower := stagingOf(t, r, b.ID)
+	if follower.DiscardedAt.IsZero() || !follower.EndedAt.IsZero() || len(follower.Cancels) != 0 || !onlyDiscardNotices(departuresOf(t, r, b.ID)) {
+		t.Fatalf("the follower of a stalled group ahead = %+v, departures %+v; want it discarded with its run unended and no blame", follower, departuresOf(t, r, b.ID))
+	}
+	if cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, b.Members); err != nil || cooldown.Active {
+		t.Fatalf("the discarded follower's members cool down: %+v %v", cooldown, err)
 	}
 }
