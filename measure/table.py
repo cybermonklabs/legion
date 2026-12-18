@@ -6,7 +6,9 @@ Usage: measure/table.py <users-rule.txt> <causes.tsv> <tables.md> <rows.json> <r
   users-rule.txt  .github/scripts/database-users.sh --rule at the base: package, tab, rule
   causes.tsv      label, tab, why a target that did not pass failed (read from its test log)
   run             <id>=<reading.json>=<bazel log>: a later run's reading of a target replaces an
-                  earlier one's, so a run that repeats targets is listed after the run it repeats
+                  earlier one's, so a run that repeats targets is listed after the run it repeats;
+                  <id>+ adds its readings to an earlier run's of the same target instead, for a run
+                  that ran other tests of it (the earlier run's outcome stays)
 
 A package row sums the targets of the package; each target of packages/envoy/internal/dispatch/api
 has a row of its own, and no row sums them. The first rows are the API targets, then
@@ -123,6 +125,33 @@ HEADER = ["Package or API target", "Rule", "Run", "Targets", "Tests", "Clones", 
           "Checkpoints others requested in its span", "Own test work s", "Notes"]
 
 
+def merged(a, b):
+    """One target's reading from two runs that ran different tests of it: counts and seconds add."""
+    if a is None or b is None:
+        return a or b
+    out = json.loads(json.dumps(a))
+    if isinstance(b["tests"], dict):
+        tests = out["tests"] if isinstance(out["tests"], dict) else {}
+        for k, v in b["tests"].items():
+            tests[k] = tests.get(k, 0) + v
+        out["tests"] = tests
+    for name, v in b["buckets"].items():
+        mine = out["buckets"].setdefault(name, {"entries": 0, "statements": 0, "seconds": 0.0})
+        for k in mine:
+            mine[k] += v[k]
+    for name, v in b["failed"].items():
+        mine = out["failed"].setdefault(name, {"count": 0, "seconds": 0.0, "not_timed": 0})
+        for k in mine:
+            mine[k] += v[k]
+    cp, other = out["checkpoints"], b["checkpoints"]
+    cp["requested"] += other["requested"]
+    cp["other_binaries_same_server"] += other["other_binaries_same_server"]
+    for k, v in other["requested_by"].items():
+        cp["requested_by"][k] = cp["requested_by"].get(k, 0) + v
+    out["servers"] = out["servers"] + b["servers"]
+    return out
+
+
 def main():
     users_path, causes_path, md_path, json_path = sys.argv[1:5]
     rule = dict(line.rstrip("\n").split("\t") for line in open(users_path) if line.strip())
@@ -130,11 +159,18 @@ def main():
     targets, ran = {}, {}
     for spec in sys.argv[5:]:
         run, reading, log = spec.split("=")
+        adds = run.endswith("+")
+        run = run.rstrip("+")
         outcome = outcomes(log)
         read = {t["label"]: t for t in json.load(open(reading))["targets"]}
         for label, o in outcome.items():
             pkg = label[2:].split(":")[0]
-            if pkg in rule:
+            if pkg not in rule:
+                continue
+            if adds and label in targets:
+                first_run, first, first_o = targets[label]
+                targets[label] = (first_run + ", " + run, merged(first, read.get(label)), first_o)
+            else:
                 targets[label] = (run, read.get(label), o)
         ran[run] = (reading, log)
     rows, data = [], []
