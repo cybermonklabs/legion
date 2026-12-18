@@ -207,12 +207,12 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one that is retired, each wake the project's
-// controller once. The fill marks the first and the third arm and leaves the second unmarked,
-// because the second reports a claim that is failed or retired with no start of its run queued to
-// relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
-// fill stands on does not cover it.
-func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+// A claim the fill settled that then fails, and one whose session then ends (queued, its session
+// kept, no process), each wake the project's controller once. The fill marks the first and the
+// third arm and leaves the second unmarked, because the second reports a claim that runs nothing
+// with no start of its run queued to relaunch it: the record states that plainly, no send of the
+// sweep cures it, and the reason the fill stands on does not cover it.
+func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -221,8 +221,8 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 	}{
 		{name: "a claim that failed", state: supervise.StateFailed,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
-		{name: "a claim that is retired", state: supervise.StateQueued,
-			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
+		{name: "a claim whose session ended", state: supervise.StateQueued,
+			why: "the sweep sends a queued claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

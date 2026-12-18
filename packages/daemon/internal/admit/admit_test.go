@@ -469,7 +469,10 @@ func superviseOps(t *testing.T, pool *pgxpool.Pool, issue, op string) int {
 // worker is started unless the newest of its role's operations that will still act is a start.
 // Each row is the child tester's outbox and claim when the root is promoted, and how many starts
 // the promotion adds: a second start would give the same task twice, and a missing one leaves the
-// child mid-phase with nobody working it once a queued stop suspends its worker.
+// child mid-phase with nobody working it once a queued end_session ends its worker's session. A
+// claim knows three states of its session — starting (launching), running, and failed to start —
+// beside queued, a session that ended and is kept: a launching claim is live, and its launch
+// carries the task it holds, so no row reads a launch the daemon is unsure of.
 func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 	t.Parallel()
 	type seed struct {
@@ -521,20 +524,12 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 		}, want: 0},
 		{name: "a queued claim serving the generation", setup: func(s seed) { s.claim("queued", 1, 7) }, want: 1},
 		{name: "a failed claim serving the generation", setup: func(s seed) { s.claim("failed", 1, 7) }, want: 1},
-		{name: "a launch-uncertain claim holding the phase's task", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
+		{name: "a launching claim holding the phase's task", setup: func(s seed) {
+			s.claim("launching", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 0},
-		{name: "a launch-uncertain claim holding the phase's task confirmed", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
-			s.confirmedPending(1, phase.Testing)
-		}, want: 1},
-		{name: "a launch-uncertain claim holding an earlier phase's task", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
-			s.pending(1, phase.Implementing)
-		}, want: 1},
-		{name: "a claim holding the phase's task that the close's suspend will still stop", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 0)
+		{name: "a launching claim holding the phase's task that the close's end_session will still stop", setup: func(s seed) {
+			s.claim("launching", 1, 0)
 			s.pending(1, phase.Testing)
 			s.enqueue("end_session", 1)
 		}, want: 1},
@@ -542,22 +537,14 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 			s.claim("failed", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
-		{name: "a retired claim holding the phase's task", setup: func(s seed) {
-			s.claim("retired", 1, 7)
-			s.pending(1, phase.Testing)
-		}, want: 1},
 		{name: "a queued claim on its kept session holding the phase's task", setup: func(s seed) {
-			s.claim("queued", 1, 7)
-			s.pending(1, phase.Testing)
-		}, want: 1},
-		{name: "a queued claim holding the phase's task", setup: func(s seed) {
 			s.claim("queued", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
 		{name: "another daemon's live claim on the same issue and role", setup: func(s seed) { s.otherClaim("working", 0) }, want: 1},
 		{name: "a live claim still in its old tree, a carried child's turn there not over", setup: func(s seed) { s.oldTreeClaim("working", 1, 7) }, want: 1},
-		{name: "a launch-uncertain claim still in its old tree holding the phase's task", setup: func(s seed) {
-			s.oldTreeClaim("launch_uncertain", 1, 7)
+		{name: "a launching claim still in its old tree holding the phase's task", setup: func(s seed) {
+			s.oldTreeClaim("launching", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
 		{name: "another daemon's claim beside this daemon's, with the close's suspend queued", setup: func(s seed) {
