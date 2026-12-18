@@ -5611,6 +5611,11 @@
       "name": "Workflow.Faults.StaleEvidenceStalls.second_rerun_same_head",
       "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
       "test": "TestLean_Faults_StaleEvidenceStalls_second_rerun_same_head"
+    },
+    {
+      "name": "Workflow.Faults.FinishedAttesterUncovered.facts",
+      "module": "Cores.Workflow.Faults.FinishedAttesterUncovered",
+      "test": "TestLean_Faults_FinishedAttesterUncovered_facts"
     }
   ],
   "faults": [
@@ -7360,6 +7365,16 @@
       "test": "TestLean_Faults_StaleEvidenceStalls_refutes_finished",
       "valid": "Workflow.Faults.StaleEvidenceStalls.controls",
       "valid_test": "TestLean_Faults_StaleEvidenceStalls_controls"
+    },
+    {
+      "id": "finished-attester-uncovered-settle-keeps-done",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishedAttesterUncovered",
+      "refutes": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "witness": "Workflow.Faults.FinishedAttesterUncovered.refutes",
+      "test": "TestLean_Faults_FinishedAttesterUncovered_refutes",
+      "valid": "Workflow.Faults.FinishedAttesterUncovered.controls",
+      "valid_test": "TestLean_Faults_FinishedAttesterUncovered_controls"
     }
   ]
 }

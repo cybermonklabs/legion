@@ -495,6 +495,7 @@ MODULES = {
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FinishOwed",
+        "Cores.Workflow.Faults.FinishedAttesterUncovered",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -756,6 +757,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FinishOwed": [
         "Cores.Workflow.Witnesses.SettleAgain",
+    ],
+    "Cores.Workflow.Faults.FinishedAttesterUncovered": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
     ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",

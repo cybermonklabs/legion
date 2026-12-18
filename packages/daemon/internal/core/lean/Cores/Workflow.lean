@@ -75,6 +75,7 @@ import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.CoverSpec
 import Cores.Workflow.StaleEvidenceRules
 import Cores.Workflow.Faults.StaleEvidenceStalls
+import Cores.Workflow.Faults.FinishedAttesterUncovered
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk
 import Cores.Workflow.DoneOnlyStep

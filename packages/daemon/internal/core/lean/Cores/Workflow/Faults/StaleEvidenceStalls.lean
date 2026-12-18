@@ -82,14 +82,16 @@ def oldRounds : Nat → Stepping → Stepping
 def oldSettleAttestations (st : Stepping) : Stepping := oldRounds (st.s.tasks.length + 1) st
 
 /-- The rule over a settle of the attestations `p`: the settle asks the join of every attester of its input that
-implements nothing, whose own work is not on main, whose join is ready, that passed or waits for its attestation where
-its work stands, and that holds stale own evidence for an input it reads, on main or not. -/
+implements nothing, whose own work is not on main, whose join is ready, that passed, is done (LEGION 2026-12-18
+08:34Z), or waits for its attestation where its work stands, and that holds stale own evidence for an input it reads,
+on main or not. -/
 def RejoinsStale (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∃ m, (p st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
       JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
+        WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       AsksJoin (st.s.tasks.getD j default) m
@@ -413,7 +415,7 @@ theorem refutes_open : ¬ RejoinsStale oldSettleAttestations := by
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
-  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr hw) ((ownEvidenceStale_iff _ _).mp hs) hok
+  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr (Or.inr hw)) ((ownEvidenceStale_iff _ _).mp hs) hok
   rw [hm0] at hf
   cases hf
 
@@ -426,7 +428,7 @@ theorem refutes_finished : ¬ RejoinsStale oldSettleAttestations := by
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
-  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr hw) ((ownEvidenceStale_iff _ _).mp hs) hok
+  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr (Or.inr hw)) ((ownEvidenceStale_iff _ _).mp hs) hok
   rw [hm0] at hf
   cases hf
 

@@ -470,12 +470,13 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
-    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A passed attester whose own
-    -- evidence for an input it reads is stale rejoins too, so its attesting step runs again (`ownEvidenceStale`,
-    -- LEGION 2026-12-18 07:39Z).
+    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A passed or done attester whose
+    -- own evidence for an input it reads is stale rejoins too, so its attesting step runs again (`ownEvidenceStale`,
+    -- LEGION 2026-12-18 07:39Z and, for a done attester, 08:34Z); a done attester never for a stale join alone.
     if !implements t && !onMain t && ready &&
-        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked ||
+          t.state == TaskDone && ownEvidenceStale settled t) &&
+        (!joinedCurrent settled.tasks t || (t.state == TaskPassed || t.state == TaskDone) && ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»

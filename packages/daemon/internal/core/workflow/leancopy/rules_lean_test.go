@@ -2210,3 +2210,20 @@ func TestLean_Faults_StaleEvidenceStalls_refutes_finished(t *testing.T) {
 func TestLean_Faults_StaleEvidenceStalls_second_rerun_same_head(t *testing.T) {
 	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.second_rerun_same_head")
 }
+
+var faultsFinishedAttesterUncovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishedAttesterUncovered",
+	"Workflow.Faults.FinishedAttesterUncovered.facts",
+	"Workflow.Faults.FinishedAttesterUncovered.controls",
+	"Workflow.Faults.FinishedAttesterUncovered.refutes")
+
+func TestLean_Faults_FinishedAttesterUncovered_facts(t *testing.T) {
+	faultsFinishedAttesterUncovered.Check(t, "Workflow.Faults.FinishedAttesterUncovered.facts")
+}
+
+func TestLean_Faults_FinishedAttesterUncovered_controls(t *testing.T) {
+	faultsFinishedAttesterUncovered.Check(t, "Workflow.Faults.FinishedAttesterUncovered.controls")
+}
+
+func TestLean_Faults_FinishedAttesterUncovered_refutes(t *testing.T) {
+	faultsFinishedAttesterUncovered.Check(t, "Workflow.Faults.FinishedAttesterUncovered.refutes")
+}
