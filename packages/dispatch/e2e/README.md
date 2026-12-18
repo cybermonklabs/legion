@@ -237,6 +237,16 @@ module whose imports you change, needs no file written again. An import of a fil
 it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
 in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
 
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index of this
+suite in the graph: each target that runs a browser spec with its identity tags, its stack, the
+Playwright projects it runs and the spec files it runs, and each `e2e/**/*.e2e.ts` file with the
+targets that run it or the reason no CI target does.
+Every check that counts targets reads it, and `//packages/dispatch:e2e_all` runs every target in
+it.
+`//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
+a target that runs no spec, and a target whose projects are not the ones its own runner selects;
+the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

@@ -201,9 +201,9 @@ bun_test(
 # script and this package's files, which are what it reads.
 bun_test(
     name = "population_test",
-    srcs = [_POPULATION_TEST],
+    srcs = ["e2e/__tests__/population.test.ts"],
     before = _SAME_TEST_SCRIPT,
-    bun_args = [_POPULATION_TEST],
+    bun_args = ["e2e/__tests__/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
@@ -300,6 +300,31 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA,
+)
+
+# Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
+# tree the app program type-checks, which is what e2e/tools/planted-fault.ts needs of a fault
+# before it runs the row the fault is to fail; the live proofs' control patches are held to the
+# same rule (scripts/e2e/docs/control-patches.md). The faults apply from the root, so the script
+# runs there, and it exits 2 where this list is empty: a check that applied nothing has shown
+# nothing.
+_PLANTED_FAULTS = glob(
+    ["e2e/planted-faults/**/*.patch"],
+    allow_empty = True,
+)
+
+bun_script_test(
+    name = "e2e_planted_faults_apply",
+    before = GEN_API + "\n",
+    command = [
+        "bash",
+        "packages/dispatch/e2e/tools/apply-planted-faults.sh",
+    ] + ["packages/dispatch/" + patch for patch in _PLANTED_FAULTS],
+    data = _PLANTED_FAULTS + [
+        "e2e/tools/apply-planted-faults.sh",
+        ":typecheck_web_files",
+    ],
+    directory = ".",
 )
 
 # Job test-arm64: the scripts program.
@@ -499,14 +524,21 @@ filegroup(
 )
 
 # The files of this package that no browser target reads: the package's own guides beside this
-# file (AGENTS.md, README.md) and its Bazel files (this BUILD file and the .bzl files). No
-# spec, harness module, suite script or step of the browser workflow (dispatch-browser.yaml) opens
-# one, and the web build's Tailwind scans the build's root alone (web/, web/vite.config.ts), so a
-# change to one of them alone starts no browser target.
+# file (AGENTS.md, README.md), its Bazel files (this BUILD file and the .bzl files), and what the
+# tools that measure the suite read rather than what a row runs (the coverage Job and its plants,
+# the replay's recorded changes and rows, the ported reference scripts, and the planted faults a
+# tool applies to a worktree of its own). No spec, harness module, suite script or step of the
+# browser workflow (dispatch-browser.yaml) opens one, and the web build's Tailwind scans the
+# build's root alone (web/, web/vite.config.ts), so a change to one of them alone starts no
+# browser target.
 _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",
     "BUILD.bazel",
+    "e2e/planted-faults/**",
+    "e2e/tools/browser-cover/**",
+    "e2e/tools/reference/**",
+    "e2e/tools/replay/**",
 ]
 
 # What the browser step targets read of this package, every file but _E2E_UNREAD's and the spec
@@ -570,6 +602,8 @@ filegroup(
             "e2e/playwright-report/**",
             "e2e/shard-weights.json",
             "e2e/test-results/**",
+            "e2e/tools/browser-cover/**",
+            "e2e/tools/replay/**",
             "web/dist/**",
         ],
     ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
