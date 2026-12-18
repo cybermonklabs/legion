@@ -440,6 +440,14 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// An or inside a word is no or of the query's: a URL or path that holds /or/ stays whole,
 		// one plain word, and the or after it is a word too.
 		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
+		// A word that begins with or and goes on past a mark that is not a letter, a digit, a dash
+		// or an underscore is one word too: the rewrite quotes the whole word, not its or, so a
+		// path, an address or a host that begins with or reads as Postgres reads it unquoted.
+		{`or/x or y`, `or/x or y`, ``, []string{}},
+		{`or/x foo`, `or/x foo`, ``, []string{}},
+		{`or@theorem.dev`, `or@theorem.dev`, ``, []string{}},
+		{`or.example.com`, `or.example.com`, ``, []string{}},
+		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
@@ -590,13 +598,17 @@ func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 // `lantern or harbor ferry` asked for lantern, or harbor and ferry together, which the comment
 // that holds harbor alone does not hold; read as plain words it holds one of them, and the answer
 // names no operator. `lantern OR harbor ferry` keeps that reading. A query of or alone, or of
-// -or, holds no lexeme, so it answers no hit.
+// -or, holds no lexeme, so it answers no hit. A word that begins with or - an address, a host or
+// a path - is a word of its own, so a search of it finds the comment that holds it.
 func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
 	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
 	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
+	address := searchComment(t, handler, issue.Key, "alice", "write to or@theorem.dev")
+	path := searchComment(t, handler, issue.Key, "alice", "lives at or/x")
+	host := searchComment(t, handler, issue.Key, "alice", "or.example.com is down")
 	for _, c := range []struct {
 		q         string
 		operators []string
@@ -609,6 +621,10 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
 		{"or", []string{}, nil, []string{lantern, harbor}},
 		{"-or", []string{}, nil, []string{lantern, harbor}},
+		{"or@theorem.dev", []string{}, []string{address}, nil},
+		{"or/x", []string{}, []string{path}, nil},
+		{"or.example.com", []string{}, []string{host}, nil},
+		{"lantern OR or.example.com", []string{"or"}, []string{lantern, host}, []string{harbor}},
 	} {
 		body := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
 		if !slices.Equal(body.Query.Operators, c.operators) {
@@ -624,6 +640,55 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 				t.Errorf("q=%q answered the comment %s; want it left out", c.q, id)
 			}
 		}
+	}
+}
+
+// At a past time a lowercase or is a word too. The keyword legs at a cut read the query's tsquery
+// (searchQOpenerIn), which there requires each plain word, so `lantern or harbor` finds the
+// comment that held both words at the cut and not the one that held lantern alone; read as OR, it
+// found both. A query of or alone holds no word, so it answers no hit: runSearch's no-word check
+// at a cut (nodesSQL) finds none. That check answers alike with or without the rewrite, since an
+// or gives no lexeme either way, so the test reads the check's statement itself, which must read
+// the query as search gives it to Postgres (searchWebsearchText): a merge that took the raw text
+// back into it would read an or as OR there alone.
+func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: counter}, "CUTOR", "Plain or at a cut", "The keeper's list.")
+	both := w.comment(t, "The lantern by the harbor wall.")
+	alone := w.comment(t, "The lantern on the hill.")
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	answer := w.searchAt(t, keywords("lantern or harbor"), cut)
+	if answer.hit("comment", both) == nil {
+		t.Errorf("at the cut, q=%q answered %+v; want the comment %s, which held both words", "lantern or harbor", answer.Results, both)
+	}
+	if answer.hit("comment", alone) != nil {
+		t.Errorf("at the cut, q=%q answered the comment %s, which held lantern alone; want it left out", "lantern or harbor", alone)
+	}
+
+	counter.take()
+	response := countedGet(t, w.handler, withAsOf(t, "/api/v1/search/results?"+keywords("or").Encode(), cut))
+	if response.Code != http.StatusOK {
+		t.Fatalf("at the cut, q=or: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if body := decodeBody[displaymodel.SearchResponse](t, response); len(body.Results) != 0 || body.Total != 0 {
+		t.Errorf("at the cut, q=or answered %d results and total %d; want none, as a query of no word", len(body.Results), body.Total)
+	}
+	want := "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
+	checks := 0
+	for _, statement := range counter.take() {
+		if !strings.HasPrefix(strings.TrimSpace(statement), "select numnode(") {
+			continue
+		}
+		checks++
+		if !strings.HasPrefix(statement, want) {
+			t.Errorf("at the cut, q=or's no-word check sent %q; want it to begin %q", statement, want)
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("at the cut, q=or sent %d no-word checks; want 1", checks)
 	}
 }
 
