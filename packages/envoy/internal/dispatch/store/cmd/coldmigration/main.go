@@ -3,7 +3,7 @@
 // Store.Migrate from the call to its return, prints that time against --bound, and drops the
 // database.
 //
-// Why it is measured: the bound is 20 s on CI's runner. The store's tests build their templates
+// Why it is measured: the bound is 20 s. The store's tests build their templates
 // from one cold migration (storetest's Open, and the store package's own templates), so each run of
 // them pays the migration's time before the tests that need the schema start. No CI job runs this
 // command: it measures where someone runs it.

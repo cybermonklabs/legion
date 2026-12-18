@@ -36,6 +36,7 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:23f044786a350c7ca0d67af2f0c0333ffc15f27c06e25fb59204bd7ec1696daa
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3126c4210588546c7b5c9f576270498fbb08958f897761d13321b4516d3e0abb
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:83f21ab16576dc6171e698cb056cc17fe9a91815856e213811e2cb0ea1ff19e5
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:915050394be01c6c8e717c6ea994ff6173e515ece5e2c5f66260a6aa133ac999
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.
@@ -72,9 +73,10 @@
 -- alone). GitHub supplies the delivery row's inputs at the merge. A later release
 -- (`20261128154633_delivery_pull_requests_trailer_keys`) read them again through the backfill
 -- after an `edited` envelope marked them stale: `delivery.ForgetAttributionInputs` marked the
--- delivery row under the name the envelope gave the repository, before the head write, and its
--- failure handed the envelope back as a failed head write would, so a merged pull request's title
--- or body edit changed both attributions rather than the head row alone. A later release
+-- delivery row stored under the repository's canonical name (refs.Renames.Canonical), before the
+-- head write, and its failure handed the envelope back as a failed head write would, so a merged
+-- pull request's title or body edit changed both attributions rather than the head row alone. A
+-- later release
 -- (`20261215043907_delivery_pull_requests_head_repo`) made the head row's `issue_key` the pull
 -- request's issue and the delivery row its copy (`followHeadIssue`, `storeCompletedPullRequest`),
 -- and had `ForgetAttributionInputs` mark every delivery row of the pull request, the repository
@@ -88,8 +90,9 @@
 -- rows, the older-rule arm offers open before merged heads, up to `delivery.RejudgedHeadsPerPass`
 -- (50) in all. `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilt the merged
 -- unread index; `20261105070440_pull_request_heads_attribution_rule` added the rule column. Without
--- rejudging, a merged row could keep its old rule's issue indefinitely, leaving a result at no
--- basis or at the head of an issue the pull request no longer names.
+-- rejudging, a merged row could keep its old rule's issue indefinitely, since nothing else read a
+-- merged head row from GitHub again, leaving a result at no basis or at the head of an issue the
+-- pull request no longer names.
 --
 -- GitHub's `pull_request` events carry changes to an open pull request: `synchronize` for a push,
 -- `closed` for a close, merge or head-branch rename, `reopened` for a reopen, and `edited` for

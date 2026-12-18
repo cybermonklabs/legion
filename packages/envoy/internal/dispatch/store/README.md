@@ -117,7 +117,7 @@ Each such file is that one `drop index concurrently if exists` statement, and, r
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
 
 **A cold migration of the whole set is meant to stay under 20 s.**
-`cmd/coldmigration` times `Store.Migrate` of an empty database through the whole set against `--bound` and fails above it; no CI job runs it at this release, so nothing holds a change to the bound, and the store's tests build their templates from such a migration.
+`cmd/coldmigration` times `Store.Migrate` of an empty database through the whole set against `--bound` and fails above it, and the delivery target is at most 12 s; no CI job runs it at this release, so nothing holds a change to the bound, and the store's tests build their templates from such a migration.
 Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
