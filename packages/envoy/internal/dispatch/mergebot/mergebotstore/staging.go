@@ -93,7 +93,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
+	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
 		return false, err
 	}
 	// An ending active row may publish a unit hold. Observe that ending before
@@ -358,4 +358,10 @@ func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUI
 		return err == nil, err
 	})
 	return failure, err
+}
+
+// lockStagingStarts serializes the staging starts of repo, waiting past the role's default
+// statement_timeout (store.ExecLockWait): another start of the same repository holds it to its commit.
+func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

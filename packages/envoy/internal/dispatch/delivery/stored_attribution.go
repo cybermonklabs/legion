@@ -306,11 +306,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers); err != nil {
+	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
@@ -677,4 +673,15 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 		return "", nil
 	}
 	return repo, nil
+}
+
+// lockStoredPullRequestHeads takes the head lock (refs.PullRequestHeadLockKeyOf) of each repository
+// of repos, in key order, waiting past the role's default statement_timeout (store.ExecLockWait): a
+// head write of one of those repositories holds it to its commit.
+func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
+		repos, numbers)
 }
