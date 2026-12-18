@@ -22,9 +22,10 @@ test:ci --test_env=LEGION_PLATFORM
 
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
-# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
-# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
-# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
+# servers a job starts reach no test from here: the non-Go test macros add them to the env_inherit
+# of an external test alone (bazel/sh/defs.bzl#job_url_inherit), and the Go test macros refuse them
+# (bazel/go/services.bzl#JOB_URLS), so no Go test and no test whose result may be reused reads one.
+# Nor do the paths of the pinned Oh My Pi and uv
 # (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
 # them (the archive's digest, or the pinned release), and only the targets that run the tool
 # inherit its variable, so a raise of one pin re-keys its readers alone. Claude Code and Codex are
