@@ -98,6 +98,7 @@ To move a wait to another issue, add the new link first, then remove the old one
 ## 5. Put each file where it belongs
 
 Code and scripts belong on a branch of their repository, under that repository's rules.
-Attach a Markdown or text file, such as evidence, a log, query text or raw text output, to the work's Dispatch record, where search reads it.
-Put a large or binary file, such as an archive, an image or a log of gigabytes, in storage the deployment names, and link it from the work's Dispatch record: Dispatch keeps each upload in its database.
-A public gist substitutes for neither the repository branch nor the deployment's storage.
+Attach any other file the work cites to its Dispatch record with `dispatch artifact`, within the size limits that `dispatch artifact --help` gives.
+Search reads Markdown documents and no other file, so put text that a reader should find by search in a Markdown document.
+Put a file larger than those limits in storage the deployment names, and link it from the work's Dispatch record.
+A public gist substitutes for neither the repository branch nor the Dispatch record.
