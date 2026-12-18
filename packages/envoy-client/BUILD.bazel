@@ -51,7 +51,7 @@ _LONG = [
 # assembles from the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 589.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _LONG,
@@ -74,7 +74,7 @@ bun_test(
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
-    timeout = "long",
+    timeout = "moderate",
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA,
@@ -85,6 +85,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -129,6 +130,7 @@ _STALL_TAGS = [
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
+    timeout = "moderate",
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -143,6 +145,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
+    timeout = "moderate",
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -155,6 +158,7 @@ bun_test(
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
+    timeout = "moderate",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = ["src/__tests__/ci-results.live.test.ts"],
     data = _STALL_DATA,
@@ -169,6 +173,7 @@ bun_test(
 # which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
+    timeout = "moderate",
     srcs = ["src/__tests__/nats-credential.test.ts"],
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
@@ -188,6 +193,7 @@ bun_test(
 # test/route-answers.ts, so the copy assembles the API document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
+    timeout = "moderate",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -226,6 +232,8 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
+        # The slowest lane (issue_blocker) ran 49.0 s in CI's runs of 2026-12-16 to 17.
+        timeout = "moderate",
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,

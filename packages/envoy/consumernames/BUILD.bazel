@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "consumernames_test",
+    timeout = "moderate",
     srcs = [
         "family_keys_test.go",
         "family_test.go",

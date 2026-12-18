@@ -37,6 +37,7 @@ go_library(
 
 go_test(
     name = "reviewer_test",
+    timeout = "moderate",
     srcs = [
         "define_test.go",
         "helpers_test.go",

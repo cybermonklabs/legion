@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "redeliver_test",
+    timeout = "moderate",
     srcs = [
         "bound_test.go",
         "bucket_golden_test.go",

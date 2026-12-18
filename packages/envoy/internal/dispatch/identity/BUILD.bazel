@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "identity_test",
+    timeout = "moderate",
     srcs = [
         "bootlog_test.go",
         "group_rule_fold_test.go",

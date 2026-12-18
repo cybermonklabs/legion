@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "shim_test",
+    timeout = "long",
     srcs = [
         "adopt_task_test.go",
         "agentpreload_test.go",

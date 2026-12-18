@@ -134,6 +134,20 @@ The pull-request and references browser shards are selected by graph reach on re
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+## Test timeouts
+
+Each test that no tag `manual` takes out of CI carries its Bazel `timeout` in its BUILD call (or the `.bzl` call that declares it): the shortest category that holds about twice its longest passing attempt in CI's runs.
+The timeouts of 2026-12-17 come from the build-event files of the 2 scheduled runs and the 20 merge groups that passed on 2026-12-16 and 17, an attempt the cache served counting with the seconds of the run that stored it; a target written in a loop takes the longest of its group.
+A test whose call gives neither a timeout nor a size runs under `short`, 60 s, not Bazel's `moderate` (`bazel/timeouts.bzl`), so a new test that runs longer fails by name as Bazel's TIMEOUT, as does a test that slows past its timeout.
+A `deadline` never raises the timeout: deadline.sh runs the test under the lesser of the two.
+`.bazelrc` gives each category the same seconds everywhere: 60, 300, 900 and 4200.
+
+On the `pull_request` route, `targets` runs `.github/scripts/ci-targets/timeout_raises.py` after `impacted.sh`, which writes the base's tests (`bazel query 'tests(//...)'` in the base's worktree, its server loaded by bazel-diff).
+It compares each test's timeout at the head (its `timeout`, or the one its `size` implies) with the base's, or with `short` for a test the base does not hold, and fails the job by name for each raise whose line that sets it carries no comment: `timeout = "long",  # <why>`, or a comment on the line above.
+It finds that line through the head rule's instantiation stack: the first `timeout =` line, from the BUILD file's call inward, past the macros under `bazel/`, which set no test's timeout.
+Where `impacted.sh` wrote no base, the check says UNKNOWN and passes, as the selection then runs every test.
+A lowered timeout needs no reason.
+
 ## The check-state targets
 
 A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).

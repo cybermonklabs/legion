@@ -978,7 +978,7 @@ exports_files(
 # keep
 step_test(
     name = "merge_window_image",
-    timeout = "long",
+    timeout = "moderate",
     command = [
         "bash",
         "packages/envoy/merge-window-image.sh",
@@ -1091,7 +1091,6 @@ step_test(
 # keep
 step_test(
     name = "smoke_image_notices",
-    timeout = "moderate",
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
@@ -1126,6 +1125,7 @@ harness_test(
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
+    timeout = "long",
     args = [
         "--in",
         "packages/envoy",
@@ -1147,6 +1147,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_moto_cipher",
+    timeout = "moderate",
     args = [
         "--in",
         "packages/envoy",
@@ -1171,6 +1172,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
+    timeout = "long",
     args = [
         "--in",
         "packages/envoy",
@@ -1196,6 +1198,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_google",
+    timeout = "long",
     args = [
         "--in",
         "packages/envoy",
@@ -1221,6 +1224,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_github",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 594.0 s
     args = [
         "--in",
         "packages/envoy",
@@ -1260,6 +1264,7 @@ with_tools_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
+    timeout = "long",
     deadline = 1800,
     tags = [
         "exclusive",
@@ -1287,7 +1292,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "go_vet_linux",
-    timeout = "long",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 545.0 s
     args = [
         "--in",
         "packages/envoy",
@@ -1339,7 +1344,7 @@ with_tools_test(
 # keep
 step_test(
     name = "pack_envoy_binaries",
-    timeout = "long",
+    timeout = "moderate",
     command = [
         "bash",
         "scripts/pack-envoy-binaries.sh",
@@ -1393,6 +1398,7 @@ step_test(
 # keep
 step_test(
     name = "squawk_migrations",
+    timeout = "moderate",
     command = [
         "bash",
         "packages/envoy/scripts/squawk-migrations-check.sh",

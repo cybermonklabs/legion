@@ -225,6 +225,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
+    timeout = "long",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],

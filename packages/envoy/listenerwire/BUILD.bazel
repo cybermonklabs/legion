@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "listenerwire_test",
+    timeout = "moderate",
     srcs = [
         "clients_test.go",
         "deps_test.go",

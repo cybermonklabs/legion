@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "asof_test",
+    timeout = "moderate",
     srcs = [
         "absent_fields_test.go",
         "bind_test.go",

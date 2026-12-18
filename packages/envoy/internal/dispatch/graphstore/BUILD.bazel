@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "graphstore_test",
+    timeout = "moderate",
     srcs = [
         "append_only_test.go",
         "append_segments_test.go",

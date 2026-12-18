@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "transform_test",
+    timeout = "moderate",
     srcs = [
         "goextract_test.go",
         "rename_test.go",

@@ -45,6 +45,7 @@ go_library(
 
 go_test(
     name = "tmux_test",
+    timeout = "long",
     srcs = [
         "argv_test.go",
         "claude_agent_test.go",

@@ -59,6 +59,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    timeout = "moderate",
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",

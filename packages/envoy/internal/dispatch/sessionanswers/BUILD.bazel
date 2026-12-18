@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "sessionanswers_test",
+    timeout = "moderate",
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",

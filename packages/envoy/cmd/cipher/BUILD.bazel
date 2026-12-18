@@ -312,7 +312,7 @@ _CIPHER_BINARIES = [
 
 go_test(
     name = "cipher_test",
-    timeout = "long",  # keep
+    timeout = "long",
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
@@ -673,6 +673,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "cipher_modules_test",
+    timeout = "long",
     of = "cipher_test",
     args = [
         "-test.run",

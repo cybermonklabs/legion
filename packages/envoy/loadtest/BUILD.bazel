@@ -144,6 +144,7 @@ go_binary(
 
 go_test(
     name = "loadtest_test",
+    timeout = "moderate",
     srcs = [
         "accept_test.go",
         "api_test.go",
@@ -321,6 +322,7 @@ filegroup(
 # keep
 harness_test(
     name = "run_step_test",
+    timeout = "moderate",
     src = "run-step.test.sh",
     data = [
         "restart-step.sh",
@@ -367,6 +369,7 @@ tool_harness_test(
 # keep
 harness_test(
     name = "vm_test",
+    timeout = "moderate",
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],

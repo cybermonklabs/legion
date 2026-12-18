@@ -72,7 +72,7 @@ go_library(
 
 go_test(
     name = "refs_test",
-    timeout = "long",  # keep
+    timeout = "long",
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",

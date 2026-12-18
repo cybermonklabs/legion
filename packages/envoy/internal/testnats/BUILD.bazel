@@ -155,6 +155,7 @@ go_library(
 
 go_test(
     name = "testnats_test",
+    timeout = "moderate",
     srcs = [
         "callout_image_test.go",
         "callout_test.go",
@@ -339,6 +340,7 @@ exports_files(
 # keep
 go_test_part(
     name = "testnats_plain_test",
+    timeout = "moderate",
     of = "testnats_test",
     args = [],
     race = "off",

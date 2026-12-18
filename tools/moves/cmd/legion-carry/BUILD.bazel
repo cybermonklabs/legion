@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "legion-carry_test",
+    timeout = "moderate",
     srcs = [
         "jj_immutable_test.go",
         "main_test.go",

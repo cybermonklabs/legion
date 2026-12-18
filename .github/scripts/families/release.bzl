@@ -83,7 +83,7 @@ def release_targets():
     # the network, so the result is reused until an input changes.
     tool_harness_test(
         name = "release_push_test",
-        timeout = "long",
+        timeout = "moderate",
         src = "release-push.test.sh",
         data = [
             "ci-tools.sh",
@@ -148,6 +148,7 @@ def release_targets():
     # PyYAML.
     tool_harness_test(
         name = "check_release_credentials_test",
+        timeout = "moderate",
         src = "check-release-credentials.test.sh",
         data = [
             "check-release-credentials.sh",
@@ -163,6 +164,7 @@ def release_targets():
     # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
     harness_test(
         name = "check_legion_release_paths_test",
+        timeout = "moderate",
         src = "check-legion-release-paths.test.sh",
         data = [
             "check-legion-release-paths.sh",
@@ -196,6 +198,7 @@ def release_targets():
     # with the changie on PATH (.github/actions/install-changie).
     harness_test(
         name = "release_push_fold_check",
+        timeout = "moderate",
         src = "release-push.sh",
         args = [
             "fold-check",
@@ -306,7 +309,6 @@ def release_targets():
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
     harness_test(
         name = "check_legion_release_paths",
-        timeout = "long",
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [

@@ -58,6 +58,7 @@ go_library(
 
 go_test(
     name = "natscallout_test",
+    timeout = "moderate",
     srcs = [
         "account_test.go",
         "answerkeys_test.go",
@@ -645,6 +646,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "natscallout_plain_test",
+    timeout = "moderate",
     of = "natscallout_test",
     args = [
         "-test.skip",
@@ -661,6 +663,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "natscallout_go_list_test",
+    timeout = "long",
     of = "natscallout_test",
     args = [
         "-test.run",

@@ -23,7 +23,7 @@ go_binary(
 
 go_test(
     name = "dispatch-route-adopt_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = ["adopt_test.go"],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep

@@ -154,7 +154,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # keep
+    timeout = "long",
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -482,6 +482,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -499,6 +500,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    timeout = "long",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -521,6 +523,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    timeout = "long",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -538,6 +541,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    timeout = "long",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -555,6 +559,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    timeout = "long",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -577,6 +582,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    timeout = "moderate",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -599,6 +605,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
+    timeout = "moderate",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -646,6 +653,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    timeout = "long",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -702,6 +710,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
+    timeout = "long",
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",

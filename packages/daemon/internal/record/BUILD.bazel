@@ -155,7 +155,7 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
     name = "record_test",
-    timeout = "eternal",  # keep
+    timeout = "long",
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",

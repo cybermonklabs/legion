@@ -80,7 +80,7 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "intake_test",
-    timeout = "eternal",  # keep
+    timeout = "moderate",
     srcs = [
         "ackprogress_test.go",
         "approval_readers_test.go",

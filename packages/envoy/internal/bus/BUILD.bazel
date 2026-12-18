@@ -84,6 +84,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    timeout = "long",
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",

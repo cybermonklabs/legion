@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "holdrecord_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "barrier_test.go",
         "client_test.go",

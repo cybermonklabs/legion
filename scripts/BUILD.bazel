@@ -94,7 +94,7 @@ harness_test(
 # installs from the daemon's go.mod and .bun-version (both in its data).
 harness_test(
     name = "red_at_base_test",
-    timeout = "long",
+    timeout = "moderate",
     src = "red-at-base.test.sh",
     data = [
         "red-at-base.sh",
@@ -134,6 +134,7 @@ bun_test(
 # scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
 bun_test(
     name = "bun_test_semantic_line_breaks",
+    timeout = "moderate",
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
@@ -309,6 +310,7 @@ exports_files(
 # (//packages/dispatch:check_programs).
 bun_script_test(
     name = "control_issue_create_clients_settings_drops",
+    timeout = "moderate",
     before = GEN_API + """
 patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients-settings-drops.patch ||
   { echo 'control issue-create-clients-settings-drops: the patch does not apply' >&2; exit 1; }
@@ -337,6 +339,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
 # program (scripts/e2e/docs/control-patches.md).
 bun_script_test(
     name = "control_issue_create_clients_signin_scopes",
+    timeout = "moderate",
     before = GEN_API + """
 patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients-signin-scopes.patch ||
   { echo 'control issue-create-clients-signin-scopes: the patch does not apply' >&2; exit 1; }
@@ -370,6 +373,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
 # control-patches.md).
 bun_script_test(
     name = "control_live_conversation_send_order_case1",
+    timeout = "moderate",
     before = GEN_API + """
 patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case1-press-place.patch ||
   { echo 'control live-conversation-send-order-case1: the patch does not apply' >&2; exit 1; }
@@ -393,6 +397,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case1-pre
 
 bun_script_test(
     name = "control_live_conversation_send_order_case3",
+    timeout = "moderate",
     before = GEN_API + """
 patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case3-stored-time.patch ||
   { echo 'control live-conversation-send-order-case3: the patch does not apply' >&2; exit 1; }

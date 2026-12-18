@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "carry_test",
+    timeout = "long",
     srcs = [
         "audit_test.go",
         "carry_test.go",

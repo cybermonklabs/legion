@@ -61,6 +61,7 @@ def browser_targets():
     # workflow.
     harness_test(
         name = "dispatch_browser_reading_rows_test",
+        timeout = "moderate",
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
             "dispatch-browser-reading-leg-exits.sh",
@@ -84,6 +85,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's shard record.
     harness_test(
         name = "dispatch_browser_shard_record_test",
+        timeout = "moderate",
         src = "dispatch-browser-shard-record.test.sh",
         data = [
             "dispatch-browser-run-identity.sh",

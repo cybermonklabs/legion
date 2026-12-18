@@ -14,6 +14,7 @@ def github_targets():
     # this target.
     harness_test(
         name = "gh_read_test",
+        timeout = "moderate",
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
             "check-pr-text.sh",
@@ -34,6 +35,7 @@ def github_targets():
     # its line stamper.
     harness_test(
         name = "harness_pool_test",
+        timeout = "moderate",
         src = "harness-pool.test.sh",
         data = [
             "harness-pool.sh",

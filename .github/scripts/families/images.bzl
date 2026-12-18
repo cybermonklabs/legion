@@ -65,6 +65,7 @@ def images_targets():
     # Job test-arm64: the Bun pin check.
     tool_harness_test(
         name = "check_bun_version_test",
+        timeout = "moderate",
         src = "check-bun-version.test.sh",
         data = [
             "check-bun-version.sh",
@@ -134,6 +135,7 @@ def images_targets():
     # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
+        timeout = "long",  # CI's longest passing run, 2026-12-16 to 17: 238.6 s
         src = "check-image-trigger-paths.test.sh",
         data = [
             "check-image-trigger-paths.sh",
@@ -171,6 +173,7 @@ def images_targets():
     # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
+        timeout = "moderate",
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -196,6 +199,7 @@ def images_targets():
     # case reads this repository's own tool list.
     harness_test(
         name = "ci_tools_test",
+        timeout = "moderate",
         src = "ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -221,6 +225,7 @@ def images_targets():
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     harness_test(
         name = "mirror_ci_tools_test",
+        timeout = "moderate",
         src = "mirror-ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -233,6 +238,7 @@ def images_targets():
     # trees.
     tool_harness_test(
         name = "check_ci_tools_test",
+        timeout = "moderate",
         src = "check-ci-tools.test.sh",
         data = [
             "check-ci-tools.sh",
@@ -307,6 +313,7 @@ def images_targets():
     # includes workflow-run-pages.jq.
     harness_test(
         name = "dispatch_worker_image_test",
+        timeout = "moderate",
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
             "dispatch-worker-image.sh",
@@ -360,6 +367,7 @@ def images_targets():
     # cache: no-sandbox, requires-network.
     harness_test(
         name = "check_go_work_sum",
+        timeout = "moderate",
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
@@ -397,6 +405,7 @@ def images_targets():
     # testcontainers_links_test, which is its harness's target.
     harness_test(
         name = "testcontainers_links",
+        timeout = "moderate",
         src = "testcontainers_links.py",
         checkout = True,
         data = [
@@ -416,7 +425,7 @@ def images_targets():
     # are part of this test; its workspace and cache are private.
     step_test(
         name = "proof_sdk_offline",
-        timeout = "long",
+        timeout = "moderate",
         command = [
             "bash",
             ".github/scripts/proof-sdk-offline.sh",

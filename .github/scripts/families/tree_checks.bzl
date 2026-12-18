@@ -68,6 +68,7 @@ def tree_checks_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
+        timeout = "long",  # CI's longest passing run, 2026-12-16 to 17: 169.0 s
         src = "check-private-names.test.sh",
         data = [
             "check-pr-text.sh",
@@ -86,6 +87,7 @@ def tree_checks_targets():
     # Job test-arm64: the private-name check's term list.
     harness_test(
         name = "check_private_names_terms_test",
+        timeout = "moderate",
         src = "check-private-names-terms.test.sh",
         data = [
             "check-pr-text.sh",
@@ -101,6 +103,7 @@ def tree_checks_targets():
     # repository under TMPDIR, so the deployment's trusted push list cannot affect the verdict.
     harness_test(
         name = "check_private_names_port_test",
+        timeout = "moderate",
         src = "check-private-names-port.test.sh",
         data = [
             "check-private-names.sh",
@@ -176,6 +179,7 @@ def tree_checks_targets():
     # Job test-arm64: the daemon API contract number check.
     harness_test(
         name = "check_daemon_api_contract_test",
+        timeout = "moderate",
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
@@ -233,9 +237,12 @@ def tree_checks_targets():
     # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
     # the names census and the editor import check are targets of //packages/dispatch.
 
+    # One timeout for every check of the loop: moderate, as the slowest of them (check_zod_version)
+    # ran 60.3 s in CI's runs of 2026-12-16 to 17.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
+            timeout = "moderate",
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
@@ -253,11 +260,9 @@ def tree_checks_targets():
         )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
-    # compile command". It reads the two files of packages/daemon/docker/azure-cli alone, within the
-    # short timeout.
+    # compile command". It reads the two files of packages/daemon/docker/azure-cli alone.
     harness_test(
         name = "check_azure_cli_lock",
-        timeout = "short",
         src = "check-azure-cli-lock.sh",
         data = [
             "//packages/daemon:docker/azure-cli/requirements.in",
@@ -270,6 +275,7 @@ def tree_checks_targets():
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",
+        timeout = "moderate",
         src = "check-private-names.sh",
         checkout = True,
         data = ["//:tree"],
@@ -284,6 +290,7 @@ def tree_checks_targets():
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
     harness_test(
         name = "check_biome_tree",
+        timeout = "moderate",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
@@ -295,7 +302,7 @@ def tree_checks_targets():
     # install writes into the checkout, and reads every Dockerfile of the tree.
     harness_test(
         name = "check_image_build_inputs",
-        timeout = "long",
+        timeout = "moderate",
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],

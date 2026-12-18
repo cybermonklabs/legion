@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "embedqueue_test",
-    timeout = "long",  # keep
+    timeout = "long",
     srcs = [
         "active_test.go",
         "call_bound_test.go",

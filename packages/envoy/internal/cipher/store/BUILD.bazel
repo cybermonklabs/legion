@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",

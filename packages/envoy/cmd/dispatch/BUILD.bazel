@@ -274,7 +274,7 @@ go_binary(
 
 go_test(
     name = "dispatch_test",
-    timeout = "eternal",  # keep
+    timeout = "long",
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -470,6 +470,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
+    timeout = "eternal",
     of = "dispatch_test",
     deadline = 3600,
     tag = "memory",
@@ -482,6 +483,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
+    timeout = "long",
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
@@ -492,6 +494,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "dispatch_alone_test",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -510,6 +513,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
+    timeout = "long",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -540,6 +544,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
+    timeout = "long",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -611,6 +616,7 @@ go_tagged_inner(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
+    timeout = "eternal",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
         "DISPATCH_PREVIOUS_BUILD": "previous",
@@ -636,6 +642,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
+    timeout = "long",
     builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -657,6 +664,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
+    timeout = "moderate",
     base = True,
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -679,6 +687,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
+    timeout = "eternal",
     builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,

@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # node: and bun:.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",
     srcs = glob(["src/**/*.test.ts"]),
     data = glob(
         ["**"],

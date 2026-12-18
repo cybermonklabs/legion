@@ -305,7 +305,7 @@ _ROW_PROGRAMS_ENV = dict(
 # Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
-    timeout = "eternal",
+    timeout = "long",
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -372,6 +372,7 @@ bun_test(
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
 bun_test(
     name = "bun_test_controller_p0",
+    timeout = "long",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
@@ -395,6 +396,7 @@ bun_test(
 # the docs package's sources alone, whose ask glue a captured-ask row selects.
 bun_test(
     name = "bun_test_replay",
+    timeout = "long",
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
@@ -423,6 +425,7 @@ bun_test(
 # sandbox reaches. Its file is in no other lane's copy.
 bun_test(
     name = "bun_test_external",
+    timeout = "moderate",
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = _EXTERNAL_TESTS,
@@ -440,11 +443,11 @@ bun_test(
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
 # alone, no --parallel, at --timeout 1000000, which the package's `"//"` note sizes), in the sandbox
-# under block-network. Its Bazel timeout is above that guard, so a hung row ends at the guard the
-# note sizes.
+# under block-network. That guard and the target's timeout both bound a hung row, and the shorter of
+# the two ends it; the target ran up to 150.6 s in CI's runs of 2026-12-16 to 17.
 bun_test(
     name = "bun_test_score",
-    timeout = "eternal",
+    timeout = "long",
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _RIG_DATA,
@@ -474,6 +477,7 @@ harness_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
         # replay-writes.test.ts imports this schema during the typecheck.

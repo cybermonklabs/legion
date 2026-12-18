@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "ciphertoken_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "approve_only_test.go",
         "brokertoken_address_test.go",

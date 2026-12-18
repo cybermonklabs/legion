@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "mergebotstore_test",
+    timeout = "moderate",
     srcs = [
         "acceptance_gap_regression_test.go",
         "group_at_test.go",

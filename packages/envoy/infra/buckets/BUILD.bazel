@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "buckets_test",
+    timeout = "moderate",
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",

@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "mergebotgithub_test",
+    timeout = "moderate",
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",

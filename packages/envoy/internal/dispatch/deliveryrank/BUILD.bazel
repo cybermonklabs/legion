@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "deliveryrank_test",
+    timeout = "moderate",
     srcs = [
         "export_test.go",
         "load_test.go",

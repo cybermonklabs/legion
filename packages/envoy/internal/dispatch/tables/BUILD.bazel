@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "tables_test",
+    timeout = "moderate",
     srcs = [
         "inventory_test.go",
         "order_test.go",

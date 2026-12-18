@@ -98,7 +98,7 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "long",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 510.2 s
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
     data = _SUITE_DATA,
@@ -115,7 +115,7 @@ bun_test(
 # `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
-    timeout = "long",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 478.3 s
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
     data = _SUITE_DATA,
@@ -131,6 +131,7 @@ bun_test(
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -174,6 +175,7 @@ _STALL_ENV = {
 # route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
+    timeout = "moderate",
     srcs = ["extensions/envoy.test.ts"],
     before = GEN_API,
     bun_args = [
@@ -198,6 +200,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
+    timeout = "moderate",
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
@@ -221,6 +224,7 @@ bun_test(
 # LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
+    timeout = "long",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",

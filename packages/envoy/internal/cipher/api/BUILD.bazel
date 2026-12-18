@@ -72,7 +72,7 @@ go_library(
 
 go_test(
     name = "api_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",

@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "oauth_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "approve_grant_test.go",
         "bounded_reads_test.go",

@@ -55,7 +55,7 @@ go_library(
 
 go_test(
     name = "admit_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",
     srcs = [
         "accepted_ancestor_line_test.go",
         "admission_block_test.go",
@@ -282,7 +282,6 @@ go_test(
 # keep
 go_test_part(
     name = "admit_operation_race_test",
-    timeout = "short",
     of = "admit_test",
     args = [
         "-test.run",

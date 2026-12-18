@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "topology_test",
+    timeout = "long",
     srcs = [
         "command_test.go",
         "list_test.go",

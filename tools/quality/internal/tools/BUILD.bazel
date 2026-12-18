@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "tools_test",
+    timeout = "moderate",
     srcs = [
         "all_test.go",
         "depcruise_test.go",

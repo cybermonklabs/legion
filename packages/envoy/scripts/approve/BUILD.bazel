@@ -23,6 +23,7 @@ bun_test(
 # the typecheck.
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     before = GEN_API,
     command = [
         "bun",

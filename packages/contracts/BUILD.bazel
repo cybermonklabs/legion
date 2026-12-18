@@ -32,6 +32,7 @@ _GENERATED = [
 # the copy assembles it from the committed entries first (GEN_API).
 bun_test(
     name = "bun_test",
+    timeout = "long",  # CI's longest passing run, 2026-12-16 to 17: 153.4 s
     srcs = glob(["**/*.test.ts"]),
     before = GEN_API,
     data = glob(
@@ -59,6 +60,7 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = [":typecheck_files"],
 )
 

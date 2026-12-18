@@ -40,6 +40,7 @@ def workflow_checks_targets():
     # controls, which reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files_test",
+        timeout = "moderate",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -52,6 +53,7 @@ def workflow_checks_targets():
     # over fixtures of its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",
+        timeout = "moderate",
         src = "ci-workflow-rules.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -92,6 +94,7 @@ def workflow_checks_targets():
     # changes this reference too.
     step_test(
         name = "actionlint",
+        timeout = "moderate",
         command = [
             "bash",
             "-c",

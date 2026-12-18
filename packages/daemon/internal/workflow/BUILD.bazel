@@ -140,7 +140,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",

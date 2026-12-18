@@ -32,6 +32,7 @@ _LANE_DATA = glob(["**"]) + [
 # src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
+    timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
@@ -44,11 +45,10 @@ bun_test(
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
 # alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
-# PATH), refusing on GitHub Actions without one. Its Bazel timeout is above that guard, so a hung
-# row ends at the guard the note sizes.
+# PATH), refusing on GitHub Actions without one. That guard and the target's timeout, short as it
+# ran up to 11.7 s in CI's runs of 2026-12-16 to 17, both bound a hung row; the shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
@@ -58,6 +58,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",

@@ -19,6 +19,7 @@ def ci_run_targets():
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
     harness_test(
         name = "ci_leg_test",
+        timeout = "moderate",
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
@@ -63,6 +64,7 @@ def ci_run_targets():
     # embeds, checked against its sha256.
     harness_test(
         name = "ci_run_reading_test",
+        timeout = "moderate",
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
@@ -99,6 +101,7 @@ def ci_run_targets():
     # under scripts/e2e.
     harness_test(
         name = "select_e2e_proofs_test",
+        timeout = "moderate",
         src = "select-e2e-proofs.test.sh",
         data = [
             "select-e2e-proofs.sh",
@@ -129,6 +132,7 @@ def ci_run_targets():
     # lists the fixture's test files with the go on PATH.
     harness_test(
         name = "go_name_lists_test",
+        timeout = "moderate",
         src = "go-name-lists.test.sh",
         data = [
             "go_build_tags.py",
@@ -143,6 +147,7 @@ def ci_run_targets():
     # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
+        timeout = "moderate",
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -179,6 +184,7 @@ def ci_run_targets():
     # over test files of its own.
     harness_test(
         name = "bun_test_reports_test",
+        timeout = "moderate",
         src = "bun_test_reports.test.sh",
         data = [
             "bun_test_record.py",
@@ -245,6 +251,7 @@ def ci_run_targets():
     # with each test job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
     harness_test(
         name = "ci_route_test",
+        timeout = "moderate",
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
@@ -259,16 +266,34 @@ def ci_run_targets():
     # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
-    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # invocation with the base's tests it writes, over a fixture graph a fake `bazel query` answers
+    # and a fake bazel-diff over a scratch git repository.
     harness_test(
         name = "ci_targets_test",
+        timeout = "long",  # CI's longest passing run, 2026-12-16 to 17: 167.5 s
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # Job test-arm64: timeout_raises.py, the targets job's check that a test whose timeout rose says
+    # why on the line that sets it: unchanged and lowered timeouts, a raise with its reason on the
+    # line or above it and without one, a new test, a manual one, the line found through a rule's
+    # instantiation stack past the macros under bazel/, and an answer with no base or no test.
+    harness_test(
+        name = "timeout_raises_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts/ci-targets",
+            "timeout_raises_test",
+        ],
+        data = [
+            "ci-targets/timeout_raises.py",
+            "ci-targets/timeout_raises_test.py",
         ],
     )
 

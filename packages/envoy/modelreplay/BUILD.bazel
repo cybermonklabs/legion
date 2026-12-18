@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "modelreplay_test",
+    timeout = "moderate",
     srcs = [
         "cache_key_test.go",
         "cache_lock_test.go",

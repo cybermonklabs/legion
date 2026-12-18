@@ -59,6 +59,7 @@ go_test(
 # keep
 go_test_part(
     name = "host_pulumilive_test",
+    timeout = "long",
     of = "host_test",
     args = ["-test.v"],
     data = [

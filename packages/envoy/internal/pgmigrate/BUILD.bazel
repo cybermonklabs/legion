@@ -39,6 +39,7 @@ go_binary(
 
 go_test(
     name = "pgmigrate_test",
+    timeout = "moderate",
     srcs = [
         "context_cut_test.go",
         "edits_test.go",

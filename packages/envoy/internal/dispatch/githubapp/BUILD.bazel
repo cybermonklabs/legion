@@ -43,6 +43,7 @@ go_library(
 
 go_test(
     name = "githubapp_test",
+    timeout = "moderate",
     srcs = [
         "artifact_test.go",
         "branch_test.go",

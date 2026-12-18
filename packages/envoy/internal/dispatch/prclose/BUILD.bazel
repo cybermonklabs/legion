@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "prclose_test",
+    timeout = "moderate",
     srcs = [
         "close_answer_test.go",
         "close_test.go",

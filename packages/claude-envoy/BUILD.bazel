@@ -71,6 +71,7 @@ bun_script_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -123,7 +124,7 @@ _ALONE = [
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ALONE,
@@ -189,6 +190,7 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
+    timeout = "moderate",
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
@@ -229,6 +231,7 @@ bun_script_test(
 # in the one claim directory under /tmp.
 bun_test(
     name = "bun_test_stall",
+    timeout = "moderate",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,

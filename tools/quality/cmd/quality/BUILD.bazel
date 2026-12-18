@@ -37,6 +37,7 @@ go_binary(
 
 go_test(
     name = "quality_test",
+    timeout = "moderate",
     srcs = [
         "git_environment_test.go",
         "main_test.go",

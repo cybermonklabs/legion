@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "natscred_test",
+    timeout = "moderate",
     srcs = [
         "export_test.go",
         "keeper_test.go",

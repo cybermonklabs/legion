@@ -124,6 +124,7 @@ with_tools_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
+    timeout = "long",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -148,6 +149,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "plugin_schema",
+    timeout = "moderate",
     data = [
         ":pulumi-resource-envoy-infra_stamped",
         "//:bazel_pins",

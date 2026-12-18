@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "pause_test",
+    timeout = "moderate",
     srcs = [
         "commit_outcome_test.go",
         "main_test.go",

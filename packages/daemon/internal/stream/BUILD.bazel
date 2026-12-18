@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "stream_test",
+    timeout = "moderate",
     srcs = [
         "conn_test.go",
         "helpers_test.go",

@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "events_test",
+    timeout = "moderate",
     srcs = [
         "broker_revisions_test.go",
         "broker_test.go",

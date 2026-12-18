@@ -108,7 +108,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
-    timeout = "eternal",  # keep
+    timeout = "long",
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",

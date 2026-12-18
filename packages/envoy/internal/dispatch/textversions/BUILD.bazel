@@ -39,6 +39,7 @@ go_library(
 
 go_test(
     name = "textversions_test",
+    timeout = "moderate",
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",

@@ -107,6 +107,7 @@ harness_test(
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
+    timeout = "moderate",
     src = "callout-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -128,6 +129,7 @@ harness_test(
 # find the real npm and node on PATH, as --real-npm does.
 harness_test(
     name = "daemon_release_gate_test",
+    timeout = "long",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     deadline = 900,
@@ -150,6 +152,7 @@ harness_test(
 # network).
 harness_test(
     name = "dev_broker_test",
+    timeout = "moderate",
     src = "dev-broker.test.sh",
     data = [":files"],
     deadline = 900,
@@ -161,6 +164,7 @@ harness_test(
 # PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key.
 harness_test(
     name = "dev_postgres_test",
+    timeout = "moderate",
     src = "dev-postgres.test.sh",
     data = [
         ":files",
@@ -229,6 +233,7 @@ harness_test(
 # the hub's authorization callout golden of infra/core.
 harness_test(
     name = "legacy_subjects_gate_test",
+    timeout = "moderate",
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
@@ -264,6 +269,7 @@ harness_test(
 # agent-secrets, bun and psql).
 harness_test(
     name = "project_secrets_check_test",
+    timeout = "moderate",
     src = "project-secrets-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -357,7 +363,9 @@ harness_test(
 # the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
-    timeout = "long",
+    # 27.1 s in CI's runs of 2026-12-16 to 17, with a warm Go cache; 33 s on an empty one
+    # (.github/ci-notes/forced-order.md), which short's 60 s would not hold twice.
+    timeout = "moderate",
     src = "forced-order.test.sh",
     checkout = True,
     data = [
@@ -391,7 +399,7 @@ go_srcs(
 # acceptance evidence on success or failure.
 step_test(
     name = "e2e_local",
-    timeout = "long",
+    timeout = "moderate",
     command = [
         "bash",
         "packages/envoy/scripts/e2e-local-bazel.sh",
@@ -423,6 +431,7 @@ step_test(
 # keep
 harness_test(
     name = "e2e_refill",
+    timeout = "eternal",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -597,11 +606,11 @@ exports_files(
 # (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
 # (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
-# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
-# the target's 900-second bound when compilation and listing take at most five minutes; on an empty
-# Go cache
-# the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
-# end a hung run before Go prints its timeout dump.
+# longest of them, took 175 to 197 s in four-CPU build Jobs. Each target's run ends at the lesser of
+# its 900-second deadline and its timeout (bazel/timeouts.bzl), which CI's runs set.
+# The 10-minute package deadline fits a 900-second bound when compilation and listing take at most
+# five minutes; on an empty Go cache the forced-order targets' builds ended at 334 s in such a Job,
+# so the target's bound can end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -611,7 +620,7 @@ exports_files(
 # keep
 harness_test(
     name = "forced_order_daemon_test",
-    timeout = "long",
+    timeout = "moderate",
     src = "forced-order.sh",
     args = [
         "-C",
@@ -637,7 +646,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_linked_test",
-    timeout = "long",
+    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 516.5 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -789,6 +798,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
+    timeout = "moderate",
     before = GEN_API,
     command = [
         "bun",
@@ -814,6 +824,7 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
+    timeout = "moderate",
     before = GEN_API,
     command = [
         "bun",
@@ -903,7 +914,9 @@ sh_binary(
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
-        timeout = "eternal",
+        # previous ran up to 203.5 s in CI's runs of 2026-12-16 to 17; first-rollout builds the same
+        # way from an older commit.
+        timeout = "long",
         command = [
             "packages/envoy/scripts/dispatch-build-prepare.sh",
             "builder",

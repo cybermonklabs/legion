@@ -148,7 +148,7 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",  # keep
+    timeout = "long",
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -372,6 +372,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
+    timeout = "long",
     of = "pmdoc_test",
     args = [
         "-test.run",

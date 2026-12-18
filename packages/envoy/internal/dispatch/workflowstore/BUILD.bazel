@@ -24,7 +24,7 @@ go_library(
 
 go_test(
     name = "workflowstore_test",
-    timeout = "long",  # keep
+    timeout = "moderate",
     srcs = [
         "commits_test.go",
         "plans_join_test.go",

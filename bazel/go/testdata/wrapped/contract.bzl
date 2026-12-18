@@ -55,6 +55,8 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
+        # The deadline stays 65 only under a timeout that holds it; under short it would be 60.
+        timeout = "moderate",
         tags = ["no-sandbox"],
     )
     go_test_part(
@@ -62,6 +64,7 @@ def wrapper_contract_tests():
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         cacheable = True,
+        timeout = "moderate",
     )
     go_test_part(
         name = "part_tools_test",
@@ -70,6 +73,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         cacheable = True,
+        timeout = "moderate",
     )
     go_test_part(
         name = "explicit_external_test",
@@ -77,6 +81,7 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["external"],
         cacheable = True,
+        timeout = "moderate",
     )
     go_test_part(
         name = "network_cacheable_test",
@@ -91,6 +96,7 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestFullDeadline$$"],
         deadline = 480,
         cacheable = True,
+        timeout = "long",
     )
     # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
     # deadline its base carries, so the part is the Go test binary itself, which a runner calls
@@ -118,6 +124,15 @@ def wrapper_contract_tests():
     _require(no_deadline_part["kind"] == "go_test", "no_deadline_part_test is a %s, not the Go test binary" % no_deadline_part["kind"])
     _require(not [tag for tag in no_deadline_part["tags"] if tag.startswith("deadline:")], "no_deadline_part_test kept a deadline tag: %r" % (no_deadline_part["tags"],))
     _require("deadline:65" in native.existing_rule("deadline_base_test")["tags"], "deadline_base_test lost the deadline no_deadline_part_test drops")
+    # A deadline longer than the timeout's seconds is cut to them (bazel/timeouts.bzl): a test that
+    # gives no timeout runs under short, so deadline.sh's TERM comes at 60 s, not 120.
+    go_test_part(
+        name = "cut_deadline_test",
+        of = "deadline_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        deadline = 120,
+        cacheable = True,
+    )
     go_test(
         name = "plain_test",
         srcs = ["pipeline_test.go"],
@@ -295,7 +310,12 @@ def wrapper_contract_tests():
     _require("external" in native.existing_rule("explicit_external_test")["tags"], "cacheable removed an explicit external tag")
     _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
-    _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
+    _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost the Bazel timeout it gives")
+    cut = native.existing_rule("cut_deadline_test")
+    _require(cut["timeout"] == "short", "a test that gives no timeout runs under %r, want short" % (cut["timeout"],))
+    _require(cut["args"][0] == "60", "a 120 s deadline under short reaches deadline.sh as %r, want 60, the timeout's seconds" % (cut["args"][0],))
+    _require("deadline:120" in cut["tags"], "the deadline tag lost the declared 120 s, got %r" % (cut["tags"],))
+    _require(native.existing_rule("plain_test")["timeout"] == "short", "an unwrapped test that gives no timeout runs under %r, want short" % (native.existing_rule("plain_test")["timeout"],))
     plain = native.existing_rule("plain_test")
     _require(plain["kind"] == "go_test", "an unwrapped test gained a wrapper")
     _require(list(plain["args"]) == ["-test.paniconexit0", "-test.run", "^TestNoTools$$"], "an unwrapped test's args changed")

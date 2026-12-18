@@ -35,6 +35,7 @@ go_binary(
 
 go_test(
     name = "dispatch-modules_test",
+    timeout = "moderate",
     srcs = [
         "baseline_test.go",
         "check_test.go",

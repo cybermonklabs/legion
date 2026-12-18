@@ -17,6 +17,8 @@ A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test wit
 A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it, and the tag alone places it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A test's `timeout` is in its call too, the shortest category that holds about twice its longest passing run in CI; a test that gives neither a timeout nor a size runs under `short`, 60 s, not Bazel's `moderate` (`bazel/timeouts.bzl`), and a `deadline` never raises it.
+A change that raises a test's timeout, or gives a new test more than `short`, writes why in a comment on that line; on a pull request the `targets` job fails a raise without one ([test timeouts](../../.github/ci-notes/ci-job-targets.md#test-timeouts)).
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.

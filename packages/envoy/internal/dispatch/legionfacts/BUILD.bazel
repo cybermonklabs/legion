@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "legionfacts_test",
+    timeout = "moderate",
     srcs = [
         "admission_block_test.go",
         "admission_page_timing_farm_test.go",
