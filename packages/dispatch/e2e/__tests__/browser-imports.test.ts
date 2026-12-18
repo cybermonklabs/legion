@@ -464,6 +464,84 @@ test("a module with an entry may give a file call no path the walk cannot resolv
   expect(groupInputs(wholeLane, "/", more(variable))).toContain("p/web/data/a.json");
 });
 
+test("a path the environment gives is unresolved: a module with an entry may not give it a file call", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  // Quality10500's and Deep10500's case: FIXTURE_PATH may name a file of the tree.
+  const fromEnv = `import { existsSync, readFileSync } from "node:fs";
+    const fixture = process.env.FIXTURE_PATH!; if (existsSync(fixture)) readFileSync(fixture);`;
+  expect(() => groupInputs(unitRequest, "/", more(fromEnv))).toThrow(
+    "a path the walk cannot resolve"
+  );
+  expect(groupInputs({ ...unitRequest, outside: ["web/reads.ts"] }, "/", more(fromEnv))).toContain(
+    "p/web/reads.ts"
+  );
+});
+
+test("a resolve call's relative specifier names a path of the tree, held to the entry", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const declared = { ...unitRequest, reads: { "web/reads.ts": ["p/web/fixture.json"] } };
+  for (const call of [
+    `Bun.resolveSync("./b.json", import.meta.dir)`,
+    `require.resolve("./b.json")`,
+    `fileURLToPath(import.meta.resolve("./b.json"))`,
+  ]) {
+    const source = `import { readFileSync } from "node:fs"; readFileSync(${call});`;
+    expect(() => groupInputs(declared, "/", more(source))).toThrow(
+      "web/reads.ts reads p/web/b.json"
+    );
+  }
+  // A bare specifier of a package outside the workspaces is the install's: no file of the tree.
+  const installed = `import { readFileSync } from "node:fs";
+    readFileSync(Bun.resolveSync("tailwindcss/theme.css", import.meta.dir));`;
+  expect(groupInputs(declared, "/", more(installed))).toContain("p/web/reads.ts");
+});
+
+test("a resolve call naming a workspace package is held as a listing of that package", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  // lib/src/sub.ts is in the closure already (a.test.ts imports it); lib/data.json is not.
+  const files = { "lib/package.json": "x", "lib/src/sub.ts": "x", "lib/data.json": "x" };
+  const source = `import { readFileSync } from "node:fs";
+    readFileSync(Bun.resolveSync("@w/lib/sub", import.meta.dir));`;
+  const declared = { ...unitRequest, files, reads: { "web/reads.ts": ["lib/package.json"] } };
+  expect(() => groupInputs(declared, "/", more(source))).toThrow(
+    "web/reads.ts lists lib, and its entry names not lib/data.json"
+  );
+});
+
+test("a file or process function used but as a direct call is refused in a module with an entry", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const declared = { ...unitRequest, reads: { "web/reads.ts": ["p/web/fixture.json"] } };
+  for (const source of [
+    // An alias of a named import.
+    `import { readFileSync } from "node:fs"; const read = readFileSync; read("./b.json");`,
+    // A promises chain off the namespace.
+    `import * as fs from "node:fs"; await fs.promises.readFile("./b.json");`,
+    // A function passed as a value.
+    `import { readFileSync } from "node:fs"; ["./b.json"].map(readFileSync);`,
+    // A destructured require.
+    `const { readFileSync: rf } = require("node:fs"); const read = rf; read("./b.json");`,
+    // child_process passed as a value.
+    `import { execFileSync } from "node:child_process"; const run = execFileSync; run("cat", ["./b.json"]);`,
+    // Bun.file as a value.
+    `const open = Bun.file; open("./b.json");`,
+  ]) {
+    expect(() => groupInputs(declared, "/", more(source))).toThrow("used but as a direct call");
+  }
+  // A direct call with a resolvable path, `constants`, and a type use pass.
+  const direct = `import { readFileSync, constants, type Stats } from "node:fs";
+    const flag: number = constants.R_OK; let s: Stats | undefined; readFileSync("web/fixture.json");`;
+  expect(groupInputs(declared, "/", more(direct))).toContain("p/web/fixture.json");
+  // A destructured require's direct call is a file call with its path checked.
+  const required = `const { readFileSync } = require("node:fs"); readFileSync("./hidden.json");`;
+  expect(() => groupInputs(declared, "/", more(required))).toThrow(
+    "web/reads.ts reads p/hidden.json"
+  );
+});
+
 test("a module declared outside-only may give a file call a path from its caller, and is still held to each path the walk resolves", () => {
   const more = (source: string) => (path: string) =>
     relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);

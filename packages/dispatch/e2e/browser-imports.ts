@@ -520,7 +520,12 @@ type Resolved = { readonly path: string; readonly computed: boolean } | "outside
  * holding one) with literal parts, a computed part making the path a directory listed below it.
  * A path the walk cannot resolve is reported as such, which a unit closure refuses.
  */
-export function literalReads(source: string, path: string, cwd?: string): LiteralRead[] {
+export function literalReads(
+  source: string,
+  path: string,
+  cwd?: string,
+  workspaces: ReadonlyMap<string, string> = new Map()
+): LiteralRead[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -560,32 +565,43 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
       return cwd === undefined ? undefined : { path: resolve(cwd, text), computed: false };
     }
     if (ts.isIdentifier(node)) return bindings.get(node.text);
-    // A path the environment gives (`process.env.X`) or a package the install resolves
-    // (`Bun.resolveSync`, `require.resolve`, `import.meta.resolve`) is no file of the tree.
-    if (
-      ts.isPropertyAccessExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "env" &&
-      ts.isIdentifier(node.expression.expression) &&
-      node.expression.expression.text === "process"
-    ) {
-      return "outside";
-    }
+    // A resolution (`Bun.resolveSync(spec, dir)`, `require.resolve(spec)`,
+    // `import.meta.resolve(spec)`) names: for a relative specifier, that path from its base; for a
+    // bare one, a file of the install, no file of the tree, unless it names a workspace package
+    // (`@legion/x/...`), which is the tree: held as a listing of that package's directory, as which
+    // of its files the specifier resolves to depends on the package's exports. A path the
+    // environment gives (`process.env.X`) may name a
+    // file of the tree: it stays unresolved, which only a whole-lane or WEB_OUTSIDE module may
+    // give a file call.
     if (ts.isCallExpression(node)) {
       const name = ts.isPropertyAccessExpression(node.expression)
         ? node.expression.name.text
         : ts.isIdentifier(node.expression)
           ? node.expression.text
           : "";
-      if (["resolveSync", "resolve"].includes(name) && !isJoin(node.expression)) return "outside";
-      if (
-        ts.isPropertyAccessExpression(node.expression) &&
-        name === "resolve" &&
-        ((ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === "require") ||
-          isMeta(node.expression, ["resolve"]))
-      ) {
-        return "outside";
+      const receiver = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.expression
+        : undefined;
+      const isResolution =
+        receiver !== undefined &&
+        ((name === "resolveSync" && ts.isIdentifier(receiver) && receiver.text === "Bun") ||
+          (name === "resolve" &&
+            ((ts.isIdentifier(receiver) && receiver.text === "require") ||
+              (ts.isMetaProperty(receiver) && receiver.name.text === "meta"))));
+      if (isResolution) {
+        const spec = node.arguments[0] !== undefined ? literal(node.arguments[0]) : undefined;
+        if (spec === undefined) return undefined;
+        if (spec.startsWith("/")) return "outside";
+        if (spec.startsWith("./") || spec.startsWith("../")) {
+          const base =
+            name === "resolveSync" ? pathOf(node.arguments[1]) : { path: here, computed: false };
+          if (base === undefined || base === "outside") return base;
+          return { path: join(base.path, spec), computed: base.computed };
+        }
+        const parts = spec.split("/");
+        const pkg = spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+        const dir = workspaces.get(pkg);
+        return dir === undefined ? "outside" : { path: dir, computed: true };
       }
       // `fileURLToPath(url)` and `pathToFileURL(path)` name the path they are given.
       if (["fileURLToPath", "pathToFileURL"].includes(name) && node.arguments.length === 1) {
@@ -639,6 +655,26 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
   // `request.open("POST")` or a `menu.open("slash")` is none.
   const fsCalls = new Map<string, string>();
   const fsNamespaces = new Set<string>();
+  // The names this module gives child_process's functions and namespaces: a direct call starts a
+  // process (READS_FILES makes the module a reader), any other use hides what it starts.
+  const processCalls = new Set<string>();
+  const processNamespaces = new Set<string>();
+  const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
+  const PROCESS_MODULE = /^(?:node:)?child_process$/;
+  /** Records the names a module gives an fs or child_process import or `require`. */
+  const record = (
+    module: string,
+    namespace: string | undefined,
+    named: readonly (readonly [local: string, original: string])[]
+  ) => {
+    const isFs = FS_MODULE.test(module);
+    if (!isFs && !PROCESS_MODULE.test(module)) return;
+    if (namespace !== undefined) (isFs ? fsNamespaces : processNamespaces).add(namespace);
+    for (const [local, original] of named) {
+      if (isFs) fsCalls.set(local, original);
+      else processCalls.add(local);
+    }
+  };
   function bind(node: TypeScript.Node): void {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       // A string constant (`const FIXTURE = "./x.json"`), a path, or a Glob a scan may be run of.
@@ -659,23 +695,122 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      /^(?:node:)?fs(?:\/promises)?$/.test(node.moduleSpecifier.text) &&
-      node.importClause
+      node.importClause &&
+      !node.importClause.isTypeOnly
     ) {
       const clause = node.importClause;
-      if (clause.name) fsNamespaces.add(clause.name.text);
       const bound = clause.namedBindings;
-      if (bound && ts.isNamespaceImport(bound)) fsNamespaces.add(bound.name.text);
-      if (bound && ts.isNamedImports(bound)) {
-        for (const element of bound.elements) {
-          fsCalls.set(element.name.text, (element.propertyName ?? element.name).text);
-        }
+      const namespace = bound && ts.isNamespaceImport(bound) ? bound.name.text : clause.name?.text;
+      const named =
+        bound && ts.isNamedImports(bound)
+          ? bound.elements
+              .filter((element) => !element.isTypeOnly)
+              .map(
+                (element) =>
+                  [element.name.text, (element.propertyName ?? element.name).text] as const
+              )
+          : [];
+      record(node.moduleSpecifier.text, namespace, named);
+      if (clause.name && namespace !== clause.name.text)
+        record(node.moduleSpecifier.text, clause.name.text, []);
+    }
+    // `const fs = require("node:fs")`, `const { readFileSync: rf } = require("node:fs")`.
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      ts.isIdentifier(node.initializer.expression) &&
+      node.initializer.expression.text === "require" &&
+      node.initializer.arguments[0] !== undefined &&
+      ts.isStringLiteral(node.initializer.arguments[0])
+    ) {
+      const module = node.initializer.arguments[0].text;
+      if (ts.isIdentifier(node.name)) record(module, node.name.text, []);
+      if (ts.isObjectBindingPattern(node.name)) {
+        record(
+          module,
+          undefined,
+          node.name.elements.flatMap((element) =>
+            ts.isIdentifier(element.name)
+              ? [
+                  [
+                    element.name.text,
+                    element.propertyName?.getText(file) ?? element.name.text,
+                  ] as const,
+                ]
+              : []
+          )
+        );
       }
     }
     ts.forEachChild(node, bind);
   }
   bind(file);
   function visit(node: TypeScript.Node): void {
+    // A node:fs binding used but as a direct call (`const read = readFileSync`,
+    // `fs.promises.readFile(p)`, a callback) hides the path of the call it makes: unresolved. A
+    // type position, its own import and `constants` read no file.
+    const isBinding = (name: string) =>
+      fsCalls.has(name) ||
+      fsNamespaces.has(name) ||
+      processCalls.has(name) ||
+      processNamespaces.has(name);
+    const isNamespace = (name: string) => fsNamespaces.has(name) || processNamespaces.has(name);
+    // `Bun.file` and `Bun.write` used but as a direct call hide their path alike.
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "Bun" &&
+      ["file", "write"].includes(node.name.text) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+      !ts.isTypeNode(node.parent)
+    ) {
+      const where = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+      found.push({
+        path: "",
+        listed: false,
+        unresolved: `line ${where}: ${node.parent.getText(file).slice(0, 120)} (Bun.${node.name.text} used but as a direct call)`,
+      });
+    }
+    if (
+      ts.isIdentifier(node) &&
+      isBinding(node.text) &&
+      fsCalls.get(node.text) !== "constants" &&
+      // The binding's own declaration (`const fs = require(...)`, a destructured name).
+      !(
+        (ts.isVariableDeclaration(node.parent) || ts.isBindingElement(node.parent)) &&
+        node.parent.name === node
+      ) &&
+      !(ts.isBindingElement(node.parent) && node.parent.propertyName === node)
+    ) {
+      let ancestor: TypeScript.Node | undefined = node.parent;
+      let skip = false;
+      while (ancestor !== undefined && !ts.isSourceFile(ancestor)) {
+        if (ts.isImportDeclaration(ancestor) || ts.isTypeNode(ancestor)) {
+          skip = true;
+          break;
+        }
+        ancestor = ancestor.parent;
+      }
+      const parent = node.parent;
+      const directCall = ts.isCallExpression(parent) && parent.expression === node;
+      const namespaceCall =
+        isNamespace(node.text) &&
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === node &&
+        (parent.name.text === "constants" ||
+          (parent.name.text !== "promises" &&
+            ts.isCallExpression(parent.parent) &&
+            parent.parent.expression === parent));
+      if (!skip && !directCall && !namespaceCall) {
+        const where = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+        found.push({
+          path: "",
+          listed: false,
+          unresolved: `line ${where}: ${parent.getText(file).slice(0, 120)} (a file or process function used but as a direct call)`,
+        });
+      }
+    }
     if (ts.isCallExpression(node)) {
       // The node:fs call this is, by the module's own name for it, if any.
       const callee = ts.isIdentifier(node.expression)
@@ -839,7 +974,8 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
       for (const { path: named, listed, unresolved } of literalReads(
         read(path) ?? "",
         path,
-        packageDir
+        packageDir,
+        workspaces
       )) {
         if (unresolved !== undefined) {
           if (!wholeLane && !outsideOnly) {
