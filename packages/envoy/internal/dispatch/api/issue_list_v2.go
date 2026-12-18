@@ -227,13 +227,13 @@ func (o v2Order) name() string {
 // indexes hold; a filtered set's other text is its page (paged). stored marks the plain keys and
 // count that read priority= and advances= from priority_members and issue_resolved
 // (issueChainFilterTermsV2Stored), and counted the plain keys that count every issue the filters
-// keep beside the page. order is the order of every text that has one: a count, a changed_after
-// set's texts and a first page's key statement are written in the status order alone. A plain page
-// in the one board order reads its keys straight from that order's index
-// (issuePlainRankListingV2Query), each over every project (everyProject: the request names none) or
-// the projects it names, and routed is such a page, and its count, that cuts route_status in SQL
-// (routeStatusPredicate). continued is the key statement of a first page with continuation=true
-// (dispatch://INFRA-7641), which reads the list's keys once: for the plain set across every
+// keep beside the page. order is the order of every text that has one: a count and a changed_after
+// set's texts are written in the status order alone. A plain page in the one board order reads its
+// keys straight from that order's index (issuePlainRankListingV2Query), each over every project
+// (everyProject: the request names none) or the projects it names, and routed is such a page, and
+// its count, that cuts route_status in SQL (routeStatusPredicate). continued is the key statement
+// of a first page with continuation=true (dispatch://INFRA-7641), in its order, which reads the
+// list's keys once: for the plain set across every
 // project and over one project (ProjectScan), the index form plus each form of the filter terms
 // (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key= each
 // form of the filter terms, pinned or not, each answering the page's keys and the count and
@@ -808,7 +808,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // beside their page (issuePlainListingV2Query), each text with an order in every order but the
 // keys counted beside their page, which the status order alone reads; the unpinned keys in the one
 // board order over every project apart from those over the projects named, and the routed keys and
-// count of that order; plus the continued key statements, in the status order alone: the index
+// count of that order; plus the continued key statements, in every order: the index
 // form (issuePlainIndexContinuedV2Query), each form of the filter terms and each with its routes
 // form (issueContinuedListingV2Query); for each set of the list's own filters, the paged and the
 // routes text, pinned or not, in every order, a changed_after set's texts, in the status order
@@ -850,12 +850,14 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				add(v2IssueListTextKey{filters: plain, order: order, routed: true, everyProject: true})
 			}
 		}
-		texts[v2IssueListTextKey{filters: plain, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan)
-		for _, pinned := range []bool{false, true} {
-			for _, routes := range []bool{false, true} {
-				for _, terms := range v2IssueFilterTermsForms(false) {
-					key := v2IssueListTextKey{filters: plain, pinned: pinned, routes: routes, continued: true, terms: terms}
-					texts[key] = issueContinuedListingV2Query(plain, pinned, terms, routes)
+		for _, order := range v2Orders {
+			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan, order)
+			for _, pinned := range []bool{false, true} {
+				for _, routes := range []bool{false, true} {
+					for _, terms := range v2IssueFilterTermsForms(false) {
+						key := v2IssueListTextKey{filters: plain, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
+						texts[key] = issueContinuedListingV2Query(plain, pinned, terms, routes, order)
+					}
 				}
 			}
 		}
@@ -884,10 +886,10 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				for _, order := range v2Orders {
 					key.order = order
 					texts[key] = issueFilteredListingV2Query(set, pinned, routes, order)
-				}
-				for _, terms := range v2IssueFilterTermsForms(set.hasFilter()) {
-					key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes, continued: true, terms: terms}
-					texts[key] = issueContinuedListingV2Query(set, pinned, terms, routes)
+					for _, terms := range v2IssueFilterTermsForms(set.hasFilter()) {
+						continued := v2IssueListTextKey{filters: set, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
+						texts[continued] = issueContinuedListingV2Query(set, pinned, terms, routes, order)
+					}
 				}
 			}
 		}
@@ -1786,11 +1788,11 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 // v2IssueListRead is one /api/v2 issue-list request with at least one of the list's own filters,
 // or a first page with continuation=true of the plain list, as its texts bind it: the set of
 // filters its texts are built for, the order it reads (a changed_after read's is always the status
-// order, its texts' own being last_event_id's, and a first page with continuation=true reads the
-// status order alone), the parameters $1 to $19 every such text but an index key statement binds
-// first (common, issueFilteredListingV2Query's), and what the texts bind after or in place of them
-// (projects and statuses for the index key statement when index is true); and terms, the form of
-// key statement its filters need where it is a first page with continuation=true
+// order, its texts' own being last_event_id's), the parameters $1 to $19 every such text but an
+// index key statement binds first (common, issueFilteredListingV2Query's), and what the texts bind
+// after or in place of them (projects and statuses for the index key statement when index is
+// true); and terms, the form of key statement its filters need where it is a first page with
+// continuation=true
 // (v2IssueFilterTermsOf).
 type v2IssueListRead struct {
 	filters     v2IssueFilterSet
@@ -1876,7 +1878,7 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 // holds the access clause again, so every statement enforces it. moved asks for each item's move
 // (moved=true). A first page with continuation=true reads its items by the keys its key statement
 // answered (readContinuedFirstPage), and a later page its kept keys (answerLaterIssueListV2), each
-// through it in the status order.
+// through it, and puts them back in the kept order (inKeptOrder).
 func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool, pageKeys []string, order v2Order) ([]issueListItemV2, error) {
 	arguments := []any{
 		[]string{}, []string{}, "",

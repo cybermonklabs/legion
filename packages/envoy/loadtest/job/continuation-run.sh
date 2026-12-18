@@ -205,8 +205,9 @@ render_mode() {
       # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the two
       # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
       # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; the
-      # timed phases: 400 first pages, each writing up to 714 key rows, [measured] at up to about
-      # 1.8 s in negative-control-1, 400 later pages and two walks of up to 714 pages per list; and
+      # timed phases: 400 first pages and the largest list's 200 in the one board order, each
+      # writing up to 714 key rows, [measured] at up to about 1.8 s in negative-control-1, 400 later
+      # pages and two walks of up to 714 pages per list; and
       # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more
       # of settled readings. 5 h holds that, under the class's 43,200 s.
       # cpu: a timed run, whose CPU request equals its limit (references/timing.md), as INFRA-7548's

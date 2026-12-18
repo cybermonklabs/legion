@@ -40,7 +40,7 @@ const (
 	// continuationAgent is the User-Agent of every request of the cost run and the check, before
 	// the request's form, so the access log names each form and never a token.
 	continuationAgent = "loadgen-continuation/"
-	// continuationRequests is how many answers each of the cost run's eight timed groups holds.
+	// continuationRequests is how many answers each of the cost run's nine timed groups holds.
 	continuationRequests = 200
 	// continuationLimit is every page's limit: a chunk of the kept keys, the most a page asks.
 	continuationLimit = continuation.ChunkSize
@@ -110,6 +110,9 @@ const (
 	// continuationDirtySuffix ends the form of each dirty group (first-<list>-dirty10): the first
 	// pages of a list sent once a tenth of issues' heap pages are dirtied.
 	continuationDirtySuffix = "-dirty10"
+	// continuationRankSuffix ends the form of the largest list's first pages in the one board order
+	// (first-issues-rank): sort=rank, which reads issues_rank_order.
+	continuationRankSuffix = "-rank"
 	// dirtyShareMinPercent and dirtyShareMaxPercent bound the share of issues' pages a dirty group
 	// dirties, in percent of relpages, and dirtyShareMinPercent the share the visibility map then
 	// does not mark all-visible: a dirty group outside them did not dirty a tenth of the heap, and
@@ -143,6 +146,11 @@ func newContinuationProjectList(key string) continuationList {
 // firstTarget is the target of the list's first page that keeps the list.
 func (l continuationList) firstTarget() string {
 	return l.Path + "?limit=" + strconv.Itoa(continuationLimit) + "&continuation=true"
+}
+
+// rankFirstTarget is firstTarget in the one board order, sort=rank.
+func (l continuationList) rankFirstTarget() string {
+	return l.firstTarget() + "&sort=rank"
 }
 
 // continuationClient sends the cost run's and the check's requests, one at a time, as one caller:
@@ -382,13 +390,14 @@ type continuationMade struct {
 	second string
 }
 
-// firstPages sends continuationRequests first pages of list with continuation=true as form, and
-// answers the continuations they made; a run of them that made none is an error.
-func (c *continuationClient) firstPages(ctx context.Context, list continuationList, form string) ([]continuationMade, error) {
+// firstPages sends continuationRequests first pages of list with continuation=true, each to target
+// (firstTarget, or rankFirstTarget), as form, and answers the continuations they made; a run of
+// them that made none is an error.
+func (c *continuationClient) firstPages(ctx context.Context, list continuationList, target, form string) ([]continuationMade, error) {
 	var made []continuationMade
 	for range continuationRequests {
 		at := time.Now()
-		page, err := c.get(ctx, list.firstTarget(), form)
+		page, err := c.get(ctx, target, form)
 		if err != nil {
 			return nil, err
 		}
@@ -420,14 +429,14 @@ func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) 
 // timeContinuationList runs the timed phases of list, one request at a time (README.md, "The
 // continuation cost run in a Job"): continuationRequests first pages with continuation=true (form
 // first-<list>), the second pages their links name (second-<list>), a walk of a new continuation
-// to its last page (walk-<list>, outside the eight groups), and that last page's link sent
+// to its last page (walk-<list>, outside the nine groups), and that last page's link sent
 // continuationRequests times (last-<list>), each later page inside the life of the continuation
 // it reads, which the run refuses to cross. quiet, where set, waits before each of the three
 // timed phases until the database is quiet (continuationCost.quiet) and answers when it found it
 // so. pages, where set, runs right after the wait before the first pages, before the first
 // request, with the phase's name (first-<list>; continuationCost.readIssuesPages). Where the wait
 // is past the latest start of the continuations a phase reads (continuationLatestStart), they are
-// made again outside the eight groups, continuationRequests first pages (fresh-first-<list>) for
+// made again outside the nine groups, continuationRequests first pages (fresh-first-<list>) for
 // the second pages or a new walk for the last pages, and the database waited for again, so no
 // phase reads an expired list; timed.Renewed names each phase they were made again for. wal, where
 // set, reads pg_stat_wal before the first pages, once the database is quiet, and after them (after
@@ -450,7 +459,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 			return timed, err
 		}
 	}
-	continuations, err := c.firstPages(ctx, list, "first-"+list.Name)
+	continuations, err := c.firstPages(ctx, list, list.firstTarget(), "first-"+list.Name)
 	if err != nil {
 		return timed, err
 	}
@@ -470,7 +479,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		timed.Renewed = append(timed.Renewed, "second-"+list.Name)
 		fmt.Printf("continuation-cost: the database went quiet %s after the first continuation second-%s reads was made, past its latest start of %s: %d continuations are made again (fresh-first-%s)\n",
 			at.Sub(continuations[0].at).Round(time.Second), list.Name, continuation.Life-continuationPhaseReserve, continuationRequests, list.Name)
-		if continuations, err = c.firstPages(ctx, list, "fresh-first-"+list.Name); err != nil {
+		if continuations, err = c.firstPages(ctx, list, list.firstTarget(), "fresh-first-"+list.Name); err != nil {
 			return timed, err
 		}
 	}
@@ -1142,11 +1151,12 @@ const (
 	continuationNoField = "no continuation field"
 )
 
-// continuationForms are the cost run's eight timed groups, in the report's order: each list's first
-// pages, its first pages on a heap a tenth of whose pages are dirtied (first-<list>-dirty10), its
-// second pages and its last pages.
+// continuationForms are the cost run's nine timed groups, in the report's order: each list's first
+// pages, its first pages on a heap a tenth of whose pages are dirtied (first-<list>-dirty10), the
+// largest list's first pages in the one board order (first-issues-rank), and each list's second
+// pages and its last pages.
 var continuationForms = []string{
-	"first-issues", "first-issues" + continuationDirtySuffix, "second-issues", "last-issues",
+	"first-issues", "first-issues" + continuationDirtySuffix, "first-issues" + continuationRankSuffix, "second-issues", "last-issues",
 	"first-project", "first-project" + continuationDirtySuffix, "second-project", "last-project",
 }
 
@@ -1297,7 +1307,7 @@ type continuationVerdict struct {
 }
 
 // judgeContinuationLines groups lines and holds each group to the read limits. Under --by form
-// (the cost run's) the groups are its eight forms, each passing only with exactly
+// (the cost run's) the groups are its nine forms, each passing only with exactly
 // continuationRequests answers, every one of status 200, p95 at most 300 ms and p99 at most 1 s of
 // elapsed_ms; a line of another form of the run (its walks, its measurements, its preflight) is
 // counted outside the groups, and a line of no form of the run is passed over. Under --by
@@ -1458,7 +1468,7 @@ var errContinuationVerdict = errors.New("the verdict failed")
 func runContinuationJudge(args []string) error {
 	fs := flag.NewFlagSet("continuation-judge", flag.ExitOnError)
 	linesPath := fs.String("lines", "", "a file of Dispatch's access lines: a step's dispatch.log, or production's textPayload, one line each")
-	by := fs.String("by", "", "form: the cost run's eight forms by User-Agent; continuation: production's first and later pages by the continuation field")
+	by := fs.String("by", "", "form: the cost run's nine forms by User-Agent; continuation: production's first and later pages by the continuation field")
 	countersPath := fs.String("counters", "", "with --by form: the cost run's table-counters.tsv, whose windows measure-second-<list> and measure-last-<list> the growth verdict reads")
 	chunkRowBytes := fs.Int64("chunk-row-bytes", 0, "with -counters: the bytes of a chunk row the growth verdict allows (summary.json's largest_continuation.chunk_row_bytes)")
 	if err := parseArgs(fs, args); err != nil {
@@ -2090,7 +2100,19 @@ func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuatio
 	if _, err := r.quiet(ctx, phase); err != nil {
 		return err
 	}
-	_, err = r.client.firstPages(ctx, list, phase)
+	_, err = r.client.firstPages(ctx, list, list.firstTarget(), phase)
+	return err
+}
+
+// rankFirstPages sends continuationRequests first pages of list with continuation=true in the one
+// board order (rankFirstTarget, form first-<list>-rank) once the database is quiet: each keeps the
+// list in that order, which the judge holds to the same read limits as the other groups.
+func (r *continuationCost) rankFirstPages(ctx context.Context, list continuationList) error {
+	phase := "first-" + list.Name + continuationRankSuffix
+	if _, err := r.quiet(ctx, phase); err != nil {
+		return err
+	}
+	_, err := r.client.firstPages(ctx, list, list.rankFirstTarget(), phase)
 	return err
 }
 
@@ -2283,6 +2305,11 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		if err := r.writeSummary("timed-" + list.Name); err != nil {
 			return err
 		}
+		if list.Name == continuationIssues.Name {
+			if err := r.rankFirstPages(ctx, list.continuationList); err != nil {
+				return err
+			}
+		}
 		if err := r.dirtyGroup(ctx, list.continuationList, i == len(r.summary.Lists)-1); err != nil {
 			return err
 		}
@@ -2369,7 +2396,8 @@ func readRequiredCredentials(creds ...credentialFile) error {
 // runContinuationCost is `loadgen continuation-cost` (README.md, "The continuation cost run in a
 // Job"): the preflight, the timed phases of the largest list and then of the project's list, each
 // held until the database is quiet (quietGate), with a reading of the pages of issues at each
-// first-page phase, a dirty group of first pages after each list's phases (dirtyGroup of
+// first-page phase, the largest list's first pages in the one board order after its phases
+// (rankFirstPages), a dirty group of first pages after each list's phases (dirtyGroup of
 // continuationCost) and the wait for one autovacuum of issues after the last, the measurements of
 // each list, and the judge over the server's access log. It exits non-zero on a failed verdict,
 // after it printed the verdict's last line, and on any harness failure, a database that did not go

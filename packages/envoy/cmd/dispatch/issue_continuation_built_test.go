@@ -263,9 +263,10 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 // and project WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the
 // named label, priority and advances values of walkProjectSeed). It proves opt-in behaviour,
 // single-page no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP,
-// whole-list continued walks under concurrent HTTP writers (plain, route_status=unknown,
-// pinned=true, ancestor=, key= with next_number, a read-only personal token, priority=, advances=,
-// advances= with own=true, whose lists it first holds apart, and label=), each compared with the
+// whole-list continued walks under concurrent HTTP writers (plain in each of sort=status, -status,
+// rank and -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only
+// personal token, priority=, advances=, advances= with own=true, whose lists it first holds apart,
+// and label=), each compared with the
 // same filters' list read whole just before its first page, beside an offset negative control,
 // every row of plan section 13's refusal table including the 1 s sweep's deletion of expired rows
 // (row 7 and row 9 held FOR KEY SHARE), access loss between pages, the changed_after rel="next"
@@ -638,9 +639,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Fatalf("read-only personal token whoami: %s, want 200 naming %s", roWhoami, model.ScopeRead)
 	}
 
-	// walkWriter makes concurrent HTTP mutations between pages of a walk on WALK: a status change
-	// and a rank move that each pull an unread issue into the pages already read, a create, a
-	// close, and under route_status or pinned an unroute or unpin.
+	// walkWriter makes concurrent HTTP mutations between pages of a walk on WALK, in the walk's sort:
+	// a status change and a rank move that each pull an unread issue into the pages already read (in
+	// the one board order, which reads no status, the status change leaves the issue's place), a
+	// create, a close, and under route_status or pinned an unroute or unpin.
 	type walkWriterState struct {
 		filters     url.Values
 		listTarget  string
@@ -676,58 +678,78 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 1. Status change: move an unread non-triage issue to triage (sorts first in
-		//    IssueStatuses) once fewer than readCount issues stand in triage, pulling it across
-		//    the boundary into the pages already read.
+		sort := w.filters.Get("sort")
+		rankOrder := sort == "rank" || sort == "-rank"
+		statuses := slices.Clone(model.IssueStatuses)
+		if sort == "-status" {
+			slices.Reverse(statuses)
+		}
+
+		// 1. Status change. In the status order, either way, move an unread open issue to the first
+		//    status but done of the walk's order whose issues, with those of every status before it,
+		//    stand in fewer than readCount places, pulling it across the boundary into the pages
+		//    already read. In the one board order, move an unread open issue to triage.
 		if w.statusMoved == "" {
 			cur := standingPage()
-			triageCount := 0
-			for _, item := range cur.Items {
-				if item.Status == model.IssueStatusTriage {
-					triageCount++
+			target := ""
+			if rankOrder {
+				target = model.IssueStatusTriage
+			} else {
+				before := 0
+				for _, status := range statuses {
+					for _, item := range cur.Items {
+						if item.Status == status {
+							before++
+						}
+					}
+					if status != "done" && before < readCount {
+						target = status
+						break
+					}
 				}
 			}
-			if triageCount < readCount {
+			if target != "" {
 				for i := len(unread) - 1; i >= 0; i-- {
 					cand := unread[i]
-					if taken(cand.Key) || cand.Status == model.IssueStatusTriage || cand.Status == "done" {
+					if taken(cand.Key) || cand.Status == target || cand.Status == "done" {
 						continue
 					}
-					ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+cand.Key, `{"status":"triage"}`)
+					ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+cand.Key, `{"status":"`+target+`"}`)
 					if ans.status != http.StatusOK {
 						t.Fatalf("status move %s: %s", cand.Key, ans)
 					}
 					w.statusMoved = cand.Key
-					assertNowInReadPages("status move", cand.Key)
+					if !rankOrder {
+						assertNowInReadPages("status move", cand.Key)
+					}
 					break
 				}
 			}
 		}
 
-		// 2. Rank move: pick an unread issue whose current status matches an issue currently inside
-		//    the first readCount places, and move its rank before that issue over HTTP.
+		// 2. Rank move: move an unread issue's rank beside the first issue of the pages already read
+		//    that it can stand beside, one of its own status in the status order or any in the one
+		//    board order: before it where the order's ranks run up, after it where they run down.
 		if w.rankMoved == "" {
 			cur := standingPage()
-			readBoundary := min(readCount, len(cur.Items))
-			firstByStatus := map[string]string{}
-			for _, item := range cur.Items[:readBoundary] {
-				if _, ok := firstByStatus[item.Status]; !ok {
-					firstByStatus[item.Status] = item.Key
-				}
+			read := cur.Items[:min(readCount, len(cur.Items))]
+			side := "before"
+			if sort == "-status" || sort == "-rank" {
+				side = "after"
 			}
 			for i := len(unread) - 1; i >= 0; i-- {
 				cand := unread[i]
 				if taken(cand.Key) || cand.Status == "done" {
 					continue
 				}
-				beforeKey, ok := firstByStatus[cand.Status]
-				if !ok || beforeKey == cand.Key {
+				at := slices.IndexFunc(read, func(item builtIssueItem) bool { return rankOrder || item.Status == cand.Status })
+				if at < 0 || read[at].Key == cand.Key {
 					continue
 				}
-				body, _ := json.Marshal(map[string]any{"rank": map[string]string{"before": beforeKey}})
+				body, _ := json.Marshal(map[string]any{"rank": map[string]string{side: read[at].Key}})
 				ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+cand.Key, string(body))
 				if ans.status != http.StatusOK {
-					t.Fatalf("rank move %s before %s: %s", cand.Key, beforeKey, ans)
+					t.Fatalf("rank move %s %s %s: %s", cand.Key, side, read[at].Key, ans)
 				}
 				w.rankMoved = cand.Key
 				assertNowInReadPages("rank move", cand.Key)
@@ -845,6 +867,9 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		send    func(t *testing.T, target string) httpAnswer
 	}{
 		{"plain", url.Values{}, 25, false, readAsMember},
+		{"plain sort=-status", url.Values{"sort": {"-status"}}, 25, false, readAsMember},
+		{"plain sort=rank", url.Values{"sort": {"rank"}}, 25, false, readAsMember},
+		{"plain sort=-rank", url.Values{"sort": {"-rank"}}, 25, false, readAsMember},
 		{"route_status=unknown", url.Values{"route_status": {model.RouteUnknown}}, 4, false, readAsMember},
 		{"pinned=true", url.Values{"pinned": {"true"}}, 4, false, readAsMember},
 		{"ancestor=", url.Values{"ancestor": {walkSeed.root}}, 4, false, readAsMember},
@@ -1127,17 +1152,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 4a: each sort but status beside continuation=true, beside page_token, and beside
-		// page_token and offset, whose refusal comes after sort's.
-		for _, route := range routes {
-			tok := lists[route.path].token.Encode()
-			for _, sort := range []string{"-status", "rank", "-rank"} {
-				requireRefusal(t, 4, "sort="+sort+"+continuation=true on "+route.name, member, route.path+"?continuation=true&sort="+sort, http.StatusBadRequest, apicode.InvalidQuery)
-				requireRefusal(t, 4, "sort="+sort+"+page_token on "+route.name, member, route.path+"?page_token="+tok+"&sort="+sort, http.StatusBadRequest, apicode.InvalidQuery)
-				requireRefusal(t, 4, "sort="+sort+"+page_token+offset on "+route.name, member, route.path+"?page_token="+tok+"&sort="+sort+"&offset=0", http.StatusBadRequest, apicode.InvalidQuery)
-			}
-		}
-
 		// Row 5: offset=0 beside page_token; offset=5 beside continuation=true; offset beside invalid token.
 		for _, route := range routes {
 			tok := lists[route.path].token.Encode()
@@ -1255,10 +1269,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 13, "other owner with changed filter on "+route.name, owner, continuationTargetWith(t, list.target, "status", "todo"), http.StatusBadRequest, apicode.PageTokenCaller)
 		}
 
-		// Row 14: another filter value, moved alone added, repeated key values in another order.
+		// Row 14: another filter value, moved alone added, repeated key values in another order, and
+		// a sort the first page did not send.
 		for _, route := range routes {
 			tok := firstPage(t, member, route.path, "status=done&status=todo&limit=5").token.Encode()
-			for _, q := range []string{"status=done&status=backlog", "status=done&status=todo&moved=true", "status=todo&status=done"} {
+			for _, q := range []string{"status=done&status=backlog", "status=done&status=todo&moved=true", "status=todo&status=done", "status=done&status=todo&sort=rank"} {
 				requireRefusal(t, 14, q+" on "+route.name, member, route.path+"?"+q+"&limit=5&page_token="+tok, http.StatusBadRequest, apicode.PageTokenFilters)
 			}
 		}

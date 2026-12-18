@@ -235,8 +235,8 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"first page or holds an issue the caller may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader "+
 	"starts again from the first page. While a changed_after read has changed_complete false, its answer carries "+
 	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside `+
-	"changed_after is 400 INVALID_QUERY. A continued list keeps the default order: continuation=true or page_token "+
-	"beside a sort other than status is 400 INVALID_QUERY.",
+	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later "+
+	"page that sends another sort is 400 PAGE_TOKEN_FILTERS.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 

@@ -598,7 +598,7 @@ func TestTheContinuationCostReadsTheServersOwnExecutions(t *testing.T) {
 }
 
 // TestTheContinuationJudgeNamesEachGroupAndTheGrowth holds `loadgen continuation-judge --by form`,
-// the cost run's judge: over access lines of the eight forms (the first pages of each list on a
+// the cost run's judge: over access lines of the nine forms (the first pages of each list on a
 // heap a tenth of whose pages are dirtied among them, first-<list>-dirty10), each of 200 answers of
 // status 200 with elapsed_ms within the limits, every group passes; a group of 199 fails, as do a
 // group whose p95 is 301 ms, among them a dirty group, and one whose p99 is 1,001 ms, each naming
@@ -610,7 +610,7 @@ func TestTheContinuationCostReadsTheServersOwnExecutions(t *testing.T) {
 // compile there.
 func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
-	forms := []string{"first-issues", "first-issues-dirty10", "second-issues", "last-issues", "first-project", "first-project-dirty10", "second-project", "last-project"}
+	forms := []string{"first-issues", "first-issues-dirty10", "first-issues-rank", "second-issues", "last-issues", "first-project", "first-project-dirty10", "second-project", "last-project"}
 	log := func(count map[string]int, elapsed map[string]func(int) int) string {
 		var b strings.Builder
 		for _, form := range forms {
@@ -632,8 +632,8 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !verdict.Passed || len(verdict.Groups) != 8 || verdict.Outside["walk-issues"] != 1 {
-		t.Errorf("eight forms of 200 answers within the limits judge as %+v, want eight groups passed and the walk outside them", verdict)
+	if !verdict.Passed || len(verdict.Groups) != 9 || verdict.Outside["walk-issues"] != 1 {
+		t.Errorf("nine forms of 200 answers within the limits judge as %+v, want nine groups passed and the walk outside them", verdict)
 	}
 	top := func(n, at, rest int) func(int) int {
 		return func(i int) int { return map[bool]int{true: at, false: rest}[i >= 200-n] }

@@ -2337,6 +2337,32 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		name: "route_status_continued", target: "/api/v2/issues?continuation=true&limit=1&route_status=live", continued: true,
 		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
 	})
+	// Each key statement is written in each order too (v2Order): its row read with sort= keeps that
+	// row's issues in that order, read by orderCreds. The statement that keeps a route_status read's
+	// kept keys keeps them in the order the roster chose, so it has one text.
+	for _, row := range slices.Clone(inventory) {
+		if !isKeyStatementName(row.name) {
+			continue
+		}
+		for _, o := range []struct {
+			order   v2Order
+			query   string
+			compare func(a, b storedIssueMeta) int
+		}{
+			{v2OrderStatusReversed, "sort=-status", func(a, b storedIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{v2OrderRank, "sort=rank", oracleCompareRank},
+			{v2OrderRankReversed, "sort=-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
+		} {
+			inventory = append(inventory, textRow{
+				name: row.name + o.order.name(), target: withQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true,
+				expected: func(c accessCred) []storedIssueMeta {
+					ordered := slices.Clone(row.expected(c))
+					slices.SortStableFunc(ordered, o.compare)
+					return ordered
+				},
+			})
+		}
+	}
 
 	builtTexts := builtV2IssueListTexts(rig.served)
 	if len(builtTexts) > 0 {

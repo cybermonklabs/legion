@@ -656,9 +656,15 @@ func keyStatementName(prefix string, pinned, priority, advances, own, routes boo
 }
 
 // isKeyStatementName reports whether name is the inventory name of a key statement or its routes
-// form, which keyStatementName writes, rather than of the statement that keeps a route_status
-// read's kept keys.
+// form in any order, which keyStatementName writes before its order's part (v2Order.name), rather
+// than of the statement that keeps a route_status read's kept keys.
 func isKeyStatementName(name string) bool {
+	for _, order := range v2Orders {
+		if base, ok := strings.CutSuffix(name, order.name()); ok && order != v2OrderStatus {
+			name = base
+			break
+		}
+	}
 	return strings.HasSuffix(name, "_continued") && name != "route_status_continued"
 }
 
@@ -729,10 +735,12 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 
 // TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation is the inventory of the first page's
 // key statements (dispatch://INFRA-7641 plan section 4): one row for each key statement the builder
-// writes, each set of ancestor= and key=, pinned or not, in each form of the filter terms
-// (priority=, advances=, advances= with own=true, both and none) and each in its routes form under
-// route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key statement with
-// no row fails, and one row for ref=. Each row reads the list without continuation=true whole by
+// writes in the status order, each set of ancestor= and key=, pinned or not, in each form of the
+// filter terms (priority=, advances=, advances= with own=true, both and none) and each in its routes
+// form under route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key
+// statement with no row fails, one row for ref=, and in each other order of sort= the index form on
+// both routes and ancestor=, whose oracle is in that order. Each row reads the list without
+// continuation=true whole by
 // offset pages, then a first page with continuation=true over continuationCorpus, more than 250
 // matches where its filters allow, so its key rows cross a chunk, and holds: the list read whole,
 // the Go oracle's keys (oracleCompareIssues); its items, the oracle's first keys; its total, the
@@ -773,6 +781,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		routeStatus  bool
 		crossesChunk bool
 		keep         func(storedIssueMeta) bool
+		// compare orders the oracle's keys in the row's sort, where it sends one.
+		compare func(a, b storedIssueMeta) int
 	}
 	forms := []struct{ priority, advances, own bool }{
 		{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
@@ -850,6 +860,28 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
+	// Each other order's key statements of the index form and of ancestor= on both routes: the same
+	// read once, its keys in that order.
+	for _, o := range []struct {
+		order   v2Order
+		sort    string
+		compare func(a, b storedIssueMeta) int
+	}{
+		{v2OrderStatusReversed, "-status", func(a, b storedIssueMeta) int { return oracleCompareIssues(b, a) }},
+		{v2OrderRank, "rank", oracleCompareRank},
+		{v2OrderRankReversed, "-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
+	} {
+		for _, r := range slices.Clone(rows) {
+			if (r.name != "plain_index_continued" && r.name != "plain_project_index_continued" && r.name != "ancestor_continued") || r.label != "" {
+				continue
+			}
+			r.name += o.order.name()
+			r.query = maps.Clone(r.query)
+			r.query.Set("sort", o.sort)
+			r.compare = o.compare
+			rows = append(rows, r)
+		}
+	}
 	rows = append(rows,
 		row{
 			name: "plain_project_index_continued", label: " by project query",
@@ -877,7 +909,9 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		routesOf[r.name][r.route] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(texts)) {
-		if !isKeyStatementName(name) {
+		// The status order's key statements: TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead
+		// reads each of them in every other order.
+		if !isKeyStatementName(name) || !strings.HasSuffix(name, "_continued") {
 			continue
 		}
 		wantRoutes := 2
@@ -891,6 +925,9 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	for _, r := range rows {
 		t.Run(r.name+" on "+r.path+r.label, func(t *testing.T) {
 			want := oracleKeys(corpus.issues, r.keep)
+			if r.compare != nil {
+				slices.SortStableFunc(want, func(a, b string) int { return r.compare(corpus.issues[a], corpus.issues[b]) })
+			}
 			if len(want) <= r.limit {
 				t.Fatalf("the row lists %d issues, which leaves none after a page of %d", len(want), r.limit)
 			}
@@ -2572,8 +2609,8 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 // maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again; row
 // 9 moves the stored expires_at alone and sends the token its first page answered, whose own
 // expiry is still to come; row 10 re-encodes another expiry still to come, its row live. Rows 15,
-// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 4a, between changed_after's
-// refusal and offset's, sends each sort but status beside continuation=true and beside page_token.
+// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 14 also sends a sort the
+// first page did not.
 //
 // Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
 // so every refusal of a token's row answers 200).
@@ -2680,23 +2717,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			}
 			t.Logf("row 4, changed_after with continuation=false on %s: GET %s as %s answered %d, a cursor page of %d items, changed_through %d, no row",
 				route.name, target, member, resp.Code, len(page.Items), page.ChangedThrough)
-		}
-	})
-
-	t.Run("row 4a: a continued list keeps the default order, sort=status, alone", func(t *testing.T) {
-		for _, route := range routes {
-			token := lists[route.path].token.Encode()
-			for _, sort := range []string{"-status", "rank", "-rank"} {
-				for _, query := range []struct{ label, query string }{
-					{"continuation=true", "continuation=true&sort=" + sort},
-					{"page_token", "page_token=" + token + "&sort=" + sort},
-					{"page_token and offset, whose refusal comes after sort's", "page_token=" + token + "&sort=" + sort + "&offset=0"},
-				} {
-					refused(t, 4, "sort="+sort+" with "+query.label+" on "+route.name, member, route.path+"?"+query.query, http.StatusBadRequest, apicode.InvalidQuery)
-				}
-			}
-			refused(t, 3, "changed_after and sort=rank with continuation=true on "+route.name, member,
-				route.path+"?changed_after=0&sort=rank&continuation=true", http.StatusBadRequest, apicode.InvalidQuery)
 		}
 	})
 
@@ -2817,6 +2837,8 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 				{"another filter value", "status=done&status=backlog"},
 				{"moved alone added", "status=done&status=todo&moved=true"},
 				{"a repeated key's values in another order", "status=todo&status=done"},
+				{"sort=rank, where the first page sent none", "status=done&status=todo&sort=rank"},
+				{"sort=status, where the first page sent none", "status=done&status=todo&sort=status"},
 			} {
 				refused(t, 14, query.label+" on "+route.name, member, route.path+"?"+query.query+"&limit=5&page_token="+token, http.StatusBadRequest, apicode.PageTokenFilters)
 			}

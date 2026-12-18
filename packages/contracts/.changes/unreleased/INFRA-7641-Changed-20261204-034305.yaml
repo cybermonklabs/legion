@@ -5,8 +5,8 @@ body: |-
     `page_token` (a string), describes the `Link: <...>; rel="next"` header for continued lists and
     incomplete `changed_after` reads, and lists `400 PAGE_TOKEN_OFFSET`, `400 PAGE_TOKEN_INVALID`,
     `400 PAGE_TOKEN_CALLER`, `400 PAGE_TOKEN_FILTERS` and `410 PAGE_TOKEN_EXPIRED` in their
-    `x-refusal-codes`, and says that `continuation=true` or `page_token` beside a `sort` other than
-    `status` is `400 INVALID_QUERY`.
+    `x-refusal-codes`, and says that a continued list keeps the order its first page's `sort`
+    names.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641

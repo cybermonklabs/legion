@@ -25,12 +25,12 @@ import (
 // malformed value come before it, and on GET /api/v2/projects/{key}/issues so does the route's
 // 404; a first page with continuation=true and a later page with page_token both pass through it.
 // A changed_after read keeps a cursor of its own, changed_through, and takes neither
-// continuation=true nor page_token: 400 INVALID_QUERY. A continued list keeps the default order,
-// sort=status, alone: any other sort beside either is 400 INVALID_QUERY too. A query that holds the
-// key offset, whatever its value, offset=0 among them, beside page_token or beside
-// continuation=true: 400 PAGE_TOKEN_OFFSET, since a continued list's place is its token's. Whether
-// offset was sent is the decoder's record of the query to say (v2QueryValues): the decoded offset
-// is 0 for offset=0 and for no offset alike.
+// continuation=true nor page_token: 400 INVALID_QUERY. A query that holds the key offset, whatever
+// its value, offset=0 among them, beside page_token or beside continuation=true: 400
+// PAGE_TOKEN_OFFSET, since a continued list's place is its token's. Whether offset was sent is the
+// decoder's record of the query to say (v2QueryValues): the decoded offset is 0 for offset=0 and
+// for no offset alike. Any sort reads a continued list: its first page keeps the list in that
+// order, and the filter digest binds it.
 func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filters issueFiltersV2) bool {
 	if !filters.Continuation && filters.PageToken == nil {
 		return false
@@ -38,11 +38,6 @@ func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filter
 	if filters.ChangedAfter != nil {
 		writeError(w, r, apicode.InvalidQuery,
 			`changed_after reads a cursor of its own and takes neither continuation nor page_token: read the next page from the page's changed_through, which its Link rel="next" names`)
-		return true
-	}
-	if v2OrderOf(filters.Sort) != v2OrderStatus {
-		writeError(w, r, apicode.InvalidQuery,
-			"a continued list keeps the default order, sort=status: send continuation=true or page_token without sort or with sort=status, or page by offset in another order")
 		return true
 	}
 	if _, sent := v2QueryValues(r)["offset"]; sent {
@@ -295,42 +290,44 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 	return &expires, nil
 }
 
-// continuedText is the builder's key statement of read's filters, pinned or not, in the index form
-// where !routes && read.index (issuePlainIndexContinuedV2Query), or in the form of the filter terms
-// they need (read.terms), or its routes form (issueContinuedListingV2Query).
+// continuedText is the builder's key statement of read's filters in read's order, pinned or not,
+// in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), or in the form
+// of the filter terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
 func (read v2IssueListRead) continuedText(routes bool) string {
 	if !routes && read.index {
-		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, continued: true, index: true}]
+		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, index: true}]
 	}
-	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
+	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
 
 // issueContinuedColumns are the columns of an issue a key statement takes from the list's filtered
-// issues: the key and the project it keeps, and the columns of issueListOrder.
+// issues: the key and the project it keeps, and the columns of every order (v2Order.terms).
 const issueContinuedColumns = `i.key, i.project_key, i.status, i.rank, i.created_at`
 
 // issuePlainIndexContinuedV2Query writes the index form of a first page's key statement for a plain
 // list whose only filters are projects ($1) and statuses ($2), pinned by nobody and with no
-// route_status: `filtered` reads `issues i` under issuePlainIndexFiltersV2(oneProject), the same
-// where clause as issuePlainIndexListingV2Query, whose columns are all held by issues_list_order
-// and issues_project_list_order so the generic plan reads them by an index-only scan with no sort.
-// It then gathers the ordered keys into `listed` and writes the continuation row and its three-level
-// key chunks through issueContinuedKeyWrite.
+// route_status, in order: `filtered` reads `issues i` under issuePlainIndexFiltersV2(oneProject),
+// the same where clause as issuePlainIndexListingV2Query. In the status order, either way, the
+// columns it reads are all held by issues_list_order and issues_project_list_order, so the plan
+// reads them by an index-only scan, forwards or backwards, with no sort; in the one board order it
+// reads issues_rank_order or issues_project_rank_order in that order, and each issue's row for its
+// project and status. It then gathers the ordered keys into `listed` and writes the continuation
+// row and its three-level key chunks through issueContinuedKeyWrite.
 //
 // Parameters: $1 projects text[], $2 statuses text[], $3 viewer jsonb, $4 page limit int, then the
 // row's id, owner, route, path and filters (issueContinuationRow.arguments).
-func issuePlainIndexContinuedV2Query(oneProject bool) string {
+func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 	param := nextParameters(3)
 	limit := param()
 	return `with ` + issueContinuedFiltered("issues i", "", issueContinuedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
-		issueContinuedKeyWrite(param, limit)
+		issueContinuedKeyWrite(param, limit, order)
 }
 
 // issueContinuedListingV2Query writes the key statement of a first page with continuation=true
 // for f, a set of the list's own filters other than changed_after, pinned or not, in the form of
 // the filter terms terms names, or with routes its routes form (dispatch://INFRA-7641/spec, "The
-// first page's statements"). It holds only the terms of the list's text that the form needs: the
-// list's order (issueListOrder) reads no priority or advances term, so a form without them holds
+// first page's statements"), in order. It holds only the terms of the list's text that the form
+// needs: no order (v2Order.terms) reads a priority or advances term, so a form without them holds
 // none and binds their parameters by type alone (issuePriorityTypeGuard, issueAdvancesTypeGuard),
 // and no pinned join without pinned. Over the plain list, `filtered` reads the issues table itself
 // under the arms the form needs (issueContinuedPlainTerms, issueContinuedPlainFilters, using
@@ -341,19 +338,19 @@ func issuePlainIndexContinuedV2Query(oneProject bool) string {
 // chain. Every form reads the reader's access clause, and none reads the move a summary would
 // (moved, $14), so each holds $14 to its type alone (issueMovedTypeGuard).
 //
-// The routes form answers the key and the route of each issue of the list, in issueListOrder, and
-// writes nothing: a route_status read's roster chooses the kept keys in Go. With both filters'
-// terms under ancestor= or key=, it is that set's routes text. The key statement aggregates the
-// filtered keys once in issueListOrder into `listed` (reading no summary), keeps them as the
-// continuation where their count is above the page's limit through three levels of array slices
-// (issueContinuedKeyWrite, issueContinuationWrite), and answers the count, the keys of the page
-// (the first limit places) and the continuation's expires_at, null where it kept none.
+// The routes form answers the key and the route of each issue of the list, in order, and writes
+// nothing: a route_status read's roster chooses the kept keys in Go. With both filters' terms under
+// ancestor= or key=, it is that set's routes text. The key statement aggregates the filtered keys
+// once in order into `listed` (reading no summary), keeps them as the continuation where their
+// count is above the page's limit through three levels of array slices (issueContinuedKeyWrite,
+// issueContinuationWrite), and answers the count, the keys of the page (the first limit places)
+// and the continuation's expires_at, null where it kept none.
 //
 // Parameters: $1 to $19 as issueFilteredListingV2Query's; then in order the anchor text (if
 // f.Ancestor), the keys text[] (if f.Key) and the login text (if pinned), as the paged text binds
 // them; then, in the key statement alone, the page's limit and the row's id, owner, route, path
 // and filters (issueContinuationRow.arguments).
-func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool) string {
+func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	anchorParam, keyParam, pinnedJoin := "", "", ""
 	if f.Ancestor {
@@ -385,11 +382,11 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 		return `with recursive ` + with + `
 	select i.key, i.route
 	from filtered i
-	order by ` + issueListOrder + `
+	order by ` + order.terms() + `
 `
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order)
 }
 
 // issueContinuedPlainTerms are the terms of the priority and advances filters that a key
@@ -467,12 +464,12 @@ const issueContinuationFilteredProjects = `array(select p.key from projects p wh
 // issueContinuedKeyWrite writes the `listed` term, the continuation and chunk inserts
 // (issueContinuationWrite), and the final answer of a key statement (both
 // issueContinuedListingV2Query and issuePlainIndexContinuedV2Query): `listed` aggregates the keys
-// of `filtered` once in issueListOrder, `continuation` keeps them where their count is above limit,
-// and the final select answers the total cardinality, the first limit keys of `listed`, and the
+// of `filtered` once in order, `continuation` keeps them where their count is above limit, and the
+// final select answers the total cardinality, the first limit keys of `listed`, and the
 // continuation's expires_at (null where no row was written).
-func issueContinuedKeyWrite(param func() string, limit string) string {
+func issueContinuedKeyWrite(param func() string, limit string, order v2Order) string {
 	return `listed as materialized (
-		select coalesce(array_agg(i.key order by ` + issueListOrder + `), '{}'::text[]) as keys
+		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys
 		from filtered i
 	), ` + issueContinuationWrite(param, limit, issueContinuationFilteredProjects) + `
 	select cardinality(l.keys),

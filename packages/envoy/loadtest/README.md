@@ -4918,7 +4918,7 @@ first page it sends writes a continuation. As the caller, one request at a time,
    passes again with 5 quiet reads in a row, so a loop that wakes mid-run is waited for. A phase
    must start at least 5 minutes before the continuation it reads expires (200 requests within the
    read limits take about 200 s at most); where the database goes quiet later than that, the run
-   makes the continuations again outside the eight groups, 200 first pages (`fresh-first-<list>`)
+   makes the continuations again outside the nine groups, 200 first pages (`fresh-first-<list>`)
    for the second pages or a new walk for the last pages, and waits for a quiet database again, so
    no phase times an expired list; `summary.json` names each such phase under its list's
    `renewed`. Each later page is sent to its link's target as it is; no token is read, printed or
@@ -4939,6 +4939,10 @@ first page it sends writes a continuation. As the caller, one request at a time,
    readings say how much of the heap an index-only scan of `issues` finds all-visible when each
    list's first pages start (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290,
    point 4).
+   After the largest list's timed phases, and before its dirty group, 200 more of its first pages
+   with `continuation=true` and `sort=rank` (`first-issues-rank`), once the gate passes again: each
+   keeps the list in the one board order, and the judge holds them like the other first-page
+   groups.
 4. After each list's timed phases, one more first-page group for that list, `first-issues-dirty10`
    and `first-project-dirty10`: 200 first pages at `limit=250`, one request at a time, judged like
    the other first-page groups, on a heap a tenth of whose pages are dirtied and with no vacuum,
@@ -4992,8 +4996,8 @@ packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log
 go run ./loadtest continuation-judge --lines "$d/lines.txt" --by continuation   # production's lines, from packages/envoy
 ```
 
-`--by form` groups the cost run's lines by their form: each of the eight groups (`first-`, `second-`
-and `last-` of `issues` and `project`, and `first-issues-dirty10` and `first-project-dirty10`)
+`--by form` groups the cost run's lines by their form: each of the nine groups (`first-`, `second-`
+and `last-` of `issues` and `project`, `first-issues-dirty10`, `first-project-dirty10` and `first-issues-rank`)
 passes only with exactly 200 answers, each of status 200,
 p95 at most 300 ms and p99 at most 1 s of `elapsed_ms`; with `-counters`, the growth verdict of each
 list passes when its last page reads at most two key rows and at most one chunk row's bytes (the

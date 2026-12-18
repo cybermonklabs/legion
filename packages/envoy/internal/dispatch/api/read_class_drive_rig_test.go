@@ -321,7 +321,7 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 			continue
 		}
 		want := inserts
-		if strings.HasSuffix(key.name(), "_routes_continued") {
+		if key.routes {
 			want = nil
 		} else {
 			statements = append(statements, text)
