@@ -211,6 +211,38 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and no wait", key, view.PullRequest, view.MergeWait, merge)
 		}
 	})
+
+	// m, the plan's one task, reached its review step on the issue's own branch, which its first
+	// start gave it; its reviewer asked for changes on its pull request, which took it back to its
+	// implementer's step; and its owner stopped it there. The state serves m stopped at that step,
+	// with its branch, the claim of that step, the owner's reason and its pull request, which the
+	// issue serves as its merge.
+	t.Run("a task stopped at a step", func(t *testing.T) {
+		t.Parallel()
+		view := served(t, func(ctx context.Context, tx pgx.Tx) {
+			tasks := []record.PlanTask{{Task: "m", State: record.TaskRunning, Place: stepAt(2), Merges: true}}
+			putPlan(t, ctx, tx, tasks)
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, tasks[0].Branch, "main", 40, "hm", record.MergeStateClean)))
+			reviewed(t, ctx, tx, "m", "changes_requested", "fix it", "hm", 1, true)
+			mustTaskWrite(t, recordtest.PutTasks(ctx, tx, records, now, []record.PlanTask{{Issue: key, Generation: 1, Task: "m", State: record.TaskRunning, Place: stepAt(1)}}))
+			held := issue
+			held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
+			_, err := recordtest.SeedAt(ctx, tx, records, held, phase.Held)
+			mustTaskWrite(t, err)
+		})
+		merge := &api.PullRequestView{Repo: repo, Number: 40, Head: "hm", State: "open", MergeState: "clean", ReviewDecision: "changes_requested"}
+		want := []api.TaskView{{ID: "m", State: "stopped", Needs: []string{}, Kind: "step", Phase: "implementing", Branch: "legion/" + key, Position: 1,
+			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m",
+			StoppedReason: "task m of " + key + " was stopped by its owner", PullRequest: merge}}
+		if !reflect.DeepEqual(view.Tasks, want) {
+			gotJSON, _ := json.Marshal(view.Tasks)
+			wantJSON, _ := json.Marshal(want)
+			t.Fatalf("%s serves tasks\n%s\nwant\n%s", key, gotJSON, wantJSON)
+		}
+		if !reflect.DeepEqual(view.PullRequest, merge) {
+			t.Fatalf("%s serves pull request %+v, want %+v", key, view.PullRequest, merge)
+		}
+	})
 }
 
 // Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
