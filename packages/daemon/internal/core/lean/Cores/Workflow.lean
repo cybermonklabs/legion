@@ -153,6 +153,7 @@ import Cores.Workflow.MergedNeverBackWalk
 import Cores.Workflow.MergedNeverBackReport
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.MergedSentBack
+import Cores.Workflow.Faults.FirstStartRejoin
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -26,12 +26,14 @@ open Workflow SettleAttest
 
 /-! ## Site 1 -/
 
-/-- The copy's settle loop body at 324e7d84: no task's own pull request read. -/
+/-- The copy's settle loop body at 324e7d84: no task's own pull request read. It carries the first-start guard
+(`t.«at» != 0`, LEGION's decision with CHECK of 2026-12-18 15:28Z) as the copy does, so it differs from the copy only in
+the own pull request's reading. -/
 def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t then
+      !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then

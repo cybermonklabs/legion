@@ -493,6 +493,7 @@ MODULES = {
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.FirstStartRejoin",
         "Cores.Workflow.Faults.GateAttesterUnreadWaits",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
@@ -758,6 +759,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.FirstStartRejoin": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.GateAttesterUnreadWaits": [
         "Cores.Workflow.UnreadRules",
@@ -1377,6 +1381,7 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
