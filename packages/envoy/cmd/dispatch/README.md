@@ -2449,7 +2449,7 @@ What the two processes share, and what each keeps to itself:
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below).
   The task progress reconciliation claims its own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below).
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines how embedding and coverage workers coordinate across processes.
-  The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below).
+  The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes, and so does the file text extractor, since each of its batches claims its rows of `file_text` for a minute (Background loops, below).
   The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
@@ -3380,6 +3380,12 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+
+**The file text extractor** (`api.RunFileTextExtractor`, `store.ExtractFileTexts`) writes the file text of each uploaded file's latest version that no upload wrote (`file_text`, the [store documentation](../../internal/dispatch/store/README.md)): each file stored before migration `20261218080735`, read once after the deploy, and each version the release before this one inserts during a roll.
+It runs in every process with no lease, every second, at once again while a batch of 16 rows (`store.FileTextBatch`) comes back full.
+Each batch claims its owed rows in one statement, `for update skip locked`, setting `claimed_at`, so no other batch takes them for a minute; then, holding no transaction and no connection, it reads each version's bytes from its row, or from the file store by the row's hash, and writes the result only while the row still owes that version.
+A lease would hold one connection for the whole pass while it waits on the bucket: one of the shared pool's, which every request reads through, or one more of the lease pool's in every process.
+A row whose bytes it cannot read (no bytes in the row and no file store, an object missing or of the wrong size, a failed read) is logged at ERROR (`dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again once its claim lapses`) and stays owed until its claim lapses; a batch whose claim or write fails is logged at ERROR (`dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses`).
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.

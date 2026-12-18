@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the nine timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -79,10 +79,13 @@ func (startup *startupState) openLeasePool() {
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
 	//     statements whether or not anything is owed. The search items worker
 	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time. The task progress reconciliation
+	//     eighth, and the file text extractor (api.RunFileTextExtractor, at the same pace) the
+	//     ninth, and these two are not leased: each runs in every process and records no pass.
+	//     Each of the worker's batches takes the one transaction-scoped advisory lock the search
+	//     items fill's batches take too, so two processes' workers and the fill write search_items
+	//     one batch at a time; each of the extractor's batches claims its rows of file_text for a
+	//     minute in one statement, `for update skip locked`, and reads their files holding no
+	//     connection, so two processes read no file twice. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
 	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.
