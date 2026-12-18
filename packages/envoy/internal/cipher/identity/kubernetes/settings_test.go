@@ -399,6 +399,15 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 		t.Fatalf("issue-create pods = %v, want %v", got, want)
 	}
 
+	// A pod name is a DNS subdomain: dot-separated DNS labels (TestPodNameFormIsADNSSubdomain).
+	e = base()
+	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = accountA + "=example.a-controller"
+	if c, err := kubernetes.LoadConfig(getenv(e)); err != nil {
+		t.Fatalf("LoadConfig with the dotted pod name example.a-controller: %v", err)
+	} else if got := c.Accounts[0].IssueCreatePod; c.Accounts[0].Account != accountA || got != "example.a-controller" {
+		t.Fatalf("the first entry %s names the pod %q, want %s naming example.a-controller", c.Accounts[0].Account, got, accountA)
+	}
+
 	for _, tc := range []struct {
 		name string
 		// value is BROKER_EXCHANGE_ISSUE_CREATE_PODS, set over base(), or over env() where a row
@@ -417,6 +426,12 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, "<account>=<pod name>"}},
 		{name: "pod name that is no DNS name", value: accountA + "=Example_Controller",
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"Example_Controller"`}},
+		{name: "pod name with two dots together", value: accountA + "=a..b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a..b"`}},
+		{name: "pod name with a label that begins with -", value: accountA + "=a.-b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a.-b"`}},
+		{name: "pod name with a label that ends with -", value: accountA + "=a-.b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a-.b"`}},
 		{name: "malformed subject", value: "example-controller=" + podA,
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", `"example-controller"`}},
 		{name: "namespace default service account", value: "system:serviceaccount:example-ns:default=" + podA,
@@ -454,5 +469,23 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPodNameFormIsADNSSubdomain: PodNameForm is Kubernetes' DNS1123Subdomain
+// (k8s.io/apimachinery/pkg/util/validation, dns1123SubdomainFmt): one or more labels of lowercase
+// letters, digits and -, each beginning and ending in a letter or digit, joined by dots, at most
+// 253 bytes in all.
+func TestPodNameFormIsADNSSubdomain(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 253)
+	for name, want := range map[string]bool{
+		"a": true, "a-b": true, "a.b": true, "a1.b-2.c": true, "legion-infra-controller": true, long: true,
+		"": false, "a..b": false, "a.-b": false, "a-.b": false, ".a": false, "a.": false, "-a": false, "a-": false,
+		"A": false, "a_b": false, long + "a": false,
+	} {
+		if got := kubernetes.PodNameForm(name); got != want {
+			t.Errorf("PodNameForm(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

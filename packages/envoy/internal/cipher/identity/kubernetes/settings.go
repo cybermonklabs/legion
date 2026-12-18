@@ -600,7 +600,7 @@ func parseIssueCreatePods(setting, value string) ([]issueCreatePod, error) {
 			return nil, err
 		}
 		if !PodNameForm(pod) {
-			return nil, fmt.Errorf("%s names the pod %q for the service account %s, which is no Kubernetes object name (lowercase letters, digits, - and ., beginning and ending in a letter or digit, at most 253)", setting, pod, account)
+			return nil, fmt.Errorf("%s names the pod %q for the service account %s, which is no Kubernetes object name (labels of lowercase letters, digits and -, each beginning and ending in a letter or digit, joined by dots, at most 253 bytes)", setting, pod, account)
 		}
 		if seen[account] {
 			return nil, fmt.Errorf("%s names the service account %s twice; name each account once, with its one pod", setting, account)

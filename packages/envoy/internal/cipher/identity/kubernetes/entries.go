@@ -6,9 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// podNameShape is a Kubernetes object name, a DNS subdomain (RFC 1123): lowercase letters,
-// digits, - and ., beginning and ending in a letter or digit.
-var podNameShape = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+// podNameShape is a Kubernetes object name, a DNS subdomain (RFC 1123), as Kubernetes' own
+// dns1123SubdomainFmt writes it (k8s.io/apimachinery/pkg/util/validation): one or more labels of
+// lowercase letters, digits and -, each beginning and ending in a letter or digit, joined by dots.
+var podNameShape = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 // PodNameForm reports whether name is a name a pod may have: podNameShape, at most 253 bytes.
 func PodNameForm(name string) bool { return len(name) <= 253 && podNameShape.MatchString(name) }
