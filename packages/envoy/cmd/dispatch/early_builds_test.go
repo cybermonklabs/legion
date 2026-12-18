@@ -67,7 +67,7 @@ func startDispatchEarlyBuilds() func() {
 		waitKeys = func() { <-made }
 	}
 	waitNewer := func() {}
-	if selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") && os.Getenv(checkoutBuildsEnv) == "" {
+	if _, declared := os.LookupEnv(checkoutBuildsEnv); !declared && selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
 		command, err := newerBuildCommand()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "prepare the newer build's overlay: %v\n", err)

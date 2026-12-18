@@ -300,8 +300,9 @@ go_srcs(
 # The two builds CHECKOUT_BUILDS takes, made by an action Bazel caches from :dispatch_go_srcs and
 # the workspace's module files, with the declared module tree and no network (checkout_builds.bzl,
 # checkout-builds.sh): envoy-dispatch-newer, with an overlay of schema raised a version and
-# declaring the typed block newer; envoy-dispatch-observations, stamped with COMMIT, the commit of
-# those files made a git repository of one commit as the source_tree_git tool makes its tree.
+# declaring the typed block newer (newer-blocks.json, the bytes the test holds to a go test run's);
+# envoy-dispatch-observations, stamped with COMMIT, the commit of those files made a git repository
+# of one commit as the source_tree_git tool makes its tree.
 # keep
 dispatch_checkout_builds(
     name = "checkout_builds",

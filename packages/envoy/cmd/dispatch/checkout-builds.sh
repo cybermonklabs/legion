@@ -11,8 +11,11 @@
 #   envoy-dispatch-newer         unstamped, with a Go overlay that stands for <schema> a copy of it
 #                                raised one schema version and declaring the typed block newer from
 #                                that version, as the release introducing it would ship it
-#                                (older_build_test.go; writeNewerBuildCommand writes the same
-#                                manifest for a go test run)
+#                                (older_build_test.go)
+#   newer-blocks.json            that copy, the bytes raisedManifest (older_build_test.go) writes for
+#                                a go test run's overlay, which the test holds it to: jq -S -c -j
+#                                writes them only while <schema> holds no <, >, &, U+2028 or U+2029
+#                                (Go escapes those characters, jq does not) and only integer numbers
 #
 # Usage (the rule writes it):
 #   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output>
@@ -86,7 +89,11 @@ build() {
 build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
 
-"$jq" '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
-  attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$work/blocks.json"
-printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$work/blocks.json" >"$work/overlay.json"
+# The overlay's manifest is encoded as raisedManifest's json.Marshal of a map encodes it: keys
+# sorted (-S), compact (-c), no final newline (-j). The key order of a type's attributes is the
+# order the server writes them in a typed block, so a manifest in the file's own order would be
+# another build.
+"$jq" -S -c -j '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
+  attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
+printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
 build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
