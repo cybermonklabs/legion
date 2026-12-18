@@ -139,11 +139,11 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 // role copy for a chosen window and tell Dispatch its end by the send's dedupe key, even when
 // it names no post or source session; a Legion daemon's own token may ask for one too. A send's
 // source dispatch (sendHandler) has the session read the message as Dispatch's own delivery, a
-// person's message or comment among them. So each is taken on Dispatch's verified identity alone,
-// never on what the body, the caller's own word,
-// says of who sent it. Every other caller is refused: a session's broker token, the shared token,
-// another service's identity token, no credential, and any caller of a listener that names no
-// Dispatch principal.
+// person's message or comment among them. So each is taken on Dispatch's verified identity (and a
+// keep_for on a Legion daemon's own token too, which makes no message Dispatch's), never on what
+// the body, the caller's own word, says of who sent it. Every other caller is refused: a session's
+// broker token, the shared token, another service's identity token, no credential, and any caller
+// of a listener that names no Dispatch principal.
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
 	if dispatchPrincipal == "" {
 		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
@@ -172,7 +172,8 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 		return 0, false
 	}
 	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" && !daemonCaller(r) {
-		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, keepForField)
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+			keepForField+" is taken from Dispatch's own principal and a Legion daemon's own broker token alone, and this request's credential is neither", keepForField)
 		return 0, true
 	}
 	if !isRole {

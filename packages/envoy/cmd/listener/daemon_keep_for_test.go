@@ -19,8 +19,10 @@ import (
 // with a keep time (keep_for), so Envoy keeps the notice for the role's next holder for the time the
 // daemon's notice core waits on it, and the daemon keeps no message of its own. A publish under the
 // daemon's own broker token (daemonCaller) asking for 60 minutes is kept on the role's 60-minute
-// lane and answered 202 kept. The control is every token that is no daemon's (notDaemonAnswers): its
-// keep time is refused 403 naming keep_for, as before, and nothing is kept.
+// lane and answered 202 kept. The controls are every token that is no daemon's (notDaemonAnswers),
+// whose keep time is refused 403 naming keep_for, as before, and the daemon's own publish under
+// source dispatch, which a keep time from any caller but Dispatch's principal does not make
+// Dispatch's own: it is refused 400 naming source. Neither keeps anything.
 func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -30,13 +32,19 @@ func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	for token, answer := range controls {
 		rig.broker.Says(token, answer)
 	}
+	publishAs := func(t *testing.T, token, role, source string) *httptest.ResponseRecorder {
+		t.Helper()
+		fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": "a notice for the role's next holder", "keep_for": "60m"}
+		if source != "" {
+			fields["source"] = source
+		}
+		recorder := httptest.NewRecorder()
+		rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, messageJSON(t, fields, nil)))
+		return recorder
+	}
 	publish := func(t *testing.T, token, role string) *httptest.ResponseRecorder {
 		t.Helper()
-		body := messageJSON(t, map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": "a notice for the role's next holder",
-			"keep_for": "60m"}, nil)
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, body))
-		return recorder
+		return publishAs(t, token, role, "")
 	}
 	kept := func(t *testing.T, role string) (bus.StoredMessage, bool) {
 		t.Helper()
@@ -61,6 +69,14 @@ func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 		if !ok || stored.Keep.For != time.Hour {
 			t.Fatalf("role %s's 60-minute lane holds %+v (%t), want the daemon's notice kept for an hour", role, stored.Keep, ok)
 		}
+	})
+	t.Run("the daemon's keep time takes no source dispatch", func(t *testing.T) {
+		const role = "keep-for-daemon-as-dispatch"
+		requireFieldRefusal(t, publishAs(t, daemonToken, role, "dispatch"), http.StatusBadRequest, "source")
+		if _, ok := kept(t, role); ok {
+			t.Fatalf("role %s's 60-minute lane holds a copy of a daemon's publish under source dispatch", role)
+		}
+		assertNothingKept(t, rig.deps.client, role)
 	})
 	for token := range controls {
 		t.Run("a keep time under "+token+" is refused", func(t *testing.T) {
