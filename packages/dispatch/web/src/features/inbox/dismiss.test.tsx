@@ -1255,7 +1255,14 @@ for (const { title, retry } of [
       dismissed.mockRejectedValue(
         new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
       );
-      const rows = [replyRow("c1"), replyRow("c9")];
+      // Done draws its rows newest handled first, so the dismissed rows carry the times that
+      // put c1 first.
+      const rows = restore
+        ? [
+            replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+            replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+          ]
+        : [replyRow("c1"), replyRow("c9")];
       const client = seeded(restore ? [] : rows);
       if (restore) {
         client.setQueryData(dismissedThreadsQuery().queryKey, {
