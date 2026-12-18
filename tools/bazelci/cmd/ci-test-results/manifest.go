@@ -129,7 +129,8 @@ type proofManifest struct {
 	Race       *raceInput    `json:"race,omitempty"`
 	Reading    *readingInput `json:"reading,omitempty"`
 	Moves      []moveInput   `json:"moves,omitempty"`
-	// RequireFiles are the changed Bun test files whose entries both reads of kept-bun-v1 need.
+	// RequireFiles are the changed Bun test files; kept-bun-v1's read of each side requires those
+	// its commit holds (bunRequired).
 	RequireFiles []string `json:"require_files,omitempty"`
 	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
 	// consumer's declared suite set and the reports whose base and head inputs may differ.

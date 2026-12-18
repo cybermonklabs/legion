@@ -937,6 +937,7 @@ func withFiles(files map[string]string) map[string]string {
 // services, whose public target bazel/bun/defs.bzl leaves untagged, beside a harness of the same
 // name pattern. suiteFiles gives a target's name only to a macro of a loaded file, which passes it
 // to a function of a file that file loads; macroFiles has the loaded macro pass it to bun_test.
+// aliasFiles calls bun_test under a name a load statement binds to it.
 var (
 	lanesFiles = map[string]string{
 		"packages/contracts/BUILD.bazel": `load("//bazel/bun:defs.bzl", "bun_test")
@@ -988,6 +989,21 @@ suite(name = "bun_test_suite")
 	macroFiles = map[string]string{
 		"packages/contracts/BUILD.bazel": suiteFiles["packages/contracts/BUILD.bazel"],
 		"packages/contracts/suite.bzl":   "load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\ndef suite(name):\n    bun_test(name = name, srcs = [\"src/a.test.ts\"])\n",
+	}
+	aliasFiles = map[string]string{
+		"packages/contracts/BUILD.bazel": `load("//bazel/bun:defs.bzl", "bun_test", service_bun = "bun_test")
+
+bun_test(
+    name = "bun_test",
+    srcs = ["src/a.test.ts"],
+)
+
+service_bun(
+    name = "bun_test_aliased",
+    srcs = ["src/a.test.ts"],
+    services = [":db"],
+)
+`,
 	}
 )
 
@@ -1170,6 +1186,13 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 				`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
 				"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
 			}},
+		{name: "a service bun_test called under a load alias, failing at the head", runs: ordinary, files: aliasFiles,
+			targets: []legTarget{{name: "bun_test_aliased", kind: "service_test rule", base: contractsJUnit, head: failed, bound: true}},
+			status:  1, want: []string{
+				`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+				`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
+				"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
+			}},
 		{name: "a lane of a list comprehension that a loaded file names, with no report", runs: ordinary, files: lanesFiles,
 			targets: []legTarget{{name: "bun_test_hidden"}}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"}, shows: unreported("bun_test_hidden")},
 		{name: "a service bun_test beside a harness of its name pattern", runs: ordinary, files: servicesFiles,
@@ -1304,6 +1327,7 @@ func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 		{"a tagged target only another function's call names", suiteFiles, "bun_test_suite", "", runner, true},
 		{"an untagged target only another function's call names", suiteFiles, "bun_test_suite", "", nil, false},
 		{"a target a loaded macro passes its own name to bun_test for", macroFiles, "bun_test_suite", "", nil, true},
+		{"an untagged service bun_test called under a load alias", aliasFiles, "bun_test_aliased", "service_test rule", nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1338,7 +1362,8 @@ func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 
 // Each side's reader requires the files of require_files its commit holds, and the head's each
 // move's target file too: a renamed file passes by its moves, and a file the change adds can be
-// listed. A require_files entry that neither commit holds is refused.
+// listed. invocation.json records each side's reader command with its own list. A require_files
+// entry that neither commit holds is refused.
 func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -1352,23 +1377,25 @@ func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 		"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
 	}
 	for _, c := range []struct {
-		name     string
-		headTree map[string]string
-		headXML  string
-		require  []string
-		moves    []moveInput
-		want     []string
-		fails    string
+		name         string
+		headTree     map[string]string
+		headXML      string
+		require      []string
+		moves        []moveInput
+		want         []string
+		baseRequires []string
+		headRequires []string
+		fails        string
 	}{
-		{"a renamed file with its moves", renamed, junit("src/b.test.ts", both...), []string{a, b}, moves, keptMoved, ""},
-		{"a renamed file listed by its base path alone, with its moves", renamed, junit("src/b.test.ts", both...), []string{a}, moves, keptMoved, ""},
+		{"a renamed file with its moves", renamed, junit("src/b.test.ts", both...), []string{a, b}, moves, keptMoved, []string{a}, []string{b}, ""},
+		{"a renamed file listed by its base path alone, with its moves", renamed, junit("src/b.test.ts", both...), []string{a}, moves, keptMoved, []string{a}, []string{b}, ""},
 		{"an added file", withFiles(map[string]string{added: "test(\"added\", () => {})\n"}),
 			junitSuites(bunSuite{"src/a.test.ts", both}, bunSuite{"src/c.test.ts", []bunCase{{"added", "pass"}}}), []string{a, added}, nil, []string{
 				`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 				`KEPT "packages/contracts/src/a.test.ts: top"`,
 				"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
-			}, ""},
-		{"a required file neither commit holds", contractsTree, contractsJUnit, []string{a, "packages/contracts/src/gone.test.ts"}, nil, nil,
+			}, []string{a}, []string{a, added}, ""},
+		{"a required file neither commit holds", contractsTree, contractsJUnit, []string{a, "packages/contracts/src/gone.test.ts"}, nil, nil, nil, nil,
 			"require_files entry packages/contracts/src/gone.test.ts is a file of neither base_sha nor head_sha"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1391,7 +1418,8 @@ func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 			if err := os.MkdirAll(output, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			status, err := runKeptBun(context.Background(), f.m, f.files, src, filepath.Join(f.dir, "work"), output, &invocation{output: output})
+			record := &invocation{output: output}
+			status, err := runKeptBun(context.Background(), f.m, f.files, src, filepath.Join(f.dir, "work"), output, record)
 			if c.fails != "" {
 				if err == nil || !strings.Contains(err.Error(), c.fails) {
 					t.Errorf("runKeptBun: %v, want %q", err, c.fails)
@@ -1407,6 +1435,18 @@ func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 			}
 			if err != nil || status != 0 || !slices.Equal(got, c.want) {
 				t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit 0 and the rows\n%s", status, err, report, strings.Join(c.want, "\n"))
+			}
+			for side, want := range map[string][]string{"base": c.baseRequires, "head": c.headRequires} {
+				argv := record.SideArguments[side]
+				var required []string
+				for i, arg := range argv {
+					if arg == "--require-file" && i+1 < len(argv) {
+						required = append(required, argv[i+1])
+					}
+				}
+				if !slices.Contains(argv, filepath.Join(f.dir, "work", side, "store")) || !slices.Equal(required, want) {
+					t.Errorf("invocation.json's %s reader command %q, want its store and the required files %q", side, argv, want)
+				}
 			}
 		})
 	}

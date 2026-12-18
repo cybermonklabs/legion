@@ -43,7 +43,7 @@ func observeRun(r *gh.Run) runObservation {
 }
 
 // observeJob keeps a job's steps for the Bun profile alone, whose reader finds a job's wrapper
-// artifact by its step that uploads it, so no other profile's records change.
+// artifact by its step that uploads it.
 func observeJob(j *gh.Job, profile string) jobObservation {
 	o := jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, nil}
 	if profile == "kept-bun-v1" {

@@ -37,6 +37,7 @@ type invocation struct {
 	IndependentOfRun       string               `json:"independent_of_run,omitempty"`
 	Readers                []readerPin          `json:"readers,omitempty"`
 	Arguments              []string             `json:"arguments,omitempty"`
+	SideArguments          map[string][]string  `json:"side_arguments,omitempty"`
 	Sources                []sourceObservation  `json:"sources,omitempty"`
 	Files                  []fileIdentity       `json:"files,omitempty"`
 	Reports                []reportObservation  `json:"reports,omitempty"`

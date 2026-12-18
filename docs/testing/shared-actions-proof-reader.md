@@ -558,10 +558,11 @@ It checks a leg run by run, for each run the reader reads of it, as above.
 A run whose build events the archive does not hold, such as a run directory with no `<run>/bep.json`, is refused with a reason that names the run, since the reader reads it all the same.
 So is a run whose build events the source does not declare, such as a `fresh/` run of a source that binds only `ordinary/bep.json`, so a failure in a run the manifest leaves out never reads as `KEPT`.
 An archive that holds an entry under `fresh/` and none under `ordinary/` is refused, since a leg's ordinary run holds the tests the leg took.
-Each run's `bep.json` must be a complete invocation, and hold no event id, or id an event announces, of other than one key: the reader refuses such an id, and Go's decoder reads it as each event it names.
+Each run's `bep.json` must be a complete invocation, and hold no event id, or id an event announces, of other than one key, which the reader refuses.
 The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`, but a harness's.
 A target whose `targetConfigured` event carries the tag `bun-runner`, which `bazel/bun/defs.bzl` gives every Bun test target but the public test of a `bun_test` with services, is never a harness.
 An untagged target is a harness only where its package's BUILD file, or a `.bzl` file of the main repository that BUILD file loads, gives its name as a literal string to a call of another function and to no `bun_test` call, and no `bun_test` call of those files gives a name that is no literal string, since a list comprehension's or a macro's call can name any target.
+A `bun_test` call is a call of `bun_test`, or of a name a `load` of the same file binds to it.
 So the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares, is left out, and the untagged public target of a `bun_test` with services, which a literal `bun_test` call declares, is read.
 Each result the reader reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
 Each such label that a `targetCompleted`, `testSummary` or `testResult` id of the run, an event's or one an event announces, names in a configuration must have a result in that configuration, so a result in one configuration never stands for another that holds none.
@@ -585,7 +586,7 @@ Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base
 A measurement commit changes only `external` tags, so `base_sha`'s files stand for it.
 The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>` once for each side, with no token in its environment, and with `--require-file` for each file of `require_files` that the side's commit holds and, at the head, for each move's `to` file.
 So a renamed test file is kept by its moves, and a file the change adds can be listed; an entry of `require_files` that neither commit holds is an invocation error.
-`kept-bun.json` records the files each side's read required.
+`kept-bun.json` records the files each side's read required, and `invocation.json`'s `side_arguments` records each side's exact reader command.
 
 Each unknown line the reader prints is an `UNSUPPORTED <side> reader:` row with that line.
 A row the reader marks with `execution`, a reused result's row that the checks above refuse first, is an `UNSUPPORTED <side> reused:` row.
@@ -622,7 +623,7 @@ The last line is `KEPT-BUN base_pass=<n> kept=<n> lost=<n> unsupported=<n>`, and
 The workflow always attempts to upload `proof-reader-<runID>-<attempt>` with 90-day retention, including setup or reader failure.
 The retained directory contains:
 
-- `invocation.json`: provider and submitted manifest identities (including `expected_manifest_sha256` before blob fetch), mode, incremental actual source metadata, consumed/derived hash inventory, report associations, packages found absent at the base, exact invocation, reader hashes, normal reader exit code, errors and incomplete state.
+- `invocation.json`: provider and submitted manifest identities (including `expected_manifest_sha256` before blob fetch), mode, incremental actual source metadata, consumed/derived hash inventory, report associations, packages found absent at the base, exact invocation (for `kept-bun-v1`, each side's reader command with its own `--require-file` list, under `side_arguments`), reader hashes, normal reader exit code, errors and incomplete state.
 
 - `input.json`: the exact submitted manifest bytes once acquired, even when its digest is refused.
 

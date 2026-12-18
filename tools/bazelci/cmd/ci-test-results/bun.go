@@ -405,8 +405,6 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 			refuse(s.Key, "%s %v", events, err)
 			return nil
 		}
-		// A target configured with the tag bun-runner is a Bun test whatever any file declares; the
-		// reader leaves out another that harness says its package declares with another rule.
 		isHarness := func(label string) (bool, error) {
 			if harness == nil || slices.ContainsFunc(stream.Configured, func(c bep.Configured) bool {
 				return c.Label == label && slices.Contains(c.Tags, bunRunnerTag)
@@ -454,8 +452,8 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 				refuse(s.Key, "the reader reads the BEP result %+v of %s, and no report binds it", t.ID, events)
 			}
 		}
-		// The loop above asks a report of each result present; a configuration the build events
-		// name a label in that holds no result of it is refused here, since no report can bind one.
+		// A configuration the build events name a label in that holds no result of it is refused
+		// here, since no report can bind one.
 		for _, id := range announced {
 			if _, ok := bunTarget(id.Label); !ok || resulted[id] {
 				continue
@@ -538,7 +536,7 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 // bunAnnounced reads the run's build events at name as the reader does, one event a line, each id
 // by its own keys: the label and configuration of each targetCompleted, testSummary and testResult
 // id, an event's or one an event announces, sorted. An id of other than one key is refused, as the
-// reader refuses it; bep.ReadFile would read an id of two keys as each event it names.
+// reader refuses it.
 func bunAnnounced(name string) ([]bep.TargetID, error) {
 	content, err := os.ReadFile(name)
 	if err != nil {
@@ -603,7 +601,9 @@ func bunURIs(result *bep.TestResult) error {
 	return nil
 }
 
-// bunNoTests says the test.xml at name declares tests="0" on its <testsuites> root.
+// bunNoTests says the test.xml at name declares no test on its <testsuites> root, as the reader's
+// read_report reads the count: a decimal of at most 64 digits, here all zeros (tests="0" or
+// tests="00"), so the reader prints no line of it.
 func bunNoTests(name string) (bool, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -618,7 +618,15 @@ func bunNoTests(name string) (bool, error) {
 			return false, nil
 		}
 		if root, ok := token.(xml.StartElement); ok {
-			return root.Name == xml.Name{Local: "testsuites"} && slices.Contains(root.Attr, xml.Attr{Name: xml.Name{Local: "tests"}, Value: "0"}), nil
+			if root.Name != (xml.Name{Local: "testsuites"}) {
+				return false, nil
+			}
+			for _, a := range root.Attr {
+				if a.Name == (xml.Name{Local: "tests"}) {
+					return a.Value != "" && len(a.Value) <= 64 && strings.Trim(a.Value, "0") == "", nil
+				}
+			}
+			return false, nil
 		}
 	}
 }
@@ -788,15 +796,29 @@ func bunLoaded(pkg, label string) string {
 
 // names adds the literal names the file gives to bun_test calls and to calls of other functions,
 // wherever the call is, as the reader's walk of a file's calls finds them, and marks the package
-// opaque for a bun_test call with no name that is a literal string.
+// opaque for a bun_test call with no name that is a literal string. A bun_test call is a call of
+// bun_test, or of a name a load statement of the file binds to bun_test.
 func (d *bunDeclared) names(f *build.File) {
+	bunNames := map[string]bool{"bun_test": true}
+	for _, stmt := range f.Stmt {
+		if load, ok := stmt.(*build.LoadStmt); ok {
+			// From holds each name as the loaded module defines it, To the name the load binds in
+			// this file (load(m, alias = "bun_test") gives From bun_test, To alias), whatever the
+			// field comments of build.LoadStmt say.
+			for i, from := range load.From {
+				if from.Name == "bun_test" {
+					bunNames[load.To[i].Name] = true
+				}
+			}
+		}
+	}
 	build.Walk(f, func(x build.Expr, _ []build.Expr) {
 		call, ok := x.(*build.CallExpr)
 		if !ok {
 			return
 		}
 		fn, _ := call.X.(*build.Ident)
-		bun, literal := fn != nil && fn.Name == "bun_test", false
+		bun, literal := fn != nil && bunNames[fn.Name], false
 		for _, arg := range call.List {
 			assign, ok := arg.(*build.AssignExpr)
 			if !ok {
@@ -1312,7 +1334,10 @@ func runKeptBun(ctx context.Context, m *proofManifest, files *sourceFiles, src *
 		return -1, err
 	}
 	record.Readers = bunPins
-	record.Arguments = bunArguments(script, filepath.Join(work, "<side>", "store"), filepath.Join(work, "<side>", "root"), []string{"<each of the side's require_files in kept-bun.json>"})
+	record.SideArguments = map[string][]string{
+		"base": bunArguments(script, filepath.Join(work, "base", "store"), filepath.Join(work, "base", "root"), baseRequired),
+		"head": bunArguments(script, filepath.Join(work, "head", "store"), filepath.Join(work, "head", "root"), headRequired),
+	}
 	if err := record.save(); err != nil {
 		return -1, err
 	}
