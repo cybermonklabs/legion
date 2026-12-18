@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 
 	"github.com/jackc/pgx/v5"
 
@@ -280,7 +282,7 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 			}
 		}
 		var err error
-		selected, err = queuedChanges(ctx, tx, clearedIssue, key)
+		selected, err = queuedChangesOfAClearedIssue(ctx, tx, key)
 		must(t, err)
 	})
 	if kinds := slices.Collect(maps.Values(accepted)); !slices.Contains(kinds, OutboxKindNotice) ||

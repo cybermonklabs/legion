@@ -1,9 +1,12 @@
-package record
+package record_test
 
 import (
 	"context"
 	"testing"
 	"time"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 
 	"github.com/jackc/pgx/v5"
 
@@ -200,7 +203,7 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		// act on the role's own claim, independently of that run.
 		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
 		must(t, err)
-		current, found := runOfRole(open, seeded.Key, claim.RoleImplementer)
+		current, found := recordtest.RunOfRole(open, seeded.Key, claim.RoleImplementer)
 		if !found {
 			t.Fatal("the seed holds no open implementer run")
 		}

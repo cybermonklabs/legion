@@ -34,9 +34,6 @@ var (
 	architectToken      = record.ArchitectToken
 	claimRow            = record.ClaimRow
 	claimHeldBy         = record.ClaimHeldBy
-	podWaitStart        = record.PodWaitStart
-	awaitsPodSince      = record.AwaitsPodSince
-	queueWaitingChecker = record.QueueWaitingChecker
 	taskOf              = record.TaskOf
 	runFixtureTx        = record.RunFixtureTx
 	runStart            = record.RunStartOf
@@ -65,14 +62,12 @@ var (
 )
 
 const (
-	podWaitIssue = record.PodWaitIssue
-	podWaitText  = record.PodWaitText
-	planOwner    = record.PlanOwner
-	otherOwner   = record.OtherOwner
-	planIssue    = record.PlanIssue
-	planAuthor   = record.PlanAuthor
-	planStepOne  = record.PlanStepOne
-	unrecorded   = record.Unrecorded
+	planOwner   = record.PlanOwner
+	otherOwner  = record.OtherOwner
+	planIssue   = record.PlanIssue
+	planAuthor  = record.PlanAuthor
+	planStepOne = record.PlanStepOne
+	unrecorded  = record.Unrecorded
 )
 
 type phaseRowsStore = record.PhaseRowsStore
@@ -126,3 +121,19 @@ func endTestRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (bool, error
 	_, ended, err := record.NewStore().EndRun(ctx, tx, ref, "")
 	return ended, err
 }
+
+// The names of record that the tests of its parent chains, its notices and its clear of a
+// generation read, under their own names (export_test.go).
+var (
+	byKey                        = record.ByKey
+	chainOf                      = record.ChainOf
+	openBeneathIn                = record.OpenBeneathIn
+	planHeld                     = record.PlanHeld
+	validNoticeKind              = record.ValidNoticeKind
+	validNoticeKinds             = record.ValidNoticeKinds
+	validDecisionKinds           = record.ValidDecisionKinds
+	retroHoldsOver               = record.RetroHoldsOver
+	queuedChangesOfAClearedIssue = record.QueuedChangesOfAClearedIssue
+)
+
+const queuedAgainMark = record.QueuedAgainMark

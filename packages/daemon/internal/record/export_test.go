@@ -22,8 +22,7 @@ var StepRoleSQL = stepRoleSQL
 // package (record_test), which seed through recordtest.SeedAt and take the one body of each of
 // these rather than a copy (record_test's external_test.go names each under its own name again):
 // the scaffold of scaffold_test.go, putRoot (root_ask_test.go), architectToken
-// (owning_architect_test.go), claimRow and claimHeldBy (outbox_waiting_test.go), podWaitIssue,
-// podWaitText, podWaitStart, awaitsPodSince and queueWaitingChecker (outbox_awaits_pod_test.go),
+// (owning_architect_test.go), claimRow and claimHeldBy (outbox_waiting_test.go),
 // taskOf (plan_branch_test.go), runFixtureTx (worker_claim_test.go), runStart, start, runTask and
 // end (step_starts_test.go), storedReaderRun (news_holders_test.go), keyedPullRequest
 // (pull_request_key_test.go), renameFixture (rename_test.go), and the fixtures of
@@ -47,9 +46,6 @@ var (
 	ArchitectToken      = architectToken
 	ClaimRow            = claimRow
 	ClaimHeldBy         = claimHeldBy
-	PodWaitStart        = podWaitStart
-	AwaitsPodSince      = awaitsPodSince
-	QueueWaitingChecker = queueWaitingChecker
 	TaskOf              = taskOf
 	RunFixtureTx        = runFixtureTx
 	RunStartOf          = runStart
@@ -75,14 +71,12 @@ var (
 )
 
 const (
-	PodWaitIssue = podWaitIssue
-	PodWaitText  = podWaitText
-	PlanOwner    = planOwner
-	OtherOwner   = otherOwner
-	PlanIssue    = planIssue
-	PlanAuthor   = planAuthor
-	PlanStepOne  = planStepOne
-	Unrecorded   = unrecorded
+	PlanOwner   = planOwner
+	OtherOwner  = otherOwner
+	PlanIssue   = planIssue
+	PlanAuthor  = planAuthor
+	PlanStepOne = planStepOne
+	Unrecorded  = unrecorded
 )
 
 // PhaseRowsStore is phaseRowsStore (worker_claim_test.go) for the external test package, whose
@@ -101,4 +95,33 @@ func WithoutReadBy(pr PullRequest) PullRequest {
 // (readStepRows over runningStepsSQL), and whether it stands on plan rows.
 func ReadRunningRows(ctx context.Context, tx pgx.Tx, issue Issue) ([]pods.RunningRow, bool, error) {
 	return readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
+}
+
+// The names of this package that the tests of its parent chains, its notices and its clear of a
+// generation read (pass_chain_test.go, root_ancestors_test.go, verifying_beneath_test.go,
+// architect_wake_test.go, clear_generation_test.go, outbox_awaits_pod_test.go), which seed through
+// recordtest.SeedAt in the external test package: planHeld is held_plan_words_test.go's fixture.
+var (
+	ByKey              = byKey
+	ChainOf            = chainOf
+	OpenBeneathIn      = openBeneathIn
+	PlanHeld           = planHeld
+	ValidNoticeKind    = validNoticeKind
+	ValidNoticeKinds   = validNoticeKinds
+	ValidDecisionKinds = validDecisionKinds
+)
+
+// QueuedAgainMark is queuedAgainMark, the mark a row queued again while its run holds it takes.
+const QueuedAgainMark = queuedAgainMark
+
+// RetroHoldsOver is retroHoldsOf over a pass whose own records are issues and whose held parents
+// are held, with no wait on children and no resting root.
+func RetroHoldsOver(issues []Issue, held []string) map[string]RetroHolds {
+	return retroHoldsOf(&passChain{issues: issues}, held, nil, nil)
+}
+
+// QueuedChangesOfAClearedIssue is queuedChanges of the clear of issue key's generation, the rows
+// the clear hands its forget.
+func QueuedChangesOfAClearedIssue(ctx context.Context, tx pgx.Tx, key string) ([]QueuedChanges, error) {
+	return queuedChanges(ctx, tx, clearedIssue, key)
 }

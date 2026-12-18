@@ -301,7 +301,6 @@ go_test(
         "running_steps_test.go",
         "running_test.go",
         "scaffold_test.go",
-        "seed_at_test.go",
         "session_claims_index_test.go",
         "session_held_test.go",
         "settled_heads_test.go",
