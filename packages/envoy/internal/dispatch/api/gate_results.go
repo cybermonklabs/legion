@@ -53,7 +53,7 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // branches name parts.
 // A missing issue, invalid head or failed plan, step, carry or check read returns an error,
 // which the bot takes as facts not read.
-func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
 	}

@@ -128,7 +128,9 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
+// clean-base-merge-only proof. checks is that pull request's checks in the snapshot the bot judges
+// (SnapshotChecksOf), which the read answers each check CI proves from. A failed read is not
+// ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes           Modes
 	CIMode          string
@@ -140,7 +142,7 @@ type Bot struct {
 	StagingGitHub   StagingReads
 	TreeChecks      TreeCheckStore
 	TreeGitHub      TreeCheckReads
-	Results         func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	Results         func(ctx context.Context, issueKey, head, repo, base string, number int, checks SnapshotChecks) (IssueResults, error)
 	Log             *slog.Logger
 	Now             func() time.Time
 	Builder         StagingBuilder
@@ -483,7 +485,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number)
+		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number, SnapshotChecksOf(pr))
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

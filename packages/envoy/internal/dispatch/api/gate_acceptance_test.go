@@ -154,7 +154,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make acceptance step %s unreadable: rows=%d error=%v", id, tag.RowsAffected(), err)
 	}
-	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70)
+	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70, mergebot.SnapshotChecks{})
 
 	priority := 1
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",

@@ -35,11 +35,16 @@ var legionRequiredChecks = [...]string{CIOKCheck, "pr-title", PrivateNamesCheck}
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
+// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
+// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
+// at a head lists none, so the bot's log line counts the listing the snapshot spared. No
+// readiness rule reads it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
+	CIHeads            int
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
