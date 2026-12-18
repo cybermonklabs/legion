@@ -266,8 +266,5 @@ func (s *Store) truncateMeaningVectorsDefault(ctx context.Context, mark int64) (
 	if !unwritten {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, `truncate only public.meaning_vectors_default`); err != nil {
-		return false, err
-	}
 	return true, tx.Commit(ctx)
 }
