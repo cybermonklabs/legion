@@ -237,8 +237,11 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		dialed := "] 127.0.0.3:" + strconv.Itoa(peer.route) + " - rid:"
 		within(t, "a hub server's route to the peer, dialed after the peer's reload", func() error {
 			for i, s := range h.servers {
+				// From nats-server 2.15.3 a route a server dialed logs more after "Route connection
+				// created" (so the count of the peer's routes before the authorization reload, below,
+				// reads it with Contains too).
 				if !slices.ContainsFunc(strings.Split(s.proc.Output.String()[seen[i]:], "\n"), func(line string) bool {
-					return strings.Contains(line, dialed) && strings.HasSuffix(line, " - Route connection created")
+					return strings.Contains(line, dialed) && strings.Contains(line, " - Route connection created")
 				}) {
 					continue
 				}

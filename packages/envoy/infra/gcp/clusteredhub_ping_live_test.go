@@ -40,7 +40,9 @@ const (
 // proxy from closing the route for lack of writes instead of exercising the ping under test.
 const routePingLines = "ping_interval: \"1s\"\nping_max: 5\nwrite_deadline: \"1h\"\n"
 
-var routeClosed = regexp.MustCompile(`(?m)\[INF\] .* - rid:\d+ - Router connection closed: (.+) - Remote: (\S+)$`)
+// routeClosed is nats-server's line for a route it closed, with the reason and the peer's server
+// name. From nats-server 2.15.3 the line ends with ", Host: <host>" after the name.
+var routeClosed = regexp.MustCompile(`(?m)\[INF\] .* - rid:\d+ - Router connection closed: (.+) - Remote: ([^,\s]+)(?:, Host: \S+)?$`)
 
 const staleReason = "Stale Connection"
 
