@@ -1064,6 +1064,7 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	c := start(t, testOptions(t, run))
 	c.ready(t)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format"), gitDir)
 	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -1148,6 +1149,7 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	otherCache.ready(t)
 	stream := func(cache *running, bearer string) (workspace.StreamReport, string, error) {
 		gitDir := filepath.Join(t.TempDir(), "widgets.git")
+		git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, widgets, "--git-dir="+widgets, "rev-parse", "--show-object-format"), gitDir)
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,

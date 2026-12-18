@@ -32,8 +32,16 @@ type parentHistory struct {
 // or a tree that Git sends when asked for its id, regardless of the filter.
 // A pushed commit reached only by a missing tag is still read by the rules.
 // The walk can use tips already in the clone even if the fetch fails. The caller owns scratch removal.
+// The clone's object format is asked only once the lookup has found a public parent: the parent's
+// read and its scratch repository are SHA-1's, and a clone of any format with no public parent,
+// whose push reads nothing of one, writes no failure of the read.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
+	url, err := g.publicParentURL(ctx, slug)
+	if err != nil || url == "" {
+		p.readErr = err
+		return p
+	}
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
 	if err != nil {
 		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
@@ -41,11 +49,6 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 	if format = strings.TrimSpace(format); format != "sha1" {
 		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)
-		return p
-	}
-	url, err := g.publicParentURL(ctx, slug)
-	if err != nil || url == "" {
-		p.readErr = err
 		return p
 	}
 	out, err := g.parentAdvertisement(ctx, url)
