@@ -10,10 +10,11 @@
  * a fresh copy of it, and no row seeds it. So the rows of such a spec run in any worker, as the
  * project runs them.
  *
- * The setup returns once the seeds have started, so the workers start and launch their browsers
- * beside them. Each worker asks the run for the states (`runBlockStates`, e2e/reset.ts), which
- * answers once the worker's own stack holds a copy of each and no seeding process uses it: a
- * block's first row in the worker waits in its seed phase, and any other row before its reset.
+ * The setup returns once each stack has begun its last seed (`seedRunBlockStates`), so the workers
+ * start and launch their browsers beside the last seeds and the copies. Each worker asks the run
+ * for the states (`runBlockStates`, e2e/reset.ts), which answers once the worker's own stack holds
+ * a copy of each and no seeding process uses it: a block's first row in the worker waits in its
+ * seed phase, and any other row before its reset.
  * A setup that waited for the seeds put whole-text-input's first row 3.6 s later than at the base,
  * at the median of five runs (INFRA-8839 B0's runs bj-20261218t211833-59c81afe-e396 to
  * bj-20261218t211906-59c81afe-f69a).
@@ -70,10 +71,18 @@ import {
   stackBlockStates,
 } from "./reset";
 
-/** Each stack's states once the run has left the stack with a copy of each (`seedAndCopy`). */
+/** The states the run seeded, by their templates' names, with the ids each seed returned. */
+type RunStates = Readonly<Record<string, SeededIds>>;
+
+/** Each stack's states once the run has left the stack with a copy of each (`seedAndCopy`), as
+ *  `Promise.withResolvers` makes them. */
 export type StacksFree = ReadonlyMap<
   number,
-  PromiseWithResolvers<Readonly<Record<string, SeededIds>>>
+  {
+    readonly promise: Promise<RunStates>;
+    readonly resolve: (states: RunStates) => void;
+    readonly reject: (reason: unknown) => void;
+  }
 >;
 
 const self = fileURLToPath(import.meta.url);
@@ -86,6 +95,10 @@ const seedingVariable = "DISPATCH_E2E_SEEDING_BLOCK_STATES";
 /** The copy of a stack's database that its seeding process makes before any seed, which holds the
  *  stack's own server-process rows: each import into the stack starts from it. */
 const baseTemplate = "dispatch_e2e_block_base";
+
+/** The line a stack's seeding process writes to stdout as it begins its last seed, or as it begins
+ *  where it seeds none: no database's name, since it holds spaces. */
+const lastSeedBegun = "last seed begun";
 
 /** What a stack's seeding process writes beside each template's dump: the stack it seeded in,
  *  and the ids the seed returned. */
@@ -119,12 +132,18 @@ function seedModules(argv: readonly string[], testDir: string): string[] {
 
 /**
  * Starts the seeds of each state the run's specs list (`seedModules`), the states spread over
- * `stacks`, and the copies of each into every other stack's Postgres, and returns as soon as the
- * workers can ask for them (`blockStatesVariable`), before the seeds end. It returns the function
- * that waits for the seeding to end, stops answering and removes the dumps, and throws the
- * seeding's failure, with which each worker that asked has been answered too. It starts nothing,
- * and the workers seed their blocks themselves, where the run has no such module, no Postgres
- * binaries on this side, or two Dispatch processes on a stack.
+ * `stacks`, and the copies of each into every other stack's Postgres, and returns once each stack's
+ * seeding process has begun its last seed, or ended, so the workers start beside the last seeds and
+ * the copies; the workers ask for the states (`blockStatesVariable`). It returns the function that
+ * waits for the seeding to end, stops answering and removes the dumps, and throws the seeding's
+ * failure, with which each worker that asked has been answered too. It starts nothing, and the
+ * workers seed their blocks themselves, where the run has no such module, no Postgres binaries on
+ * this side, or two Dispatch processes on a stack.
+ *
+ * It returns at the last seed, not at the first: a worker starts in about 1.6 s, and each worker's
+ * first row waits for the rest in its seed phase, so a return before every seed left four workers
+ * of foot-sweep, whose seeding took 4.7 s, waiting 2.9 to 3.0 s each, and the seed share at 7.5%
+ * (INFRA-8839 B0's run bj-20261218t224331-ee2d9134-b2fe, its first rows' `blockState wait` steps).
  */
 export async function seedRunBlockStates(
   stacks: readonly Stack[],
@@ -145,11 +164,19 @@ export async function seedRunBlockStates(
     ])
   );
   for (const stack of free.values()) stack.promise.catch(() => undefined);
-  const seeding = seedAndCopy(stacks, bin, modules, out, free).catch((error: unknown) => {
-    for (const stack of free.values()) stack.reject(error);
-    throw error;
-  });
-  seeding.catch(() => undefined);
+  const lastBegun = new Map(stacks.map((stack) => [stack.index, Promise.withResolvers<void>()]));
+  const began = Date.now();
+  const seeding = seedAndCopy(stacks, bin, modules, out, free, lastBegun).catch(
+    (error: unknown) => {
+      for (const stack of free.values()) stack.reject(error);
+      throw error;
+    }
+  );
+  seeding
+    .finally(() => {
+      for (const stack of lastBegun.values()) stack.resolve();
+    })
+    .catch(() => undefined);
   let answering: Answering;
   try {
     answering = await answerWorkers(free);
@@ -159,6 +186,10 @@ export async function seedRunBlockStates(
     throw error;
   }
   process.env[blockStatesVariable] = answering.address;
+  await Promise.all([...lastBegun.values()].map((stack) => stack.promise));
+  console.error(
+    `${named}: the setup returns ${Date.now() - began} ms after the seeding began, each stack's last seed begun`
+  );
   return async () => {
     answering.close();
     try {
@@ -228,15 +259,16 @@ interface Imported {
 /** `seedRunBlockStates`'s seeds and copies, with `out` the directory of the dumps. Each stack's
  *  seeding process takes every module, seeds its own share of their states (`ownShare`), and
  *  copies its stack's database as the base of the imports into it. The copies of a state start as
- *  soon as its dump is written and each other stack's base is made, while the stacks seed on. Each
- *  stack is free once every seeding process has ended and each import into it has: `free` then
- *  gives its states. */
+ *  soon as its dump is written and each other stack's base is made, while the stacks seed on.
+ *  `lastBegun` hears each process begin its last seed (`lastSeedBegun`). Each stack is free once
+ *  every seeding process has ended and each import into it has: `free` then gives its states. */
 async function seedAndCopy(
   stacks: readonly Stack[],
   bin: string,
   modules: readonly string[],
   out: string,
-  free: StacksFree
+  free: StacksFree,
+  lastBegun: ReadonlyMap<number, { readonly resolve: () => void }>
 ): Promise<void> {
   const started = Date.now();
   const urlOf = (stack: Stack): string => {
@@ -287,11 +319,13 @@ async function seedAndCopy(
   const seeding = await Promise.allSettled(
     stacks.map((stack, share) =>
       seedOneShare(stack, share, stacks.length, modules, out, said, (database) => {
-        if (database === baseTemplate) bases.get(stack.index)?.resolve();
+        if (database === lastSeedBegun) lastBegun.get(stack.index)?.resolve();
+        else if (database === baseTemplate) bases.get(stack.index)?.resolve();
         else copy(database);
       })
     )
   );
+  for (const stack of lastBegun.values()) stack.resolve();
   const seededAt = Date.now();
   // A seeding process that exited 0 without its `share-<n>.done` stopped part way through its
   // share, as one did when nothing held its event loop open (the comment at the end of this file).
@@ -424,9 +458,10 @@ function ownShare(seeds: readonly BlockSeed[], share: number, shares: number): B
  *  states of `modules` (`ownShare`) in the stack `TEST_PARALLEL_INDEX` names, writes each
  *  template's rows (`dumpBlockTemplate`) and its `Seeded` record to `out` while it seeds the next,
  *  and names each template on its stdout once both are written. Where another stack seeds a state,
- *  it copies the stack's database as its base (`baseTemplate`) and names that too. Last it writes
- *  `share-<share>.done`. It writes each step's time to stderr, and where its share is empty, the
- *  paths it was started with and the modules. */
+ *  it copies the stack's database as its base (`baseTemplate`) and names that too. It writes
+ *  `lastSeedBegun` to stdout as it begins its last seed, or at once where it seeds none. Last it
+ *  writes `share-<share>.done`. It writes each step's time to stderr, and where its share is empty,
+ *  the paths it was started with and the modules. */
 async function seedInThisStack(
   out: string,
   share: number,
@@ -462,12 +497,14 @@ async function seedInThisStack(
     writeSync(1, `${baseTemplate}\n`);
   };
   const imports = new Set(seeds.map((seed) => blockKey(seed).template)).size > own.length;
+  if (own.length === 0) writeSync(1, `${lastSeedBegun}\n`);
   if (imports && own.length === 0) await copyBase();
   const states = stackBlockStates(api, (_title, body) => body());
   const dumps: Promise<void>[] = [];
-  for (const seed of own) {
+  for (const [at, seed] of own.entries()) {
     const { template, title } = blockKey(seed);
     const begun = Date.now();
+    if (at === own.length - 1) writeSync(1, `${lastSeedBegun}\n`);
     const ids = await states.state(seed);
     console.error(`${named}: stack ${stack} seeded ${title} in ${Date.now() - begun} ms`);
     // The copy a freeze starts beside holds the template, and a dump needs it alone.

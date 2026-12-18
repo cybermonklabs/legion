@@ -715,12 +715,13 @@ function readFacts(label: string, tables: readonly string[]): string {
   );
 }
 
-/** A JSON object of a fingerprint of each table of `tables` (`readFacts`): the md5 of its rows'
- *  md5s in order, so two tables print alike only where they hold the same rows. */
+/** A JSON object of a fingerprint of each table of `tables` (`readFacts`): its rows' count and the
+ *  sum of their 64-bit hashes, which no order changes, so two tables print alike where they hold
+ *  the same rows, and two that hold other rows print alike by a hash collision alone. */
 function printsOf(tables: readonly string[]): string {
   const prints = tables.map(
     (table) =>
-      `'${table}', (select md5(coalesce(string_agg(md5(t::text), '' order by md5(t::text)), '')) from public.${table} t)`
+      `'${table}', (select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from public.${table} t)`
   );
   return `json_build_object(${prints.join(", ")})`;
 }
