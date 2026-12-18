@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1022,7 +1022,7 @@
+     blockId
+   );
+   return {
+-    facts: askBlockFacts(node, served),
++    facts: askBlockFacts(node),
+     kind: "ready",
+     readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
+     retired: retirement !== undefined,
