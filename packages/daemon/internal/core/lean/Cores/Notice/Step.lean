@@ -56,10 +56,21 @@ goes to the controller. -/
 def canSend (s : State) (x : Notice) : Bool :=
   (holderOf s x.target).takes && !(x.kind == .upgrade && x.target == .controller)
 
-/-- The publish of `x`'s current attempt to its current target. -/
-def sendTo (x : Notice) : List Effect :=
+/-- The time Envoy is asked to keep `x`'s next publish at its current target: the time left of the
+keep from `x`'s first publish there, its `sent` plus `Limits.keep` less the clock. The first
+publish at a target asks for the whole keep, since `sent` is that publish's time, and each later
+publish asks for what is left, so Envoy's copy ends by `sent + keep` however often the core
+publishes again (ProtocolModels' Quint model, #10368). -/
+def keepLeft (l : Limits) (s : State) (x : Notice) : Time := x.sent + l.keep - s.now
+
+/-- Is there keep left at `x`'s current target? The core publishes `x` again only while there is
+(`onResult`'s `failed`). -/
+def hasKeepLeft (l : Limits) (s : State) (x : Notice) : Bool := decide (s.now < x.sent + l.keep)
+
+/-- The publish of `x`'s current attempt to its current target, with the keep Envoy is asked for. -/
+def sendTo (l : Limits) (s : State) (x : Notice) : List Effect :=
   match x.target with
-  | .role r => [.deliver x.id r x.attempts]
+  | .role r => [.deliver x.id r x.attempts (keepLeft l s x)]
   | .controller => [.escalate x.id x.attempts]
 
 /-- A start of `x`'s target for `x`, where its holder is startable. -/
@@ -80,19 +91,20 @@ def answered (x : Notice) : Notice := { x with awaiting := false }
 at the controller into the outage item; a plain notice at its recipient to the controller, when the
 controller takes it, else into the outage item. A notice that goes to the controller starts the
 controller's keep now, and awaits the answer to that publish. -/
-def moveOn (_l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
+def moveOn (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
   match x.kind, x.target with
   | .upgrade, _ => (none, [.issue x.id, .alert x.id])
   | .plain, .controller => (none, [.outage x.id])
   | .plain, .role _ =>
     if s.controller.takes then
-      (some (toController s x), sendTo (toController s x) ++ startFor s (toController s x))
+      (some (toController s x), sendTo l s (toController s x) ++ startFor s (toController s x))
     else (none, [.outage x.id])
 
 /-- The next publish of `x` to its current target, or its move on where the target does not take
-it. The target's keep is not moved: `sent` stays. -/
+it. The target's keep is not moved: `sent` stays, and the publish asks Envoy for the time left of
+it (`keepLeft`). -/
 def publish (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
-  if canSend s x then (some (bump x), sendTo (bump x) ++ startFor s (bump x))
+  if canSend s x then (some (bump x), sendTo l s (bump x) ++ startFor s (bump x))
   else moveOn l s x
 
 /-- Envoy's dead letter of the copy of `x` it kept for target `t`: Envoy dropped that copy, so `x`
@@ -115,12 +127,18 @@ def settle (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect 
   if mustMove l s x then moveOn l s x else (some x, [])
 
 /-- Envoy's answer to `x`'s current publish, which ends its wait for that answer. A stored or kept
-publish leaves `x` held, its receipt owed. -/
+publish leaves `x` held, its receipt owed. A failed publish goes again only while the keep at its
+target has time left (`hasKeepLeft`): with none left, `x` waits there for its bound, so no publish
+asks Envoy to keep a copy past that bound (ProtocolModels' Quint model, #10368; LEGION's fix of
+2026-12-18). -/
 def onResult (l : Limits) (s : State) (x : Notice) : Outcome → Option Notice × List Effect
   | .stored => (some (answered x), [])
   | .held => (some (answered x), [])
   | .refused _ => moveOn l s x
-  | .failed => if mustMove l s (answered x) then moveOn l s x else publish l s x
+  | .failed =>
+    if mustMove l s (answered x) then moveOn l s x
+    else if hasKeepLeft l s x then publish l s x
+    else (some (answered x), [])
 
 /-- The five rules that decide a notice: at its raise (given the new notice with no publish), at a
 result of its current publish, at Envoy's dead letter of one of its kept copies, at Envoy's receipt

@@ -309,8 +309,9 @@ theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Ou
     have h' : (moveOn l σ x).1 = some y := h
     rw [moveOn_some_plain h'] at hk; cases hk
   | failed =>
-    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, hf⟩ <;> rw [hf] at h
+    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf] at h
     · rw [moveOn_some_plain h] at hk; cases hk
+    · simp at h; subst h; rfl
     · simp at h; subst h; rfl
 
 theorem expire_upgrade_target {l : Limits} {σ : State} {x y : Notice} {t : Target}

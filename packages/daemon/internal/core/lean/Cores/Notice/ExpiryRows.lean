@@ -167,6 +167,42 @@ info: 'Notice.ExpiryRows.holder_dead_letter_escalates' does not depend on any ax
 -/
 #guard_msgs in #print axioms holder_dead_letter_escalates
 
+/-- A republish asks Envoy for the keep left, not the whole keep again (#10368): the first publish
+at 0 asks for 10, and after failed answers at 1, 4 and 9 each publish asks for what is left, so
+every copy Envoy keeps ends by 10, the first publish plus the keep, within the bound at 15. -/
+theorem republish_keeps_time_left :
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1 10] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1] =
+      [.deliver 1 1 2 9] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+      .result 1 2 .failed 4] = [.deliver 1 1 3 6] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+      .result 1 2 .failed 4, .result 1 3 .failed 9] = [.deliver 1 1 4 1] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.republish_keeps_time_left' does not depend on any axioms
+-/
+#guard_msgs in #print axioms republish_keeps_time_left
+
+/-- With no keep left, a failed answer publishes nothing (#10368): at 10, the keep from the first
+publish at 0 is gone, so the notice waits at role 1 for its bound at 15, where it goes to the
+controller; a dead letter before then moves it on as ever. -/
+theorem no_publish_without_keep_left :
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10] = [] ∧
+    waiting [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10] = [(1, r1)] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .tick 14] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .tick 15] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .expired 1 r1 12] =
+      [.escalate 1 2] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.no_publish_without_keep_left' does not depend on any axioms
+-/
+#guard_msgs in #print axioms no_publish_without_keep_left
+
 /-- At the controller, sent there at 12: Envoy's dead letter of the controller's copy at 25 writes
 the notice into the outage item; where none comes, the bound at 27, the publish's time plus the keep
 plus the lag, does so, and the keep's end at 22 does not. A dead letter of role 1's copy at the

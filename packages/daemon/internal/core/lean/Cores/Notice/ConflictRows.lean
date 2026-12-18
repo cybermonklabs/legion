@@ -72,7 +72,7 @@ holder's agent subject), then Envoy's receipt once the holder's session acknowle
 (`taken`; LEGION for #10420, 2026-12-18 15:35Z and 15:58Z). The core publishes at the raise, holds
 the notice at the answer, and removes it at the receipt, with no other effect. -/
 theorem live_reached :
-    lastEffects raised = [.deliver 1 1 1] ∧
+    lastEffects raised = [.deliver 1 1 1 10] ∧
     lastEffects (raised ++ [.result 1 1 .stored 1]) = [] ∧
     waiting (raised ++ [.result 1 1 .stored 1]) = [(1, r1)] ∧
     lastEffects (raised ++ [.result 1 1 .stored 1, .taken 1 r1 2]) = [] ∧
@@ -91,7 +91,7 @@ publishes the notice again to the role at once. It still waits there under the b
 publish (sent at 0): once Envoy answers the second publish (`held`, at 2), it goes to the controller
 at the first event at or past that bound (tick 15), not at 16, 15 ms after the second publish. -/
 theorem not_delivered_publishes_again :
-    lastEffects (raised ++ [.result 1 1 .failed 1]) = [.deliver 1 1 2] ∧
+    lastEffects (raised ++ [.result 1 1 .failed 1]) = [.deliver 1 1 2 9] ∧
     waiting (raised ++ [.result 1 1 .failed 1]) = [(1, r1)] ∧
     lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14]) = [] ∧
     lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14, .tick 15]) =
@@ -137,7 +137,7 @@ holder `running`, since Envoy is between connections, and Envoy's answer `held` 
 carries the keep. Where no dead letter comes, the core keeps the notice at the role until the bound's
 end (tick 15, the keep plus Envoy's expiry lag), and then sends it to the controller. -/
 theorem no_subscriber_kept_then_controller :
-    lastEffects raised = [.deliver 1 1 1] ∧
+    lastEffects raised = [.deliver 1 1 1 10] ∧
     lastEffects (raised ++ [.result 1 1 .held 1]) = [] ∧
     waiting (raised ++ [.result 1 1 .held 1]) = [(1, r1)] ∧
     lastEffects (raised ++ [.result 1 1 .held 1, .tick 14]) = [] ∧
@@ -173,7 +173,7 @@ Envoy's keep. When the claim is released while the notice waits there, the core 
 the publish went out at the raise. #9473's "pause's hold" (`smPaused`, `:1196-1209`) is this row
 too: the pause it records has ended (`ended_at` set), and the pause left the claim released. -/
 theorem released_delivers_and_starts :
-    lastEffects [ctlUp, role1 startable, .raise 1 r1 .plain 0] = [.deliver 1 1 1, .start 1 r1] ∧
+    lastEffects [ctlUp, role1 startable, .raise 1 r1 .plain 0] = [.deliver 1 1 1 10, .start 1 r1] ∧
     waiting [ctlUp, role1 startable, .raise 1 r1 .plain 0] = [(1, r1)] ∧
     lastEffects (raised ++ [.holder r1 startable 1]) = [.start 1 r1] ∧
     waiting (raised ++ [.holder r1 startable 1]) = [(1, r1)] := by

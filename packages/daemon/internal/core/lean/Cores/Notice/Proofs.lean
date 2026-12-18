@@ -1,6 +1,7 @@
 import Cores.Notice.OnceProofs
 import Cores.Notice.ExpiryProofs
 import Cores.Notice.AwaitProofs
+import Cores.Notice.KeptProofs
 
 /-!
 # The notice core's guarantees, proved
@@ -20,6 +21,7 @@ checks.
   (`ExpiryProofs`).
 - `no_escalation_after_take`: per step and over every run (`ExpiryProofs`).
 - `no_move_while_awaiting`: per step (`AwaitProofs`).
+- `kept_within_bound`: per step and over every run (`KeptProofs`).
 
 `RecipientNotAfterController`, the exactly-one pair with no exception, does not hold of this step:
 `Cores.Notice.ExactlyOne.at_once_two_clock` gives the run where R14's at-once move of a published
@@ -53,7 +55,7 @@ theorem upgrade_notice_never_to_controller : UpgradeNoticeNeverToController step
   upgradeNoticeNeverToController
 
 theorem no_start_for_ineligible : NoStartForIneligible step := by
-  refine ⟨fun l s e n t hg => ?_, fun l s e n r a hg => ?_⟩
+  refine ⟨fun l s e n t hg => ?_, fun l s e n r a kf hg => ?_⟩
   · exact (Holder.startable_iff _).mp (step_effOk l s e _ hg)
   · exact (Holder.takes_iff _).mp (step_effOk l s e _ hg)
 
@@ -69,6 +71,8 @@ theorem no_escalation_after_take : NoEscalationAfterTake step := noEscalationAft
 
 theorem no_move_while_awaiting : NoMoveWhileAwaiting step := noMoveWhileAwaiting
 
+theorem kept_within_bound : KeptWithinBound step := keptWithinBound
+
 /--
 info: 'Notice.notice_reaches_someone' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -78,7 +82,7 @@ info: 'Notice.controller_only_when_due' depends on axioms: [propext, Classical.c
 -/
 #guard_msgs in #print axioms controller_only_when_due
 /--
-info: 'Notice.no_notice_dropped' depends on axioms: [propext, Quot.sound]
+info: 'Notice.no_notice_dropped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms no_notice_dropped
 /--
@@ -113,5 +117,9 @@ info: 'Notice.no_escalation_after_take' depends on axioms: [propext, Quot.sound]
 info: 'Notice.no_move_while_awaiting' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms no_move_while_awaiting
+/--
+info: 'Notice.kept_within_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms kept_within_bound
 
 end Notice

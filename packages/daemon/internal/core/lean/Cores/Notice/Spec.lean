@@ -30,6 +30,9 @@ moves, `Ends` is how a notice may leave the core.
 - `NoEscalationAfterTake` (LEGION, 2026-12-18 08:25Z): Envoy's receipt that a session took a kept
   copy ends the notice, so no bound sends it on afterwards.
 - `NoMoveWhileAwaiting` (#10368): a notice whose current publish has no answer stays put.
+- `KeptWithinBound` (#10368's fault `core-bound-from-sent`, LEGION's fix of 2026-12-18): no copy
+  Envoy keeps for a notice outlives that notice's bound at the target, because each delivery asks
+  for the keep left of the first publish there.
 -/
 
 namespace Notice
@@ -80,10 +83,25 @@ def Effect.escalates (n : Id) : Effect → Bool
   | .escalate m _ => m == n
   | _ => false
 
-/-- Whether `f` publishes notice `n` to role `r`. -/
+/-- Whether `f` publishes notice `n` to role `r`, whatever keep it asks Envoy for. -/
 def Effect.delivers (n : Id) (r : Role) : Effect → Bool
-  | .deliver m q _ => m == n && q == r
+  | .deliver m q _ _ => m == n && q == r
   | _ => false
+
+/-- Whether `f` publishes attempt `a` of notice `n` to role `r`, whatever keep it asks for. -/
+def Effect.deliversAttempt (n : Id) (r : Role) (a : Nat) : Effect → Bool
+  | .deliver m q b _ => m == n && q == r && b == a
+  | _ => false
+
+theorem deliversAttempt_eq {f : Effect} {n : Id} {r : Role} {a : Nat}
+    (h : f.deliversAttempt n r a = true) : ∃ kf, f = .deliver n r a kf := by
+  unfold Effect.deliversAttempt at h
+  split at h
+  · rename_i m q b kf
+    simp at h
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact ⟨kf, rfl⟩
+  · simp at h
 
 /-- The effects publish notice `n` to target `t` (R14: "it delivers the notice to the recipient"),
 with a start of `t` for it where `t`'s holder `h` is one Legion can start (R14: "or starts an
@@ -114,10 +132,11 @@ def MovesOn (n : Id) (t : Target) (k : Kind) (effs : List Effect) : Prop :=
 instance (n : Id) (t : Target) (k : Kind) (effs : List Effect) : Decidable (MovesOn n t k effs) := by
   unfold MovesOn; split <;> infer_instance
 
-/-- The effects hold the publish of `y`'s current attempt to its current target. -/
+/-- The effects hold the publish of `y`'s current attempt to its current target, whatever keep that
+publish asks Envoy for. -/
 def Sends (y : Notice) (effs : List Effect) : Prop :=
   match y.target with
-  | .role r => Effect.deliver y.id r y.attempts ∈ effs
+  | .role r => ∃ f ∈ effs, f.deliversAttempt y.id r y.attempts = true
   | .controller => Effect.escalate y.id y.attempts ∈ effs
 
 instance (y : Notice) (effs : List Effect) : Decidable (Sends y effs) := by
@@ -190,7 +209,7 @@ instance (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Decidable (AnswerAt e
 /-- Effect `g` of event `p`, where it is a publish (a delivery, or a publish to the controller), is
 answered at an event after `p` and at or before `j`. -/
 def AnsweredBy (evs : List Event) (p j : Nat) : Effect → Prop
-  | .deliver n _ a | .escalate n a => ∃ q, q < j + 1 ∧ p < q ∧ AnswerAt evs q n a
+  | .deliver n _ a _ | .escalate n a => ∃ q, q < j + 1 ∧ p < q ∧ AnswerAt evs q n a
   | _ => True
 
 instance (evs : List Event) (p j : Nat) (g : Effect) : Decidable (AnsweredBy evs p j g) := by
@@ -411,14 +430,15 @@ holder's issue (`Cores/Tree/State.lean`) with its project not paused. -/
 def NoStartForIneligible (step : StepFn) : Prop :=
   (∀ l s e n t, Effect.start n t ∈ (step l s e).2 →
     (holderOf (step l s e).1 t).eligible = true ∧ (holderOf (step l s e).1 t).state = .startable) ∧
-  (∀ l s e n r a, Effect.deliver n r a ∈ (step l s e).2 → Takes (holderOf (step l s e).1 (.role r)))
+  (∀ l s e n r a kf, Effect.deliver n r a kf ∈ (step l s e).2 →
+    Takes (holderOf (step l s e).1 (.role r)))
 
 /-- Every state of every run holds one notice of each id (a producer's id names one notice). -/
 def IdsUnique (step : StepFn) : Prop := ∀ l evs, Unique (runOf step l State.init evs)
 
 /-- The notice an effect names. -/
 def Effect.id : Effect → Id
-  | .deliver n _ _ | .start n _ | .escalate n _ | .issue n | .alert n | .outage n => n
+  | .deliver n _ _ _ | .start n _ | .escalate n _ | .issue n | .alert n | .outage n => n
 
 /-- `no_move_while_awaiting` (ProtocolModels' Quint model, #10368, as LEGION relayed it on
 2026-12-18: "a notice whose current publish has no answer stays put: no move until that publish is
@@ -473,10 +493,13 @@ def EscalatedAtMostOnce (step : StepFn) : Prop :=
     i ≤ k → k < k' → Effect.escalate n a ∈ effectsAt step l evs k →
     Effect.escalate n a' ∈ effectsAt step l evs k' → FailedAt step l evs k' n)
 
-/-- The publish of attempt `a` of notice `n` to target `t`. -/
-def publishOf (n : Id) (a : Nat) : Target → Effect
-  | .role r => .deliver n r a
-  | .controller => .escalate n a
+/-- Whether `f` publishes attempt `a` of notice `n` to target `t`, whatever keep a delivery asks
+Envoy for. -/
+def Effect.publishesTo (n : Id) (a : Nat) (t : Target) (f : Effect) : Bool :=
+  match t, f with
+  | .role r, .deliver m q b _ => m == n && q == r && b == a
+  | .controller, .escalate m b => m == n && b == a
+  | _, _ => false
 
 /-- At event `j`, Envoy hands a frame of notice `n` to a session of target `t`: its 200 `holder`
 answer (`Outcome.stored`) to a publish `a` the core made to `t` at an event `p` from `i` on, which
@@ -490,8 +513,34 @@ name for #10420; the statements that use `TakeAt` cover the same events as befor
 def TakeAt (step : StepFn) (l : Limits) (evs : List Event) (i j : Nat) (n : Id) (t : Target) :
     Prop :=
   (∃ a tk p, evs[j]? = some (.result n a .stored tk) ∧ i ≤ p ∧ p < j ∧
-    publishOf n a t ∈ effectsAt step l evs p) ∨
+    ∃ f ∈ effectsAt step l evs p, f.publishesTo n a t = true) ∨
   ∃ tk, evs[j]? = some (.taken n t tk)
+
+/-- `kept_within_bound` (ProtocolModels' Quint model, #10368, fault `core-bound-from-sent`, and
+LEGION's fix of 2026-12-18, which passed TLC over 4,889,554 states). Each publish asks Envoy to
+keep the notice only for the time left of the keep at its target, so no copy Envoy keeps outlives
+the notice's bound there.
+
+1. Per step: every delivery the step emits asks for a keep that ends by the held notice's first
+   publish at that role plus Envoy's keep (`y.sent + l.keep`), reading the step's clock as the
+   publish's time.
+2. Over a run whose runner time never goes back: the same, with the event's own time, and the
+   notice's first publish at that role is at or before it.
+
+Envoy stores the copy at or after the publish and keeps it for what the publish asked
+(`keptCopyDeadline`, `packages/envoy/cmd/listener/role_keep.go:69-76`), so the copy's window ends
+by the first publish plus the keep, and its dead letter comes by the first publish plus the keep
+plus the lag, which is the notice's bound at that role (`Limits.bound`). Before the fix each
+publish asked for the whole keep again, so a copy of a late republish outlived the bound, and the
+controller could get the notice while the role could still take it (`Faults.K1FullKeepRepublish`). -/
+def KeptWithinBound (step : StepFn) : Prop :=
+  (∀ l s e n r a kf, Unique s → Effect.deliver n r a kf ∈ (step l s e).2 →
+    ∃ y, find n (step l s e).1.notices = some y ∧ y.target = .role r ∧
+      max s.now e.time + kf ≤ y.sent + l.keep) ∧
+  (∀ l evs k n r a kf ek, Monotone evs → Effect.deliver n r a kf ∈ effectsAt step l evs k →
+    evs[k]? = some ek →
+    ∃ y, heldAt step l evs (k + 1) n = some y ∧ y.target = .role r ∧
+      y.sent ≤ ek.time ∧ ek.time + kf ≤ y.sent + l.keep)
 
 /-- Envoy's contract for the copy of notice `n` it keeps for target `t`, published from event `i` on,
 from time `tb`, whose end the daemon sees at time `d` (`packages/envoy/cmd/listener` on #10289's

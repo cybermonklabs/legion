@@ -59,7 +59,7 @@ The plant takes no act on notice 2 until it delivers it at event 7. -/
 theorem control : heldAt Notice.step l evs 4 2 = none ∧
     MovesOn 2 r1 .plain (effectsAt Notice.step l evs 7) ∧
     effectsAt step l evs 4 = [] ∧ effectsAt step l evs 6 = [.escalate 1 2] ∧
-    effectsAt step l evs 7 = [.deliver 2 1 1] ∧ effectsAt Notice.step l evs 7 = [.escalate 2 2] := by
+    effectsAt step l evs 7 = [.deliver 2 1 1 10] ∧ effectsAt Notice.step l evs 7 = [.escalate 2 2] := by
   decide
 
 /--

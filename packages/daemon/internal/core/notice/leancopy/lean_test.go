@@ -14,7 +14,7 @@ var proofs = leanlink.NewTheorems(project, "Cores.Notice.Proofs",
 	"Notice.notice_reaches_someone", "Notice.controller_only_when_due", "Notice.no_notice_dropped",
 	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique",
 	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.exactly_one_at_controller",
-	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting")
+	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting", "Notice.kept_within_bound")
 
 func TestLean_notice_reaches_someone(t *testing.T) { proofs.Check(t, "Notice.notice_reaches_someone") }
 
@@ -51,6 +51,8 @@ func TestLean_no_escalation_after_take(t *testing.T) {
 func TestLean_no_move_while_awaiting(t *testing.T) {
 	proofs.Check(t, "Notice.no_move_while_awaiting")
 }
+
+func TestLean_kept_within_bound(t *testing.T) { proofs.Check(t, "Notice.kept_within_bound") }
 
 var wire = leanlink.NewTheorems(project, "Cores.Notice.Wire",
 	"Notice.nat_get_put", "Notice.target_get_put", "Notice.holder_get_put", "Notice.notice_get_put",
@@ -123,7 +125,8 @@ var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
 	"Notice.ExpiryRows.envoy_down_bound", "Notice.ExpiryRows.late_dead_letter_no_change",
 	"Notice.ExpiryRows.taken_before_expiry", "Notice.ExpiryRows.controller_dead_letter",
 	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting",
-	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates")
+	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates",
+	"Notice.ExpiryRows.republish_keeps_time_left", "Notice.ExpiryRows.no_publish_without_keep_left")
 
 func TestLean_ExpiryRows_dead_letter_in_time(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_in_time")
@@ -163,6 +166,14 @@ func TestLean_ExpiryRows_holder_receipt_ends(t *testing.T) {
 
 func TestLean_ExpiryRows_holder_dead_letter_escalates(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.holder_dead_letter_escalates")
+}
+
+func TestLean_ExpiryRows_republish_keeps_time_left(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.republish_keeps_time_left")
+}
+
+func TestLean_ExpiryRows_no_publish_without_keep_left(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.no_publish_without_keep_left")
 }
 
 var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
@@ -221,6 +232,7 @@ var (
 	t1TakeIgnored             = fault("T1TakeIgnored")
 	a1MoveWhileAwaiting       = fault("A1MoveWhileAwaiting")
 	h1HolderReached           = fault("H1HolderReached", "refutes_reach", "control_reach")
+	k1FullKeepRepublish       = fault("K1FullKeepRepublish", "control_no_publish")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -488,4 +500,16 @@ func TestLean_Faults_H1HolderReached_refutes_reach(t *testing.T) {
 
 func TestLean_Faults_H1HolderReached_control_reach(t *testing.T) {
 	h1HolderReached.Check(t, "Notice.Faults.H1HolderReached.control_reach")
+}
+
+func TestLean_Faults_K1FullKeepRepublish_refutes(t *testing.T) {
+	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.refutes")
+}
+
+func TestLean_Faults_K1FullKeepRepublish_control(t *testing.T) {
+	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.control")
+}
+
+func TestLean_Faults_K1FullKeepRepublish_control_no_publish(t *testing.T) {
+	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.control_no_publish")
 }

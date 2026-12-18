@@ -88,7 +88,7 @@ theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
     intro m' h2 h4
     obtain rfl | rfl : m' = 2 ∨ m' = 3 := by omega
     all_goals decide
-  have h2 : effectsAt step l evs 2 = [.deliver 1 1 1] := by decide
+  have h2 : effectsAt step l evs 2 = [.deliver 1 1 1 10] := by decide
   exact (h l evs 2 1 1 .plain 0 15 4 (.tick 14) 5 (monotone_of_pairwise (by decide)) (by decide)
     (by decide) hkeeps (by decide) (by decide) (by decide) first (by decide)
     (Or.inr ⟨14, by decide⟩)).2.2 (by decide)

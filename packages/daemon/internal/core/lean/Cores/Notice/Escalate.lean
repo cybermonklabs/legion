@@ -39,8 +39,9 @@ theorem sent_onResult {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
   | held => simp [onResult] at h; subst h; exact Or.inl rfl
   | refused _ => exact Or.inr (sent_moveOn (l := l) h)
   | failed =>
-    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, hf⟩ <;> rw [hf] at h
+    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf] at h
     · exact Or.inr (sent_moveOn h)
+    · simp at h; subst h; exact Or.inl rfl
     · simp at h; subst h; exact Or.inl rfl
 
 theorem sent_expire {l : Limits} {σ : State} {x y : Notice} {t : Target}
@@ -137,9 +138,10 @@ theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x
     | held => intro a ha; simp [onResult] at ha
     | refused _ => exact escOk_moveOn l _ x
     | failed =>
-      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf]
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
       · exact escOk_moveOn l _ x
       · rw [← publish_of_canSend (l := l) hc]; exact escOk_publish l _ x
+      · intro a ha; simp at ha
   · exact escOk_moveOn l _ x
   · intro a ha; simp at ha
 
@@ -284,7 +286,7 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
       · rw [hst] at h'; simp at h'
       · rw [hst] at h'; simp at h'
   rcases evolve_class l s e x hr with he | ⟨-, ⟨-, he⟩ | ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
-      ⟨-, -, he⟩⟩
+      ⟨-, -, -, he⟩ | ⟨-, -, he⟩⟩
   · rw [he] at hsrc
     rcases hsrc with h' | ⟨z, hz, h'⟩
     · simp at h'
@@ -302,6 +304,10 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
       rcases List.mem_append.mp h' with h'' | h''
       · exact absurd (escalate_sendTo (x := bump x) h'') ht
       · exact absurd h'' ((startFor_not _ _ _).2.2.2 a)
+    · rw [he] at hz; simp at hz
+      exact atRole z (by rw [he, ← hz]) (by rw [← hz]; exact ht) (by rw [← hz]; exact hxn) h'
+  · rcases hsrc with h' | ⟨z, hz, h'⟩
+    · rw [he] at h'; simp at h'
     · rw [he] at hz; simp at hz
       exact atRole z (by rw [he, ← hz]) (by rw [← hz]; exact ht) (by rw [← hz]; exact hxn) h'
   · exact viaMove he

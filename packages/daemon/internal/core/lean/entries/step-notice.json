@@ -85,6 +85,11 @@
       "test": "TestLean_no_move_while_awaiting"
     },
     {
+      "name": "Notice.kept_within_bound",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_kept_within_bound"
+    },
+    {
       "name": "Notice.nat_get_put",
       "module": "Cores.Notice.Wire",
       "test": "TestLean_nat_get_put"
@@ -228,6 +233,16 @@
       "name": "Notice.ExpiryRows.holder_dead_letter_escalates",
       "module": "Cores.Notice.ExpiryRows",
       "test": "TestLean_ExpiryRows_holder_dead_letter_escalates"
+    },
+    {
+      "name": "Notice.ExpiryRows.republish_keeps_time_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_republish_keeps_time_left"
+    },
+    {
+      "name": "Notice.ExpiryRows.no_publish_without_keep_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_no_publish_without_keep_left"
     },
     {
       "name": "Notice.ExactlyOne.two_clock_case",
@@ -585,6 +600,26 @@
       "test": "TestLean_Faults_H1HolderReached_refutes_reach",
       "valid": "Notice.Faults.H1HolderReached.control_reach",
       "valid_test": "TestLean_Faults_H1HolderReached_control_reach"
+    },
+    {
+      "id": "k1-full-keep-republish",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control"
+    },
+    {
+      "id": "k1-full-keep-republish-none",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control_no_publish",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_no_publish"
     }
   ]
 }
