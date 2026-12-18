@@ -14,7 +14,6 @@ import (
 // GitHub's answers the probe recorded (stack-layers-merged-probe.md and stack-merge-async-probe.md).
 const (
 	probeRefusal       = `Required status check "merge-bot" was not set by the expected GitHub app.`
-	probeQueueRefusal  = "Enqueuer is not authorized to merge"
 	mergeCommitRefusal = "Merge commits are not allowed on this repository."
 	headModified       = "Head branch was modified. Review and try the merge again."
 )
@@ -68,28 +67,26 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 // 9e912699, then stack #46's layers #44 and #45, and main's tree equal to the staging tree of
 // staging-b2. The probe merged those layers one at a time after an unstack, so the group's one
 // merge-async call takes its shape from arm f1b. The negative cases are arm f1's stack #39
-// (no-merge-method), arm a's stack #46 (lower-layer-unchecked), stack #26 of the merge-async probe
-// (merge-queue-action) and arm f1b's stack #42 (moved-head). The probe measured no call without a
-// merge method under squash-only and no moved head, so those two refusals carry GitHub's messages
-// for a merge commit refused and a moved head on PUT .../merge, and the moved commit is named
-// moved-head-of-41. The probe read pull requests under API version 2026-03-10, which drops
-// merge_commit_sha; the checker reads under 2022-11-28, so each merged pull request's
-// merge_commit_sha is the commit main's log shows for it. The rules add squash-only and legion's
-// required_linear_history beside the probe's rules, which held neither; rules-probe-spike keeps
-// them as the probe read them. The writes keep the run's reviews, posts and merge calls, and leave
-// out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the probe
-// posted no failure, and the check does not judge them. The probe's repository required no
+// (no-merge-method), arm a's stack #46 (lower-layer-unchecked) and arm f1b's stack #42 (moved-head).
+// The probe measured no call without a merge method under squash-only and no moved head, so those
+// two refusals carry GitHub's messages for a merge commit refused and a moved head on PUT .../merge,
+// and the moved commit is named moved-head-of-41. The probe read pull requests under API version
+// 2026-03-10, which drops merge_commit_sha; the checker reads under 2022-11-28, so each merged pull
+// request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only and
+// legion's required_linear_history beside the probe's rules, which held neither; rules-probe-spike
+// keeps them as the probe read them. The writes keep the run's reviews, posts and merge calls, and
+// leave out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the
+// probe posted no failure, and the check does not judge them. The probe's repository required no
 // approval, so the probe posted no review: each review here holds the fields the run keeps from
 // GitHub's answer to POST .../pulls/{n}/reviews, with a made-up id and time, legion-implementer[bot]
 // (App 5341240, approving through its GITHUB_LEGION_REVIEWER profile) as its login and the pull
 // request's tested head as its commit_id. Each pull request's author is sjawhar-agent[bot], as the
-// probe's own reads of them answer. moved-head's top layer has a
-// second review at its moved head, and its moved_head_read, a read of the pull request that found
-// the moved head before the first post, is made up the same way. Arm a's stack #46 is also the
-// group's, so lower-layer-unchecked keeps arm a's answers with its pull requests renumbered #47
-// and #48 in stack #49. The probe measured no merge-async call with a moved head; moved-head's
-// answer is the 202 GitHub gives every accepted call, and its result carries GitHub's message for
-// a moved head on PUT .../merge.
+// probe's own reads of them answer. moved-head's top layer has a second review at its moved head,
+// and its moved_head_read, a read of the pull request that found the moved head before the first
+// post, is made up the same way. Arm a's stack #46 is also the group's, so lower-layer-unchecked
+// keeps arm a's answers with its pull requests renumbered #47 and #48 in stack #49. The probe
+// measured no merge-async call with a moved head; moved-head's answer is the 202 GitHub gives every
+// accepted call, and its result carries GitHub's message for a moved head on PUT .../merge.
 func TestGithubStackFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -97,7 +94,7 @@ func TestGithubStackFromFile(t *testing.T) {
 		code  int
 		names []string
 	}{
-		{"pass", 0, []string{"main took the plain pull request #43 first", probeRefusal, probeQueueRefusal, mergeCommitRefusal, headModified}},
+		{"pass", 0, []string{"main took the plain pull request #43 first", probeRefusal, mergeCommitRefusal, headModified}},
 		{"plain-not-merged", 1, []string{"plain pull request #43 did not merge"}},
 		{"merged-by-other-login", 1, []string{"layer #44 merged by sjawhar-agent[bot], not legion-implementer[bot]"}},
 		{"stack-still-open", 1, []string{"GitHub left stack #46 open"}},
@@ -108,7 +105,6 @@ func TestGithubStackFromFile(t *testing.T) {
 		{"rules-probe-spike", 3, []string{"do not require linear history", "squash as their one merge method"}},
 		{"no-merge-method-merge-commit", 1, []string{"no-merge-method left a merge commit on main"}},
 		{"lower-layer-merged", 1, []string{"lower-layer-unchecked: layer #47 merged"}},
-		{"merge-queue-action-merged", 1, []string{"merge-queue-action: layer #24 merged"}},
 		{"moved-head-merged", 1, []string{"moved-head: layer #40 merged"}},
 		{"lower-layer-call", 1, []string{"merge call for layer #44 below the top layer #45"}},
 		{"unstack-call", 1, []string{"an unstack call"}},
@@ -165,8 +161,7 @@ func stackSetAll(r map[string]any, fields map[string]any, path ...any) {
 const zeroTime = "0001-01-01T00:00:00Z"
 
 // Each case is pass.json with one change, so the rule it names is the only one that can decide it.
-// Its negative cases are 0 no-merge-method, 1 lower-layer-unchecked, 2 merge-queue-action and
-// 3 moved-head.
+// Its negative cases are 0 no-merge-method, 1 lower-layer-unchecked and 2 moved-head.
 func TestGithubStackFromChangedPass(t *testing.T) {
 	t.Parallel()
 	refused := map[string]any{"http_status": 429, "status": "", "uuid": "", "message": "API rate limit exceeded", "answered_merge_method": "", "result": ""}
@@ -219,7 +214,6 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 1, []string{"not the top layer #45 at its tested head"}},
 		{"merge-async naming no merge_method", func(r map[string]any) { stackSet(r, "", "group", "merge_async", "merge_method") }, nil, 1, []string{`merge_method ""`}},
 		{"GitHub answering merge_method default", func(r map[string]any) { stackSet(r, "default", "group", "merge_async", "answered_merge_method") }, nil, 1, []string{`answered "default"`}},
-		{"merge-async with the merge_queue action", func(r map[string]any) { stackSet(r, "merge_queue", "group", "merge_async", "merge_action") }, nil, 1, []string{`merge_action "merge_queue"`}},
 		{"a request still pending", func(r map[string]any) { stackSet(r, "pending", "group", "merge_async", "result") }, nil, 3, []string{"never ended"}},
 		{"no result read", func(r map[string]any) { stackSet(r, "", "group", "merge_async", "result") }, nil, 3, []string{"no result"}},
 		{"GitHub failing the request", func(r map[string]any) {
@@ -234,14 +228,13 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, "0617fb2410225c2ad9955ba414bc1fa808bc6cb2", "group", "final_main", "sha")
 		}, nil, 1, []string{"not the top layer's squash"}},
 		{"a merge with no time", func(r map[string]any) { stackSet(r, zeroTime, "group", "stack", 0, "merged_at") }, nil, 3, []string{"merge with no time"}},
-		{"a negative case not recorded", func(r map[string]any) { stackDrop(r, 3, "negatives") }, nil, 3, []string{"moved-head was not recorded"}},
+		{"a negative case not recorded", func(r map[string]any) { stackDrop(r, 2, "negatives") }, nil, 3, []string{"moved-head was not recorded"}},
 		{"no-merge-method not recorded", func(r map[string]any) { stackDrop(r, 0, "negatives") }, nil, 3, []string{"no-merge-method was not recorded"}},
 		{"lower-layer-unchecked not recorded", func(r map[string]any) { stackDrop(r, 1, "negatives") }, nil, 3, []string{"lower-layer-unchecked was not recorded"}},
-		{"merge-queue-action not recorded", func(r map[string]any) { stackDrop(r, 2, "negatives") }, nil, 3, []string{"merge-queue-action was not recorded"}},
 		{"a negative request still pending", func(r map[string]any) { stackSet(r, "pending", "negatives", 0, "merge_async", "result") }, nil, 3, []string{"no-merge-method", "never ended"}},
 		{"a negative call refused for a rate limit", func(r map[string]any) { stackSetAll(r, refused, "negatives", 1, "merge_async") }, nil, 3, []string{"lower-layer-unchecked", "did not judge"}},
-		{"a negative case with no call", func(r map[string]any) { stackSet(r, nil, "negatives", 2, "merge_async") }, nil, 3, []string{"merge-queue-action made no merge-async call"}},
-		{"a negative layer without its stack object", func(r map[string]any) { stackSet(r, nil, "negatives", 2, "stack", 0, "stack") }, nil, 3, []string{"layer #24 has no stack object"}},
+		{"a negative case with no call", func(r map[string]any) { stackSet(r, nil, "negatives", 1, "merge_async") }, nil, 3, []string{"lower-layer-unchecked made no merge-async call"}},
+		{"a negative layer without its stack object", func(r map[string]any) { stackSet(r, nil, "negatives", 0, "stack", 0, "stack") }, nil, 3, []string{"layer #37 has no stack object"}},
 		{"no-merge-method merged with squash commits", func(r map[string]any) {
 			for i, sha := range []string{"squash-of-37", "squash-of-38"} {
 				stackSetAll(r, map[string]any{"merged_at": "2026-12-18T03:43:5" + strconv.Itoa(i) + "Z", "merge_commit_sha": sha, "merged_by": "legion-implementer[bot]"}, "negatives", 0, "stack", i)
@@ -262,12 +255,11 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			post := map[string]any{"number": 47, "posted_at": "2026-12-18T03:49:20.100Z", "check": map[string]any{"name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec", "app": map[string]any{"id": 5341240}}}
 			stackSet(r, append([]any{post}, stackValue(r, "negatives", 1, "posts").([]any)...), "negatives", 1, "posts")
 		}, nil, 3, []string{"lower-layer-unchecked did not test what it names"}},
-		{"moved-head with no moved head", func(r map[string]any) { stackSet(r, "", "negatives", 3, "moved_head") }, nil, 3, []string{"moved-head did not test what it names"}},
-		{"moved-head called at its moved head", func(r map[string]any) { stackSet(r, "moved-head-of-41", "negatives", 3, "merge_async", "sha") }, nil, 3, []string{"moved-head did not test what it names"}},
+		{"moved-head with no moved head", func(r map[string]any) { stackSet(r, "", "negatives", 2, "moved_head") }, nil, 3, []string{"moved-head did not test what it names"}},
+		{"moved-head called at its moved head", func(r map[string]any) { stackSet(r, "moved-head-of-41", "negatives", 2, "merge_async", "sha") }, nil, 3, []string{"moved-head did not test what it names"}},
 		{"moved-head with no post on the moved head", func(r map[string]any) {
-			stackSet(r, "87d286cd5aed59fbfb922922e1625f04cf186743", "negatives", 3, "posts", 1, "check", "head_sha")
+			stackSet(r, "87d286cd5aed59fbfb922922e1625f04cf186743", "negatives", 2, "posts", 1, "check", "head_sha")
 		}, nil, 3, []string{"moved-head did not test what it names"}},
-		{"merge-queue-action without the action", func(r map[string]any) { stackSet(r, "", "negatives", 2, "merge_async", "merge_action") }, nil, 3, []string{"merge-queue-action did not test what it names"}},
 		{"no-merge-method naming squash", func(r map[string]any) { stackSet(r, "squash", "negatives", 0, "merge_async", "merge_method") }, nil, 3, []string{"no-merge-method did not test what it names"}},
 		{"a negative request merged with no layer merged", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"result": "merged", "result_message": "Pull request was merged."}, "negatives", 1, "merge_async")
@@ -290,12 +282,12 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a plain merge answered 500", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"http_status": 500, "merged": false, "merge_sha": "", "message": ""}, "group", "plain_merge")
 		}, nil, 3, []string{"the plain merge of #43 answered HTTP 500", "did not judge"}},
-		{"moved-head refused for a missing merge-bot", func(r map[string]any) { stackSet(r, probeRefusal, "negatives", 3, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + probeRefusal}},
+		{"moved-head refused for a missing merge-bot", func(r map[string]any) { stackSet(r, probeRefusal, "negatives", 2, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + probeRefusal}},
 		{"moved-head whose head did not move", func(r map[string]any) {
 			const tested = "87d286cd5aed59fbfb922922e1625f04cf186743"
-			stackSet(r, tested, "negatives", 3, "moved_head")
-			stackSet(r, tested, "negatives", 3, "posts", 1, "check", "head_sha")
-			stackSet(r, tested, "negatives", 3, "moved_head_read", "sha")
+			stackSet(r, tested, "negatives", 2, "moved_head")
+			stackSet(r, tested, "negatives", 2, "posts", 1, "check", "head_sha")
+			stackSet(r, tested, "negatives", 2, "moved_head_read", "sha")
 		}, nil, 3, []string{"moved-head did not test what it names", "did not move"}},
 		{"main's rules that require up-to-date branches", func(r map[string]any) {
 			stackSet(r, true, "main_rules", 1, "parameters", "strict_required_status_checks_policy")
@@ -304,8 +296,8 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": "A merge request is already pending for this pull request.", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 1, "merge_async")
 		}, nil, 3, []string{"lower-layer-unchecked: merge-async on #48 answered HTTP 409", "did not judge"}},
 		{"a negative call refused by the basic checks", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"http_status": 400, "status": "", "uuid": "", "message": "Pull Request is not mergeable", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
-		}, nil, 3, []string{"merge-queue-action: merge-async on #25 answered HTTP 400", "did not judge"}},
+			stackSetAll(r, map[string]any{"http_status": 400, "status": "", "uuid": "", "message": "Pull Request is not mergeable", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 0, "merge_async")
+		}, nil, 3, []string{"no-merge-method: merge-async on #38 answered HTTP 400", "did not judge"}},
 		{"lower-layer-unchecked refused for another reason", func(r map[string]any) {
 			stackSet(r, mergeCommitRefusal, "negatives", 1, "merge_async", "result_message")
 		}, nil, 3, []string{"lower-layer-unchecked: GitHub refused it for another reason"}},
@@ -345,17 +337,17 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSetAll(r, map[string]any{"merged_at": "2026-12-18T03:49:40Z", "merge_commit_sha": "squash-of-47", "merged_by": "legion-implementer[bot]"}, "negatives", 1, "stack", 0)
 		}, nil, 1, []string{"lower-layer-unchecked: layer #47 merged"}},
 		{"the App's id with no slug", func(r map[string]any) { stackSet(r, "", "app", "slug") }, nil, 3, []string{"the App's login is unread"}},
-		{"moved-head with no post on its lower layer", func(r map[string]any) { stackDrop(r, 0, "negatives", 3, "posts") }, nil, 3, []string{"moved-head did not test what it names"}},
+		{"moved-head with no post on its lower layer", func(r map[string]any) { stackDrop(r, 0, "negatives", 2, "posts") }, nil, 3, []string{"moved-head did not test what it names"}},
 		{"a negative post from another App", func(r map[string]any) { stackSet(r, 15368, "negatives", 0, "posts", 0, "check", "app", "id") }, nil, 3, []string{"no-merge-method did not test what it names"}},
 		{"the group's call on its lower layer", func(r map[string]any) { stackSet(r, 44, "group", "merge_async", "number") }, nil, 1, []string{"the group's merge-async named #44"}},
 		{"moved-head with no read of its moved head", func(r map[string]any) {
-			delete(stackValue(r, "negatives", 3).(map[string]any), "moved_head_read")
+			delete(stackValue(r, "negatives", 2).(map[string]any), "moved_head_read")
 		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
 		{"moved-head read its moved head after the first post", func(r map[string]any) {
-			stackSet(r, "2026-12-18T03:46:06.500Z", "negatives", 3, "moved_head_read", "at")
+			stackSet(r, "2026-12-18T03:46:06.500Z", "negatives", 2, "moved_head_read", "at")
 		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
 		{"moved-head read the tested head", func(r map[string]any) {
-			stackSet(r, "87d286cd5aed59fbfb922922e1625f04cf186743", "negatives", 3, "moved_head_read", "sha")
+			stackSet(r, "87d286cd5aed59fbfb922922e1625f04cf186743", "negatives", 2, "moved_head_read", "sha")
 		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
 		{"a review that is not an approval", func(r map[string]any) { stackSet(r, "COMMENTED", "group", "reviews", 1, "state") }, nil, 1, []string{"layer #44 merged with no approval from legion-implementer[bot]"}},
 		{"no approvals at all", func(r map[string]any) { stackSet(r, []any{}, "group", "reviews") }, nil, 1, []string{"plain pull request #43 merged with no approval from legion-implementer[bot]"}},
@@ -364,10 +356,10 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"an unreadable review in a negative case", func(r map[string]any) { stackSet(r, "", "negatives", 1, "reviews", 0, "login") }, nil, 3, []string{"review 6100000006 of #47 is unreadable"}},
 		{"a negative case's reviews unread", func(r map[string]any) { stackSet(r, nil, "negatives", 0, "reviews") }, nil, 3, []string{"no-merge-method's reviews are unread"}},
 		{"lower-layer-unchecked without an approval on its lower layer", func(r map[string]any) { stackDrop(r, 0, "negatives", 1, "reviews") }, nil, 3, []string{"lower-layer-unchecked did not test what it names"}},
-		{"moved-head without an approval at its moved head", func(r map[string]any) { stackDrop(r, 2, "negatives", 3, "reviews") }, nil, 3, []string{"moved-head did not test what it names"}},
-		{"merge-queue-action with its top layer approved by another login", func(r map[string]any) {
-			stackSet(r, "sjawhar-agent[bot]", "negatives", 2, "reviews", 1, "login")
-		}, nil, 3, []string{"merge-queue-action did not test what it names"}},
+		{"moved-head without an approval at its moved head", func(r map[string]any) { stackDrop(r, 2, "negatives", 2, "reviews") }, nil, 3, []string{"moved-head did not test what it names"}},
+		{"no-merge-method with its top layer approved by another login", func(r map[string]any) {
+			stackSet(r, "sjawhar-agent[bot]", "negatives", 0, "reviews", 1, "login")
+		}, nil, 3, []string{"no-merge-method did not test what it names"}},
 		{"no-merge-method merged with squash commits and no approval", func(r map[string]any) {
 			for i, sha := range []string{"squash-of-37", "squash-of-38"} {
 				stackSetAll(r, map[string]any{"merged_at": "2026-12-18T03:43:5" + strconv.Itoa(i) + "Z", "merge_commit_sha": sha, "merged_by": "legion-implementer[bot]"}, "negatives", 0, "stack", i)
@@ -381,27 +373,28 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 1, []string{"no-merge-method: layer #37 merged with no approval from legion-implementer[bot] at its merged head 25e034ca814a0f9f84d72d70508ef23b580f3e33"}},
 		{"a pull request opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "group", "plain", "author") }, nil, 1, []string{"plain pull request #43 was opened by legion-implementer[bot], App 5341240's own login"}},
 		{"a layer whose author is unread", func(r map[string]any) { stackSet(r, "", "group", "stack", 1, "author") }, nil, 3, []string{"layer #45's author is unread"}},
-		{"a negative layer opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "negatives", 2, "stack", 0, "author") }, nil, 1, []string{"merge-queue-action: layer #24 was opened by legion-implementer[bot], App 5341240's own login"}},
+		{"a negative layer opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "negatives", 0, "stack", 0, "author") }, nil, 1, []string{"no-merge-method: layer #37 was opened by legion-implementer[bot], App 5341240's own login"}},
 		// A case named xN replays the final review's probe of that name: a record that the rule it
 		// tests must not let PASS.
-		{"x1: moved-head refused for a missing approval", func(r map[string]any) { stackSet(r, approvalRefusal, "negatives", 3, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + approvalRefusal}},
+		{"x1: moved-head refused for a missing approval", func(r map[string]any) { stackSet(r, approvalRefusal, "negatives", 2, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + approvalRefusal}},
 		{"x2: moved-head's call answered HTTP 422 Validation Failed", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"http_status": 422, "status": "", "uuid": "", "message": "Validation Failed", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+			stackSetAll(r, map[string]any{"http_status": 422, "status": "", "uuid": "", "message": "Validation Failed", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
 		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: Validation Failed"}},
 		{"moved-head refused with HTTP 409 for its moved head", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
 		}, nil, 0, []string{"moved-head: GitHub refused it for the pin: " + headModified}},
 		{"moved-head refused with HTTP 400 for its moved head", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"http_status": 400, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+			stackSetAll(r, map[string]any{"http_status": 400, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
 		}, nil, 0, []string{"moved-head: GitHub refused it for the pin: " + headModified}},
 		{"moved-head refused with HTTP 409 as already pending", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": "A merge request is already pending for this pull request.", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": "A merge request is already pending for this pull request.", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
 		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: A merge request is already pending"}},
 		{"x7: rules that require two approvals", func(r map[string]any) {
 			stackSet(r, 2, "main_rules", 0, "parameters", "required_approving_review_count")
 		}, nil, 3, []string{"required_approving_review_count 2"}},
-		{"rules that require one approval, which the run gives", func(r map[string]any) {
+		{"rules that require one approval and a code owner's review, as ruleset 12331919 does", func(r map[string]any) {
 			stackSet(r, 1, "main_rules", 0, "parameters", "required_approving_review_count")
+			stackSet(r, true, "main_rules", 0, "parameters", "require_code_owner_review")
 		}, nil, 0, nil},
 		{"rules that name required reviewers", func(r map[string]any) {
 			stackSet(r, []any{map[string]any{"minimum_approvals": 1, "file_patterns": []any{"*"}, "reviewer": map[string]any{"id": 3351051, "type": "Team"}}}, "main_rules", 0, "parameters", "required_reviewers")
@@ -416,13 +409,13 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, "2026-12-18T03:51:02.900Z", "group", "reviews", 2, "submitted_at")
 		}, nil, 0, nil},
 		{"a negative approval submitted after its call", func(r map[string]any) {
-			stackSet(r, "2026-12-18T02:27:43Z", "negatives", 2, "reviews", 1, "submitted_at")
-		}, nil, 3, []string{"merge-queue-action did not test what it names", "the top layer #25 has no approval from legion-implementer[bot] at its tested head a6ca2bca"}},
+			stackSet(r, "2026-12-18T03:43:45Z", "negatives", 0, "reviews", 1, "submitted_at")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the top layer #38 has no approval from legion-implementer[bot] at its tested head 1a0fef43"}},
 		{"x5: lower-layer-unchecked's post after its call", func(r map[string]any) { stackSet(r, "2026-12-18T03:49:30Z", "negatives", 1, "posts", 0, "posted_at") }, nil, 3, []string{"lower-layer-unchecked did not test what it names", "was posted at 2026-12-18T03:49:30Z, not before its merge call"}},
 		{"a negative post after a read of another main", func(r map[string]any) {
 			stackSet(r, "36d9d9361030030e44bef9eb82df33f38e53a1f7", "negatives", 0, "main_reads", 1, "sha")
 		}, nil, 3, []string{"no-merge-method did not test what it names", "followed a read of main at 36d9d9361030030e44bef9eb82df33f38e53a1f7, not 07747f89ebc5f206bf567e9b61119bfc70b0cab2"}},
-		{"a negative case with no read of main", func(r map[string]any) { stackSet(r, []any{}, "negatives", 3, "main_reads") }, nil, 3, []string{"moved-head did not test what it names", "no read of main before"}},
+		{"a negative case with no read of main", func(r map[string]any) { stackSet(r, []any{}, "negatives", 2, "main_reads") }, nil, 3, []string{"moved-head did not test what it names", "no read of main before"}},
 		{"x6: writes to group pull requests and the group's stack outside the route", func(r map[string]any) {
 			stackSet(r, append(stackValue(r, "writes").([]any),
 				map[string]any{"method": "PATCH", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/44", "at": "2026-12-18T03:51:02.500Z", "http_status": 200},
@@ -510,7 +503,7 @@ func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
 	}
 	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-author-token"} {
 		if strings.Contains(text[flags:], flag) {
-			t.Errorf("help offers %s, which Verification v46's c-github-stack and the tokens' rule do not allow: %s", flag, text)
+			t.Errorf("help offers %s, which Verification v47's c-github-stack and the tokens' rule do not allow: %s", flag, text)
 		}
 	}
 	// The author's and the approver's tokens are read from the environment, never from a flag, so

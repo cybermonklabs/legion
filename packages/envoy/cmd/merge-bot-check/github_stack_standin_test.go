@@ -21,13 +21,13 @@ import (
 // merge-bot required from App 5341240, squash the one merge method, linear history and no
 // merge_queue rule.
 // merge-async on a stack layer answers 202 pending and decides at the second result read, all or
-// nothing, with the probe's answers: it fails the merge_queue action ("Enqueuer is not authorized
-// to merge"), a merge with no squash method, and a stack whose layer at or below the requested one
-// lacks the App's merge-bot success at its head; otherwise it lands each layer bottom first as one
-// squash commit, merged by legion-implementer[bot]. A call whose sha is not the layer's head is
-// accepted, and its request fails with GitHub's message for a moved head. A merge of a pull request
-// with no approval by a login other than its author is refused, and only the reviewer token may
-// approve: an approval sent with the author's token is refused as GitHub refuses an author's own.
+// nothing, with the probe's answers: it fails a merge with no squash method, and a stack whose layer
+// at or below the requested one lacks the App's merge-bot success at its head; otherwise it lands
+// each layer bottom first as one squash commit, merged by legion-implementer[bot]. A call whose sha
+// is not the layer's head is accepted, and its request fails with GitHub's message for a moved head.
+// A merge of a pull request with no approval by a login other than its author is refused, and only
+// the reviewer token may approve: an approval sent with the author's token is refused as GitHub
+// refuses an author's own.
 // Each take* knob makes it take, instead of refuse, the one call its negative case makes.
 type stackStandIn struct {
 	t  *testing.T
@@ -39,7 +39,6 @@ type stackStandIn struct {
 
 	takeNoMethod  bool // merge a call with no merge_method as merge commits
 	takeUnchecked bool // merge a stack whose lower layer lacks the App's merge-bot
-	takeQueue     bool // merge a call with the merge_queue action
 	takeMovedHead bool // merge a call whose sha is not the top layer's head
 
 	ignoreReviews      bool // count none of the run's approvals, as for a reviewer without write access
@@ -97,7 +96,7 @@ type standReview struct {
 
 type standAsync struct {
 	layers          []int
-	squash, queue   bool
+	squash          bool
 	stale           bool // the call's sha was not the pull request's head
 	status, message string
 	reads           int
@@ -179,9 +178,6 @@ func (s *stackStandIn) resolve(a *standAsync) {
 		return
 	case s.failGroupCall && slices.Contains(a.layers, 2):
 		a.status, a.message = "failed", "The stand-in failed the group's request."
-		return
-	case a.queue && !s.takeQueue:
-		a.status, a.message = "failed", probeQueueRefusal
 		return
 	case !a.squash && !s.takeNoMethod:
 		a.status, a.message = "failed", mergeCommitRefusal
@@ -379,7 +375,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			method, _ := body["merge_method"].(string)
 			action, _ := body["merge_action"].(string)
 			uuid := fmt.Sprintf("uuid-%d", len(s.asyncs))
-			s.asyncs[uuid] = &standAsync{layers: slices.Clone(layers[:i+1]), squash: method == "squash", queue: action == "merge_queue", stale: stale, status: "pending", message: "Merge request enqueued."}
+			s.asyncs[uuid] = &standAsync{layers: slices.Clone(layers[:i+1]), squash: method == "squash", stale: stale, status: "pending", message: "Merge request enqueued."}
 			answer(http.StatusAccepted, map[string]any{"status": "pending", "details": map[string]any{"message": "Merge request enqueued.", "uuid": uuid, "merge_method": cmp.Or(method, "default"), "merge_action": cmp.Or(action, "default"), "expected_head_sha": body["sha"], "bypass_rules": false}})
 		case len(parts) == 4 && parts[0] == "pulls" && parts[2] == "merge-async":
 			a, ok := s.asyncs[parts[3]]
@@ -467,15 +463,15 @@ func (s *stackStandIn) merged() []int {
 }
 
 // The live run makes the group's plain pull request #1 and stack #42 (#2 to #4), then one stack per
-// negative case: no-merge-method #5 and #6, lower-layer-unchecked #7 and #8, merge-queue-action #9
-// and #10, moved-head #11 and #12.
+// negative case: no-merge-method #5 and #6, lower-layer-unchecked #7 and #8, and moved-head #9 and
+// #10.
 func TestGithubStackStandIn(t *testing.T) {
 	t.Run("the group lands, and GitHub refuses each negative case", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.lagHead = 2
 		code, out, replay := runStackAgainst(t, s)
-		if code != 0 || replay != 0 || len(s.prs) != 12 {
-			t.Fatalf("live exit %d, replay exit %d, %d pull requests, want 12: %s", code, replay, len(s.prs), out)
+		if code != 0 || replay != 0 || len(s.prs) != 10 {
+			t.Fatalf("live exit %d, replay exit %d, %d pull requests, want 10: %s", code, replay, len(s.prs), out)
 		}
 		parent := "base"
 		for n := 1; n <= 4; n++ {
@@ -492,11 +488,11 @@ func TestGithubStackStandIn(t *testing.T) {
 		for _, call := range s.asyncCalls {
 			calls = append(calls, fmt.Sprintf("#%v %v %v", call["number"], call["merge_method"], call["merge_action"]))
 		}
-		if want := []string{"#4 squash <nil>", "#6 <nil> <nil>", "#8 squash <nil>", "#10 squash merge_queue", "#12 squash <nil>"}; !slices.Equal(calls, want) {
+		if want := []string{"#4 squash <nil>", "#6 <nil> <nil>", "#8 squash <nil>", "#10 squash <nil>"}; !slices.Equal(calls, want) {
 			t.Fatalf("merge-async calls %v, want %v", calls, want)
 		}
-		if s.asyncCalls[4]["sha"] == s.prs[12].head {
-			t.Errorf("moved-head called at the moved head %v", s.prs[12].head)
+		if s.asyncCalls[3]["sha"] == s.prs[10].head {
+			t.Errorf("moved-head called at the moved head %v", s.prs[10].head)
 		}
 		for _, request := range s.requests {
 			if strings.HasSuffix(request, "/unstack") {
@@ -504,17 +500,17 @@ func TestGithubStackStandIn(t *testing.T) {
 			}
 		}
 		// No success stands: each head of a refused case that holds the App's success gets failure.
-		for n := 5; n <= 12; n++ {
+		for n := 5; n <= 10; n++ {
 			if s.appPassed(s.prs[n].head) {
 				t.Errorf("#%d's head %s still holds the App's merge-bot success", n, s.prs[n].head)
 			}
 		}
-		if !slices.ContainsFunc(s.checks[s.prs[12].head], func(c standCheck) bool { return c.conclusion == "success" }) {
-			t.Errorf("moved-head posted no success on its moved head %s", s.prs[12].head)
+		if !slices.ContainsFunc(s.checks[s.prs[10].head], func(c standCheck) bool { return c.conclusion == "success" }) {
+			t.Errorf("moved-head posted no success on its moved head %s", s.prs[10].head)
 		}
 		// Every head each pull request held has the approver's approval, sent before the App's
 		// first merge-bot success at that head.
-		for n := 1; n <= 12; n++ {
+		for n := 1; n <= 10; n++ {
 			for _, head := range s.prs[n].heads {
 				first := slices.IndexFunc(s.checks[head], func(c standCheck) bool { return c.conclusion == "success" })
 				approval := slices.IndexFunc(s.reviews[n], func(r standReview) bool {
@@ -528,10 +524,10 @@ func TestGithubStackStandIn(t *testing.T) {
 				}
 			}
 		}
-		if len(s.prs[12].heads) != 2 {
-			t.Errorf("moved-head's top layer held heads %v, want its tested head and one moved head", s.prs[12].heads)
+		if len(s.prs[10].heads) != 2 {
+			t.Errorf("moved-head's top layer held heads %v, want its tested head and one moved head", s.prs[10].heads)
 		}
-		for n := 1; n <= 12; n++ {
+		for n := 1; n <= 10; n++ {
 			if s.prs[n].author != standAuthor {
 				t.Errorf("#%d was opened by %q, not the author token's %s", n, s.prs[n].author, standAuthor)
 			}
@@ -544,8 +540,7 @@ func TestGithubStackStandIn(t *testing.T) {
 	}{
 		{"GitHub merging a call with no merge method", func(s *stackStandIn) { s.takeNoMethod = true }, "no-merge-method left a merge commit on main"},
 		{"GitHub merging a stack whose lower layer lacks merge-bot", func(s *stackStandIn) { s.takeUnchecked = true }, "lower-layer-unchecked: layer #7 merged"},
-		{"GitHub merging the merge_queue action", func(s *stackStandIn) { s.takeQueue = true }, "merge-queue-action: layer #9 merged"},
-		{"GitHub merging a moved head", func(s *stackStandIn) { s.takeMovedHead = true }, "moved-head: layer #11 merged"},
+		{"GitHub merging a moved head", func(s *stackStandIn) { s.takeMovedHead = true }, "moved-head: layer #9 merged"},
 	} {
 		t.Run(tc.name+" fails the check", func(t *testing.T) {
 			s := newStackStandIn(t)
@@ -680,7 +675,7 @@ func TestGithubStackStandIn(t *testing.T) {
 		if code != 0 || replay != 0 || !strings.Contains(out, "moved-head: GitHub refused it for the pin: "+headModified) {
 			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
 		}
-		for n := 11; n <= 12; n++ {
+		for n := 9; n <= 10; n++ {
 			if s.appPassed(s.prs[n].head) {
 				t.Errorf("#%d's head %s still holds the App's merge-bot success", n, s.prs[n].head)
 			}

@@ -390,100 +390,6 @@
       "merge_commits": []
     },
     {
-      "name": "merge-queue-action",
-      "tested_main": "bb1d6cfdd147c17014329306a2aa02da46656aad",
-      "stack_number": 26,
-      "stack": [
-        {
-          "number": 24,
-          "node_id": "PR_kwDOWKcZqs8AAAABX6Izzw",
-          "author": "sjawhar-agent[bot]",
-          "head": "2a7ec0ea8d258853a7258e199566120dc3d638a0",
-          "created_at": "2026-12-18T02:24:55Z",
-          "merged_at": null,
-          "merge_commit_sha": null,
-          "merged_by": "",
-          "stack": { "number": 26, "position": 1, "size": 2, "base": { "ref": "main" } }
-        },
-        {
-          "number": 25,
-          "node_id": "PR_kwDOWKcZqs8AAAABX6JDhg",
-          "author": "sjawhar-agent[bot]",
-          "head": "a6ca2bcaf3642dcf224c04086e47a2e22e6ea290",
-          "created_at": "2026-12-18T02:25:19Z",
-          "merged_at": null,
-          "merge_commit_sha": null,
-          "merged_by": "",
-          "stack": { "number": 26, "position": 2, "size": 2, "base": { "ref": "main" } }
-        }
-      ],
-      "main_reads": [
-        { "at": "2026-12-18T02:24:40.500Z", "sha": "bb1d6cfdd147c17014329306a2aa02da46656aad" },
-        { "at": "2026-12-18T02:27:39.500Z", "sha": "bb1d6cfdd147c17014329306a2aa02da46656aad" },
-        { "at": "2026-12-18T02:27:40.500Z", "sha": "bb1d6cfdd147c17014329306a2aa02da46656aad" }
-      ],
-      "posts": [
-        {
-          "number": 24,
-          "posted_at": "2026-12-18T02:27:39.900Z",
-          "check": {
-            "name": "merge-bot",
-            "status": "completed",
-            "conclusion": "success",
-            "head_sha": "2a7ec0ea8d258853a7258e199566120dc3d638a0",
-            "app": { "id": 5341240 }
-          }
-        },
-        {
-          "number": 25,
-          "posted_at": "2026-12-18T02:27:40.900Z",
-          "check": {
-            "name": "merge-bot",
-            "status": "completed",
-            "conclusion": "success",
-            "head_sha": "a6ca2bcaf3642dcf224c04086e47a2e22e6ea290",
-            "app": { "id": 5341240 }
-          }
-        }
-      ],
-      "merge_async": {
-        "number": 25,
-        "sha": "a6ca2bcaf3642dcf224c04086e47a2e22e6ea290",
-        "merge_method": "squash",
-        "merge_action": "merge_queue",
-        "called_at": "2026-12-18T02:27:42.502Z",
-        "answered_at": "2026-12-18T02:27:42.900Z",
-        "http_status": 202,
-        "status": "pending",
-        "uuid": "a9bfa0c5-a6d8-4532-bab9-c9b01ec5f1bf",
-        "message": "Merge request enqueued.",
-        "answered_merge_method": "default",
-        "result": "failed",
-        "result_message": "Enqueuer is not authorized to merge",
-        "result_at": "2026-12-18T02:27:57.635Z"
-      },
-      "reviews": [
-        {
-          "number": 24,
-          "id": 6100000008,
-          "login": "legion-implementer[bot]",
-          "state": "APPROVED",
-          "commit_id": "2a7ec0ea8d258853a7258e199566120dc3d638a0",
-          "submitted_at": "2026-12-18T02:27:38Z"
-        },
-        {
-          "number": 25,
-          "id": 6100000009,
-          "login": "legion-implementer[bot]",
-          "state": "APPROVED",
-          "commit_id": "a6ca2bcaf3642dcf224c04086e47a2e22e6ea290",
-          "submitted_at": "2026-12-18T02:27:38Z"
-        }
-      ],
-      "failure_posts": [],
-      "merge_commits": []
-    },
-    {
       "name": "moved-head",
       "tested_main": "a64b691486d77a1e1811c9a577a52936d35d5f80",
       "stack_number": 42,
@@ -690,36 +596,6 @@
       "method": "PUT",
       "path": "/repos/cybermonklabs/merge-queue-spike/pulls/48/merge-async",
       "at": "2026-12-18T03:49:25.300Z",
-      "http_status": 202
-    },
-    {
-      "method": "POST",
-      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/24/reviews",
-      "at": "2026-12-18T02:27:38Z",
-      "http_status": 200
-    },
-    {
-      "method": "POST",
-      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/25/reviews",
-      "at": "2026-12-18T02:27:38Z",
-      "http_status": 200
-    },
-    {
-      "method": "POST",
-      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
-      "at": "2026-12-18T02:27:39.900Z",
-      "http_status": 201
-    },
-    {
-      "method": "POST",
-      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
-      "at": "2026-12-18T02:27:40.900Z",
-      "http_status": 201
-    },
-    {
-      "method": "PUT",
-      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/25/merge-async",
-      "at": "2026-12-18T02:27:42.900Z",
       "http_status": 202
     },
     {
