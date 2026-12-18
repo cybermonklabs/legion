@@ -1443,6 +1443,6 @@ module forcedRestartTrace {
   action init = all { initProfile("restartRestore"), fencedOutSeen' = false }
   action step = all {
     traceStep(fencedOutSeen and settledWith("delivered") and mailbox.sid > 1 and mailbox.restoredThrough <= 2),
-    fencedOutSeen' = fencedOutSeen or fencedOut(fanout.owner.term),
+    fencedOutSeen' = (fencedOutSeen or fencedOut(fanout.owner.term)),
   }
 }
