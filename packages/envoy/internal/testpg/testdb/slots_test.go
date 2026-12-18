@@ -367,7 +367,11 @@ func TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder(t *testing.T) {
 	t.Parallel()
 	t.Run("a live process that holds no slot", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "slot-0"), []byte(ownerOf(os.Getpid())), 0o644); err != nil {
+		slot := filepath.Join(dir, "slot-0")
+		if err := os.WriteFile(slot, []byte(ownerOf(os.Getpid())), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(slot, 0o666); err != nil { // 0666, as a take leaves it, whatever the umask
 			t.Fatal(err)
 		}
 		child := startSlotsChild(t, slotsOrders{Dir: dir, Count: 2, Tests: 1}, nil, SlotHolderEnv+"="+strconv.Itoa(os.Getpid()))
@@ -649,9 +653,9 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 // <system_identifier>, at mode 1777 as /tmp is, and the gate and the slot files at 0666, whatever
 // the umask, so every account sharing that slot directory can share the budget: under umask 077
 // the child's directories are 1777 and its files 0666, and a dispatch-test-slots this account made
-// at 0755 beforehand the take sets to 1777. It follows no symlink and no second link: a slot-0 that
-// is a symlink, or a hard link to a file of 0600, fails the take naming it, which leaves the
-// target's mode and content as they were. Control: the take that made the directory
+// at 0755 beforehand the take sets to 1777. It writes only a file it made or one already at 0666: a
+// slot-0 that is a symlink, or a hard link to a file of 0600, fails the take naming it, which leaves
+// the target's mode and content as they were. Control: the take that made the directory
 // with os.MkdirAll(dir, 0o755) and opened its files at 0o644 through symlinks leaves, under umask
 // 077, directories at 0700 and files at 0600, the 0755 directory at 0755, and takes slot-0 through
 // the symlink, writing its pid and name into the target.
@@ -754,7 +758,7 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 			t.Errorf("the symlink's target reads %q after the take, want %q as it was", got, content)
 		}
 	})
-	t.Run("a slot file that is a hard link", func(t *testing.T) {
+	t.Run("a slot file that is a hard link to a file of 0600", func(t *testing.T) {
 		tmp := t.TempDir()
 		slot := filepath.Join(took(t, tmp)[7], "slot-0")
 		target := filepath.Join(t.TempDir(), "target")
@@ -1016,8 +1020,9 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 
 // openSharedAt opens an existing regular file without O_CREAT first (so Linux's
 // fs.protected_regular allows opening another account's file in a sticky 1777 directory), creates
-// missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, and refuses a
-// symlink with ELOOP without touching its target.
+// missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, refuses an
+// existing file at another mode than 0666 without changing it, and refuses a symlink with ELOOP
+// without touching its target.
 func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T) {
 	t.Parallel()
 
@@ -1158,6 +1163,36 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		}
 		if string(got) != raced {
 			t.Errorf("opened file reads %q, want %q", got, raced)
+		}
+	})
+
+	t.Run("an existing file at another mode is refused and keeps its mode and content", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		const body = "left at 0644\n"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil { // 0644 whatever this process's umask
+			t.Fatal(err)
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, openat)
+		if err == nil {
+			file.Close()
+			t.Fatalf("openSharedAtWith opened an existing file of 0644")
+		}
+		if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "remove it") {
+			t.Errorf("the refusal %q does not name %s and say to remove it", err, path)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := info.Mode(), os.FileMode(0o644); got != want {
+			t.Errorf("the refused file is %v after the open, want %v as it was", got, want)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != body {
+			t.Errorf("the refused file reads %q (%v) after the open, want %q as it was", got, err, body)
 		}
 	})
 

@@ -50,7 +50,8 @@ const (
 	// SlotsEnv names a slot count in place of the server's: a positive integer.
 	SlotsEnv = "DISPATCH_TEST_SLOTS"
 	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when unset
-	// or empty. A sandboxed runner can share the budget root without sharing temporary files.
+	// or empty. A runner that gives each test a TMPDIR of its own (Bazel's TEST_TMPDIR) can share the
+	// budget root without sharing temporary files.
 	SlotsDirEnv = "DISPATCH_TEST_SLOTS_DIR"
 	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
 	// test binary it runs inherits it and takes none (copyOf).
@@ -105,7 +106,8 @@ var heldSlots []*os.File
 // SlotsDirEnv sets the slot directory, defaulting to os.TempDir()/dispatch-test-slots. Both levels
 // of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set so after they
 // are made whatever the umask, so every account sharing that slot directory can share the budget;
-// the take follows no symlink and no second link there (shareSlotDir, openSharedAt).
+// the take follows no symlink there, and writes only a file it made or one already at 0666
+// (shareSlotDir, openSharedAt).
 // A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
 // command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
 // takeSlotsInFD takes them, waits while the budget is spent, and lowers -test.parallel and the
@@ -127,8 +129,8 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // test), it takes nothing and answers processes as Processes, and true. Otherwise it answers
 // TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
 // answers false, for the caller to exit 1 without running its tests. storetest's Run calls it for
-// every package that runs it, and internal/dispatch/store's, internal/pgmigrate's and infra/core's
-// natslive TestMains for theirs.
+// every package that runs it, and internal/dispatch/store's, internal/pgmigrate's,
+// consumernames/pgstore's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -578,16 +580,17 @@ func (t *take) try() (bool, error) {
 type openatFunc func(dirfd int, name string, flags int, mode uint32) (int, error)
 
 // openSharedAt opens the gate or a slot file named name under the open slot directory dirFD to
-// read and write, creating it where missing, and sets its mode to sharedFileUnixMode through fchmod
-// on the open descriptor whatever the umask. path is name as errors print it.
+// read and write, creating it where missing. path is name as errors print it.
 //
 // It opens an existing file without O_CREAT first, creating with O_CREAT|O_EXCL only on ENOENT
 // and retrying the plain open on EEXIST: under Linux's fs.protected_regular in a sticky 1777
 // directory, opening another account's existing file with O_CREAT fails with EACCES, whereas
-// opening it without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW), verifies via fstat that
-// the opened descriptor is a regular file with one link, and answers an error naming path where its
-// mode is another that this account cannot change. A second link means another account linked the
-// name to a file of its choice, which the fchmod and the holder's write would then change.
+// opening it without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW) and verifies via fstat
+// that the opened descriptor is a regular file. It sets sharedFileUnixMode through fchmod only on a
+// file this call made, whatever the umask, and refuses an existing file at any other mode, naming
+// it: whoever can make a name in the directory can point it at any file, by a hard link among
+// other ways, and a check of that name before the fchmod would race its change. So the take writes
+// only a file it made or one every account may already write.
 func openSharedAt(dirFD int, name, path string) (*os.File, error) {
 	return openSharedAtWith(dirFD, name, path, openat)
 }
@@ -599,6 +602,7 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 		attempts  = 8
 	)
 	fd := -1
+	created := false
 	var lastErr error
 	for range attempts {
 		var err error
@@ -611,6 +615,7 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 			return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 		}
 		fd, err = openFn(dirFD, name, baseFlags|unix.O_CREAT|unix.O_EXCL, sharedFileUnixMode)
+		created = err == nil
 		if err == nil {
 			lastErr = nil
 			break
@@ -633,15 +638,15 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if stat.Nlink != 1 {
-		_ = unix.Close(fd)
-		return nil, fmt.Errorf("%s has %d links, not 1: another account linked it to a file of its own", path, stat.Nlink)
-	}
 	if mode := uint32(stat.Mode) & 0o7777; mode != sharedFileUnixMode {
+		if !created {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("%s is mode %04o, not %04o: the take writes only a file it made or one every "+
+				"account may already write; remove it, if a run of this account left it so", path, mode, sharedFileUnixMode)
+		}
 		if err := fchmod(fd, sharedFileUnixMode); err != nil {
 			_ = unix.Close(fd)
-			return nil, fmt.Errorf("%s is mode %04o, not %04o, and this account cannot change it (%w): another account made it so",
-				path, mode, sharedFileUnixMode, err)
+			return nil, &fs.PathError{Op: "fchmod", Path: path, Err: err}
 		}
 	}
 	return os.NewFile(uintptr(fd), path), nil
@@ -779,16 +784,16 @@ func slotHolders(dirFD int, dir string) ([]holder, error) {
 }
 
 // lockedBy is the pid and name the slot file named name under dirFD names, where a lock is held on
-// it right now; it opens relative to dirFD without following symlinks and requires a regular file
-// with one link, as openSharedAt does. A probe lock that it takes, on a file no lock is held on, it
-// releases and closes at once.
+// it right now; it opens relative to dirFD without following symlinks and requires a regular file,
+// as openSharedAt does. A probe lock that it takes, on a file no lock is held on, it releases and
+// closes at once.
 func lockedBy(dirFD int, name string) (int, string, bool) {
 	fd, err := openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return 0, "", false
 	}
 	var stat unix.Stat_t
-	if err := fstat(fd, &stat); err != nil || uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 {
+	if err := fstat(fd, &stat); err != nil || uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG {
 		_ = unix.Close(fd)
 		return 0, "", false
 	}
