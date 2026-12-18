@@ -8,8 +8,10 @@ body: |-
   most 1,000 issues of the projects its reader may see (a project the reader may not see that
   `project=` names is left out, and one that names only such projects answers no item, complete at
   the horizon) and answering `changed_through`, the next cursor, and `changed_complete`, with
-  `total` null. Each item carries `last_event_id`, the id of the issue's newest event, from the new
-  table `issue_last_event`, one row for each issue with an event, and not from a column of
+  `total` null; it takes no `sort` but the default, and answers `400 INVALID_QUERY` to any other.
+  `ancestor=` and `key=` take every `sort`. Each item carries `last_event_id`, the id of the
+  issue's newest event, from the new table `issue_last_event`, one row for each issue with an
+  event, and not from a column of
   `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
   update: statement triggers on `events` keep the table for every writer, a process of the release
   before included, and the boot fills it for the events stored before them. The

@@ -25,11 +25,12 @@ import (
 // malformed value come before it, and on GET /api/v2/projects/{key}/issues so does the route's
 // 404; a first page with continuation=true and a later page with page_token both pass through it.
 // A changed_after read keeps a cursor of its own, changed_through, and takes neither
-// continuation=true nor page_token: 400 INVALID_QUERY. A query that holds the key offset, whatever
-// its value, offset=0 among them, beside page_token or beside continuation=true: 400
-// PAGE_TOKEN_OFFSET, since a continued list's place is its token's. Whether offset was sent is the
-// decoder's record of the query to say (v2QueryValues): the decoded offset is 0 for offset=0 and
-// for no offset alike.
+// continuation=true nor page_token: 400 INVALID_QUERY. A continued list keeps the default order,
+// sort=status, alone: any other sort beside either is 400 INVALID_QUERY too. A query that holds the
+// key offset, whatever its value, offset=0 among them, beside page_token or beside
+// continuation=true: 400 PAGE_TOKEN_OFFSET, since a continued list's place is its token's. Whether
+// offset was sent is the decoder's record of the query to say (v2QueryValues): the decoded offset
+// is 0 for offset=0 and for no offset alike.
 func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filters issueFiltersV2) bool {
 	if !filters.Continuation && filters.PageToken == nil {
 		return false
@@ -37,6 +38,11 @@ func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filter
 	if filters.ChangedAfter != nil {
 		writeError(w, r, apicode.InvalidQuery,
 			`changed_after reads a cursor of its own and takes neither continuation nor page_token: read the next page from the page's changed_through, which its Link rel="next" names`)
+		return true
+	}
+	if v2OrderOf(filters.Sort) != v2OrderStatus {
+		writeError(w, r, apicode.InvalidQuery,
+			"a continued list keeps the default order, sort=status: send continuation=true or page_token without sort or with sort=status, or page by offset in another order")
 		return true
 	}
 	if _, sent := v2QueryValues(r)["offset"]; sent {
@@ -256,7 +262,7 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 	if len(pageKeys) == 0 {
 		return page, nil
 	}
-	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, pageKeys)
+	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, pageKeys, v2OrderStatus)
 	if err != nil {
 		return continuedFirstPage{}, err
 	}
@@ -668,7 +674,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, keys)
+	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, keys, v2OrderStatus)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

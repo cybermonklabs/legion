@@ -1127,6 +1127,17 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
+		// Row 4a: each sort but status beside continuation=true, beside page_token, and beside
+		// page_token and offset, whose refusal comes after sort's.
+		for _, route := range routes {
+			tok := lists[route.path].token.Encode()
+			for _, sort := range []string{"-status", "rank", "-rank"} {
+				requireRefusal(t, 4, "sort="+sort+"+continuation=true on "+route.name, member, route.path+"?continuation=true&sort="+sort, http.StatusBadRequest, apicode.InvalidQuery)
+				requireRefusal(t, 4, "sort="+sort+"+page_token on "+route.name, member, route.path+"?page_token="+tok+"&sort="+sort, http.StatusBadRequest, apicode.InvalidQuery)
+				requireRefusal(t, 4, "sort="+sort+"+page_token+offset on "+route.name, member, route.path+"?page_token="+tok+"&sort="+sort+"&offset=0", http.StatusBadRequest, apicode.InvalidQuery)
+			}
+		}
+
 		// Row 5: offset=0 beside page_token; offset=5 beside continuation=true; offset beside invalid token.
 		for _, route := range routes {
 			tok := lists[route.path].token.Encode()

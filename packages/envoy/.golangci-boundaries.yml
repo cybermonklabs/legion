@@ -674,7 +674,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -839,7 +841,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -944,7 +948,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs/refstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -976,7 +982,9 @@ linters:
         dispatch-module-order-issues:
           list-mode: lax
           files:
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '!$test'
@@ -1246,7 +1254,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1440,7 +1450,9 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/identity$
             - github.com/sjawhar/envoy/internal/dispatch/cipher$
             - github.com/sjawhar/envoy/internal/dispatch/auth$
+            - github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - github.com/sjawhar/envoy/internal/dispatch/legion$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1616,7 +1628,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1860,7 +1874,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2053,7 +2069,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2234,7 +2252,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/boardrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuelist$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2450,7 +2470,9 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -2618,7 +2640,9 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/internal/dispatch/issuelist/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -3258,9 +3282,6 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/mergewindow' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/refs' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/reviewer' is not allowed from list 'dispatch-module-order-platform'

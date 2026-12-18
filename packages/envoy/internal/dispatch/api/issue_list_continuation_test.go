@@ -2572,7 +2572,8 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 // maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again; row
 // 9 moves the stored expires_at alone and sends the token its first page answered, whose own
 // expiry is still to come; row 10 re-encodes another expiry still to come, its row live. Rows 15,
-// 16 and 18 run last, as row 15 takes Member off PB's access list.
+// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 4a, between changed_after's
+// refusal and offset's, sends each sort but status beside continuation=true and beside page_token.
 //
 // Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
 // so every refusal of a token's row answers 200).
@@ -2679,6 +2680,23 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			}
 			t.Logf("row 4, changed_after with continuation=false on %s: GET %s as %s answered %d, a cursor page of %d items, changed_through %d, no row",
 				route.name, target, member, resp.Code, len(page.Items), page.ChangedThrough)
+		}
+	})
+
+	t.Run("row 4a: a continued list keeps the default order, sort=status, alone", func(t *testing.T) {
+		for _, route := range routes {
+			token := lists[route.path].token.Encode()
+			for _, sort := range []string{"-status", "rank", "-rank"} {
+				for _, query := range []struct{ label, query string }{
+					{"continuation=true", "continuation=true&sort=" + sort},
+					{"page_token", "page_token=" + token + "&sort=" + sort},
+					{"page_token and offset, whose refusal comes after sort's", "page_token=" + token + "&sort=" + sort + "&offset=0"},
+				} {
+					refused(t, 4, "sort="+sort+" with "+query.label+" on "+route.name, member, route.path+"?"+query.query, http.StatusBadRequest, apicode.InvalidQuery)
+				}
+			}
+			refused(t, 3, "changed_after and sort=rank with continuation=true on "+route.name, member,
+				route.path+"?changed_after=0&sort=rank&continuation=true", http.StatusBadRequest, apicode.InvalidQuery)
 		}
 	})
 
