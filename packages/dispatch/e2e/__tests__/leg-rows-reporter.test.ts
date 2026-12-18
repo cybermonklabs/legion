@@ -95,8 +95,8 @@ test(
     expect(await checked(lists)).toEqual({
       code: 0,
       lines: [
-        `::notice title=dispatch-browser leg rows::the ${shards} legs read one selection of ` +
-          `${selection.length} rows and ran each of them on exactly one leg`,
+        `::notice title=dispatch-browser leg rows::the ${shards} legs selected ` +
+          `${selection.length} rows between them and ran each on exactly one leg of those that selected it`,
       ],
     });
   },

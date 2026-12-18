@@ -88,8 +88,7 @@ export function legRowFaults(
   legs: readonly LegRows[],
   show: (row: string) => string = (row) => row
 ): string[] {
-  if (legs.length === 0)
-    return ["no shard leg's row lists were read, so no row can be said to have run"];
+  if (legs.length === 0) return ["no leg's row lists were read, so no row can be said to have run"];
   if (legs.every((leg) => leg.selection.length === 0))
     return ["the legs' selection holds no row, so no row can be said to have run"];
   return rowGroups(legs).flatMap((group) => groupFaults(group, show));
@@ -98,9 +97,6 @@ export function legRowFaults(
 /** The faults of one group of legs that must read one selection between them. */
 function groupFaults(legs: readonly LegRows[], show: (row: string) => string): string[] {
   const faults: string[] = [];
-  if (legs.every((leg) => leg.selection.length === 0)) {
-    faults.push("the legs' selection holds no row, so no row can be said to have run");
-  }
   const [first] = legs as [LegRows, ...LegRows[]];
   const selection = new Set(first.selection);
   for (const leg of legs.slice(1)) {

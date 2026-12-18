@@ -63,7 +63,7 @@ if (import.meta.main) {
   }
   const rows = new Set(legs.flatMap((leg) => leg.selection)).size;
   say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs selected ${rows} rows ` +
+    `::notice title=dispatch-browser leg rows::the ${legs.length} legs selected ${rows} rows ` +
       "between them and ran each on exactly one leg of those that selected it"
   );
 }
