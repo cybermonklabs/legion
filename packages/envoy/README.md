@@ -165,6 +165,12 @@ with it, as Bazel builds every test of this module. Without the tag, `go test` b
 production code and skips each test that uses a hook, and still prints `ok`; the untagged
 `go vet ./...` checks that the production build compiles.
 
+A test file that uses a hook carries `//go:build testhooks` (or `<tag> && testhooks`) and is
+named `<name>_testhooks_test.go`. A test of the production path a hook replaces goes in a file
+under `//go:build !testhooks` (`<name>_nohooks_test.go`), which no tagged run compiles:
+`bash scripts/production-unit.sh`, Bazel's `//packages/envoy:production_unit`, runs each test
+that only the untagged build compiles, untagged, and fails unless each reports its own pass.
+
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
 vet `infra/` too (`infra/README.md`, "Changing the module").
