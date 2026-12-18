@@ -44,7 +44,7 @@ import (
 // package whose source names runSearch nowhere.
 var Analyzer = &analysis.Analyzer{
 	Name: "searchcallers",
-	Doc:  "reports a top-level declaration of internal/dispatch/api that names runSearch in a selector and that searchEntryPoints (search_record_test.go) does not name, a name of that census that names runSearch nowhere, and a package whose non-test files name runSearch nowhere",
+	Doc:  "reports a top-level declaration of a non-test file of internal/dispatch/api that names runSearch in a selector and that searchEntryPoints (search_record_test.go) does not name, a name of that census that names runSearch nowhere, and a package whose non-test files name runSearch nowhere",
 	Run:  run,
 }
 

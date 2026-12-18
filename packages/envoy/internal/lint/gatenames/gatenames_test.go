@@ -133,7 +133,7 @@ func rows(t *testing.T, dir string) []row {
 // file the build leaves out. Of its test files, judged in api's test pass: a check declared
 // nowhere, a check of cmd/dispatch, which api's test build does not reach, and a citation in a
 // test file the build leaves out. A check of api's own, each kind of declaration of a package api
-// imports (a function, a method, a field, a variable, a constant), one of a package it reaches
+// imports (a function, a method, a field, a variable, a constant, a type), one of a package it reaches
 // through another, cmd/dispatch's own check in a non-test file, a test file's check in a test
 // file, a declared name that runs on past the cited one, a word that is no such name, a comment
 // after code and a block comment are not.

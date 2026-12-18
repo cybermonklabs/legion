@@ -45,3 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodGet, Pattern: "/marks", Handler: s.listMarks, OfINFRA979: true}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodGet, Pattern: "/forms", Handler: s.readFormsV2}
+})

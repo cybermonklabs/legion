@@ -29,7 +29,7 @@ func rawInsert() string {
 }
 
 // rawUpdate is a statement under the schema's name, outside any function.
-var rawUpdate = "update public . graph_tuples set at = now()" // want `^storewriters: outbox/plant\.go#package-level declaration writes the store with a statement of its own \(update public \. graph_tuples at `
+var rawUpdate = "update public . graph_tuples set at = now()" // want `^storewriters: outbox/plant\.go#package-level declaration writes the store with a statement of its own \(update public \. graph_tuples at internal/dispatch/outbox/plant\.go:32\): `
 
 // readNodes reads the store, which any package may.
 const readNodes = "select kind from graph_nodes" // allowed: a read of the store's tables

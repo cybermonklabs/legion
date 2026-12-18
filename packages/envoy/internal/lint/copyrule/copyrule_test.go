@@ -25,11 +25,13 @@ func TestAReaderOfTheCopyRuleBesideHolderIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule")
 }
 
-// A road of a mention's copy that no longer names copyrule.Holder is reported at its package
-// clause.
+// Each road of a mention's copy, the API's and the outbox's, that no longer names copyrule.Holder
+// is reported at its package clause.
 func TestARoadThatCallsNoHolderIsReported(t *testing.T) {
 	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), copyrule.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), copyrule.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/api",
+		"github.com/sjawhar/envoy/internal/dispatch/outbox")
 }
 
 // Each file and package directory the rule names is one of the module, packages/envoy, so a file

@@ -16,3 +16,8 @@ func ReadOpen(rows map[string]Row, at time.Time) (map[string]Row, time.Duration)
 func ReadShownClosed(project string) Row {
 	return ComputeProject(project) // want `^boardreadpath: the board's read path computes a fact \(a call of ComputeProject\): the board reads the facts the consumer stored \(legionfacts\.ReadOpen, ReadShownClosed\) and closes each open part at the read's own clock, and computes none on the request path$`
 }
+
+// ReadAll computes the facts of every project on the read path, by the bare name.
+func ReadAll() []Row {
+	return Compute() // want `^boardreadpath: the board's read path computes a fact \(a call of Compute\):`
+}

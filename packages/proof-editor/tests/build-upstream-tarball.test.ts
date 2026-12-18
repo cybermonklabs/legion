@@ -8,6 +8,9 @@
  * fails for a change nobody made. Each case below pins one of the reasons the bytes are a
  * function of the source tree alone: the member list, the order, the mtimes, the ownership, the
  * permission bits and the gzip header's timestamp.
+ *
+ * The contents matter too where they are what a resolver reads: the `exports` map the packed
+ * `package.json` gains, and the declarations under `types/` its `types` condition names.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -18,11 +21,17 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { packUpstream } from "../scripts/build-upstream-tarball";
 
 const MTIME = "2026-10-17T22:41:59Z";
+// Out of order, so that the map's order is the packer's and not the caller's.
+const MODULES = ["lib", "editor/plugins/marks"];
 const MEMBERS = [
   "package/LICENSE",
   "package/package.json",
   "package/src/editor/plugins/marks.ts",
+  "package/src/editor/plugins/weight.ts",
   "package/src/lib.ts",
+  "package/types/editor/plugins/marks.d.ts",
+  "package/types/editor/plugins/weight.d.ts",
+  "package/types/lib.d.ts",
 ];
 
 // Reserved at this call, which registers the `beforeAll` that makes the directory above the one
@@ -36,21 +45,32 @@ const second = join(workDir, "second.tgz");
 beforeAll(() => {
   mkdirSync(join(sourceDir, "src", "editor", "plugins"), { recursive: true });
   writeFileSync(join(sourceDir, "src", "lib.ts"), "export const lib = 1;\n");
+  // `weight.ts` is no module of the map: its declaration is packed because `marks.ts` imports it.
   writeFileSync(
     join(sourceDir, "src", "editor", "plugins", "marks.ts"),
-    "export const marks = 2;\n"
+    'import { weight } from "./weight";\nexport const marks = weight * 2;\n'
   );
-  writeFileSync(join(sourceDir, "package.json"), '{ "name": "proof-sdk" }\n');
+  writeFileSync(
+    join(sourceDir, "src", "editor", "plugins", "weight.ts"),
+    "export const weight: number = 2;\n"
+  );
+  writeFileSync(join(sourceDir, "package.json"), '{ "name": "proof-sdk", "version": "0.1.0" }\n');
   writeFileSync(join(sourceDir, "LICENSE"), "MIT\n");
   writeFileSync(join(sourceDir, "tsconfig.json"), '{ "compilerOptions": {} }\n');
   // 0600, because `writeFileSync` would otherwise leave whatever this process's umask leaves, and
   // the archive must read the same under either: the mode case below has nothing to prove against
   // a tree that is already 0644.
-  for (const name of ["src/lib.ts", "src/editor/plugins/marks.ts", "package.json", "LICENSE"]) {
+  for (const name of [
+    "src/lib.ts",
+    "src/editor/plugins/marks.ts",
+    "src/editor/plugins/weight.ts",
+    "package.json",
+    "LICENSE",
+  ]) {
     chmodSync(join(sourceDir, name), 0o600);
   }
-  packUpstream({ sourceDir, mtime: MTIME, outputPath: first });
-  packUpstream({ sourceDir, mtime: MTIME, outputPath: second });
+  packUpstream({ sourceDir, mtime: MTIME, outputPath: first, modules: MODULES });
+  packUpstream({ sourceDir, mtime: MTIME, outputPath: second, modules: MODULES });
 });
 
 function listing(archive: string): string[] {
@@ -63,6 +83,14 @@ function listing(archive: string): string[] {
   return result.stdout.trimEnd().split("\n");
 }
 
+function member(archive: string, name: string): string {
+  const result = spawnSync("tar", ["--extract", "-O", "--file", archive, name], {
+    encoding: "utf8",
+  });
+  expect(result.status).toBe(0);
+  return result.stdout;
+}
+
 function modeOf(archive: string, member: string): string {
   const line = listing(archive).find((entry) => entry.endsWith(` ${member}`));
   if (line === undefined) throw new Error(`${archive} holds no ${member}`);
@@ -73,8 +101,28 @@ test("two runs over one source tree write the same bytes", () => {
   expect(readFileSync(second)).toEqual(readFileSync(first));
 });
 
-test("the archive holds the three sources under package/, in sorted order", () => {
+test("the archive holds the sources and their declarations under package/, in sorted order", () => {
   expect(listing(first).map((line) => line.split(" ").pop())).toEqual(MEMBERS);
+});
+
+test("packUpstream writes package/types/** and a sorted package/package.json exports map with types before runtime", () => {
+  const manifest = JSON.parse(member(first, "package/package.json"));
+  expect(manifest.name).toBe("proof-sdk");
+  expect(manifest.version).toBe("0.1.0");
+  expect(Object.keys(manifest.exports)).toEqual(["./src/editor/plugins/marks", "./src/lib"]);
+  for (const entry of Object.values(manifest.exports)) {
+    expect(Object.keys(entry as object)).toEqual(["types", "bun", "default"]);
+  }
+  expect(manifest.exports["./src/editor/plugins/marks"]).toEqual({
+    types: "./types/editor/plugins/marks.d.ts",
+    bun: "./src/editor/plugins/marks.ts",
+    default: "./src/editor/plugins/marks.ts",
+  });
+  // The inferred type, not the source: `weight * 2` is a number.
+  expect(member(first, "package/types/editor/plugins/marks.d.ts")).toContain(
+    "export declare const marks: number;"
+  );
+  expect(member(first, "package/types/lib.d.ts")).toContain("export declare const lib = 1;");
 });
 
 test("a file beside src/, package.json and LICENSE stays out of the archive", () => {
@@ -110,13 +158,13 @@ test("one source tree at 0644 and the same tree at 0600 write the same bytes", (
   for (const file of files) {
     chmodSync(file, 0o644);
   }
-  packUpstream({ sourceDir: modeDir, mtime: MTIME, outputPath: readableByAll });
+  packUpstream({ sourceDir: modeDir, mtime: MTIME, outputPath: readableByAll, modules: ["lib"] });
 
   const readableByOwner = join(workDir, "readable-by-owner.tgz");
   for (const file of files) {
     chmodSync(file, 0o600);
   }
-  packUpstream({ sourceDir: modeDir, mtime: MTIME, outputPath: readableByOwner });
+  packUpstream({ sourceDir: modeDir, mtime: MTIME, outputPath: readableByOwner, modules: ["lib"] });
 
   expect(readFileSync(readableByOwner)).toEqual(readFileSync(readableByAll));
 });
@@ -143,11 +191,21 @@ test("an executable at 0755 and at 0700 write the same bytes, recorded -rwxr-xr-
 
   const executableByAll = join(workDir, "executable-by-all.tgz");
   chmodSync(script, 0o755);
-  packUpstream({ sourceDir: executableDir, mtime: MTIME, outputPath: executableByAll });
+  packUpstream({
+    sourceDir: executableDir,
+    mtime: MTIME,
+    outputPath: executableByAll,
+    modules: ["lib"],
+  });
 
   const executableByOwner = join(workDir, "executable-by-owner.tgz");
   chmodSync(script, 0o700);
-  packUpstream({ sourceDir: executableDir, mtime: MTIME, outputPath: executableByOwner });
+  packUpstream({
+    sourceDir: executableDir,
+    mtime: MTIME,
+    outputPath: executableByOwner,
+    modules: ["lib"],
+  });
 
   expect(readFileSync(executableByOwner)).toEqual(readFileSync(executableByAll));
   expect(modeOf(executableByOwner, "package/src/cli.ts")).toBe("-rwxr-xr-x");

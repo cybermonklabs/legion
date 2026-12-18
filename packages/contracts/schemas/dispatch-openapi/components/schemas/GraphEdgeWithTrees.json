@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "block": {
+      "$ref": "#/components/schemas/GraphNode"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "direction": {
+      "type": "string"
+    },
+    "excerpt": {
+      "$ref": "#/components/schemas/GraphExcerptWithTrees"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/GraphNode"
+    },
+    "source_seq": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "direction",
+    "node",
+    "created_at",
+    "source_seq"
+  ],
+  "type": "object"
+}

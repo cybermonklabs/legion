@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/tlsalert/tlsalerttest"
+	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
 )
 
 // TestATLSAlertReadsAsTheUpstreamAnswering: a mint's call that met a real TLS alert over TCP - the

@@ -1,4 +1,4 @@
-package api // want `^headcuts: api/status_change\.go claimedSessionName is an entry of headcuts\.Exempt and makes no plain cut any more: take it off the list$`
+package api
 
 import (
 	"github.com/sjawhar/envoy/internal/contracts"

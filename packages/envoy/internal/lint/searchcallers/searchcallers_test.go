@@ -15,11 +15,11 @@ const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A declaration that names runSearch and that searchEntryPoints does not name is reported at its
 // first such selector (the method plantedSearch, a plain function calling it twice, a method
-// expression outside every function), and so are a name of the census that calls runSearch
-// nowhere (one whose declaration is gone, one whose declaration names runSearch only in a comment)
-// and a key the rule cannot read; entry points the census names, calling runSearch, calling it in
-// a function literal or taking it as a method value, an identifier runSearch outside a selector
-// and a test file's call are not.
+// expression outside every function, and a function that selects another type's runSearch), and
+// so are a name of the census that calls runSearch nowhere (one whose declaration is gone, one
+// whose declaration names runSearch only in a comment) and a key the rule cannot read; entry
+// points the census names, calling runSearch, calling it in a function literal or taking it as a
+// method value, an identifier runSearch outside a selector and a test file's call are not.
 func TestACallerTheCensusDoesNotNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), searchcallers.Analyzer, apiPackage)

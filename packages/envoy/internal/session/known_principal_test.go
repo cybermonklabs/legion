@@ -11,9 +11,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedPrincipal is the principal the bucket itself holds on sessionID's record, read past the
@@ -34,13 +36,29 @@ func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) strin
 // register records record as a registration of its session as the registration route records it:
 // admitted first (AdmitRegistration), then written at the admission's revision
 // (RecordRegistrationWithin). An admission that fails ends the test; the answer is the write's.
+// Both run under the test's own deadline (testwait.Context), not a context with none, whose
+// requests take a fixed wait on the wall clock that a loaded machine can outlast.
 func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	t.Helper()
-	admission, err := known.AdmitRegistration(t.Context(), record.SessionID, record.Principal)
+	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal)
 	if err != nil {
 		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
 	}
-	return known.RecordRegistrationWithin(t.Context(), admission, record)
+	return known.RecordRegistrationWithin(testwait.Context(t), admission, record)
+}
+
+// openKnownHeld is openKnown on a held bus client (bustest.HeldClient), with the store's open and
+// serve waits (WithKnownSessionOpenWait, WithKnownSessionServeWait) the time left to the test's
+// give-up. Each bound the bus arms itself for a bucket call on the client's connection, a leader
+// read's bus.RequestTimeout among them, runs on a clock nothing moves before the give-up, and each
+// request on the bucket's jetstream handle whose context names no deadline, a write's
+// acknowledgement among them, waits to the give-up (bus.WithJetStreamDefaultTimeout), not nats.go's
+// five seconds. So a row on it calls the store under a context with no deadline and is not ended
+// by a fixed wait a loaded machine can outlast.
+func openKnownHeld(t *testing.T, now func() time.Time) *KnownSessions {
+	t.Helper()
+	conn := bustest.Fixture(bustest.HeldClient(t, testnats.URL(t)).Connection())
+	return openKnownOn(t, conn, now, WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 }
 
 // A record keeps the principal its session last registered as through every write that is no
@@ -50,6 +68,7 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 // included, since it is the principal of the credential that session last registered on
 // (RecordRegistrationWithin).
 func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
+	t.Parallel()
 	const (
 		sessionID = "ses_principal"
 		person    = "ada@example.com"
@@ -60,7 +79,8 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	// a chunk key (knownCache.Apply), and this test's records are stored whole. So the subtests
 	// below move the clock through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
-	known := openKnown(t, clock.Now)
+	known := openKnownHeld(t, clock.Now)
+	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	requirePrincipal := func(t *testing.T, after, want string) {
 		t.Helper()
@@ -147,12 +167,14 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 // has not applied another listener's registration yet does not write the principal that
 // registration replaced back over it.
 func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
+	t.Parallel()
 	const (
 		person  = "ada@example.com"
 		service = "example-fleet"
 	)
 	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	known := openKnownHeld(t, func() time.Time { return clock })
+	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
 		t.Helper()
@@ -322,6 +344,7 @@ func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []s
 // decides on its copy alone; each control is the same write where the copy is not behind, or the
 // leader answers, or confirms the registration's own principal or none.
 func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
+	t.Parallel()
 	const (
 		person  = "ada@example.com"
 		service = "example-fleet"
@@ -338,6 +361,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 	}
 
 	t.Run("case: a registration the copy holds unchanged is written where the admission cleared the leader's record of another principal", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_registration_behind"
 		topics := []string{"notifications.team.confirm"}
@@ -350,6 +374,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		}
 	})
 	t.Run("control: a registration the copy and the leader hold unchanged is not written", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_registration_current"
 		topics := []string{"notifications.team.confirm"}
@@ -362,18 +387,19 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		}
 	})
 	t.Run("case: a registration the copy holds unchanged is refused where another listener recorded another principal since its admission", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_registration_moved"
 		topics := []string{"notifications.team.confirm"}
 		behindCopy(t, known, sessionID, topics, clock.UnixMilli(), person, person)
-		admission, err := known.AdmitRegistration(t.Context(), sessionID, person)
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, person)
 		if err != nil || !admission.holds {
 			t.Fatalf("the admission answered %+v, %v; the case needs it admitted on the record naming %q", admission, err, person)
 		}
 		// Another listener admits and records the session as the service after this admission;
 		// this listener's copy still holds the person's record, unchanged.
 		revision := behindCopy(t, known, sessionID, topics, clock.UnixMilli(), service, person)
-		err = known.RecordRegistrationWithin(t.Context(), admission, KnownSession{SessionID: sessionID, Topics: topics, Principal: person})
+		err = known.RecordRegistrationWithin(testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: topics, Principal: person})
 		if !errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the registration answered %v over a record written since its admission; want ErrPrincipalUnrecorded, for the route's 503", err)
 		}
@@ -382,12 +408,13 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		}
 	})
 	t.Run("case: a registration the copy holds unchanged is refused where the leader does not answer", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 		const sessionID = "ses_confirm_registration_silent"
 		topics := []string{"notifications.team.confirm"}
 		behindCopy(t, known, sessionID, topics, clock.UnixMilli(), service, person)
-		_, err := known.AdmitRegistration(t.Context(), sessionID, person)
+		_, err := known.AdmitRegistration(testwait.Context(t), sessionID, person)
 		if !errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the registration's admission answered %v while the leader was silent; want ErrPrincipalUnrecorded", err)
 		}
@@ -397,11 +424,12 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 	})
 
 	t.Run("case: a keep whose leader read does not answer writes nothing", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 		const sessionID = "ses_confirm_keep_silent"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(t.Context(), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}); err == nil {
+		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}); err == nil {
 			t.Errorf("an interest change whose leader read did not answer answered no error; want the read's")
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -409,10 +437,11 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		}
 	})
 	t.Run("control: a keep whose leader read answers writes the leader's principal", func(t *testing.T) {
+		t.Parallel()
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_keep_answered"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(t.Context(), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}); err != nil {
+		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -443,12 +472,13 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 			person, "", func(kv nats.KeyValue) nats.KeyValue { return writesRefused{kv} }, false, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			known := openKnown(t, now)
 			sessionID := row.sessionID
 			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
 				t.Fatalf("record the first registration: %v", err)
 			}
-			admission, err := known.AdmitRegistration(t.Context(), sessionID, row.admits)
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, row.admits)
 			if err != nil {
 				t.Fatalf("admit the registration as %q: %v", row.admits, err)
 			}
@@ -456,7 +486,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 				behindCopy(t, known, sessionID, []string{"notifications.team.between"}, clock.UnixMilli(), row.between, row.between)
 			}
 			useKnownKV(t, known, row.handle(known.watch().KV().Legacy()))
-			err = known.RecordRegistrationWithin(t.Context(), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: row.admits})
+			err = known.RecordRegistrationWithin(testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: row.admits})
 			if err == nil {
 				t.Fatalf("a registration through a bucket that takes no write answered no error")
 			}
@@ -498,6 +528,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 // registration, which answer nil; and a registration through a nil store, which answers nil as
 // each of its writes does.
 func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *testing.T) {
+	t.Parallel()
 	const (
 		sessionID = "ses_registration_not_open"
 		person    = "ada@example.com"
@@ -517,7 +548,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 	t.Cleanup(conn.Close)
 	// No grant ever arrives, and the retry's first wait is past the test's end, so no attempt the
 	// store makes on its own runs while the rows do.
-	notOpen, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	notOpen, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -526,14 +557,14 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		t.Fatal("the store the case registers through has its bucket open; the case needs it not open")
 	}
 
-	notOpenAdmission, err := notOpen.AdmitRegistration(t.Context(), sessionID, person)
+	notOpenAdmission, err := notOpen.AdmitRegistration(testwait.Context(t), sessionID, person)
 	t.Run("case: the admission of a registration through the store whose bucket is not open", func(t *testing.T) {
 		if !errors.Is(err, ErrKnownSessionsUnavailable) || errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the admission answered %v; want %v, not %v", err, ErrKnownSessionsUnavailable, ErrPrincipalUnrecorded)
 		}
 	})
 	t.Run("case: a registration as another principal through the store whose bucket is not open", func(t *testing.T) {
-		err := notOpen.RecordRegistrationWithin(t.Context(), notOpenAdmission, KnownSession{SessionID: sessionID, Principal: person})
+		err := notOpen.RecordRegistrationWithin(testwait.Context(t), notOpenAdmission, KnownSession{SessionID: sessionID, Principal: person})
 		if !errors.Is(err, ErrKnownSessionsUnavailable) || errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the registration answered %v; want %v, not %v", err, ErrKnownSessionsUnavailable, ErrPrincipalUnrecorded)
 		}
@@ -542,7 +573,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("case: that registration's write once the bucket is open", func(t *testing.T) {
-		err := open.RecordRegistrationWithin(t.Context(), notOpenAdmission, KnownSession{SessionID: sessionID, Principal: person})
+		err := open.RecordRegistrationWithin(testwait.Context(t), notOpenAdmission, KnownSession{SessionID: sessionID, Principal: person})
 		if !errors.Is(err, ErrKnownSessionsUnavailable) || errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the registration answered %v; want %v, not %v", err, ErrKnownSessionsUnavailable, ErrPrincipalUnrecorded)
 		}
@@ -551,29 +582,29 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("control: a write through the store whose bucket is not open that is no registration", func(t *testing.T) {
-		if err := notOpen.RecordWithin(t.Context(), KnownSession{SessionID: sessionID}); err != nil {
+		if err := notOpen.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID}); err != nil {
 			t.Errorf("RecordWithin answered %v; want nil", err)
 		}
-		if err := notOpen.TouchWithin(t.Context(), sessionID); err != nil {
+		if err := notOpen.TouchWithin(testwait.Context(t), sessionID); err != nil {
 			t.Errorf("TouchWithin answered %v; want nil", err)
 		}
 	})
 	t.Run("control: a registration through a nil store", func(t *testing.T) {
 		var none *KnownSessions
-		admission, err := none.AdmitRegistration(t.Context(), sessionID, person)
+		admission, err := none.AdmitRegistration(testwait.Context(t), sessionID, person)
 		if err != nil {
 			t.Errorf("the admission answered %v; want nil", err)
 		}
-		if err := none.RecordRegistrationWithin(t.Context(), admission, KnownSession{SessionID: sessionID, Principal: person}); err != nil {
+		if err := none.RecordRegistrationWithin(testwait.Context(t), admission, KnownSession{SessionID: sessionID, Principal: person}); err != nil {
 			t.Errorf("the registration answered %v; want nil", err)
 		}
 	})
 	t.Run("control: the same registration through the open store", func(t *testing.T) {
-		admission, err := open.AdmitRegistration(t.Context(), sessionID, person)
+		admission, err := open.AdmitRegistration(testwait.Context(t), sessionID, person)
 		if err != nil {
 			t.Errorf("the admission answered %v; want nil", err)
 		}
-		if err := open.RecordRegistrationWithin(t.Context(), admission, KnownSession{SessionID: sessionID, Principal: person}); err != nil {
+		if err := open.RecordRegistrationWithin(testwait.Context(t), admission, KnownSession{SessionID: sessionID, Principal: person}); err != nil {
 			t.Errorf("the registration answered %v; want nil", err)
 		}
 		if stored := storedPrincipal(t, open, sessionID); stored != person {
@@ -592,6 +623,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 // record naming the registration's own principal, one whose principal no registration of this
 // build recorded, and none at all - are admitted with the record as it was, at its revision.
 func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t *testing.T) {
+	t.Parallel()
 	const (
 		person  = "ada@example.com"
 		service = "example-fleet"
@@ -630,6 +662,7 @@ func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t 
 		{name: "control: no record at all"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			known := openKnown(t, now)
 			const sessionID = "ses_admit"
 			var before uint64
@@ -639,7 +672,7 @@ func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t 
 			if row.silent {
 				useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 			}
-			admission, err := known.AdmitRegistration(t.Context(), sessionID, person)
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, person)
 			if got := errors.Is(err, ErrPrincipalUnrecorded); got != row.refused || (!row.refused && err != nil) {
 				t.Fatalf("the admission answered %v; want ErrPrincipalUnrecorded %t", err, row.refused)
 			}
@@ -686,6 +719,7 @@ func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t 
 // every topic it held; and one whose chunks are gone, which no reader can join, written whole
 // from its manifest's view. Each row fails where the admission deletes the record instead.
 func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
+	t.Parallel()
 	const (
 		person  = "ada@example.com"
 		service = "example-fleet"
@@ -701,6 +735,7 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 		{name: "a record whose chunks are gone", sessionID: "ses_stopped_damaged", topics: 400, damaged: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			conn := kvchunktest.SmallPayloadNATS(t)
 			stoppedAt := time.Now()
 			// The store's watcher reads the clock on its own goroutine for each chunk it applies
@@ -737,7 +772,7 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 			// The session stopped: nothing writes its record for an hour, and then a registration
 			// of it as another principal is admitted, and refused after its admission.
 			clock.set(clock.Now().Add(time.Hour))
-			admission, err := known.AdmitRegistration(t.Context(), row.sessionID, person)
+			admission, err := known.AdmitRegistration(testwait.Context(t), row.sessionID, person)
 			if err != nil {
 				t.Fatalf("admit the registration as %s: %v", person, err)
 			}
@@ -748,7 +783,7 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 			if admission.revision != head.Revision() {
 				t.Errorf("the admission answers revision %d; want the record's %d", admission.revision, head.Revision())
 			}
-			record, found, err := known.Read(t.Context(), row.sessionID)
+			record, found, err := known.Read(testwait.Context(t), row.sessionID)
 			if err != nil || !found {
 				t.Fatalf("Read after the admission = %t, %v; want the record", found, err)
 			}
@@ -788,6 +823,7 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 // writes the service's record, and the person's own write after the refused one, which records
 // the person at its admission's revision.
 func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmission(t *testing.T) {
+	t.Parallel()
 	const (
 		sessionID = "ses_fenced_registration"
 		person    = "ada@example.com"
@@ -807,22 +843,23 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 		{name: "control: nothing registers the session between the admission and the write"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			known := openKnown(t, time.Now)
 			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the service's first registration", Principal: service}); err != nil {
 				t.Fatalf("the service's first registration answered %v; want nil", err)
 			}
-			delayed, err := known.AdmitRegistration(t.Context(), sessionID, service)
+			delayed, err := known.AdmitRegistration(testwait.Context(t), sessionID, service)
 			if err != nil {
 				t.Fatalf("the service's admission answered %v; want nil", err)
 			}
 			var personal Admission
 			switch row.between {
 			case "admitted", "registered":
-				if personal, err = known.AdmitRegistration(t.Context(), sessionID, person); err != nil {
+				if personal, err = known.AdmitRegistration(testwait.Context(t), sessionID, person); err != nil {
 					t.Fatalf("the person's admission answered %v; want nil", err)
 				}
 				if row.between == "registered" {
-					if err := known.RecordRegistrationWithin(t.Context(), personal, KnownSession{SessionID: sessionID, Title: "the person's registration", Principal: person}); err != nil {
+					if err := known.RecordRegistrationWithin(testwait.Context(t), personal, KnownSession{SessionID: sessionID, Title: "the person's registration", Principal: person}); err != nil {
 						t.Fatalf("the person's registration answered %v; want nil", err)
 					}
 				}
@@ -837,7 +874,7 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 			}
 			// The title differs from every record written before it, so the write is no skip of an
 			// unchanged record.
-			err = known.RecordRegistrationWithin(t.Context(), delayed, KnownSession{SessionID: sessionID, Title: "the service's delayed registration", Principal: service})
+			err = known.RecordRegistrationWithin(testwait.Context(t), delayed, KnownSession{SessionID: sessionID, Title: "the service's delayed registration", Principal: service})
 			if !row.refused {
 				if err != nil {
 					t.Fatalf("the service's registration answered %v; want nil", err)
@@ -858,7 +895,7 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 				t.Errorf("the delayed write moved the record from revision %d to %d (%s); want nothing written", before.Revision(), after.Revision(), after.Value())
 			}
 			if row.between == "admitted" {
-				if err := known.RecordRegistrationWithin(t.Context(), personal, KnownSession{SessionID: sessionID, Title: "the person's registration", Principal: person}); err != nil {
+				if err := known.RecordRegistrationWithin(testwait.Context(t), personal, KnownSession{SessionID: sessionID, Title: "the person's registration", Principal: person}); err != nil {
 					t.Fatalf("the person's registration after the refused one answered %v; want nil", err)
 				}
 				if stored := storedPrincipal(t, known, sessionID); stored != person {

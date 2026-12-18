@@ -138,7 +138,6 @@ function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
   const [drawn, setDrawn] = useState(WAITING_STEP);
   return (
     <WaitingList
-      decisionsDocument={undefined}
       drawn={drawn}
       issue={ISSUE}
       items={items}

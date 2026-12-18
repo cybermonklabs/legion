@@ -17,15 +17,6 @@ const itemRowCallersTransaction = "runs inside another writer's transaction, whi
 	"it, or the block-index tick - and then telling the callee's statement from its caller's, " +
 	"which one call on one backend does not tell"
 
-// itemRowSeedDeliveryBatch is why the seed's answer or decline of an ask (transitionAsk) has no row
-// of the lock table: it writes inside the transaction of the delivery batch that calls it
-// (writeDeliveries), which takes the ask's owner lock before any other statement, and the seed's
-// own lock-step test, not the lock table, follows that batch.
-const itemRowSeedDeliveryBatch = "writes inside a transaction its caller opened and locked: the " +
-	"seed's delivery batch takes the owner lock of every ask it answers or declines before any " +
-	"other statement (writeDeliveries, store.LockOwners), and cmd/dispatch-seed's own lock-step " +
-	"test follows that batch (TestTheSeedsDeliveryWriteTakesTheStoreLockOrder)"
-
 // itemRowNoOwnerLock is why a writer that takes no owner lock has no row: there is nothing for it
 // to wait for, and the census entry says why it takes none.
 const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entry's exception: " +
@@ -40,7 +31,6 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
-	"cmd/dispatch-seed/write_deliveries.go":    {"transitionAsk": itemRowSeedDeliveryBatch},
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
@@ -49,6 +39,11 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/docs/ask_blocks.go": {
 		"createAskBlock":     itemRowCallersTransaction,
 		"reconcileAskBlocks": itemRowCallersTransaction,
+	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +
+			"request makes; its lock-step driver holds the restore behind the issue's owner lock " +
+			"(docs' TestTheDecisionsStepsWritersTakeTheStoreLockOrder)",
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +
@@ -95,11 +90,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": itemRowNoOwnerLock,
-		"nameWrite":    itemRowNoOwnerLock,
-		"urlWrite":     itemRowNoOwnerLock,
-	},
+	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each

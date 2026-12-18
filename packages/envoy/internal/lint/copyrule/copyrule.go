@@ -30,11 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each reader of the mention copy rule beside copyrule.Holder, and a road of a
-// mention's copy that names no copyrule.Holder.
+// Analyzer reports each reader of the mention copy rule beside copyrule.Holder in a non-test
+// file, and a road of a mention's copy that names no copyrule.Holder.
 var Analyzer = &analysis.Analyzer{
 	Name: "copyrule",
-	Doc: "reports a name of a statement of the mention copy rule, or a fragment of its SQL in a string, outside the rule's definitions in internal/dispatch/model/model.go " +
+	Doc: "reports a name of a statement of the mention copy rule, or a fragment of its SQL in a string, in a non-test file outside the rule's definitions in internal/dispatch/model/model.go " +
 		"and the body of copyrule.Holder, and a package of the two roads of a mention's copy (internal/dispatch/api, internal/dispatch/outbox) that names no copyrule.Holder",
 	Run: run,
 }

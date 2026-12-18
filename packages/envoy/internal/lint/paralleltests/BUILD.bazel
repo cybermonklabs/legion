@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "paralleltests",
+    srcs = ["paralleltests.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/paralleltests",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/testparallel",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "paralleltests_test",
+    srcs = ["paralleltests_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":paralleltests",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

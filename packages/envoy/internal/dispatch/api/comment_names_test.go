@@ -19,8 +19,9 @@ var tsGateDeclaration = regexp.MustCompile(`(?m)^(?:func (?:\([^)]*\) )?|\s*(?:e
 // TestEveryTSGateNameIsDeclared: each name gatenames.TSGateNames admits for a comment of this
 // package is declared, outside comment lines, in the .ts or .tsx file the census names beside it,
 // from the repository's root. A census entry that names any other file is refused: a check of Go
-// code is declared in Go, where the code-rule analyzer gatenames reads it. Each file the census names is named in a
-// //ci:reads line of this file, so CI runs this test when the file changes.
+// code is declared in Go, where the code-rule analyzer gatenames reads it. Under Bazel the root is
+// the runfiles of the test's target (repositoryRoot), which hold only the files the target
+// declares, so a file the census names is read only where the target declares it.
 func TestEveryTSGateNameIsDeclared(t *testing.T) {
 	t.Parallel()
 	// The root is found only for a census that names a file to read.

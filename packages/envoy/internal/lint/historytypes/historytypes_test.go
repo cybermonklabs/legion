@@ -14,10 +14,11 @@ import (
 const specgraphPackage = "github.com/sjawhar/envoy/internal/dispatch/specgraph"
 
 // An exported History that libraryInputTypes does not name is reported (PlantedHistory, one by
-// pointer that the list names only as a pointer, one through an embedded History), and so is an
-// entry the rule cannot read; a History the list names (by value, by pointer, through
-// reflect.TypeOf), an input type that is no History, an unexported History, an interface, a type
-// whose Changed only a test file declares, and a test file's History are not.
+// pointer that the list names only as a pointer, one that the list names only as a slice, one
+// through an embedded History), and so is an entry the rule cannot read; a History the list names
+// (by value, by pointer, through reflect.TypeOf), an input type that is no History, an unexported
+// History, an interface, a type whose Changed only a test file declares, and a test file's History
+// are not.
 func TestAHistoryTheListDoesNotNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), historytypes.Analyzer, specgraphPackage)

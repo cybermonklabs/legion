@@ -12,3 +12,8 @@ func ComputeProject(project string) Row {
 	population := metrics.ReadProject(project)                        // allowed: a file off the read path
 	return Row{Facts: metrics.Compute(population), Start: time.Now()} // allowed: a file off the read path
 }
+
+// Compute computes the facts of every project, off the read path.
+func Compute() []Row {
+	return []Row{ComputeProject("p")} // allowed: a file off the read path
+}

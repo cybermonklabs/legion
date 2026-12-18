@@ -23,13 +23,16 @@ func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/model")
 }
 
-// A writer holding another number of inserts than its entry says, and a writer whose file is
-// gone, are each reported at the package clause of its package.
+// A writer holding another number of inserts than its entry says, a writer whose file is gone,
+// and a writer whose one insert is built around a value the fold cannot resolve, so the fold sees
+// none, are each reported at the package clause of its package.
 func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "counts"), eventinsert.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/events",
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unseen"), eventinsert.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/events")
 }
 
 // Each file eventinsert.Writers names is a file of the module, packages/envoy, so an entry whose

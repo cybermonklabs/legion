@@ -39,7 +39,7 @@ import (
 // /api/v2 route.
 var Analyzer = &analysis.Analyzer{
 	Name:      "routefacts",
-	Doc:       "reports a key of a composite literal in a file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
+	Doc:       "reports a key of a composite literal in a non-test file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
 	Requires:  []*analysis.Analyzer{sqltext.Analyzer},
 	Run:       run,
 	FactTypes: []analysis.Fact{new(methodText)},

@@ -19,9 +19,10 @@
 // says of them.
 //
 // A pass sees the declarations of the packages its package imports through facts alone, so each
-// package of the module exports, as a package fact, the names it and every package it imports
-// declare. The citations of api's non-test files are judged in the pass of cmd/dispatch, the
-// program that serves api's routes, whose closure holds every package a route reaches (one such
+// package of the module that is no main package, which no package imports, exports as a package
+// fact the names it and every package it imports declare, when they declare any. The citations of
+// api's non-test files are judged in the pass of cmd/dispatch, the program that serves api's
+// routes, whose closure holds every package a route reaches (one such
 // citation names a check of cmd/dispatch itself): api gives it its citations as a fact, and each
 // unknown name is reported at its comment's file and line. The citations of api's test files are
 // judged in api's own pass that holds them, whose closure is api's test build. That pass also
@@ -32,7 +33,8 @@
 // The rule reads the files of api's directory that the build leaves out (pass.IgnoredFiles) too,
 // and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+// file. A local run therefore uses an empty GOCACHE, as the Bazel tests
+// //packages/envoy:code_rules_vet_<n> do, each with a GOCACHE of its own under its TEST_TMPDIR:
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package gatenames
@@ -79,8 +81,8 @@ const (
 // .tsx file of the repository declares, keyed by the name, with that file's path from the
 // repository's root. TestEveryTSGateNameIsDeclared (internal/dispatch/api/comment_names_test.go)
 // reads each file it names, refuses one that is no .ts or .tsx file, and finds the name declared
-// there outside comment lines; whoever adds an entry names its file in a //ci:reads line of that
-// test's file.
+// there outside comment lines; under Bazel that test reads only the files its target declares, so
+// whoever adds an entry declares its file there.
 var TSGateNames = map[string]string{}
 
 var (

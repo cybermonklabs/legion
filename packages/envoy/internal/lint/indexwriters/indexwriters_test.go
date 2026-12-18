@@ -13,17 +13,20 @@ import (
 
 // A function that writes a projected table or the store and that IndexPasses does not name is
 // reported, with the sides of a projection it reads (the plant plantedIndexWrite; a repair that
-// reads the store; a writer of the store passed on as a value, or named through another name of
-// its package; a constant a function runs; a write in another case over a line break; a function
-// literal a package-level variable holds; a writer named outside any function; a command's
-// statement), and so is a key that names no writer any more (its function writes nothing, its
-// function is gone, its file is gone). The listed passes, a method of a writer's name, a read,
-// another table whose name starts the same way, a comment, a declaration outside any function, a
-// test file, a package outside internal/dispatch and cmd and the rule's own pattern are not.
+// reads the store; a call of the store's writer; a method that calls it, keyed by its own name; a
+// writer of the store passed on as a value, or named through another name of its package; a
+// constant a function runs; a write in another case over a line break; a function literal a
+// package-level variable holds; a writer named outside any function; a statement of the store's
+// own package; a command's statement), and so is a key that names no writer any more (its function
+// writes nothing, its function is gone, its file is gone). The listed passes, a method of a
+// writer's name, a read, another table whose name starts the same way, a comment, a declaration
+// outside any function, a test file, a package outside internal/dispatch and cmd and the rule's
+// own pattern are not.
 func TestAnUnlistedIndexPassIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), indexwriters.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
+		"github.com/sjawhar/envoy/internal/dispatch/graphstore",
 		"github.com/sjawhar/envoy/cmd/seedmore",
 		"github.com/sjawhar/envoy/internal/other")
 }

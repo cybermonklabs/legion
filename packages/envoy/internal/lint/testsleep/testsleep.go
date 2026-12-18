@@ -40,7 +40,8 @@
 //
 // A vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to a file the build leaves out: go vet reuses the package's result, and the rule does not
-// read the changed file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel tests
+// //packages/envoy:code_rules_vet_<n> do, each with a GOCACHE of its own under its TEST_TMPDIR:
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package testsleep
@@ -94,7 +95,8 @@ func newAnalyzer(census Census) *analysis.Analyzer {
 // are test helpers although no element of its import path ends in "test", by its directory relative
 // to packages/envoy, with the reason: the rule reads its non-test files as it reads a test file.
 var HelperPackages = map[string]string{
-	"internal/dispatch/benchtime": "the harness that times the server's statements in its tests: a test helper, since 13 test files import it and no non-test file does",
+	"internal/dispatch/benchtime":         "the harness that times the server's statements in its tests: a test helper, since only test files import it",
+	"internal/dispatch/pmdoc/heavybodies": "the heavy document bodies that the reader's and the API's tests write: a test helper, since only test files import it",
 }
 
 const (

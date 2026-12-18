@@ -1,8 +1,8 @@
 // Package lint holds every code-rule analyzer of this module: each rule of the module's Go code
 // is an analyzer of golang.org/x/tools/go/analysis, one package each under internal/lint, and
-// Analyzers lists them. The command cmd/code-rules runs
-// them over the module in CI's vet step, so a change that breaks a rule fails there with the
-// file, the line and the analyzer's name.
+// Analyzers lists them. The command cmd/code-rules runs them over the module in the Bazel tests
+// //packages/envoy:code_rules_vet_<n>, one for each linux build tag set, so a change that breaks
+// a rule fails there with the file, the line and the analyzer's name.
 package lint
 
 import (
@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
+	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/evalsimports"
@@ -37,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
+	"github.com/sjawhar/envoy/internal/lint/livecommits"
 	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
@@ -52,12 +55,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
+	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
-	"github.com/sjawhar/envoy/internal/lint/specwriter"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
+	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
 
@@ -66,6 +70,7 @@ import (
 // multichecker runs it because the analyzers that require it are here.
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
+	approvalreaders.Analyzer,
 	askedofexpr.Analyzer,
 	boardreadpath.Analyzer,
 	changekindarms.Analyzer,
@@ -74,6 +79,7 @@ var Analyzers = []*analysis.Analyzer{
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
 	decisionblock.Analyzer,
+	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
 	evalsimports.Analyzer,
@@ -91,6 +97,7 @@ var Analyzers = []*analysis.Analyzer{
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
 	keyedwrite.Analyzer,
+	livecommits.Analyzer,
 	lockorderdoc.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
@@ -106,12 +113,13 @@ var Analyzers = []*analysis.Analyzer{
 	routefiles.Analyzer,
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
+	searchlabel.Analyzer,
 	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
-	specwriter.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,
 	testsleep.Analyzer,
+	threadwrites.Analyzer,
 	v2rawquery.Analyzer,
 }
 

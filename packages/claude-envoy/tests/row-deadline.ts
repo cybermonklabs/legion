@@ -54,18 +54,17 @@ export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
   return Math.max(0, rowStartedAt + guardMs - NAMED_BEFORE_GUARD_MS - performance.now())
 }
 
-/**
- * `promise`, or a failure naming `what` and what `state` reports once the row's time up to
- * `NAMED_BEFORE_GUARD_MS` before its guard has passed; `onLate` runs first, to end the child the
- * row is waiting on.
- */
+/** Waits for `promise` until `NAMED_BEFORE_GUARD_MS` before the row's guard, `guardMs`
+ *  (`ROW_GUARD_MS` unless the row states another), then fails naming `what` and `state()`, after
+ *  calling `onLate`. */
 export async function beforeTheGuard<T>(
   promise: Promise<T>,
   what: string,
   state: () => string,
   onLate?: () => void,
+  guardMs: number = ROW_GUARD_MS,
 ): Promise<T> {
-  const left = untilTheGuard()
+  const left = untilTheGuard(guardMs)
   const late = Promise.withResolvers<{ readonly late: true }>()
   const timer = setTimeout(() => late.resolve({ late: true }), left)
   try {
@@ -73,15 +72,13 @@ export async function beforeTheGuard<T>(
     if ("value" in first) return first.value
     onLate?.()
     throw new Error(
-      `${what} had not happened ${ROW_GUARD_MS - NAMED_BEFORE_GUARD_MS} ms into the row: ${state()}`,
+      `${what} had not happened ${guardMs - NAMED_BEFORE_GUARD_MS} ms into the row: ${state()}`,
     )
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** `child`'s exit code once it exits, or a failure naming it (`what`) and what it wrote, with the
- *  child ended, when it has not exited by the time `beforeTheGuard` gives up. */
 export function exitBeforeTheGuard(
   child: Subprocess,
   what: string,

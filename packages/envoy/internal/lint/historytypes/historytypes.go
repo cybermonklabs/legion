@@ -32,11 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each exported History of specgraph that libraryInputTypes does not name, and a
-// package with no History.
+// Analyzer reports each exported History a non-test file of specgraph declares that
+// libraryInputTypes does not name, and a package with no History.
 var Analyzer = &analysis.Analyzer{
 	Name: "historytypes",
-	Doc:  "reports an exported non-interface type of internal/dispatch/specgraph that implements History and that libraryInputTypes does not name, and a package where no such type implements History",
+	Doc:  "reports an exported non-interface type a non-test file of internal/dispatch/specgraph declares that implements History through methods of non-test files and that libraryInputTypes does not name, and a package where no such type implements History",
 	Run:  run,
 }
 

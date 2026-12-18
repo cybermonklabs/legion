@@ -35,7 +35,7 @@ const serverPackage = report.ModulePath + "/cmd/dispatch"
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports, in the pass of cmd/dispatch, each import by the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}

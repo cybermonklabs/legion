@@ -13,8 +13,10 @@ package api
 // commit `400 RETRO_COMMIT_UNEXPECTED`, a wake `400 CHECK_WAKE_UNEXPECTED`, a handoff record `409
 // HANDOFF_RECORD_MISMATCH` and a `returnTo` `400 RETURN_TO_NEEDS_FAIL` (or `INVALID_RETURN_TO`). A
 // report of a retro that is not open is refused `409 RETRO_NOT_OPEN`, naming how it ended (its
-// report, its 24-hour bound with no report, or a `todo`), one from a claim other than the retro's
-// agent `409 RETRO_AGENT_MISMATCH`, and the same report sent again `409 HANDOFF_ALREADY_RECORDED`.
+// report, its 24-hour bound with no report, a `todo`, the merger's return, or a next change's
+// start), one from a claim
+// other than the retro's agent `409 RETRO_AGENT_MISMATCH`, and the same report sent again `409
+// HANDOFF_ALREADY_RECORDED`.
 // Every other completion on a `done` issue stays `409 CHECK_LOOK_NOT_SERVED`, and its text now
 // names whose report the issue takes: the production check's role, the retro's agent, or that the
 // retro ended at its bound. Every refusal records nothing, so the report sent again, corrected, is

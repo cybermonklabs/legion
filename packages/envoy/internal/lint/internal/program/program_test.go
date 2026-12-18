@@ -58,18 +58,32 @@ func TestAPackageOfAnotherModuleHasNoSummary(t *testing.T) {
 // Each effect a rule reads is read at its own place: in docs the copy lock's statement, an
 // advisory lock, a pending row and a pool statement whose SQL is its function's parameter; in
 // api a decision-block check, the raw query read twice, a write and an unreadable statement on
-// the pool, a read-only and a plain begin, a batch, the SQL named to the parameter, the
-// spec-writer check, a call of an interface method its implementation in docs answers, a call of
-// a store writer, writes whose table is built at run time, a write of a projected table, a
-// writer built, and a go statement's copy. A route handler that does nothing a rule reads, and
-// the two checks, are kept all the same. Of api's route table the summary names the request that
-// carries a body string, the comment route's, and not the idle route's, whose body is no string.
+// the pool, a read-only and a plain begin, a batch, the SQL named to the parameter, a call of an
+// interface method its implementation in docs answers, a call of a store writer, writes whose
+// table is built at run time, a write of a projected table, a writer built, and a go statement's
+// copy. A route handler that does nothing a rule reads, and the two checks, are kept all the same.
+// Of api's route table the summary names the request that carries a body string, the comment
+// route's, and not the idle route's, whose body is no string.
 func TestEachEffectIsReadAtItsPlace(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
 		"github.com/sjawhar/envoy/internal/dispatch/itemblocks",
 		"github.com/sjawhar/envoy/internal/dispatch/api")
+}
+
+// What the keyed-write rule reads of a statement sent through an interface and of the paths to
+// it: each statement sent on an interface with no Commit, by the parameter it is sent on and its
+// SQL, and none sent on one with a Commit; the parameters a body assigns or takes the address of,
+// which are no parameter it sends or reads SQL from; how a body uses each parameter of a function
+// type (called, handed on, or stored and so unfollowed); and, at each call, the functions a
+// variable it is handed holds, an instantiated function passed, the struct field a method is
+// called through, the arguments that run inside a transaction and those that are the caller's
+// parameters of an interface that may hold a pool, and the SQL arguments of a call of a function
+// that sends its parameter as a statement's SQL, or hands it on to one that does.
+func TestWhatAPathToAnInterfaceStatementReads(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/queries")
 }
 
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at

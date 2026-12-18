@@ -2,6 +2,8 @@ package testparallel
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -385,5 +387,49 @@ func TestRequireFailsOnATestThatBreaksTheRuleAndOnWhatItCannotRead(t *testing.T)
 	}))
 	if len(kept.reported) != 0 {
 		t.Errorf("Require on a package whose one test calls t.Parallel() first reported %q, want nothing", kept.reported)
+	}
+}
+
+// TagOf answers OfTag for a file whose constraint is the tag alone, whitespace aside and whatever
+// comment comes before it; Misshapen, with that constraint, for a file whose constraint names the
+// tag in another shape (a conjunction, a disjunction, a negation, a parenthesised form); NotOfTag
+// for a file with no constraint, one of another tag, one of a tag that holds the tag's name in a
+// longer one, and one whose `//go:build` line comes after its package clause; and an error for a
+// constraint that does not parse.
+func TestTagOfReadsTheConstraintBeforeThePackageClause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		source string
+		want   Tagging
+	}{
+		{"//go:build twobuild\n\npackage tagged\n", OfTag},
+		{"// rows_test.go\n//go:build  twobuild \n\npackage tagged\n", OfTag},
+		{"//go:build twobuild && linux\n\npackage tagged\n", Misshapen},
+		{"//go:build twobuild || e2e\n\npackage tagged\n", Misshapen},
+		{"//go:build !twobuild\n\npackage tagged\n", Misshapen},
+		{"//go:build (twobuild)\n\npackage tagged\n", Misshapen},
+		{"package tagged\n", NotOfTag},
+		{"//go:build e2e\n\npackage tagged\n", NotOfTag},
+		{"//go:build twobuilds\n\npackage tagged\n", NotOfTag},
+		{"package tagged\n\n//go:build twobuild\n", NotOfTag},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "tagged_test.go", row.source, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("parse %q: %v", row.source, err)
+		}
+		got, line, err := TagOf(file, "twobuild")
+		if err != nil || got != row.want {
+			t.Errorf("TagOf(%q) = %d, %v, want %d", row.source, got, err, row.want)
+		}
+		if got == Misshapen && (line == nil || !strings.HasPrefix(row.source, line.Text)) {
+			t.Errorf("TagOf(%q) answered the constraint %v, want its first line", row.source, line)
+		}
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "tagged_test.go", "//go:build twobuild &&\n\npackage tagged\n", parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := TagOf(file, "twobuild"); err == nil {
+		t.Error("TagOf of a constraint that does not parse answered no error")
 	}
 }

@@ -17,6 +17,7 @@ func owe(exec func(string, ...any)) {
 	exec(`UPDATE document_block_versions SET windows_owed_at = NULL WHERE artifact_id = $1`)                                                                  // allowed: a set that names no version
 	exec(`insert into document_block_versions (artifact_id, store_owed_at) values ($1, now()) on conflict (artifact_id) do update set store_owed_at = now()`) // allowed: neither the column list nor the conflict arm names version
 	exec(`insert into document_block_versions (artifact_id) values ($1) on conflict do nothing`)                                                              // allowed: a conflict arm that does nothing
+	exec(`insert into document_block_versions (artifact_id, store_owed_at) values ($1, now()) on conflict (artifact_id) do update set version = null`)        // allowed: a conflict arm that sets version to null
 	exec(`select version from document_block_versions where artifact_id = $1`)                                                                                // allowed: a read
 	exec(refs.RevisionFenceStatement, "a", 1)                                                                                                                 // allowed: the fence's statement, named by its package
 }
@@ -31,6 +32,10 @@ func asserts(exec func(string, ...any)) {
 	exec(`insert into document_block_versions (artifact_id, version) values ($1, null) on conflict (artifact_id) do update set version = null`)                 // want `^revisionfence: .* in func asserts, outside the fenced writer`
 	exec("UPDATE Document_Block_Versions\n\tSET Version = $2\n\tWHERE artifact_id = $1")                                                                        // want `^revisionfence: .* in func asserts, outside the fenced writer`
 	exec("update document_block_versions set store_owed_at = null -- cleared\n\t, version = $2 where artifact_id = $1")                                         // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec(`insert into document_block_versions (artifact_id, store_owed_at values ($1, now())`)                                                                  // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec(`update document_block_versions where artifact_id = $1`)                                                                                               // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec(`update document_block_versions set store_owed_at where artifact_id = $1`)                                                                             // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec(`update document_block_versions set (store_owed_at, windows_owed_at = (now(), now()) where artifact_id = $1`)                                          // want `^revisionfence: .* in func asserts, outside the fenced writer`
 }
 
 // assertRevision is a revision written outside the fence, declared outside any function.

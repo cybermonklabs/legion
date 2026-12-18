@@ -6,9 +6,11 @@ type BlockIndexing struct {
 	version    int
 }
 
-// queueStand queues the fence's statement on the pass's write phase.
+// queueStand queues the fence's statement on the pass's write phase, and a statement it writes
+// itself.
 func (b BlockIndexing) queueStand(queue func(string, ...any)) {
-	queue(RevisionFenceStatement, b.artifactID, b.version) // allowed: the fenced writer queues the fence's statement
+	queue(RevisionFenceStatement, b.artifactID, b.version)                                                   // allowed: the fenced writer queues the fence's statement
+	queue(`update document_block_versions set version = $2 where artifact_id = $1`, b.artifactID, b.version) // allowed: a statement written in the fenced writer itself
 }
 
 // RevisionFenceStatement is the revision fence's statement.

@@ -15,5 +15,5 @@ type RowQueryer interface {
 
 // Insert writes one result.
 func Insert(ctx context.Context, q RowQueryer, id string) error {
-	return q.QueryRow(ctx, "insert into spec_check_results (id) values ($1)", id).Scan() // allowed: the one RowQueryer a root resolves it to, horizontest's dialed connection, is a stop of keyedwrite.Stops
+	return q.QueryRow(ctx, "insert into spec_check_results (id) values ($1)", id).Scan() // allowed: its one caller passes a transaction, and the one RowQueryer a root resolves it to, horizontest's dialed connection, is a stop of keyedwrite.Stops
 }

@@ -51,7 +51,7 @@ import (
 // program no longer holds as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "copylockorder",
-	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
+	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program's non-test files, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }

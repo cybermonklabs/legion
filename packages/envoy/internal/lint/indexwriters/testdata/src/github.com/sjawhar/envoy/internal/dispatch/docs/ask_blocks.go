@@ -6,3 +6,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
 func createAskBlock() {
 	graphstore.Write() // allowed: a listed pass
 }
+
+// planRemovalRetractions is a listed pass that writes through the store's writer.
+func planRemovalRetractions() {
+	graphstore.QueueCaused() // allowed: a listed pass
+}

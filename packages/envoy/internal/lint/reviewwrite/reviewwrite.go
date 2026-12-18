@@ -39,7 +39,7 @@ import (
 // number of inserts or updates than WriterInserts and WriterUpdates.
 var Analyzer = &analysis.Analyzer{
 	Name:     "reviewwrite",
-	Doc:      "reports a write of artifact_reviews outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go",
+	Doc:      "reports a write of artifact_reviews in a non-test file outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go, and that file holding another number of inserts or updates of the table than the rule's",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }

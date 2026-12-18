@@ -42,8 +42,9 @@ func NewPrintf(arguments int) Printf {
 // reading past it: the verb that ends it, where the text after it starts, and the argument the
 // verb takes: -1 for %%, which takes none, and for the verb of a bad directive; when the argument
 // count is known and no argument remains for a good directive (fmt's MISSING), the count itself,
-// which names no argument, and the next argument stays there. Where text ends before a verb, verb
-// is 0 and it takes an argument as a verb would.
+// which names no argument, and the next argument stays there. Where text ends before a verb
+// (fmt's NOVERB), verb is 0, end is the text's length, and the directive takes no argument (-1),
+// though a star in it has taken one.
 func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 	i := at + 1
 	// good is fmt's goodArgNum: whether the directive's verb takes an argument.
@@ -90,6 +91,7 @@ func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 			good = false
 		}
 	}
+	// fmt reads a dot as a precision only where a byte follows it; a dot that ends the text is the verb.
 	if i+1 < len(text) && text[i] == '.' {
 		i++
 		if afterIndex { // %[3].2d
@@ -105,10 +107,10 @@ func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 	if !afterIndex {
 		index()
 	}
-	verb, size := rune(0), 0
-	if i < len(text) {
-		verb, size = utf8.DecodeRuneInString(text[i:])
+	if i >= len(text) {
+		return 0, i, -1
 	}
+	verb, size := utf8.DecodeRuneInString(text[i:])
 	if verb == '%' || !good {
 		return verb, i + size, -1
 	}

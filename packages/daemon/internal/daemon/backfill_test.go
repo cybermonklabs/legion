@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -44,7 +43,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			for _, key := range []string{"LEGION-7", "LEGION-9", "LEGION-12"} {
 				if _, err := tx.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-					values ($1, $1, 'LEGION', $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
+					values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
 					return err
 				}
 			}
@@ -62,7 +61,10 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		w := seed(t)
 		client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}}
 		var logs bytes.Buffer
-		left, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
+		left, err := backfillRepositories(context.Background(), repositoryBackfill{
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(),
+			log: slog.New(slog.NewTextHandler(&logs, nil)),
+		})
 		if err != nil || !left {
 			t.Fatalf("backfill = left %t, %v; want the two Dispatch resolves none for left, and no error", left, err)
 		}
@@ -88,7 +90,10 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 			{Key: "LEGION-7", ResolvedRepo: "acme/widgets"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}, {Key: "LEGION-12", ResolvedRepo: "acme/widgets"},
 		}}
 		var logs bytes.Buffer
-		if _, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		if _, err := backfillRepositories(context.Background(), repositoryBackfill{
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(),
+			log: slog.New(slog.NewTextHandler(&logs, nil)),
+		}); err != nil {
 			t.Fatalf("backfill: %v", err)
 		}
 		if unfilled := unfilledKeys(t, w); len(unfilled) != 0 {

@@ -1,21 +1,25 @@
-// Package testparallel holds the rule of a package whose tests run beside each other, in either
-// Go module of the repository (docs/testing.md, "A test in a package whose tests run beside each
-// other"): each top-level test of the package calls t.Parallel() as its first statement, or gives
-// the reason it cannot in a `// Not parallel:` comment on its first line. The reason names the
-// call or the bound that makes the test serial, never a line of a file, which the next edit above
-// that line makes false. A test that does neither runs alone, before every parallel test, for a
-// reason nobody wrote down, and a lane that looks for the cause of a failure of its own then
-// spends a round ruling it out. Breaks is the rule's check of one test file. Require runs it over
-// each test file of a package's directory, and each package of the daemon module that holds the
-// rule runs Require from a test of its own; in this module the analyzer paralleltests
-// (internal/lint/paralleltests) runs Breaks in CI's vet step over the packages its census names.
+// Package testparallel holds the rule of a package whose tests run beside each other, in this Go
+// module or in any module of the repository that requires it (docs/testing.md, "A test in a
+// package whose tests run beside each other"): each top-level test of the package calls
+// t.Parallel() as its first statement, or gives the reason it cannot in a `// Not parallel:`
+// comment on its first line. The reason names the call or the bound that makes the test serial,
+// never a line of a file, which the next edit above that line makes false. A test that does
+// neither runs alone, before every parallel test, for a reason nobody wrote down, and a lane that
+// looks for the cause of a failure of its own then spends a round ruling it out.
 //
-// The package is not internal, so the daemon module's packages, which require this module, call
-// the same check.
+// Breaks is the rule's check of one test file, and TagOf says whether a test file is one of a
+// build tag's. Require runs Breaks over each test file of a package's directory, and each package
+// of the daemon and envoy-infra modules that holds the rule runs Require from a test of its own.
+// In this module the analyzer paralleltests (internal/lint/paralleltests) runs Breaks and TagOf
+// over the packages its census names.
+//
+// The package is not internal, so a package of any module that requires this one (such as the
+// daemon module) calls the same check.
 package testparallel
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"iter"
@@ -85,21 +89,30 @@ func Require(t testing.TB, dir string) {
 		dir = abs
 	}
 	read, broken, marked, err := serialTests(dir)
+	report(t, dir, read, broken, marked, err)
+}
+
+// report is the verdict of Require on the tests read in where, which serialTests answered: it
+// fails t when err says the tests could not be read, and when no test was read, since a check that
+// read nothing passes nothing; it logs each test that runs alone with the reason its first line
+// gives, and fails t naming each test that breaks the rule.
+func report(t testing.TB, where string, read int, broken, marked []foundTest, err error) {
+	t.Helper()
 	switch {
 	case err != nil:
-		t.Errorf("read the tests of %s: %v", dir, err)
+		t.Errorf("read the tests of %s: %v", where, err)
 		return
 	case read == 0:
-		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", dir)
+		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", where)
 		return
 	}
 	if len(marked) > 0 {
-		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, dir,
+		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, where,
 			joined(marked, func(f foundTest) string { return f.at() + " (" + f.note + ")" }))
 	}
 	if len(broken) > 0 {
 		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n%s",
-			len(broken), read, dir, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }), Remedy)
+			len(broken), read, where, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }), Remedy)
 	}
 }
 
@@ -118,16 +131,95 @@ func joined(tests []foundTest, line func(foundTest) string) string {
 // tag such as e2e or multiprocess still runs in some lane, and its tests run beside each other
 // there.
 func serialTests(dir string) (read int, broken, marked []foundTest, err error) {
-	// A directory that is not there globs to nothing, which would read as a package with no test.
-	if _, err := os.Stat(dir); err != nil {
-		return 0, nil, nil, err
-	}
-	names, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	paths, err := testFiles(dir)
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	return serialTestsIn(paths)
+}
+
+// testFiles answers the _test.go files directly in dir, and an error when dir cannot be read.
+func testFiles(dir string) ([]string, error) {
+	// A directory that is not there globs to nothing, which would read as a package with no test.
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+	return filepath.Glob(filepath.Join(dir, "*_test.go"))
+}
+
+// Tagging is how a test file stands to one build tag, by the reading of the tagged-tests wrapper's
+// tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests), which picks the files whose tests
+// the tag's Bazel target runs.
+type Tagging int
+
+const (
+	// NotOfTag is a file with no `//go:build` line, or one whose constraint does not name the tag.
+	NotOfTag Tagging = iota
+	// OfTag is a file whose `//go:build` line reads the tag alone, whitespace aside.
+	OfTag
+	// Misshapen is a file whose constraint names the tag in any other shape: a conjunction, a
+	// disjunction, a negation, or a parenthesised form, which parses to the bare tag but is not its
+	// text. The filter refuses such a file (TagRemedy).
+	Misshapen
+)
+
+// TagRemedy is what a test file that TagOf answers Misshapen for does in its place, in the words
+// the analyzer paralleltests reports.
+func TagRemedy(tag string) string {
+	return "the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build " + tag + "` alone"
+}
+
+// TagOf answers how file stands to tag, with file's first `//go:build` line among the comments
+// before its package clause, the only place a constraint binds, or nil where it has none; file is
+// parsed with its comments (parser.ParseComments). It answers an error where that line does not
+// parse as a constraint.
+func TagOf(file *ast.File, tag string) (Tagging, *ast.Comment, error) {
+	line := goBuildLine(file)
+	if line == nil {
+		return NotOfTag, nil, nil
+	}
+	if strings.TrimSpace(strings.TrimPrefix(line.Text, "//go:build")) == tag {
+		return OfTag, line, nil
+	}
+	expr, err := constraint.Parse(line.Text)
+	if err != nil {
+		return NotOfTag, line, err
+	}
+	// Eval asks ok of every tag of the expression, both sides of && and || included, so it meets
+	// the tag under any operator and inside any parentheses.
+	named := false
+	expr.Eval(func(term string) bool {
+		named = named || term == tag
+		return false
+	})
+	if named {
+		return Misshapen, line, nil
+	}
+	return NotOfTag, line, nil
+}
+
+// goBuildLine is file's first `//go:build` line among the comments before its package clause, or
+// nil where it has none.
+func goBuildLine(file *ast.File) *ast.Comment {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+// serialTestsIn is serialTests over the test files at paths: how many top-level tests they hold,
+// those that break the rule, and those that run alone for the reason their first line gives, each
+// in file order.
+func serialTestsIn(paths []string) (read int, broken, marked []foundTest, err error) {
 	fset := token.NewFileSet()
-	for _, path := range names {
+	for _, path := range paths {
 		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return 0, nil, nil, err

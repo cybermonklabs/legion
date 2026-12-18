@@ -4,14 +4,14 @@ import "regexp"
 
 // lockCommentOwner is the plant: an update of the route for the select of the owner.
 func lockCommentOwner(query func(string, ...any)) {
-	query(`update issues set route = route where key = $1 returning route`, "A-1") // want `^issueroute: a write of an issue's route outside the PATCH of an issue: "update issues set route = route where key = \$1 returning route"\. Append an event of the issue in the same transaction`
+	query(`update issues set route = route where key = $1 returning route`, "A-1") // want `^issueroute: a write of an issue's route: "update issues set route = route where key = \$1 returning route"\. Only the PATCH of an issue writes it, through its one set\("route", \.\.\.\) call\. Append an event of the issue in the same transaction`
 }
 
 // move is the planted Go writer: an update over several lines, in any case,
 // and a set("route", ...) call outside the PATCH.
 func move(exec func(string, ...any), key string) {
 	exec(
-		"\n\t\tUPDATE issues\n\t\t   SET route = $2, updated_at = now()\n\t\t WHERE key = $1", // want `^issueroute: a write of an issue's route outside the PATCH of an issue: " update issues set route = \$2, updated_at = now\(\) where key = \$1"`
+		"\n\t\tUPDATE issues\n\t\t   SET route = $2, updated_at = now()\n\t\t WHERE key = $1", // want `^issueroute: a write of an issue's route: " update issues set route = \$2, updated_at = now\(\) where key = \$1"`
 		key, "session:s1")
 	set := func(column string, value any) {}
 	set("route", "session:s1") // want `^issueroute: internal/dispatch/api/comment_create\.go names the route column in a set\("route", \.\.\.\) call; only internal/dispatch/api/issue_patch\.go may write it`

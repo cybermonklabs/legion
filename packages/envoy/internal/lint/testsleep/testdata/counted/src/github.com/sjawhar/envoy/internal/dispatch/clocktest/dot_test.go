@@ -22,3 +22,11 @@ func TestADotImport(t *testing.T) {
 	_ = naps{Sleep: Sleep}
 	napper{}.Sleep(Millisecond)
 }
+
+// A label named Sleep is no reference to time.Sleep: 0 sleeps.
+func TestALabelNamedSleep(t *testing.T) {
+Sleep:
+	for range 1 {
+		break Sleep
+	}
+}

@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document": {
+      "$ref": "#/components/schemas/OpenAskDocument"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/OpenAskIssue"
+    }
+  },
+  "type": "object"
+}

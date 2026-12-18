@@ -1,47 +1,15 @@
 #!/usr/bin/env bash
-# Tests for `ci-tools-proof.sh ladder-report`: the refusal that reads how many records of the
-# stand-in curl's log carried CI_TOOLS_PROOF_FULL_LADDER, and holds that count to LADDER_RECORDS
-# at the top of that script.
-#
-# No case reaches the network. Each case writes a curl.log of its own and runs the verb over it,
-# so no case starts a server and none reads a database. Every line of such a log is the
-# five-field line the stand-in curl of the shorten-ladder step writes, one line for each fetch
-# it was handed.
-#
-# What this file covers is that one refusal, read in each case below: a legitimate log passes;
-# a log with one record more than the bound is refused; a log whose every record carries the
-# name is refused; a log whose kept measurement is under the floor is refused for its records
-# as well as for that measurement; and a log with no such record still refuses for the reason
-# it refused for before.
-#
-# These refusals of the verb are driven by nothing: an argument handed to the verb, an absent
-# or empty log, a line that is not the five-field line the stand-in writes, a second name that
-# kept the pinned ladder, a kept measurement over the ceiling, and a fetch the stand-in
-# shortened that then served the bytes. No case below reaches them, and neither does `.github/workflows/ci.yaml#tool-fallback` job (.github/workflows/ci-job-tool-fallback.yaml): that job runs this verb
-# once, over the log of its own run, and that run passes, so it reads the measurement and
-# drives no refusal at all (job 130429248756, head 7c3b4de2, printed the closing sentence).
-# Two refusals beside the count are reached below only as by-products of what a case pins, and
-# this file claims neither as coverage of its own: the under-floor arm of the window chain, by
-# the case "a log under the floor is refused for its records as well", and the fetch that
-# stayed on the pinned ladder and failed, by the case "a log with no record of that name still
-# refuses for the old reason".
-#
-# Run from anywhere: .github/scripts/ci-tools-proof.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 rig="$script_dir/ci-tools-proof.sh"
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path. Every case directory is made under
-# it, so nothing else on this machine's temporary directory is touched.
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# repeat <count> <line>: that line, <count> times, one per line.
 repeat() {
   local i
   for ((i = 0; i < $1; i++)); do printf '%s\n' "$2"; done
@@ -69,9 +37,6 @@ legitimate_log() {
   repeat 33 "seconds=1 decision=full host=registry.npmjs.org exit=0 full-ladder=none"
 }
 
-# run_report <log>: makes a directory of its own with mktemp under this harness's root, writes
-# the log it is handed where the stand-in curl writes one, and runs the verb over it with that
-# directory as RUNNER_TEMP. It sets `out` to the combined output and `status` to the exit.
 run_report() {
   local case_dir
   case_dir=$(mktemp -d "$work/case.XXXXXX")
@@ -83,8 +48,6 @@ run_report() {
   set -e
 }
 
-# error_count <output>: how many `::error::` lines a run printed, which is how a case says that
-# no refusal spoke beside the ones it names.
 error_count() { grep -c -- '::error::' <<<"$1" || true; }
 
 closing="every fetch this job shortened is one it arranged to fail, and the one case that kept the pinned ladder measured it inside the window"

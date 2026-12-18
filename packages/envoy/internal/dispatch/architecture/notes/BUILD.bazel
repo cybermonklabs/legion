@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "notes",
+    srcs = [
+        "notes.go",
+        "parse.go",
+        "readset.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture/notes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/text",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "notes_test",
+    srcs = [
+        "notes_test.go",
+        "parse_test.go",
+        "readset_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deadline = 600,  # keep
+    embed = [":notes"],
+    tags = ["x86_64"],
+    # readset_test.go reads its testdata through testcheckout, whose copies in the tree of the
+    # declared files (source_tree) are real files, which ReadSet takes and a runfiles link is not.
+    tools = ["source_tree"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest",
+        "//packages/envoy/internal/runnerlog",
+        "//packages/envoy/testcheckout",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_all",
+    srcs = glob(["testdata/**"]),
+    visibility = [
+        "//packages/envoy/cmd/architecture-check:__pkg__",
+    ],
+)

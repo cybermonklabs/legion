@@ -1,9 +1,10 @@
 // Package errorbody holds the rule that no non-test file of the Dispatch server's packages api
 // (internal/dispatch/api) and routes (internal/dispatch/routes) makes an apicode.Code or an
-// apicode.Condition literal, and none builds an errorBody literal outside writeVersionedError, the
-// writer writeError and writeErrorAt write through (internal/dispatch/api/server.go), and
-// testHookFailure, the test hooks' writer (internal/dispatch/api/test_hooks_fanout.go); and that
-// writeVersionedError holds exactly the one errorBody literal it writes.
+// apicode.Condition literal, and none builds an errorBody literal outside api's
+// writeVersionedError, the writer writeError and writeErrorAt write through
+// (internal/dispatch/api/server.go), and testHookFailure in either package, the test hooks' writer
+// (internal/dispatch/api/test_hooks_fanout.go); and that api's writeVersionedError holds exactly
+// the one errorBody literal it writes.
 //
 // A code is named through its constant: the zero apicode.Code is a code the writers answer 500
 // INTERNAL. A refusal's body is built by the writer alone, which answers the code with the name
@@ -36,7 +37,7 @@ import (
 // number of errorBody literals than one.
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports an apicode.Code or apicode.Condition literal in internal/dispatch/api or internal/dispatch/routes, and an errorBody literal outside writeVersionedError and testHookFailure",
+	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError and testHookFailure in either package, and an api writeVersionedError that holds another number of errorBody literals than one",
 	Run:  run,
 }
 

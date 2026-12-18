@@ -9,11 +9,6 @@ import { readFile } from "node:fs/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { z } from "zod"
 
-/**
- * What `file` holds, read through `schema`; `empty` when there is no file at all. A file that is
- * not JSON, or that `schema` refuses, throws: `refusal` finishes the sentence after the path, so
- * each record names what it wanted of the file in its own words.
- */
 export async function readStateFile<T>(
   file: string,
   schema: z.ZodType<T>,

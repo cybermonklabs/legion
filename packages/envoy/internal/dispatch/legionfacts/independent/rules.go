@@ -21,7 +21,9 @@ import (
 // The phases the daemon reports, written out here rather than taken from another package, so
 // this reading stands on the words and not on another reader's constants. `step` is "Runs each
 // step of a role the deployment defines (`roles` in `legion.yaml`)", whatever the type its
-// settings give that step (the Legion concepts' table of phases).
+// settings give that step, and `verifying` is where an issue whose pull request merged waits for
+// the checks of its Verification document before its close (the Legion concepts' table of
+// phases).
 const (
 	phaseAdmitted         = "admitted"
 	phaseAwaitingPerson   = "awaiting_person"
@@ -34,6 +36,7 @@ const (
 	phaseAccepting        = "accepting"
 	phaseRetro            = "retro"
 	phaseMerging          = "merging"
+	phaseVerifying        = "verifying"
 	phaseAwaitingMerge    = "awaiting_merge"
 	phaseHeld             = "held"
 )
@@ -79,15 +82,16 @@ const (
 )
 
 // parts is "hours by phase": one part per column of the board, each holding the daemon's phases
-// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has
-// a column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
-// b74df7a79b), `awaiting_children` has a column of its own for a parent waiting on its open
-// children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
-// accepting for an issue at a step of a role the deployment defines, giving the board thirteen
+// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has a
+// column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
+// b74df7a79b), `verifying` has a column of its own after merging for a merged issue whose close
+// waits for its checks, `awaiting_children` has a column of its own for a parent waiting on its
+// open children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
+// accepting for an issue at a step of a role the deployment defines, giving the board fourteen
 // columns. Such a step is a phase the daemon reports, so an hour at it is the step's and never
 // `other`, of whichever type the deployment gave the step: neither testing nor reviewing holds it.
-// Any hour of `awaiting_children` while a child is working is already removed with the root's
-// child wait, so that part holds the rest.
+// Any hour of `awaiting_children` while a child is working is already removed with the root's child
+// wait, so that part holds the rest.
 var parts = []struct {
 	id     string
 	phases []string
@@ -101,6 +105,7 @@ var parts = []struct {
 	{"accepting", []string{phaseAccepting}},
 	{"retro", []string{phaseRetro}},
 	{"merging", []string{phaseMerging, phaseAwaitingMerge}},
+	{"verifying", []string{phaseVerifying}},
 	{"awaiting_children", []string{phaseAwaitingChildren}},
 	{partPerson, []string{phaseAwaitingPerson}},
 	{"held", []string{phaseHeld}},
@@ -110,7 +115,8 @@ var parts = []struct {
 // one of them is waiting on that child. `step` is one of them: a role the deployment defines
 // works the child there, at a place among its task's steps. `awaiting_children` is one of them
 // too: a child enters it while waiting on children of its own that are still at work, so its root
-// waits on it.
+// waits on it. `verifying` is none of them, as `held` is none: nothing of a merged child that
+// waits for its checks is at work, so those hours are its own, under its own part.
 var childWorkingPhases = []string{
 	phasePlanning, phaseImplementing, phaseTesting, phaseReviewing, phaseStep, phaseAccepting,
 	phaseRetro, phaseMerging, phaseAwaitingMerge, phaseAwaitingChildren,
@@ -680,30 +686,29 @@ func legionRole(role string) bool {
 	return slices.Contains(legionRoles, role)
 }
 
-// planLine is the line a plan whose one task holds these steps orders the issue's phases by:
-// "design, then the phase of each step of the plan's one task in the task's order, then retro and
-// merging", where "such a step", one of a role the deployment defines, "names the phase `step` in
-// the plan's order" (dispatch://INFRA-5577's spec, R2). It is nil, which reads the default steps'
-// line, where "a step that names no phase reads the default steps": a step of the architect or
-// the merger, Legion's own roles that work no step of a plan. It is nil too where the task holds no
-// step and so names no phase at all, and where the steps put the phases in the default steps' own
-// order.
+// planLine orders the phases of a plan's one task: design, each planned step's phase in order,
+// then retro and merging. Each deployment-defined role runs as step. A word joined with `+`
+// (stepJoin) contributes each of its steps at its own place and phase. It returns nil for a task
+// with no steps, a role with no planned phase (architect or merger), or the default phase order.
+// Nil selects the default line.
 func planLine(steps []string) []string {
 	if len(steps) == 0 {
 		return nil
 	}
 	line := make([]string, 0, len(steps)+3)
 	line = append(line, phaseDesign)
-	for _, step := range steps {
-		role, _, _ := strings.Cut(step, ":")
-		phase, names := stepPhase[role]
-		switch {
-		case !names && legionRole(role):
-			return nil
-		case !names:
-			phase = phaseStep
+	for _, word := range steps {
+		for step := range strings.SplitSeq(word, stepJoin) {
+			role, _, _ := strings.Cut(step, ":")
+			phase, names := stepPhase[role]
+			switch {
+			case !names && legionRole(role):
+				return nil
+			case !names:
+				phase = phaseStep
+			}
+			line = append(line, phase)
 		}
-		line = append(line, phase)
 	}
 	line = append(line, phaseRetro, phaseMerging)
 	if slices.Equal(line, phaseOrder) {
@@ -711,6 +716,10 @@ func planLine(steps []string) []string {
 	}
 	return line
 }
+
+// stepJoin is what a plan's step word writes between two steps of one task that run together, as
+// the Legion daemon writes it (`tester+reviewer`), written out here as the phases are.
+const stepJoin = "+"
 
 // lineAt is the issue's line at the moment at, the order its plan put the phases in then: "The
 // plan is that of the newest run whose plan was made at or before the moment, or the first run's

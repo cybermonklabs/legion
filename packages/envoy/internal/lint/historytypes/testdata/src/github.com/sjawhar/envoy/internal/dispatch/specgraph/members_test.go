@@ -14,6 +14,7 @@ var libraryInputTypes = []reflect.Type{
 	reflect.TypeFor[[]Unit](),
 	reflect.TypeOf(ValueHistory{}),
 	reflect.TypeFor[*PointerHistory](),
+	reflect.TypeFor[[]SliceHistory](),
 	reflect.TypeOf(history), // want `^historytypes: an entry of libraryInputTypes the rule cannot read as reflect\.TypeFor\[T\]\(\) or reflect\.TypeOf of a value of a type that is no interface$`
 }
 

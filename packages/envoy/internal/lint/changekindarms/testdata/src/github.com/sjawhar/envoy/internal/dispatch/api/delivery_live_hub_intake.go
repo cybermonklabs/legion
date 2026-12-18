@@ -8,13 +8,15 @@ type deliveryView struct {
 }
 
 // touchedBy has no arm of delivery.ChangeKindIssueFilings (the plant), names
-// ChangeKindNested only in a switch nested in another statement, and ChangeKindRunKindArm only in
-// a switch on the change's RunKind; ChangeKindOtherFile is named only by a classifier of another
-// file.
-func (view *deliveryView) touchedBy(change delivery.Change) bool { // want `^changekindarms: delivery\.ChangeKindIssueFilings has no explicit case in touchedBy or touchedByDeliveryRow \(delivery_live_hub_intake\.go\): give it an arm of a switch on the change's Kind, so a new kind never falls to the arm for a kind nobody declared$` `^changekindarms: delivery\.ChangeKindNested has no explicit case` `^changekindarms: delivery\.ChangeKindOtherFile has no explicit case` `^changekindarms: delivery\.ChangeKindRunKindArm has no explicit case`
+// ChangeKindNested only in a switch nested in another statement, ChangeKindRunKindArm only in
+// a switch on the change's RunKind, and ChangeKindLiteral only by a string literal of its value;
+// ChangeKindOtherFile is named only by a classifier of another file.
+func (view *deliveryView) touchedBy(change delivery.Change) bool { // want `^changekindarms: delivery\.ChangeKindIssueFilings has no explicit case in touchedBy or touchedByDeliveryRow \(delivery_live_hub_intake\.go\): give it an arm of a switch on the change's Kind, so a new kind never falls to the arm for a kind nobody declared$` `^changekindarms: delivery\.ChangeKindNested has no explicit case` `^changekindarms: delivery\.ChangeKindOtherFile has no explicit case` `^changekindarms: delivery\.ChangeKindRunKindArm has no explicit case` `^changekindarms: delivery\.ChangeKindLiteral has no explicit case`
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts: // allowed: a kind touchedBy names in an arm of its own
 		return !view.reads
+	case "literal":
+		return view.reads
 	default:
 		if view.reads {
 			switch change.Kind {

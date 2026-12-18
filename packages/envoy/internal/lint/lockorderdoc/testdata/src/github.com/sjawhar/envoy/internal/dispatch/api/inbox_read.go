@@ -4,6 +4,8 @@ type server struct{}
 
 type other struct{}
 
+/* Two writes of one node for one run are ordered by what each holds before it reads: a block
+comment is no part of the run of // lines the rule reads. */
 // markInboxReadThreads states the order with the plant: the clause on appending a tuple says it
 // another way, so the clause the rule reads is missing.
 //
@@ -17,8 +19,9 @@ type other struct{}
 //     `for no key update`.
 //
 // Appending a tuple takes no lock on another table. A writer owning no issue - an operator's own
-// write - takes no owner lock at all.
-func (s *server) markInboxReadThreads() {} // want `^lockorderdoc: the lock order on func \(s \*server\) markInboxReadThreads does not say "appending a tuple locks no row of another table": this store's steps belong in the one place the order is written \(internal/dispatch/api/inbox_read\.go\), where every other writer reads it$`
+// write - takes no owner lock at all. A Frame of a Run takes the run's interaction graph_nodes
+// row `for no key update` first.
+func (s *server) markInboxReadThreads() {} // want `^lockorderdoc: the lock order on func \(s \*server\) markInboxReadThreads does not say "appending a tuple locks no row of another table": this store's steps belong in the one place the order is written \(internal/dispatch/api/inbox_read\.go\), where every other writer reads it$` `^lockorderdoc: the lock order on func \(s \*server\) markInboxReadThreads does not say "two writes of one node for one run are ordered by what each holds before it reads": `
 
 // markInboxReadThreads of another type is not where the order is written, and states none of it.
 func (o *other) markInboxReadThreads() {} // allowed: a method of another type is not the order's declaration

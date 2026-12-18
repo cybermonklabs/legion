@@ -12,19 +12,29 @@ type podLacksFake struct {
 	lacks map[claim.Role]string
 }
 
-func (f podLacksFake) PodLacksRole(issue string, role claim.Role) (string, bool) {
+func (f podLacksFake) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	if issue != f.issue {
-		return "", false
+		return "", runtime.PodLack{}
 	}
-	pod, lacks := f.lacks[role]
-	return pod, lacks
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := f.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 var _ runtime.IssuePodRoles = podLacksFake{}
 
 // A standing hold needed only by roles without a recorded process reads as unused only when one
 // live pod was built without every one of those roles (podLacksAllRoles). If a pod is replaced
-// between two PodLacksRole calls so the first call names the old pod and the second names the new
+// between two PodLacks calls so the first call names the old pod and the second names the new
 // one, no single live pod lacks every role, so podLacksAllRoles must answer false.
 func TestAHoldIsUnusedOnlyWhereOneLivePodLacksEveryRole(t *testing.T) {
 	t.Parallel()

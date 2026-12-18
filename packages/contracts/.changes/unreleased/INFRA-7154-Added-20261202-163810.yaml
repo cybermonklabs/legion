@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The check of `GET /api/v1/issues/{key}/results` in `schemas/dispatch-openapi.json` and of
+  `GET /api/v2/issues/{key}/checks` in `schemas/dispatch-openapi-v2.json` gains the optional
+  member `ci_repo`, a string: the repository, `owner/repo`, whose CI runs the check's
+  `ci_check`, served as the block writes it and absent where the block names none. The two
+  descriptions say that a check CI proves that carries `ci_repo` is read at the heads of the
+  issue's pull requests in that repository alone (in a read at a commit, `at`, too), that it reads
+  `no_head` with `repo` set to that repository where the issue has no pull request there, and that
+  `not_derived_at` names the check's own heads alone.
+time: 2026-12-02T16:38:10Z
+custom:
+    Issue: INFRA-7154

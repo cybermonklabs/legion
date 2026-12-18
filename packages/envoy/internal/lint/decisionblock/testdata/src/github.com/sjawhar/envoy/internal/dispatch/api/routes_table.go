@@ -97,3 +97,13 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/_test/
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/notes", Handler: (*server).postNote, Shape: routeShape{Request: commentInput{}}})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/wordings", Handler: (*server).postWording, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodDelete, Pattern: "/notes/{id}", Handler: s.deleteNote, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/nested", Handler: (*server).postNested, Shape: routeShape{Request: nestedInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/replies", Handler: (*server).postReply, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/drafts", Handler: (*server).postDraft, Shape: routeShape{Request: commentInput{}}})

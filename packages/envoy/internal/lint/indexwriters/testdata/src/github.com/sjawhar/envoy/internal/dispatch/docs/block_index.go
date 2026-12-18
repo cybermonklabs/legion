@@ -6,14 +6,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// indexOwedDocument is a listed pass that writes by a statement of its own.
-func indexOwedDocument(exec func(string, ...any)) {
+// indexStoredVersion is a listed pass that writes by a statement of its own.
+func indexStoredVersion(exec func(string, ...any)) {
 	exec(`insert into document_blocks (artifact_id, block_id) values ($1, $2)`) // allowed: a listed pass
 }
 
-// stampVersionEvent is a listed pass that writes through the store's writer.
+// stampVersionEvent calls the store's writer, and the register names it no more.
 func stampVersionEvent() {
-	graphstore.QueueCaused() // allowed: a listed pass
+	graphstore.QueueCaused() // want `^indexwriters: docs/block_index\.go#stampVersionEvent writes "graphstore\.QueueCaused" and is in no register of the index passes \(indexwriters\.IndexPasses\); it reads neither side of a projection`
+}
+
+// settler runs a settlement's passes.
+type settler struct{}
+
+// settleBlocks is a method that writes through the store's writer, keyed by its own name.
+func (s *settler) settleBlocks() {
+	graphstore.Write() // want `^indexwriters: docs/block_index\.go#settleBlocks writes "graphstore\.Write" and is in no register of the index passes`
 }
 
 // plantedIndexWrite is the plant: a pass in no register.

@@ -5,8 +5,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// another is outside main.go, the one file of the server the rule reads.
-func another(hub *pglisten.Hub) *schemanodes.Installer {
-	hub.Handle(schemanodes.Channel, func(string) {}) // allowed: a file of the server other than main.go
-	return &schemanodes.Installer{}                  // allowed: a file of the server other than main.go
+// startStoreLoops runs the server's one installer, in a file other than main.go.
+func startStoreLoops(schemaWake <-chan struct{}, documentService documents) {
+	go (&schemanodes.Installer{ // allowed: the server's one installer, whose OnSwitch closes the sockets once, in any non-test file
+		Wake: schemaWake,
+		OnSwitch: func() {
+			documentService.CloseDocumentSockets()
+		},
+	}).Run()
+}
+
+// another registers a handler in a file other than main.go.
+func another(hub *pglisten.Hub) {
+	hub.Handle(schemanodes.Channel, func(string) {}) // want `^schemawake: other\.go registers the block schema's channel as a notification handler`
 }

@@ -7,12 +7,12 @@
 //	go vet -vettool=<dir>/code-rules [-tags <tags>] ./...
 //	code-rules help [<analyzer>]
 //
-// CI's vet step builds it and runs go vet with it in packages/envoy over every package of the
-// module, once for each build tag set, so each package's test files are judged too. Each
-// diagnostic is one line on standard error, "<file>:<line>:<column>: <analyzer>: <detail>",
-// naming the file and line that break the rule and the analyzer that holds it, and go vet exits
-// non-zero. code-rules help lists the analyzers by name, and code-rules help <analyzer> prints
-// one analyzer's rule.
+// The Bazel tests //packages/envoy:code_rules_vet_<n>, one for each linux build tag set, build it
+// and run go vet with it in packages/envoy over every package of the module, so each package's
+// test files are judged too. Each diagnostic is one line on standard error,
+// "<file>:<line>:<column>: <analyzer>: <detail>", naming the file and line that break the rule
+// and the analyzer that holds it, and go vet exits non-zero. code-rules help lists the analyzers
+// by name, and code-rules help <analyzer> prints one analyzer's rule.
 //
 // go vet also runs the command on each package that a vetted package imports, for its facts
 // alone (the config's VetxOnly), and drops what that run reports. There the command runs only

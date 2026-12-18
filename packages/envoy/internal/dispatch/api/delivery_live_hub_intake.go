@@ -14,17 +14,19 @@ import (
 
 // intake moves g's change-log cursor and applies the relay's events, until g ends.
 //
-// ready closes once the change log's cursor is read. The relay subscription the events arrive on
-// waits for a safe horizon (firstRelayCursor), which an event write of Dispatch's own database
-// holds back for as long as it stays open, and neither the worker's answers nor the change log
-// depend on it, so it is taken on a goroutine of its own (seedEvents) and handed to
-// this one (applyFeed). Until it is, the hub acts on no event; the subscription's head, read
-// before the open P0 issues it arrives with, is what leaves no gap: every event at or below the
-// head was committed and is final before the reads that follow it (those P0 issues, each view's
-// recompute) run, and every event above it arrives on the feed. The listener's connection
-// (onConnected) catches the change log up after its LISTEN for the same reason, and marks every
-// Legion view, which a notification lost before that LISTEN would otherwise leave stale until
-// the next one came, with no bound (dirtyLegionViews).
+// ready closes once the change log's cursor is read; a read that fails is tried again after the
+// listener's redial backoff, on the server's poll clock (Deps.PollClock). The relay subscription
+// the events arrive on waits for a safe horizon (firstRelayCursor), which an event write of
+// Dispatch's own database holds back for as long as it stays open, and neither the worker's
+// answers nor the change log depend on it, so it is taken on a goroutine of its own (seedEvents)
+// and handed to this one (applyFeed). Until it is, the hub acts on no event; the subscription's
+// head, read before the open P0 issues it arrives with, is what leaves no gap: every event at or
+// below the head was committed and is final before the reads that follow it (those P0 issues,
+// each view's recompute) run, and every event above it arrives on the feed. The listener's
+// connection (onConnected) catches the change log up after its LISTEN for the same reason, marks
+// every Legion view, which a notification lost before that LISTEN would otherwise leave stale
+// until the next one came, with no bound (dirtyLegionViews), and reads the freshness row again,
+// which a freshness notification lost then would leave older on every open page (readFreshness).
 func (h *deliveryHub) intake(g *hubGeneration) {
 	var feed relaySubscription
 	var held, open bool
@@ -33,8 +35,9 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			feed.cancel()
 		}
 	}()
+	polls := h.server.pollClock()
 	for attempt := 1; !h.readChangeCursor(g); attempt++ {
-		if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 			return
 		}
 	}
@@ -60,7 +63,10 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case <-g.connected:
 			h.catchUp(g)
 			h.dirtyLegionViews(g)
+			h.readFreshness(g)
 			h.note(deliveryHubNote{what: "connected"})
+		case <-g.wakeFreshness:
+			h.readFreshness(g)
 		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
@@ -97,15 +103,15 @@ type hubEventFeed struct {
 // event horizon. The open P0 issues are read after the subscription stands, so they hold every
 // event at or below its head, none of which arrives on the feed.
 //
-// A subscribe or a read that fails is tried again after the listener's redial backoff. The hand
-// over waits for the intake to take the feed (g.feeds has no slot) and gives up when g ends,
-// cancelling the feed, so a feed the intake will never take leaves no goroutine behind for running
-// to wait on, and no subscription the relay would keep its generation running for. The "feed
-// ready" note is made as the hand-over begins.
+// A subscribe or a read that fails is tried again after the listener's redial backoff, on the
+// server's poll clock (Deps.PollClock). The hand over waits for the intake to take the feed
+// (g.feeds has no slot) and gives up when g ends, cancelling the feed, so a feed the intake will
+// never take leaves no goroutine behind for running to wait on, and no subscription the relay
+// would keep its generation running for. The "feed ready" note is made as the hand-over begins.
+// Once the hub's wait has stopped its count, a reseed starts no goroutine: the hub is stopping.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
-	h.running.Add(1)
-	go func() {
-		defer h.running.Done()
+	h.running.Go(func() {
+		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
@@ -127,11 +133,11 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 				return
 			}
 			slog.Warn("dispatch: delivery live hub could not take the live event stream's feed; retrying", "error", err)
-			if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+			if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // applyFeed takes the feed seedEvents stood up, with the open P0 issues read with it, and marks
@@ -167,11 +173,13 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	return true
 }
 
-// catchUp catches the change log up; a read that fails is tried again a second later.
+// catchUp catches the change log up; a read that fails is tried again eventRelayRetry later, the
+// event stream relay's own retry after a failed read, on a wake of the intake's own loop rather
+// than a wait of its own, so the intake goes on serving its feed meanwhile.
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(time.Second, func() { signal(g.wakeChanges) })
+		time.AfterFunc(eventRelayRetry, func() { signal(g.wakeChanges) })
 	}
 }
 
@@ -538,10 +546,18 @@ func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.
 		case string(delivery.DeliveryRunKindDeploy):
 			switch view.spec.kind {
 			case deliveryLiveTimeline, deliveryLiveMeasures:
-				// The timeline's waiting line at the window's start reads deploy runs of any age,
-				// and the measures' deploys_with_prs reads the runs created before the window too:
-				// a run of any age whose production job lands late can ship a pull request a deploy
-				// of the window shipped first until then (pop.windowShipped).
+				// A change of a deploy run or of one of its jobs can move the deploy
+				// delivery.RecordProductionDeploys records of the run, whenever GitHub created it: a
+				// new row, which the attribution step may then store as pull requests' deploy (each
+				// store logs a change of its pull request, which the arm above takes), or a new
+				// deployed_at of the row it holds. A deploys row logs no change of its own, so the
+				// run's change, dated by the run, is all a view is told of it. Each pull request
+				// attributed to that deploy reads its ship time from the row: the timeline's waiting
+				// line at the window's start holds a pull request merged before the window until
+				// then, whenever its deploy's run was created. The measures read the ship times of
+				// the window's own pull requests, and a run started before the window is the deploy
+				// of one of them only where GitHub created the run before it recorded a merge the
+				// run's commit holds; nothing Dispatch reads rules that out, so it marks them too.
 				return true
 			default:
 				return len(times) == 0 || some(atOrAfterFrom)

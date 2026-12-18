@@ -20,3 +20,8 @@ func (*Pool) Begin(ctx context.Context) error                             { retu
 func (*Pool) BeginTx(ctx context.Context, options TxOptions) error        { return nil }
 func (*Pool) SendBatch(ctx context.Context, batch any) error              { return nil }
 func (*Pool) CopyFrom(ctx context.Context, table string) error            { return nil }
+
+// Conn is one connection the pool hands out.
+type Conn struct{}
+
+func (*Conn) Exec(ctx context.Context, sql string, args ...any) error { return nil }

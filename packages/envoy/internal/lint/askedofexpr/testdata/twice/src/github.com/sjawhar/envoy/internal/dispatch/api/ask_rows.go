@@ -14,4 +14,6 @@ func listOpenAsks() string { return askedOfPersonExpression }
 
 func handAskOn() string { return askedOfPersonExpression }
 
-func askWaitingOnPerson() string { return askedOfPersonExpression } // allowed: each of the six reads names the constant
+func askWaitingOnPerson() string { return askedOfPersonExpression }
+
+func readMyAnswers() string { return askedOfPersonExpression } // allowed: each of the seven reads names the constant

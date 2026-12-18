@@ -66,7 +66,7 @@ import {
   createPlanReview,
   createProject,
   editArtifact,
-} from "../../packages/dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
 import { workerPane } from "../../packages/pi-legion/scripts/skill-scenarios/daemon-pane";
 
 /** The name of one of the four designs the staged plan carries. */
@@ -269,7 +269,7 @@ interface Row {
    *  the watcher moved the plan, never saw the watcher's version. */
   readonly countedMidApproval: boolean;
   /** What the scored file's design was at that moment. The five words are `verdicts`' own, and
-   *  that list, the script header and scripts/e2e/README.md describe each one. */
+   *  that list, the script header and scripts/e2e/docs/plan-pointer-drive.md describe each one. */
   readonly verdict: Verdict;
   /** Whether the two files name different designs, which is the plan read again between the two
    *  tasks. Two files that name the same design say nothing about a second read, and a file
@@ -402,17 +402,17 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
     phase: "plan",
     planDocument: `dispatch://${issue}/artifact/plan-md@v${citesPlanVersion}`,
     planVersion: citesPlanVersion,
-    requiredSkills: { implementer: ["skill://legion-worker"] },
+    requiredSkills: { implementer: ["skill://legion-pr-state"] },
     schemaVersion: 1,
     summary: `The plan for ${issue}, round ${version}.`,
   };
 }
 
 /** The daemon's copy of the sentence its task names a predecessor's handoff record in (task,
- *  packages/daemon/internal/workflow/effects.go), with `{word}`, `{version}` and `{issue}` for the
- *  three values it is written from. A workflow test holds that copy to the task the daemon writes
- *  (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its own
- *  that could drift from the daemon's. */
+ *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}` and `{issue}`
+ *  for the three values it is written from. A workflow test holds that copy to the task the daemon
+ *  writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its
+ *  own that could drift from the daemon's. */
 const handoffLineExtract = path.join(
   import.meta.dir,
   "../../packages/daemon/internal/workflow/handoff_line_extract.txt"

@@ -13,12 +13,14 @@ import (
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A clause the doc comment of (*server).markInboxReadThreads does not hold (the plant, which says
-// the clause on appending a tuple another way) is reported at the declaration; the clauses it
-// holds, wrapped over lines and in another case, and a method of another type of the same name
-// are not.
+// the clause on appending a tuple another way, and the clause on two writes made for one run,
+// which only a /* */ comment above the // lines says) is reported at the declaration; the clauses
+// it holds, wrapped over lines and in another case, a method of another type of the same name, and
+// the method in a package other than api are not.
 func TestAClauseTheCommentDoesNotStateIsReported(t *testing.T) {
 	t.Parallel()
-	analysistest.Run(t, analysistest.TestData(), lockorderdoc.Analyzer, apiPackage)
+	analysistest.Run(t, analysistest.TestData(), lockorderdoc.Analyzer, apiPackage,
+		"github.com/sjawhar/envoy/internal/dispatch/docs")
 }
 
 // A package api whose inbox_read.go declares no markInboxReadThreads of *server is reported at that

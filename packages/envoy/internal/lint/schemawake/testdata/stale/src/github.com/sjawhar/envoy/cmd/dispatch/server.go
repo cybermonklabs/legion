@@ -1,4 +1,20 @@
-// Command dispatch has no main.go.
-package main // want `^schemawake: cmd/dispatch has no main\.go, the file that registers the block schema's wake and runs its installer$`
+// Command dispatch has no startup_wakes.go.
+package main // want `^schemawake: cmd/dispatch has no startup_wakes\.go, the file that registers the block schema's wake$`
 
-func main() {}
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/pglisten"
+)
+
+type documents struct{}
+
+func (documents) CloseDocumentSockets() {}
+
+func main() {
+	listenerHub := &pglisten.Hub{}
+	documentService := documents{}
+	go (&schemanodes.Installer{ // allowed: one installer, whose OnSwitch closes the sockets once
+		Wake:     schemanodes.RegisterWake(listenerHub),
+		OnSwitch: func() { documentService.CloseDocumentSockets() },
+	}).Run()
+}

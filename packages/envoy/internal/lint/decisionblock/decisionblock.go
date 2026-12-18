@@ -1,6 +1,6 @@
-// Package decisionblock holds the decision block's refusal: a body a person reads is refused
-// when it holds a decision block, the rule written once, in the shared check itemblocks.Check and
-// the one helper that words its answer, api's blockBoundError (internal/dispatch/api/server.go), so
+// Package decisionblock holds the ask block's refusal: a body a person reads is refused when it
+// holds an ask block, the rule written once, in the shared check itemblocks.Check and the one
+// helper that words its answer, api's blockBoundError (internal/dispatch/api/server.go), so
 // DECISION_BLOCK_IN_BODY is one refusal with one wording and a writer added later gets it.
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
@@ -65,16 +65,16 @@ type Exemption struct {
 
 // askExemption is why Exempt leaves the ask creates unrefused: an ask's own question, its options
 // and its answers are left alone.
-const askExemption = "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)"
+const askExemption = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
 
 // askEditExemption is why Exempt leaves the ask edits unrefused.
-const askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)"
+const askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
 
 // reviewExemption is why Exempt leaves the review routes unrefused.
-const reviewExemption = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decisions document leaves an answer's text alone (dispatch://INFRA-1201/artifact/decisions-md); the same reason text reaches artifact_reviews unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. A decision block written there still draws a card nobody can answer on the approval chip, which this issue does not close"
+const reviewExemption = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches artifact_reviews unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip, which this issue does not close"
 
 // handoffExemption is why Exempt leaves both handoff writes unrefused.
-const handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored exactly as sent (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
+const handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 
 // Exempt names every keyed route whose request carries a person's prose that the rule leaves
 // unrefused, with the reason. Everything that takes a body string is held to the check itself, so
@@ -82,7 +82,7 @@ const handoffExemption = "the body is one JSON object, held to contracts.Dispatc
 // member of its own is read by no walk, so this list is kept by hand there, and nothing derives
 // it or fails when a later route joins it.
 //
-// The five ask writes are left alone by one decision: the same card is drawn for a decision block
+// The five ask writes are left alone by one decision: the same card is drawn for an ask block
 // written in an ask's question, an option's label, an answer's text or a resolution's reason, and
 // none of those writes is refused, because an ask already reaches a person, so a block inside one
 // is ugly rather than silent; because that wording is held by the ask's own check
@@ -196,7 +196,7 @@ func run(pass *analysis.Pass, census Census) error {
 			}
 		case !carriesBody(route.Declaration, bodies), checks(route):
 		default:
-			program.Report(pass, route.Declaration.Site, "%s takes a body string a person reads and never reaches %s(%s(...)), so it stores a decision block unrefused: "+
+			program.Report(pass, route.Declaration.Site, "%s takes a body string a person reads and never reaches %s(%s(...)), so it stores an ask block unrefused: "+
 				"call blockBoundError(itemblocks.Check(\"body\", <the body>)) in the handler, as the comment, message and broadcast writes do, or name the route in decisionblock.Exempt with the reason it is left alone",
 				name, program.DecisionBlockRefusal, program.DecisionBlockCheck)
 		}

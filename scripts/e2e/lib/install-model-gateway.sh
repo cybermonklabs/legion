@@ -22,13 +22,16 @@
 #   <cache-dir>/hawk-token.key.lock   the lock one call holds while it mints
 #   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
 #
-# A pane cannot run hawk-token itself. Its XDG base directories are the daemon's own, under
-# <state_dir>/home (LEGION-206 P1), and its HOME is the run's own (make_omp_home), so mise finds no
-# global config and the `uv` hawk-token runs has no version; and it carries no
-# DBUS_SESSION_BUS_ADDRESS, the only address the keyring client reads (jeepney/bus.py
-# find_session_bus), so the hawk login is out of reach. Handing the key command all of them, and
-# only it, keeps every pane's environment as it is: panes run as the operator's uid and can reach
-# /run/user/<uid>/bus anyway, so the command gains nothing a pane lacks.
+# The key command is handed the caller's HOME, session bus address and XDG base directories for
+# that one command, so what it reads is the operator's own: the hawk login the keyring serves over
+# the session bus (DBUS_SESSION_BUS_ADDRESS is the only address the keyring client reads,
+# jeepney/bus.py find_session_bus), the mise global config that pins the `uv` hawk-token runs, and
+# the operator's HOME. A pane's own environment is the daemon's less the names Legion owns
+# (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go), and its HOME is the
+# run's own (make_omp_home), so a pane that ran hawk-token with what it carries would read
+# whatever the operator started the daemon with and nothing more. Pinning the three here changes
+# no pane's environment, and gives the command nothing a pane lacks: panes run as the operator's
+# uid and can reach /run/user/<uid>/bus anyway.
 #
 # Run it under the operator's own HOME, before the caller moves an XDG directory of its own (the
 # stage proofs point XDG_STATE_HOME at their work directory): the key command takes the caller's
@@ -99,8 +102,6 @@ trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
   refuse "--profile '$profile' is OMP's default profile, the one plain \`omp\` uses; name a dedicated profile"
 fi
-# The profile goes under the run's own home, never the caller's (the same rule, and the same
-# refusal of an unset or empty HOME, as install-plugin-profile.sh).
 [ -n "${HOME:-}" ] || refuse "HOME is unset or empty, so --home cannot be checked against it"
 home=$(realpath -m -- "$home")
 [ "$home" != "$(realpath -m -- "$HOME")" ] || refuse "--home $home is your own HOME; give the profile a home of its own (make_omp_home, lib/omp-home.sh)"
@@ -190,7 +191,7 @@ margin=300
 window=300
 deadline_ms=9500
 # The fastest mint measured on the devbox (hawk-token's Python start and one refresh grant) took
-# 2006 ms, so a waiter left with less than this after its wait starts none: it could not finish,
+# 2006 ms, so a call that holds the lock with less than this left starts none: it could not finish,
 # and each attempt is another keyring read.
 min_mint_ms=2000
 case "${1-}" in
@@ -274,7 +275,11 @@ if [ -n "$preflight" ]; then
   key=$(/usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 else
   left_ms
-  [ "$left" -ge "$min_mint_ms" ] || no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock with $left ms of the call's $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  if [ "$left" -le 0 ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, at or past its $deadline_ms ms deadline"
+  elif [ "$left" -lt "$min_mint_ms" ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, with $left ms of its $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  fi
   printf -v mint_s '%d.%03d' $((left / 1000)) $((left % 1000))
   key=$("$timeout" --kill-after=0.2 "$mint_s" /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 fi
@@ -378,12 +383,6 @@ modelRoles:
   review: $model
   oracle: $model
   deep: $model
-# AskGate (pi-envoy, in every pane) reviews each gated Dispatch write inside one tool_call handler
-# and holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a
-# review of a long session often times out, and a write whose review times out posts unreviewed
-# (packages/pi-envoy/README.md, "The time limit").
-extensionHandlers:
-  toolCallTimeoutMs: 120000
 EOF
 omp_setup_wizard_off "$agent/config.yml"
 echo "$me: OMP profile $profile routes $model through LEGION_E2E_MODEL_GATEWAY_URL, keyed by $key_command" >&2
