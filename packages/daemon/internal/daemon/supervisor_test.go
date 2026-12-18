@@ -510,6 +510,22 @@ func TestHelloResolverAnswersAStaleTokenThePaneUserRuntimeHoldsBack(t *testing.T
 	}
 }
 
+// The hello of a replaced generation of a claim this daemon does not supervise, such as another
+// project's, is unknown rather than stale: the worker stream refuses it without a stop frame, so
+// the daemon never tells a shim it does not supervise to stop.
+func TestHelloResolverAnswersAReplacedTokenOfAnUnsupervisedClaimAsUnknown(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("another-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || known || stale || launched != "" || generation != 0 {
+		t.Fatalf("the hello of an unsupervised claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want unknown", launched, generation, stale, known, err)
+	}
+}
+
 // A registration in flight when the daemon's stop cuts its launch short — the process the launch
 // started registered while the launch still waited on the runtime — is refused, and the claim is
 // stored as the launch left it: launching at that generation with no process, no session and no
