@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -126,6 +127,92 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 	piece, err := now.ParseSparseFragment("\ufeff# Literal", true, "", NewWriteBudget(), sparseAfter)
 	if err != nil || len(piece.Children) != 1 || piece.Children[0].Type != "paragraph" || TextContent(piece) != "\ufeff# Literal" {
 		t.Fatalf("sparse fragment loses its content mark: %v", err)
+	}
+}
+
+// A carry may delete every block before a paragraph starting with a content mark. Both of that
+// paragraph's inline spellings must already exist before the first answer-set key is tried.
+func TestCarryStreamSpellsContentMarksAtItsNewStart(t *testing.T) {
+	t.Parallel()
+	const ask = ":::ask{#q1 urgency=\"low\"}\nWhich?\n\n- Yes\n- No\n:::\n"
+	for _, words := range []string{"\ufeffWords.", "\ufeff_literal_", "\ufeff*a* ~~b~~ ~", "\ufeff\ufeff# Heading", "\ufeffLiteral [^n]."} {
+		for _, markFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q/first=%v", words, markFirst), func(t *testing.T) {
+				tree := parsedTree(t, ask)
+				// Dropping the ask drops a definition, so an untouched paragraph's footnote
+				// escapes may change at the same time as its leading-mark spelling.
+				definition := parsedTree(t, "[^n]: A note.\n").Children[0]
+				option := tree.Children[0].Children[1].Children[0]
+				option.Children = append(option.Children, definition)
+				marked := paragraphOf(textOf(words))
+				if markFirst {
+					tree.Children = append([]*Node{marked}, tree.Children...)
+				} else {
+					tree.Children = append(tree.Children, marked)
+				}
+				tree.Children = append(tree.Children, paragraphOf(textOf("Tail.")))
+				EnsureBlockIDs(tree)
+				markdown, offsets, layout, err := RenderWithLayout(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				measureLayout(t, markdown, layout, tree)
+				for key := range 4 {
+					opts := CarryOptions{Mask: CarryMask(key), ApproverAnswered: map[string]bool{"q1": true}}
+					neutral, took := NeutralCarry(tree, opts)
+					want, err := Render(neutral)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var stream CarryStream
+					var streamErr error
+					whole, blocks, parses := RenderActivityForTest(func() { stream, streamErr = layout.CarryStream(markdown, offsets, opts) })
+					if streamErr != nil || whole != 0 || blocks != 0 || parses != 0 || stream.String() != want || stream.Took != took {
+						t.Fatalf("key=%d: stream %q (%v), whole %q; activity %d/%d/%d", key, stream.String(), streamErr, want, whole, blocks, parses)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCarryInputsAccountForLeadingMarkVariants(t *testing.T) {
+	t.Parallel()
+	const references = 257
+	words := "\ufeff" + strings.Repeat("Literal [^n] text. ", references)
+	tree := document(paragraphOf(textOf(words)), paragraphOf(textOf(words)),
+		parsedTree(t, "[^n]: A note.\n").Children[0])
+	markdown, _, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measureLayout(t, markdown, layout, tree)
+	units, ok := layout.carryUnits()
+	if !ok {
+		t.Fatal("a measured layout answers no carry units")
+	}
+	want := sliceBytesForTest(units)
+	variants := 0
+	for _, block := range units {
+		unit := block.unit
+		want += int(unsafe.Sizeof(*unit)) + stringSliceBytesForTest(unit.Defs) +
+			stringSliceBytesForTest(unit.Refs) + carryEscapesBytesForTest(unit.Escapes)
+		if variant := unit.leading; variant != nil {
+			variants++
+			if len(variant.text) < len(words) || len(variant.escapes) != references {
+				t.Fatalf("leading variant has %d text bytes and %d escapes, want at least %d bytes and %d escapes",
+					len(variant.text), len(variant.escapes), len(words), references)
+			}
+			want += int(unsafe.Sizeof(*variant)) + sliceBytesForTest(variant.text) +
+				carryEscapesBytesForTest(variant.escapes)
+		}
+	}
+	if variants != 2 {
+		t.Fatalf("recorded %d leading variants, want both BOM paragraphs", variants)
+	}
+	_, parts := layout.AddedBytesForTest()
+	if got := parts["carry inputs"]; got != want {
+		t.Fatalf("carry inputs account for %d bytes, want %d including owned leading variants", got, want)
 	}
 }
 

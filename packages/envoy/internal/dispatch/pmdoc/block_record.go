@@ -57,6 +57,10 @@ type blockRecords struct {
 	// checkMarks records marked check block ids by top-level block (Layout.MarkedCheckIDs),
 	// in document order. Almost every document holds none.
 	checkMarks []checkBlockMarks
+	// carryUnits is the carry unit of each top-level block the approval carry reads something of
+	// (CarryUnit), in document order, which Layout.CarryStream composes from. Most blocks of a
+	// document hold none.
+	carryUnits []blockCarryUnit
 }
 
 // layoutRecords is where a layout keeps its blockRecords once they are measured: none until then.
@@ -135,6 +139,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 		return nil
 	}
 	written := make([]*Node, len(l.ends))
+	var units []blockCarryUnit
 	charges := 0
 	for index := range written {
 		block, err := read(index)
@@ -155,11 +160,17 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 			}
 			charges++
 		}
-		if !l.readsItsBytes(index, written[index], block, markdown[l.start(index):l.ends[index]], charge) {
+		unit, ok := l.readsItsBytes(index, written[index], block, markdown[l.start(index):l.ends[index]], charge)
+		if !ok {
 			return fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 		}
+		if unit != nil {
+			units = append(units, blockCarryUnit{block: int32(index), unit: unit})
+		}
 	}
-	l.records.measured.Store(l.measureRecords(written, markdown))
+	records := l.measureRecords(written, markdown)
+	records.carryUnits = units
+	l.records.measured.Store(records)
 	return nil
 }
 
@@ -170,13 +181,15 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 // record, the span budget it held (charge being the cells its own tables' spans charged), the
 // empty code blocks' spelling the render chose and the spelling of a rule opening the document -
 // after the separator that gives its inline writers a document's context, as a splice writes a
-// block it renders.
+// block it renders. Where it does, it answers the block's carry unit too (carryUnitOf), read off
+// that one writing: the escapes it wrote against the document's footnote labels and the markers
+// of a top-level list's items.
 //
 // The whole render writes a rule opening the document `***` where `---` would be misread, a
 // choice it makes from the whole document after writing every block (renderBlocks), and no
 // other first block is written `***` alone: a first rule the layout holds as `***` is written so
 // here.
-func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) bool {
+func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) (*CarryUnit, bool) {
 	r := &renderer{
 		footnoteLabels:  l.footnotes.set,
 		breakLineHTML:   htmlOnBreakLines(source, written),
@@ -188,9 +201,12 @@ func (l *Layout) readsItsBytes(index int, written, source *Node, own string, cha
 	if index > 0 {
 		r.b.WriteString("\n\n")
 	}
-	start := r.b.Len()
+	r.beginCarryBlock()
 	r.block(written, "")
-	return r.err == nil && string(r.b.Bytes()[start:]) == own
+	if r.err != nil || string(r.b.Bytes()[r.carryStart:]) != own {
+		return nil, false
+	}
+	return carryUnitOf(index, written, source, r, own), true
 }
 
 // blockRecord is what a render measured of one top-level block. Its counts are int32: a block's
@@ -344,7 +360,8 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 // counts of each block's bytes and the cells the parser pads reading its own rendering, read
 // with the stand-ins of the labels it calls (footnoteKeys), its uncreatable elements, its
 // approval readings, the question blocks it declares and the state the readers of the
-// document's text carry into it (recordCarry), which the blocks before it decide.
+// document's text carry into it (recordCarry), which the blocks before it decide. The blocks'
+// carry units are read off the writing that checks each block's bytes (readsItsBytes).
 func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords {
 	records := &blockRecords{blocks: make([]blockRecord, 0, len(written)), since: make([]int32, 0, len(written))}
 	keys := l.footnoteKeys()
@@ -364,7 +381,9 @@ func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords 
 // block before it, and its uncreatable elements, approval readings and carried state, which
 // records holds for the blocks that have them. It answers the block's stored readings, which the
 // caller files (appendStored, or a splice's shared slice: splicer.measure), and the state carried
-// past the block. MeasureBlocks and a splice install each measured fact of a block here alone.
+// past the block. MeasureBlocks and a splice install each measured fact of a block here alone,
+// but for its carry unit, which each reads off the one writing of the block it makes
+// (readsItsBytes, splicer.measure).
 func (records *blockRecords) appendMeasured(index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
 	record, stored := measureBlock(block, own, index == 0, keys)
 	records.blocks = append(records.blocks, record)
