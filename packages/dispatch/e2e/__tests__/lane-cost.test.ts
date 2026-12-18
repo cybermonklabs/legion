@@ -167,7 +167,9 @@ const byTarget = [
 
 test("row-seconds by target, spec, project and stack count every attempt that ran and no skipped one", () => {
   const { err, out, status } = run(["--population", population, "--report", report]);
-  expect(err).toEqual([]);
+  expect(err).toEqual([
+    `no --records: ${report} cannot show which rows a cache served, so a target whose test result came from a cache counts its stored run's rows`,
+  ]);
   expect(status).toBe(0);
   expect(out).toEqual([
     "row-seconds 20.8 over 7 rows that ran",
@@ -296,17 +298,32 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
       JSON.stringify(whole).replaceAll(/"status":"(passed|failed)"/gu, '"status":"skipped"')
     )
   );
-  const allSkipped = run(["--population", population, "--report", skipped, "--budget", "100"]);
+  const allSkipped = run(["--population", population, "--report", skipped]);
   expect(allSkipped.status).toBe(2);
   expect(allSkipped.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(allSkipped.err).toContain(`UNKNOWN: no row of ${skipped} ran, so it shows no row-seconds`);
-  expect(allSkipped.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const empty = reportWith((whole) => ({ ...whole, suites: [] }));
   const none = run(["--population", population, "--report", empty]);
   expect(none.status).toBe(2);
   expect(none.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(none.err).toContain(`UNKNOWN: no row of ${empty} ran, so it shows no row-seconds`);
+
+  // With records, each target's timing still prints, and no share of row-seconds where none were
+  // read.
+  const withRecords = run([
+    "--population",
+    population,
+    "--report",
+    empty,
+    "--records",
+    shared,
+    "--budget",
+    "100",
+  ]);
+  expect(withRecords.status).toBe(2);
+  expect(withRecords.out).toContain("time outside rows: 22.0 s, UNKNOWN of row-seconds");
+  expect(withRecords.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const json = run(["--population", population, "--report", empty, "--json"]);
   expect(json.status).toBe(2);
@@ -770,6 +787,68 @@ test("a target whose result a cache served counts no row-seconds, and a target t
   );
   expect(executed.err).not.toContain(served(shards[1], mixedBep));
   expect(executed.status).toBe(2);
+
+  // Fail closed: results of the leg that give no time, a BEP with no result of the leg's targets,
+  // and no BEP at all cannot show that this run made the rows, so they count none.
+  const timeFields = [
+    "testAttemptStart",
+    "testAttemptStartMillisEpoch",
+    "testAttemptDuration",
+    "testAttemptDurationMillis",
+  ];
+  const cases: {
+    name: string;
+    edit: (copy: string) => void;
+    why: (label: string, where: string) => string;
+  }[] = [
+    {
+      name: "untimed",
+      edit: (copy) =>
+        bepWith(copy, (events) =>
+          events.map((event) => {
+            const result = event.testResult;
+            if (typeof result !== "object" || result === null) return event;
+            return {
+              ...event,
+              testResult: Object.fromEntries(
+                Object.entries(result).filter(([key]) => !timeFields.includes(key))
+              ),
+            };
+          })
+        ),
+      why: served,
+    },
+    {
+      name: "resultless",
+      edit: (copy) =>
+        bepWith(copy, (events) => events.filter((event) => event.testResult === undefined)),
+      why: (label, where) =>
+        `UNKNOWN: ${where} holds no test result of ${label}, so whether a cache served it is not known, and its rows count no row-seconds`,
+    },
+    {
+      name: "no BEP",
+      edit: (copy) => rmSync(join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json")),
+      why: (label, where) =>
+        `UNKNOWN: there is no ${where}, so whether a cache served ${label}'s test result is not known, and its rows count no row-seconds`,
+    },
+  ];
+  const failClosed = cases.map(({ name, edit, why }) => {
+    const copy = directory("cached-leg");
+    layRecords(copy, join(fixtures, "cached-leg"));
+    edit(copy);
+    const where = join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+    const { err, out, status } = run(["--records", copy]);
+    const named = shards.every((label) => err.includes(why(label, where)));
+    return { name, named, out: out[0], status };
+  });
+  expect(failClosed).toEqual(
+    cases.map(({ name }) => ({
+      name,
+      named: true,
+      out: "row-seconds UNKNOWN over 0 rows that ran",
+      status: 2,
+    }))
+  );
 });
 
 // Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
@@ -896,6 +975,31 @@ test("without --population the stack is UNKNOWN and the budgets that need it ref
   const refused = run(["--report", report, "--real-budget", "8"]);
   expect(refused.status).toBe(2);
   expect(refused.err.join("\n")).toContain("--real-budget needs --population");
+});
+
+// A merged report holds a cached target's stored rows as if this run made them: only the BEP files
+// beside the records show which rows a cache served, so a row budget needs them.
+test("--budget and --real-budget need --records, whose BEP files show which rows a cache served", () => {
+  for (const flag of ["--budget", "--real-budget"]) {
+    const refused = run(["--population", population, "--report", report, flag, "100000"]);
+    expect({ flag, status: refused.status }).toEqual({ flag, status: 2 });
+    expect(refused.err).toContain(
+      `${flag} needs --records, whose BEP files show which rows a cache served`
+    );
+
+    // Control: the same command with the run's records meets the budget.
+    const met = run([
+      "--population",
+      population,
+      "--report",
+      report,
+      "--records",
+      shared,
+      flag,
+      "100000",
+    ]);
+    expect({ flag, err: met.err, status: met.status }).toEqual({ flag, err: [], status: 0 });
+  }
 });
 
 test("a blob report that is no zip, and a command line the usage does not take, exit 2", () => {

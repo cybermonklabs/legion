@@ -39,19 +39,22 @@
  * less the time at least one of its rows ran), and their sum against the row-seconds. A target
  * whose result a cache served (`cachedLocally`, or `executionInfo.cachedRemotely`) keeps the
  * stored run's outputs, its blob reports among them: its timing and its rows are UNKNOWN, named,
- * and its rows count no row-seconds. With `--requests`, over every attempt that was not skipped,
- * however short (`setup.py` read only those of 500 ms or more): its seed phase (from the end of
- * its Before Hooks to its first Navigate or Reload), its seed calls (the requests its own Node
- * process sent from its start to that page, counted by route), the requests its worker served
- * while it ran; and the duplicate seed groups: rows of one spec and project with the same seed
- * calls and the same first page, ids in the address read as `:id`, each row counted once however
- * many attempts it made. A stubbed target has no server, so its rows' seed calls are none; a
- * real-stack row whose server log the records lack is UNKNOWN, named, and in no group.
+ * and its rows count no row-seconds. The rows of a record whose BEP file holds no test result of
+ * its target, or that has no BEP file, count none either, and are named UNKNOWN: whether a cache
+ * served them is not known. A merged report alone cannot show which rows a cache served, so
+ * `--budget` and `--real-budget` need records. With `--requests`, over every attempt that was not
+ * skipped, however short (`setup.py` read only those of 500 ms or more): its seed phase (from the
+ * end of its Before Hooks to its first Navigate or Reload), its seed calls (the requests its own
+ * Node process sent from its start to that page, counted by route), the requests its worker
+ * served while it ran; and the duplicate seed groups: rows of one spec and project with the same
+ * seed calls and the same first page, ids in the address read as `:id`, each row counted once
+ * however many attempts it made. A stubbed target has no server, so its rows' seed calls are
+ * none; a real-stack row whose server log the records lack is UNKNOWN, named, and in no group.
  *
  * The budgets, each named with its figure when the run passes it:
- *   --budget <s>          the row-seconds of every row
+ *   --budget <s>          the row-seconds of every row; needs --records or --requests
  *   --real-budget <s>     the row-seconds of the rows of projects `chromium` and `iphone` of
- *                         real-stack targets
+ *                         real-stack targets; needs --population, and --records or --requests
  *   --target-max <s>      the run time of the longest attempt of any target
  *   --start-budget real=<ms>,stub=<ms>
  *                         each target's time from its start to its first row's start, by stack
@@ -63,18 +66,20 @@
  * `--json` prints the same figures as one JSON document on stdout, and each row's row-seconds
  * (`byRow`) and each seed attempt's calls and first page (`seed.attempts`) besides.
  *
- * Exit status: 0 when every budget named is met; 1 when the run passes one; 2 for a usage error,
- * an input it cannot read, a population target that left no record, a report that lacks rows the
- * records' blob reports hold, a run in which no row ran, or a budget whose figure is UNKNOWN
- * because an input the figure needs is missing or came from a cache. A figure that
- * counted nothing because nothing was read prints UNKNOWN and what could not be read, never 0.
+ * Exit status: 0 when every budget named is met; 1 when the run passes one; 2 for a usage error, an
+ * input it cannot read, a population target that left no record, a record with no blob report, a
+ * record whose test result came from a cache or whose BEP file holds no test result of its target
+ * (with no budget named too), a report that lacks rows the records' blob reports hold, a run in
+ * which no row ran, or a budget whose figure is UNKNOWN because an input the figure needs is
+ * missing or came from a cache. A figure that counted nothing because nothing was read prints
+ * UNKNOWN and what could not be read, never 0.
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
-import { type Bep, epochMs, readBep } from "./bep";
+import { type Bep, epochMs, readBep, type TestAttempt } from "./bep";
 import { type PopulationTarget, readPopulation } from "./population-index";
 import { caseOf, type ReportRow, reportRows, rowIdentity, specPath } from "./row-identity";
 
@@ -90,9 +95,9 @@ const usage = [
   "  --records             a run's target outputs (testlogs/<package>/<target>/ beside bep.json); a",
   "                        population target that left none exits 2",
   "  --requests            a run's target outputs whose server logs give each row's requests",
-  "  --budget              at most this many row-seconds",
+  "  --budget              at most this many row-seconds; needs --records or --requests",
   "  --real-budget         at most this many row-seconds in the chromium and iphone rows of",
-  "                        real-stack targets",
+  "                        real-stack targets; needs --population, and --records or --requests",
   "  --target-max          no target runs longer than this many seconds",
   "  --start-budget        each target's first row at most this many ms after its start, by stack",
   "  --overhead            time outside rows at most this fraction of the row-seconds",
@@ -235,18 +240,8 @@ interface Timing {
   readonly firstRowMs: number | undefined;
   readonly outsideMs: number | undefined;
   /** Every attempt this run made of the target, the last one included; none for a target whose
-   *  result came from a cache. */
-  readonly attempts: readonly BepAttempt[];
-}
-
-/** One attempt of a target in a BEP file. `cached` where a cache served it (`cachedLocally`, or
- *  `executionInfo.cachedRemotely`: Bazel 8.9.0 gives a disk cache hit this run's start and the
- *  stored run's duration, and its outputs are the stored run's). */
-interface BepAttempt {
-  readonly attempt: number;
-  readonly startMs: number;
-  readonly durationMs: number;
-  readonly cached: boolean;
+   *  result came from a cache, or whose last result gives no time. */
+  readonly attempts: readonly TestAttempt[];
 }
 
 interface Budget {
@@ -274,6 +269,9 @@ interface Figures {
   /** Targets whose result a cache served, so their blob reports hold a stored run's rows, which
    *  count no row-seconds. */
   readonly cached: readonly string[];
+  /** Targets whose BEP file holds no test result of theirs, or that have no BEP file: whether a
+   *  cache served them is not known, so their rows count no row-seconds. */
+  readonly resultless: readonly string[];
 }
 
 /** Where the tool's lines go: stdout and stderr, or a test's lists. */
@@ -664,26 +662,22 @@ function firstAt(requests: readonly Request[], ms: number): number {
   return low;
 }
 
-/** Each label's timed attempts in the BEP file at `path`, in attempt order. */
-function bepAttempts(path: string): Map<string, BepAttempt[]> {
-  const attempts = new Map<string, BepAttempt[]>();
-  if (!existsSync(path)) return attempts;
-  let bep: Bep;
+/** The BEP file at `path`, or undefined where there is none. */
+function readBepFile(path: string): Bep | undefined {
+  if (!existsSync(path)) return undefined;
   try {
-    bep = readBep(readFileSync(path, "utf8"), path);
+    return readBep(readFileSync(path, "utf8"), path);
   } catch (error) {
     throw new Stop(messageOf(error));
   }
-  for (const { attempt, cached, durationMs, label, startMs } of bep.attempts) {
-    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs)) continue;
-    attempts.set(
-      label,
-      [...(attempts.get(label) ?? []), { attempt, cached, durationMs, startMs }].sort(
-        (a, b) => a.attempt - b.attempt
-      )
-    );
-  }
-  return attempts;
+}
+
+/** `label`'s test results in `bep`, timed or not, in attempt order: the last one's outputs are
+ *  the ones its record keeps. */
+function bepAttempts(bep: Bep | undefined, label: string): TestAttempt[] {
+  return (bep?.attempts ?? [])
+    .filter((attempt) => attempt.label === label)
+    .sort((a, b) => a.attempt - b.attempt);
 }
 
 /** The milliseconds at least one of `attempts` ran. */
@@ -806,6 +800,7 @@ function readOptions(args: readonly string[]): Options {
   const records = "--records, whose BEP files give each target's start and run time";
   const requests = "--requests, whose records give each row's steps and server log";
   const haveRecords = options.records !== undefined || options.requests !== undefined;
+  const cacheStatus = "--records, whose BEP files show which rows a cache served";
   const needs: [flag: string, named: boolean, met: boolean, what: string][] = [
     [
       "--real-budget",
@@ -819,6 +814,8 @@ function readOptions(args: readonly string[]): Options {
       options.population !== undefined,
       population,
     ],
+    ["--budget", options.budget !== undefined, haveRecords, cacheStatus],
+    ["--real-budget", options.realBudget !== undefined, haveRecords, cacheStatus],
     ["--target-max", options.targetMax !== undefined, haveRecords, records],
     ["--start-budget", options.startBudget !== undefined, haveRecords, records],
     ["--overhead", options.overhead !== undefined, haveRecords, records],
@@ -1060,23 +1057,38 @@ function groupRows(rows: readonly Row[], name: (row: Row) => string): Group[] {
     .sort((a, b) => b.ms - a.ms || a.key.localeCompare(b.key));
 }
 
-/** The labels of the records whose BEP says a cache served the target's result (its last
- *  attempt's), each named UNKNOWN: such a record's blob reports are the stored run's, so its rows
- *  are no rows of this run's. */
-function cachedTargets(records: ReadonlyMap<string, TargetRecord>, findings: Findings): string[] {
-  const beps = new Map<string, Map<string, BepAttempt[]>>();
+/** The records whose rows are no rows of this run's, each named UNKNOWN. `cached`: the last test
+ *  result of the target in its BEP came from a cache, so its blob reports are the stored run's.
+ *  `resultless`: its BEP file holds no test result of the target, or there is no BEP file, so
+ *  whether a cache served it is not known. */
+function uncountedTargets(
+  records: ReadonlyMap<string, TargetRecord>,
+  beps: ReadonlyMap<string, Bep | undefined>,
+  findings: Findings
+): { cached: string[]; resultless: string[] } {
   const cached: string[] = [];
+  const resultless: string[] = [];
   for (const record of [...records.values()].sort((a, b) => a.label.localeCompare(b.label))) {
-    const bep = beps.get(record.bep) ?? bepAttempts(record.bep);
-    beps.set(record.bep, bep);
-    if (bep.get(record.label)?.at(-1)?.cached !== true) continue;
-    cached.push(record.label);
-    findings.note(
-      `UNKNOWN: ${record.label}'s test result in ${record.bep} came from a cache, so its blob reports hold a stored run's rows, which count no row-seconds`,
-      true
-    );
+    const bep = beps.get(record.bep);
+    const last = bepAttempts(bep, record.label).at(-1);
+    if (last?.cached === false) continue;
+    if (last === undefined) {
+      resultless.push(record.label);
+      findings.note(
+        bep === undefined
+          ? `UNKNOWN: there is no ${record.bep}, so whether a cache served ${record.label}'s test result is not known, and its rows count no row-seconds`
+          : `UNKNOWN: ${record.bep} holds no test result of ${record.label}, so whether a cache served it is not known, and its rows count no row-seconds`,
+        true
+      );
+    } else {
+      cached.push(record.label);
+      findings.note(
+        `UNKNOWN: ${record.label}'s test result in ${record.bep} came from a cache, so its blob reports hold a stored run's rows, which count no row-seconds`,
+        true
+      );
+    }
   }
-  return cached;
+  return { cached, resultless };
 }
 
 /** Each record's target time: its BEP attempts, the last one's first row that ran, and the time
@@ -1084,28 +1096,36 @@ function cachedTargets(records: ReadonlyMap<string, TargetRecord>, findings: Fin
  *  run's and its duration and rows the stored run's, so its timing is UNKNOWN. */
 function targetTimings(
   records: ReadonlyMap<string, TargetRecord>,
+  beps: ReadonlyMap<string, Bep | undefined>,
   blobAttempts: readonly BlobAttempt[],
   stackOf: Figures["stackOf"],
   findings: Findings
 ): Timing[] {
-  const beps = new Map<string, Map<string, BepAttempt[]>>();
   return [...records.values()]
     .sort((a, b) => a.label.localeCompare(b.label))
     .map((record) => {
-      const bep = beps.get(record.bep) ?? bepAttempts(record.bep);
-      beps.set(record.bep, bep);
-      const attempts = bep.get(record.label) ?? [];
-      const last = attempts.at(-1);
+      const bep = beps.get(record.bep);
+      const all = bepAttempts(bep, record.label);
+      const last = all.at(-1);
+      const attempts = all.filter(
+        (attempt) => Number.isFinite(attempt.startMs) && Number.isFinite(attempt.durationMs)
+      );
+      const run = last?.cached === false && attempts.includes(last) ? last : undefined;
       if (last === undefined) {
         findings.note(
-          `UNKNOWN: ${record.bep} holds no test result of ${record.label}, so its run time is not known`
+          bep === undefined
+            ? `UNKNOWN: there is no ${record.bep}, so ${record.label}'s run time is not known`
+            : `UNKNOWN: ${record.bep} holds no test result of ${record.label}, so its run time is not known`
         );
       } else if (last.cached) {
         findings.note(
           `UNKNOWN: ${record.label}'s test result in ${record.bep} came from a cache, so its run time and its first row's start are a stored run's, not this run's`
         );
+      } else if (run === undefined) {
+        findings.note(
+          `UNKNOWN: ${record.bep} gives no start or run time of ${record.label}'s test result, so its run time is not known`
+        );
       }
-      const run = last?.cached === false ? last : undefined;
       const ran = blobAttempts.filter(
         (attempt) => attempt.record === record && attempt.status !== "skipped"
       );
@@ -1286,6 +1306,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
       figures.cached.length > 0
         ? `the rows of ${figures.cached.join(", ")}, whose test results came from a cache, are not known`
         : "",
+      figures.resultless.length > 0
+        ? `the rows of ${figures.resultless.join(", ")}, of which no BEP file holds a test result, are not known`
+        : "",
     ]
       .filter(Boolean)
       .join(", and ") || undefined;
@@ -1463,7 +1486,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
             ? `${head} UNKNOWN, no row read is over it, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
             : figures.cached.length > 0
               ? `${head} UNKNOWN, no row read is over it, but the test results of ${figures.cached.join(", ")} came from a cache, so the seed calls of their rows are not known`
-              : undefined,
+              : figures.resultless.length > 0
+                ? `${head} UNKNOWN, no row read is over it, but no BEP file holds a test result of ${figures.resultless.join(", ")}, so the seed calls of their rows are not known`
+                : undefined,
         `${head} met, no row sends more than ${limit} requests before its first page`
       )
     );
@@ -1487,7 +1512,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
             ? `${head} UNKNOWN, no two rows read share a seed, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
             : figures.cached.length > 0
               ? `${head} UNKNOWN, no two rows read share a seed, but the test results of ${figures.cached.join(", ")} came from a cache, so the seed calls of their rows are not known`
-              : undefined,
+              : figures.resultless.length > 0
+                ? `${head} UNKNOWN, no two rows read share a seed, but no BEP file holds a test result of ${figures.resultless.join(", ")}, so the seed calls of their rows are not known`
+                : undefined,
         `${head} met, no two rows of one spec and project send the same seed calls and open the same first page`
       )
     );
@@ -1498,7 +1525,7 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
 /** The figures as the lines stdout prints. */
 function textLines(figures: Figures): string[] {
   const { rows, totalMs, stackOf, timing, seed } = figures;
-  const share = (ms: number): string => percent(ms / totalMs);
+  const share = (ms: number): string => (totalMs > 0 ? percent(ms / totalMs) : "UNKNOWN");
   const lines = [
     `row-seconds ${rows.length > 0 ? seconds(totalMs) : "UNKNOWN"} over ${plural(rows.length, "row")} that ran`,
   ];
@@ -1703,12 +1730,24 @@ function measure(options: Options, output: Output): number {
     findings
   );
   checkPopulation(population, placed, haveRecords, findings);
-  // Placed with every blob report, so a report's rows of a cached target find their target, then
-  // left out of every row figure.
-  const cached = haveRecords ? cachedTargets(records, findings) : [];
-  const counted = placed.filter(({ target }) => target === undefined || !cached.includes(target));
+  // Placed with every blob report, so a report's rows of a target this run did not make find
+  // their target, then left out of every row figure. Each BEP file is read once.
+  const beps = new Map<string, Bep | undefined>();
+  for (const { bep } of records.values()) {
+    if (!beps.has(bep)) beps.set(bep, readBepFile(bep));
+  }
+  const { cached, resultless } = uncountedTargets(records, beps, findings);
+  if (!haveRecords) {
+    findings.note(
+      `no --records: ${options.report} cannot show which rows a cache served, so a target whose test result came from a cache counts its stored run's rows`
+    );
+  }
+  const uncounted = [...cached, ...resultless];
+  const counted = placed.filter(
+    ({ target }) => target === undefined || !uncounted.includes(target)
+  );
   const rows = countRows(counted, stackOf);
-  if (rows.length === 0 && cached.length === 0) {
+  if (rows.length === 0 && uncounted.length === 0) {
     const source =
       options.report ?? [options.records, options.requests].filter(Boolean).join(" and ");
     findings.note(`UNKNOWN: no row of ${source} ran, so it shows no row-seconds`, true);
@@ -1721,19 +1760,20 @@ function measure(options: Options, output: Output): number {
     blobless,
     cached,
     missingRows: missing,
+    resultless,
     rows,
     seed:
       options.requests === undefined
         ? undefined
         : seedMeasures(
-            blobAttempts.filter((attempt) => !cached.includes(attempt.record.label)),
+            blobAttempts.filter((attempt) => !uncounted.includes(attempt.record.label)),
             counted,
             options.report !== undefined,
             stackOf,
             findings
           ),
     stackOf,
-    timing: haveRecords ? targetTimings(records, blobAttempts, stackOf, findings) : undefined,
+    timing: haveRecords ? targetTimings(records, beps, blobAttempts, stackOf, findings) : undefined,
     totalMs: sum(rows.map((row) => row.ms)),
   };
 
