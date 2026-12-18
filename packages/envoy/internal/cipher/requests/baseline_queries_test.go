@@ -1,25 +1,34 @@
 package requests
 
-//ci:reads packages/envoy/internal/cipher/requests/machine_read.go baselineReadQueries evaluates the actual selected baseline query definitions, never a frozen pre-maintenance copy
-// The /v1/pending oracle is read from the selected source, never frozen here.
+// The /v1/pending oracle is read from the change base's source, never frozen here.
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-// baselineReadQueries reads SQL from the exact source selected by the existing
-// baseline helper. The deliberately small evaluator accepts string composition
+// queryBaseEnv names, as a runfiles path, the state file of @cipher_requests_query_base
+// (bazel/change_base.bzl): the change base's copy of this package's query files, read for the
+// commit LEGION_BASE_SHA names.
+const queryBaseEnv = "CIPHER_QUERY_BASE"
+
+// queryBaseDir is the package's directory below the repository's root, as the change-base
+// repository's files/ holds it.
+const queryBaseDir = "packages/envoy/internal/cipher/requests"
+
+// baselineReadQueries reads SQL from the change base's copy of the query files
+// (changeBaseQuerySources). The deliberately small evaluator accepts string composition
 // and single-return string helpers, refusing an unsupported expression instead
 // of substituting an obsolete SQL oracle. Head definitions are checked against
 // their runtime values before trusting the same extraction at the baseline.
@@ -29,7 +38,6 @@ import (
 // Only a baseline without a page API uses complete-list counterparts for pages.
 func baselineReadQueries(t testing.TB) map[string]string {
 	t.Helper()
-	commit := testbaseline.Commit(t)
 	head, err := os.ReadFile("machine_read.go")
 	if err != nil {
 		t.Fatal(err)
@@ -44,29 +52,47 @@ func baselineReadQueries(t testing.TB) map[string]string {
 			t.Fatalf("SQL source extraction differs from executed %s", name)
 		}
 	}
-	read := func(name string) []byte {
-		cmd := exec.Command("git", "show", commit+":packages/envoy/internal/cipher/requests/"+name)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("read %s query definitions from %s: %v: %s", name, commit, err, out)
-		}
-		return out
-	}
-	sources := map[string][]byte{"machine_read.go": read("machine_read.go")}
-	// A missing page file is a historical API boundary, not a failed extraction.
-	// Any other read failure, or an unsupported present page API, fails the evidence.
-	cmd := exec.Command("git", "ls-tree", "--name-only", "--full-tree", commit, "--", "packages/envoy/internal/cipher/requests/pending_page.go")
-	pageFile, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("find page query definitions in %s: %v: %s", commit, err, pageFile)
-	}
-	if len(pageFile) != 0 {
-		sources["pending_page.go"] = read("pending_page.go")
-	}
-	queries := evaluateReadQueries(t, sources)
+	queries := evaluateReadQueries(t, changeBaseQuerySources(t))
 	_, pages := queries["pendingPageFirstQuery"]
-	t.Logf("SQL oracle source=%s explicit_pages=%t; this is the selected merge base, not the older frozen SQL", commit, pages)
+	t.Logf("SQL oracle source=change base (LEGION_BASE_SHA) explicit_pages=%t; this is the base the change lands onto, not the older frozen SQL", pages)
 	return queries
+}
+
+// changeBaseQuerySources reads machine_read.go and pending_page.go as the change base holds
+// them, from the change-base repository queryBaseEnv names. Its state file reads `base` when the
+// run names a base; `none` (the no-base fact) and `unset` (no LEGION_BASE_SHA) fail the test,
+// since these comparisons mean nothing without the base. A missing page file is a historical API
+// boundary, not a failed extraction; any other read failure fails the evidence.
+func changeBaseQuerySources(t testing.TB) map[string][]byte {
+	t.Helper()
+	rel := os.Getenv(queryBaseEnv)
+	if rel == "" {
+		t.Fatalf("%s is unset: the test reads the change base's query files from @cipher_requests_query_base, which its Bazel target gives it", queryBaseEnv)
+	}
+	root := os.Getenv("RUNFILES_DIR")
+	if root == "" {
+		root = os.Getenv("TEST_SRCDIR")
+	}
+	statePath := filepath.Join(root, filepath.FromSlash(rel))
+	state, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read the change-base state: %v", err)
+	}
+	if got := strings.TrimSpace(string(state)); got != "base" {
+		t.Fatalf("the change base is %q, so there is no base to compare the queries with: CI's test legs export LEGION_BASE_SHA; outside CI, run LEGION_BASE_SHA=<commit> bazel test, or pass --repo_env=LEGION_BASE_SHA=<commit>", got)
+	}
+	sources := map[string][]byte{}
+	for name, required := range map[string]bool{"machine_read.go": true, "pending_page.go": false} {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(statePath), "files", queryBaseDir, name))
+		switch {
+		case err == nil:
+			sources[name] = data
+		case errors.Is(err, fs.ErrNotExist) && !required:
+		default:
+			t.Fatalf("read %s at the change base: %v", name, err)
+		}
+	}
+	return sources
 }
 
 func evaluateReadQueries(t testing.TB, sources map[string][]byte) map[string]string {

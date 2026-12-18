@@ -12,9 +12,9 @@ body: |-
   The removed lateral barrier and a reuse copy whose names join no index serves, checked first
   to give the same answer, must both fail under this measurement in every plan mode. The
   fewer-than-50-block tests keep their single measurement, which counts the first run.
-  The comparison builds its fixture on a dedicated PostgreSQL server that only it uses, in the
-  shared CI server's image, which CI's envoy-go leg 2 starts as a second service and names in
-  HOT_READS_COMPARISON_DATABASE_URL, and logs that server's settings: concurrent tests on a
+  The comparison builds its fixture on a dedicated PostgreSQL server that only it uses: it runs
+  alone in its own Bazel target, requests_read_comparison_test, whose own server the target names
+  in HOT_READS_COMPARISON_DATABASE_URL, and logs that server's settings: concurrent tests on a
   shared server can make repeated runs of one statement on one connection differ. It logs the
   version of that server and of the BROKER_TEST_DATABASE_URL one, and fails when their major
   versions differ. An unstable measurement logs each plan node's shared hit and read blocks in

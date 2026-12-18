@@ -326,7 +326,8 @@ export async function enterVerifying(issue: Tracked): Promise<void> {
  *  include the production check the project's `production_check` opens — the tester's, unless the
  *  setting is `off` — which runs on the pull request, which the example's GitHub does not show.
  *  The example records no result of any check on the issue. Each look that finds the deploy
- *  missing names its own next look with `wake_at`, and nothing else wakes the check. */
+ *  missing names its own next look with `wake_at`; a message can resume the checking session
+ *  without starting a look. */
 export async function closeOnChecks(issue: Tracked): Promise<void> {
   const api = await dispatchApi();
   await api.patchIssue(issue.key, { status: "done" }, DAEMON);

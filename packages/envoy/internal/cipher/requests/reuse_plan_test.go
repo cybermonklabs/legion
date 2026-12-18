@@ -490,7 +490,8 @@ func traceReuseFixture(t *testing.T, trace *reuseCallTrace, f reusePlanFixture, 
 	trace.armed = true
 	r, ok, err := func() (Request, bool, error) {
 		defer func() { trace.armed = false }()
-		return m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil)
+		r, ok, _, err := m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil, nil, "")
+		return r, ok, err
 	}()
 	if trace.err != nil {
 		t.Fatal(trace.err)
@@ -818,7 +819,8 @@ func measureReuseColdEnding(t *testing.T, st *store.Store, name string, mode reu
 	trace.armed = true
 	request, reused, callErr := func() (Request, bool, error) {
 		defer func() { trace.armed = false }()
-		return m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil)
+		r, ok, _, err := m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil, nil, "")
+		return r, ok, err
 	}()
 	total := trace.total(t)
 	var root, outsideRoot, planning float64
@@ -1134,7 +1136,7 @@ func TestReusePreloadedKindsKeepCandidateValidationOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			enrollment.Restricted = name == "restricted"
-			got, ok, err := m.reuseLiveGrant(t.Context(), enrollment, []string{"AUTO_TOKEN"}, current.LifetimeSeconds, m.Policy.Get(), record.Target{}, projectFacts{}, nil)
+			got, ok, _, err := m.reuseLiveGrant(t.Context(), enrollment, []string{"AUTO_TOKEN"}, current.LifetimeSeconds, m.Policy.Get(), record.Target{}, projectFacts{}, nil, nil, "")
 			switch name {
 			case "selected":
 				if err == nil || !strings.Contains(err.Error(), "decode request_secrets.airlock_kind") || ok {

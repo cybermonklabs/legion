@@ -5,10 +5,11 @@
 // https://cybermonklabs.github.io/legion/broker/reference/api/. The broker opens no Dispatch ask
 // and issues nothing in Dispatch: Dispatch's server lists pending requests and links each to the
 // broker's page, and relays a machine login's decision with its typed code. The broker reads
-// Dispatch in two places, each with its own projected ServiceAccount token: its model judge,
-// whether an issue is open (BROKER_JUDGE_DISPATCH_URL), and its project reads, whether a person
-// may see the projects a token names and which repositories a project's issues resolve to, which
-// it relays to an edge listener (BROKER_PROJECT_ACCESS_URL).
+// Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
+// whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
+// see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
+// issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
+// to (BROKER_PROJECT_REPOSITORIES_URL).
 package main
 
 import (
@@ -312,20 +313,28 @@ func main() {
 	airlockTestUpstreamRoots, err := readAirlockTestUpstreamRoots(cfg.AirlockTestUpstreamCAFile)
 	fatal(err)
 	// The proxy port's own server, built far below once the boot has bound its socket, and none
-	// for a deployment with no airlock. It is declared here, and held in a pointer read and
-	// written atomically, because the two reread paths below — this pod's own, and a peer's
-	// notification — are wired before it is built: the listener's goroutine is already running
-	// when it is stored, so the store and those reads are on different goroutines.
+	// for a deployment with no airlock, and the request machine, built below once the boot has
+	// loaded the policy. Each is declared here, and held in a pointer read and written
+	// atomically, because the two reread paths below — this pod's own, and a peer's
+	// notification — are wired before either is built: the listener's goroutine is already
+	// running when they are stored, so the stores and those reads are on different goroutines.
 	var airlockProxy atomic.Pointer[proxy.Server]
-	// dropAirlockName is what one reread of a secret's name does to the proxy, for each name the
+	var requestMachine atomic.Pointer[requests.Machine]
+	// dropAirlockName is what one reread of a secret's name does to the airlock, for each name the
 	// reread moved the value of (policy.Lookup.Moved): it drops that name's value from every
 	// grant the proxy holds values for, so the next request of such a grant reads the value again
-	// and mints again from it. The reread of the name is the signal for a stored value, not the
+	// and mints again from it, and the tokens the request machine holds for the GitHub scopes a
+	// release of that name minted for (requests.Machine.DropScopeTokens), so that read mints from
+	// the value as it now stands. The reread of the name is the signal for a stored value, not the
 	// policy version: a new version of a secret's value moves neither the policy's version nor
 	// the set of names it serves, so nothing else this process sees says that the value the proxy
-	// is holding is the old one. Nothing to do when there is no proxy, which is both a deployment
-	// with no airlock and the window between the listener starting and the proxy being built.
+	// is holding is the old one. Nothing to do for what is not built yet: no proxy, which is both a
+	// deployment with no airlock and the window between the listener starting and the proxy being
+	// built, and no request machine, which holds no token before it is built.
 	dropAirlockName := func(name string) {
+		if machine := requestMachine.Load(); machine != nil {
+			machine.DropScopeTokens(name)
+		}
 		if proxy := airlockProxy.Load(); proxy != nil {
 			proxy.DropName(name)
 		}
@@ -394,6 +403,7 @@ func main() {
 	}
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
+	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
 	// The one registry every metric this process serves is built on, and the one the metrics
 	// port serves (BROKER_METRICS_LISTEN_ADDR). The policy's store-read counter is built on it
 	// here, before the loader that counts through it takes the first load, so the boot's own
@@ -401,25 +411,32 @@ func main() {
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
 	registerDatabasePools(registry, st.Pool, workPool)
-	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
-	// unset. Project access is read by the token exchange, every enrollment and secret request, an
+	// The broker's client of the Dispatch at BROKER_PROJECT_ACCESS_URL, nil when it is unset.
+	// Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
-	// them all; the repository answer is what GET /v1/project-repositories relays to an edge
-	// listener, and a broker that reads none answers every edge listener 503 REPOSITORIES_UNKNOWN.
-	// Both present the broker's own projected ServiceAccount token for Dispatch's audience through
-	// one reader, read at call time, so a rotation needs no restart and the broker has one Dispatch
-	// address and one account there (projectAccessClients). config.Load holds the two settings to
-	// both or neither. Built before the loader, which serves a tagged secret, and each profile of
-	// one, only when this broker can ask whether its project is private
-	// (policy.Loader.ProjectChecks). Each call of either names the broker's build in its User-Agent
-	// (buildRelease). projectAccess is projectClient, for the hold
+	// them all. It presents the broker's own projected ServiceAccount token for Dispatch's audience,
+	// read at call time, so a rotation needs no restart (projectAccessClient). config.Load holds the
+	// two settings to both or neither. Built before the loader, which serves a tagged secret, and
+	// each profile of one, only when this broker can ask whether its project is private
+	// (policy.Loader.ProjectChecks). Each call names the broker's build in its User-Agent
+	// (buildRelease). The reader of which repositories a project's issues resolve to is built from
+	// BROKER_PROJECT_REPOSITORIES_URL and its token file alone (projectRepositoriesClient), since
+	// Dispatch admits that route to the broker's own machine identity alone: GET
+	// /v1/project-repositories relays its answer to an edge listener, and the request machine holds
+	// each project-form GitHub profile to it; a broker with none answers every edge listener 503
+	// REPOSITORIES_UNKNOWN and refuses every project-form request 503 PROJECT_ACCESS_UNAVAILABLE.
+	// projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
 	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
 	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
 	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
-	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	var projectRepositories api.ProjectRepositoriesReader
+	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
+		projectRepositories = client
+	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
 		projectClient.Keep(st, slog.Default(), registry)
@@ -556,8 +573,11 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	reqMachine.Issuers = identities.Issuers
+	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
+	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
 	reqMachine.PendingGenerationUnready = requests.NewPendingGenerationUnready(registry)
+	requestMachine.Store(reqMachine)
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -763,6 +783,7 @@ func main() {
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,
+		PersonContainers:   personContainers(cfg, opened.Writer),
 		TrustedProxyHeader: cfg.TrustedProxyHeader,
 		Approval:           page,
 		Hold:               holdGate,
@@ -1505,6 +1526,42 @@ func readProfiles(path string, services []string) (policy.Profiles, error) {
 	return profiles, nil
 }
 
+// personContainersRefusal refuses the boot of a broker that declares container kinds
+// (BROKER_PERSON_CONTAINERS) it could not write or serve: on store, a store the broker does not
+// write (writer nil, secretstore.Opened.Writer), every write would fail after a person sent their
+// credential; and a kind the profiles file declares no kind of the same name for, or one whose
+// ways do not hold the way the container's type goes into a call by (policy.WayOf), would make
+// each container of it unservable, since a container goes behind its kind (its proxy tag) and the
+// policy refuses a proxy tag naming no kind or a way the kind lacks. No kinds is no refusal.
+func personContainersRefusal(kinds []policy.ContainerKind, store string, writer secretstore.BrokerWriter, declared []proxyrules.Kind) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	if writer == nil {
+		return fmt.Errorf("BROKER_PERSON_CONTAINERS declares container kinds, and the broker writes no container in the store %s; unset it, or keep the agent secrets in a store the broker writes (gcp-secret-manager)", store)
+	}
+	for _, kind := range kinds {
+		i := slices.IndexFunc(declared, func(k proxyrules.Kind) bool { return k.Name == kind.Kind })
+		if i < 0 {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE declares no kind of that name, which each container of it is served behind; declare the kind in the profiles file", kind.Kind)
+		}
+		if way, held := policy.WayOf(declared[i], kind.Type); !held {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE's kind %s does not hold the way %s, by which a %q container's credential goes into a call; add %s to its ways", kind.Kind, kind.Kind, way, kind.Type, way)
+		}
+	}
+	return nil
+}
+
+// personContainers is api.Deps.PersonContainers: cfg's domain and kinds with the broker's own
+// writer of its store, and no writer where cfg declares no kind, so a broker that writes no
+// container holds no way to write one.
+func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.PersonContainers {
+	if len(cfg.PersonContainers) == 0 {
+		return api.PersonContainers{}
+	}
+	return api.PersonContainers{Domain: cfg.PersonDomain, Kinds: cfg.PersonContainers, Writer: writer}
+}
+
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
 // BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
 // holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
@@ -1638,8 +1695,10 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry. A github-installations token has no give-back: it is the token the
-		// secret stores, which every other release of it hands over too.
+		// secret stores, which every other release of it hands over too. Nor has the scope's token
+		// of a value-token profile behind the airlock, which every release of the scope is served.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
+		ScopeTokenCheck: githubApp.TokenLive,
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
 		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a
@@ -1716,27 +1775,38 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 	return projectAccess != nil
 }
 
-// projectAccessClients is the broker's two clients of the Dispatch at baseURL, both reading the
-// broker's own projected ServiceAccount token at tokenFile, read at call time: its project access,
-// over projectAccessHTTPClient, and the repository answer GET /v1/project-repositories relays. Both
-// are nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. Each
-// names the broker's build in its User-Agent (buildRelease). The
-// project access client is the concrete client, which main keeps answers on (Client.Keep) and
-// builds the hold gate on; main puts it in an Access field only where it is not nil, since a nil
-// *Client in an interface is a non-nil Access. main wires the broker with these, and the test of the
-// client's connections reads its project access through this same call, so a client built here on
-// another transport fails it.
-func projectAccessClients(baseURL, tokenFile string, failureTTL time.Duration) (*projectaccess.Client, api.ProjectRepositoriesReader) {
+// projectAccessClient is the broker's client of the project access of the Dispatch at baseURL,
+// over projectAccessHTTPClient, reading the broker's own projected ServiceAccount token at
+// tokenFile, read at call time, and naming the broker's build in its User-Agent (buildRelease). It
+// is nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. It is the
+// concrete client, which main keeps answers on (Client.Keep) and builds the hold gate on; main puts
+// it in an Access field only where it is not nil, since a nil *Client in an interface is a non-nil
+// Access. main wires the broker with it, and the test of the client's connections reads its
+// project access through this same call, so a client built here on another transport fails it.
+func projectAccessClient(baseURL, tokenFile string, failureTTL time.Duration) *projectaccess.Client {
 	if baseURL == "" {
-		return nil, nil
+		return nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
 	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
 	access.Commit = buildRelease()
 	access.FailureTTL = failureTTL
-	repositories := projectrepos.New(baseURL, account, nil)
-	repositories.Commit = buildRelease()
-	return access, repositories
+	return access
+}
+
+// projectRepositoriesClient is the broker's reader of which repositories a project's issues
+// resolve to, of the Dispatch at baseURL (BROKER_PROJECT_REPOSITORIES_URL), presenting the broker's
+// own projected ServiceAccount token at tokenFile (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), read at
+// call time, and naming the broker's build in its User-Agent (buildRelease). It is nil when baseURL
+// is empty; main puts it in an interface field only where it is not nil, since a nil
+// *projectrepos.Client in an interface is a non-nil reader.
+func projectRepositoriesClient(baseURL, tokenFile string) *projectrepos.Client {
+	if baseURL == "" {
+		return nil
+	}
+	client := projectrepos.New(baseURL, ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", tokenFile), nil)
+	client.Commit = buildRelease()
+	return client
 }
 
 // The broker's group reader answers every question a decision site asks of group members.

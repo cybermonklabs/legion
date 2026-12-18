@@ -397,9 +397,9 @@ func requireNoMoreBlocksThanBase(t testing.TB, label string, head, base float64)
 }
 
 // hotReadsComparisonDatabaseURLEnv names the Postgres server that only
-// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase uses. CI's leg 2 starts it as
-// a second service from the shared server's image (.github/ci-notes/ci-job-envoy-go.md, "Why leg
-// 2 starts a second Postgres service").
+// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase uses: the Postgres server of
+// its own Bazel target, requests_read_comparison_test (.github/ci-notes/envoy-go-tests.md, "Why
+// the no-index comparison runs on a server of its own").
 const hotReadsComparisonDatabaseURLEnv = "HOT_READS_COMPARISON_DATABASE_URL"
 
 // serverVersion is a server's server_version and server_version_num settings.

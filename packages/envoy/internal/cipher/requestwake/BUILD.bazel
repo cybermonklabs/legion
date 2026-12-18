@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "requestwake_test",
     srcs = ["registry_test.go"],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":requestwake"],
 )
