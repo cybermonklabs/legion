@@ -280,11 +280,11 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // of all of them. It searches as the run's author, the credential that asked the question and the
 // only one the stream serves, so the answer is drawn from what that credential may read and no
 // more: author is that credential as the record holds it, which the author rule compares, and
-// caller the credential itself, which each search resolves again on the system store
-// (access.Resolve), so the projects it reads are the ones that credential reads when the search
-// runs. Each search is one record of the answerer's, for origin, the asking request's caller and
-// client (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and
-// status: a statement its bound ended is the bare errSearchTimedOut here, and the record names it
+// caller the credential itself, which each search resolves again (access.Resolve), so the
+// projects it reads are the ones that credential reads when the search runs. Each search is one
+// record of the answerer's, for origin, the asking request's caller and client
+// (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
+// a statement its bound ended is the bare errSearchTimedOut here, and the record names it
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {

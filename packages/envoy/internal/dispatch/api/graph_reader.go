@@ -162,8 +162,7 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 }
 
 // viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
-// is this read. It reads on the system store, since it reads the caller's access before any
-// viewer exists. WithoutCut keeps the pool from binding the resolution query to a past cut;
+// is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
 // VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
 // present projects even under a cut.
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {

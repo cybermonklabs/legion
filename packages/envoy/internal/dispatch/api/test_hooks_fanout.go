@@ -112,8 +112,7 @@ type testHookAck struct {
 }
 
 // testHookFanout is this process's side of the fan-out: its listening connection and lock, the
-// calls it is reassembling, and the acknowledgements its own callers wait for. It is the server's
-// own machinery, so it listens, notifies and reads its locks on the system store.
+// calls it is reassembling, and the acknowledgements its own callers wait for.
 type testHookFanout struct {
 	server   *server
 	lifetime context.Context

@@ -477,8 +477,7 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 // newDeliveryHub is the hub of s's open pages, on s's event stream relay. Nothing runs until the
-// first Subscribe, which starts a generation on lifetime. The hub is the server's own work: it
-// listens and reads on the system store (Deps.System), for every open page at once.
+// first Subscribe, which starts a generation on lifetime.
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,

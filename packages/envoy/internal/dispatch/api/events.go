@@ -410,7 +410,7 @@ func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool *store.Pool, w
 // from 1, or its newest id when none is missing: every id at or below it is a committed event.
 // It reads the whole log, so feedEvents asks it only of a log that was reset beneath the relay,
 // whose ids restart at 1 (`truncate events restart identity`) and which is as short as the time
-// since that reset. It reads on the system store, as the relay reads the log.
+// since that reset.
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
 	err := s.deps.System.Pool.QueryRow(ctx, `
@@ -483,9 +483,6 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	return 0, ErrEventHeadUnproven
 }
 
-// readEventRows reads the events query selects on pool, with each ask event's read-time fields
-// and each post's marks read on the same pool: the request store's for a request's read, the
-// system store's for the relay's page of the whole log.
 func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
 	events, err := scanEventRows(ctx, pool, query, arguments...)
 	if err != nil {

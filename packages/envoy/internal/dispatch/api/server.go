@@ -749,9 +749,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 	return deps, nil
 }
 
-// systemWork is deps for a server built to do the server's own work alone, which serves no
-// request: its Store is the system store, so every statement the server sends, through any of the
-// helpers a request's server shares, goes through deps.System.
 func (deps Deps) systemWork() Deps {
 	deps.Store = deps.System
 	return deps

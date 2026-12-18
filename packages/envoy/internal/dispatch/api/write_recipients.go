@@ -326,9 +326,6 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-// addRecordedWriteRecipients adds the recorded delivery attempts of event's comment or message and
-// the person an ask of it asks, read on the system store, as the outbox reads its routing: the
-// whole audience of the write, never one the caller's viewer narrowed.
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
@@ -587,8 +584,6 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.writeRecipients(ctx, []int64{eventID})
 }
 
-// addHumanWriteRecipients adds the people whose Inbox holds event's thread and the person a
-// session's direct message reaches, read on the system store as addRecordedWriteRecipients reads.
 func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
 	id, _ := payload["id"].(string)
 	if id == "" {

@@ -105,8 +105,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // logged and the pass goes on to the next; the returned error names how many failed. A restore
 // judges an approval request's form as a reopen does (spec_form.go), so deps are the routes' own
 // (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
-// beside them. It is the server's own work, so its statements go through deps' system store
-// (systemWork).
+// beside them.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	s := &server{deps: deps.systemWork()}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
