@@ -4,6 +4,7 @@ go_library(
     name = "mergebot",
     srcs = [
         "bot.go",
+        "bot_view.go",
         "cause.go",
         "cause_projection.go",
         "departure_evidence.go",
