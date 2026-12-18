@@ -5,21 +5,33 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// LandGrants is the secrets broker's session LandWrites takes each write's token from: the grant
+// of the write's profile, whose placeholder the call carries through the broker's airlock proxy.
+type LandGrants interface {
+	Grant(ctx context.Context, profile string) (brokertokens.Grant, error)
+}
+
+// LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with
+// GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes a workflow
+// file. client's calls must go through the proxy with each call's grant
+// (brokertokens.Client.HTTPClient), which every write puts on its context (brokertokens.WithGrant).
 type LandWrites struct {
 	client *githubapp.Client
 	pool   *store.Pool
+	grants LandGrants
 }
 
 var _ mergebot.LandWrites = LandWrites{}
 
-func NewLandWrites(client *githubapp.Client, pool *store.Pool) LandWrites {
-	return LandWrites{client: client, pool: pool}
+func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants LandGrants) LandWrites {
+	return LandWrites{client: client, pool: pool, grants: grants}
 }
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	ctx, owner, name, token, err := w.checksWrite(ctx, repo)
@@ -28,16 +40,19 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	}
 	return w.client.CreateCheckRun(ctx, token, owner, name, post)
 }
+
+// checksScope is the scope the check-write budget holds the merge-bot check's writes under: no
+// installation of Dispatch's own App shares it, since another App's token posts them.
+const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
+
+// checksWrite is a check write's context, carrying GITHUB_DISPATCH_CHECKS's grant, and its token,
+// once the check-write budget has room for it.
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
+	ctx, owner, name, token, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
 		return ctx, "", "", "", err
 	}
-	token, _, err := w.client.RepositoryChecksToken(ctx, owner, name)
-	if err != nil {
-		return ctx, "", "", "", err
-	}
-	id, _, err := mergewindow.ReserveCheckWrite(ctx, w.pool, w.client.TokenScope(token))
+	id, _, err := mergewindow.ReserveCheckWrite(ctx, w.pool, checksScope)
 	if err != nil {
 		return ctx, "", "", "", err
 	}
@@ -47,10 +62,10 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Conte
 	return ctx, owner, name, token, nil
 }
 
-// SquashMerge merges through the merge API under a Contents: write token of the bot's App, which
+// SquashMerge merges through the merge API with the land profile, which holds the Contents: write
 // GitHub's permission table names for it.
-func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head string) (string, error) {
-	ctx, owner, name, token, err := w.contentsWrite(ctx, repo)
+func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
+	ctx, owner, name, token, err := w.write(ctx, repo, landProfile(workflows))
 	if err != nil {
 		return "", err
 	}
@@ -58,8 +73,8 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	return commit, mergeRefusal(err)
 }
 
-func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string) (string, error) {
-	ctx, owner, name, token, err := w.contentsWrite(ctx, repo)
+func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+	ctx, owner, name, token, err := w.write(ctx, repo, landProfile(workflows))
 	if err != nil {
 		return "", err
 	}
@@ -67,12 +82,9 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 	return request, mergeRefusal(err)
 }
 
+// StackMerge reads the request with the plain land profile: a read needs no workflows write.
 func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, request string) (mergebot.StackMerge, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
-	if err != nil {
-		return mergebot.StackMerge{}, err
-	}
-	token, err := w.client.RepositoryToken(ctx, owner, name)
+	ctx, owner, name, token, err := w.write(ctx, repo, brokertokens.GITHUB_MERGE_BOT_LAND)
 	if err != nil {
 		return mergebot.StackMerge{}, err
 	}
@@ -89,13 +101,26 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
-func (w LandWrites) contentsWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
+// landProfile is the merge's profile: the workflows one for a unit that changes a workflow file.
+func landProfile(workflows bool) string {
+	if workflows {
+		return brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS
+	}
+	return brokertokens.GITHUB_MERGE_BOT_LAND
+}
+
+// write is a write's context to repo, carrying profile's grant (brokertokens.WithGrant), with
+// repo's owner and name and the grant's placeholder, which the call carries as its token.
+func (w LandWrites) write(ctx context.Context, repo, profile string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return ctx, "", "", "", err
 	}
-	token, _, err := w.client.RepositoryContentsWriteToken(ctx, owner, name)
-	return ctx, owner, name, token, err
+	grant, err := w.grants.Grant(ctx, profile)
+	if err != nil {
+		return ctx, "", "", "", err
+	}
+	return brokertokens.WithGrant(ctx, grant), owner, name, grant.Placeholder, nil
 }
 
 // mergeRefusal is err as the landing reads it: GitHub's answer of a 4xx status is a refusal that

@@ -279,6 +279,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 		mainAt = head
 	}
+	// A unit whose change list cannot be read writes nothing and waits for a later step: no merge
+	// takes a profile its read did not decide.
+	workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+	if err != nil {
+		return false, "", err
+	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
 		return false, "", err
@@ -293,9 +299,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	top := unit[len(unit)-1]
 	if len(unit) > 1 || prs[top.Number].Stack != nil {
-		return l.mergeStack(ctx, unit, id, mainAt)
+		return l.mergeStack(ctx, unit, id, mainAt, workflows)
 	}
-	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
+	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -324,9 +330,10 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
 // reads the request once. The next step settles it (settle) and confirms the unit (landed).
-func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string) (bool, string, error) {
+// workflows chooses the merge's profile (membersChangeWorkflows).
+func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
+	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}

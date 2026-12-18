@@ -52,6 +52,8 @@ type landingGitHub struct {
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
 	onMerge   func()
 	failStack bool
+	// workflows is whether each merge and stack merge, in order, asked for the workflows profile.
+	workflows []bool
 	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
 	// App's merge-bot passes on its head.
 	autoMerge map[int]bool
@@ -213,10 +215,11 @@ func (g *landingGitHub) posts() []string {
 	return out
 }
 
-func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string) (string, error) {
+func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge #%d %s", number, head)
+	g.workflows = append(g.workflows, workflows)
 	p, ok := g.pulls[number]
 	switch {
 	case !ok || p.merged || p.closed:
@@ -242,10 +245,11 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	return sha, nil
 }
 
-func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string) (string, error) {
+func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
+	g.workflows = append(g.workflows, workflows)
 	if g.failStack {
 		g.failStack = false
 		return "", errors.New("merge-async outcome unknown: HTTP 502")

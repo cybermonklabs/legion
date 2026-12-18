@@ -16,16 +16,18 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // LandWrites are the bot's writes that land a tested group on the default branch, as its App and
 // with no merge queue: merge-bot on a head, and the merge of one unit pinned to its tested head.
 // GitHub refuses either merge of a head where merge-bot from the App does not pass, and of a stack
-// where it does not pass at every layer (merge-queue-spike, arm a).
+// where it does not pass at every layer (merge-queue-spike, arm a). workflows says a member of the
+// unit changes a file under .github/workflows/, which GitHub refuses to merge without workflows
+// write.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	// SquashMerge squash-merges pull request number at head (PUT /pulls/{n}/merge, merge_method
 	// squash, sha head) and answers the commit GitHub made on the base branch.
-	SquashMerge(ctx context.Context, repo string, number int, head string) (string, error)
+	SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error)
 	// MergeStack asks GitHub to squash-merge the GitHub stack whose top layer is top at head
 	// (PUT /pulls/{top}/merge-async, merge_method squash, sha head, no merge_action), each layer
 	// one squash commit in stack order, and answers the request's id. Its 202 merges nothing yet.
-	MergeStack(ctx context.Context, repo string, top int, head string) (string, error)
+	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
 	// StackMerge reads the request MergeStack answered.
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
 }

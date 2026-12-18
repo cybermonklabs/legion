@@ -54,6 +54,42 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.stagingLogs.refused[key] = now
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
+
+// workflowDir is the directory GitHub refuses a push to change files in without workflows write.
+const workflowDir = ".github/workflows/"
+
+// membersChangeWorkflows reports whether a member's change leaves, adds or removes a file under
+// workflowDir, read from each member's changed files at its head (StagingGitHub.Changes) once per
+// head. A list GitHub cut short, or that is not of the member's head, answers true: no read
+// decides it, and such a list can stay short for good (GitHub lists at most 3,000 files), so the
+// write takes the workflows access, never the plain one. A read that fails is an error and is not
+// kept, so the write waits for a later step's read.
+func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
+	if b.StagingGitHub == nil {
+		return false, errors.New("the bot reads no member's changed files")
+	}
+	for _, m := range members {
+		key := fmt.Sprintf("%s#%d@%s", repo, m.Number, m.Head)
+		changes, held := b.workflowHeads.Load(key)
+		if !held {
+			change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
+			if err != nil {
+				return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
+			}
+			if change.Truncated {
+				return true, nil
+			}
+			changes = slices.ContainsFunc(slices.Concat(change.Files, change.Added, change.Removed), func(path string) bool {
+				return strings.HasPrefix(path, workflowDir)
+			})
+			b.workflowHeads.Store(key, changes)
+		}
+		if changes.(bool) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (b *Bot) logRetryError(s Staging, err error) {
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
@@ -207,7 +243,12 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && (mode != ModeLand || last.StartedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
+		workflows, err := b.membersChangeWorkflows(ctx, repo, members)
+		if err != nil {
+			b.logTokenRefusal(repo, "its members' changed files", err)
+			return false, nil
+		}
+		if _, err := b.Tokens.StagingAccess(ctx, repo, workflows); err != nil {
 			b.logTokenRefusal(repo, "Contents: write", err)
 			return false, nil
 		}
@@ -235,15 +276,21 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-// stagingRequest is s's build request under a fresh contents-write token, or
-// not ok after a logged token refusal or an unresolved lower-layer head.
+// stagingRequest is s's build request under a fresh access, the workflows one where a member
+// changes a workflow file, or not ok after a logged refusal of the access or of a member's changed
+// files, or an unresolved lower-layer head.
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
+	workflows, err := b.membersChangeWorkflows(ctx, s.Repo, s.Members)
+	if err != nil {
+		b.logTokenRefusal(s.Repo, "its members' changed files", err)
+		return conflicts.StageRequest{}, false
+	}
+	access, err := b.Tokens.StagingAccess(ctx, s.Repo, workflows)
 	if err != nil {
 		b.logTokenRefusal(s.Repo, "Contents: write", err)
 		return conflicts.StageRequest{}, false
 	}
-	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
+	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
 	for _, m := range s.Members {
 		below := ""
 		if m.Lower != 0 {
@@ -681,13 +728,14 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 			refs = append(refs, push.Ref)
 		}
 		if len(refs) > 0 {
-			token, err := b.Tokens.ContentsWriteToken(ctx, repo)
+			// A ref delete changes no workflow file, so it takes the plain access.
+			access, err := b.Tokens.StagingAccess(ctx, repo, false)
 			if err != nil {
 				b.logTokenRefusal(repo, "Contents: write", err)
 				pending = errors.Join(pending, err)
 				continue
 			}
-			if err := b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: repo, Token: token, Refs: refs}); err != nil {
+			if err := b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: repo, Token: access.Token, Proxy: access.Proxy, Refs: refs}); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("delete refs of staging %s: %w", s.ID, err))
 				continue
 			}

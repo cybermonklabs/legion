@@ -42,11 +42,11 @@ func (w *modeWritePaths) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	}
 	return nil
 }
-func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, error) {
+func (w *modeWritePaths) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tokens++
-	return "test-scoped-token", nil
+	return mergebot.StagingAccess{Token: "test-scoped-token"}, nil
 }
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
@@ -54,13 +54,13 @@ func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPo
 	w.requests = append(w.requests, "check-run post")
 	return 1, nil
 }
-func (w *modeWritePaths) SquashMerge(context.Context, string, int, string) (string, error) {
+func (w *modeWritePaths) SquashMerge(context.Context, string, int, string, bool) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "merge")
 	return "", errors.New("the mode test merges nothing")
 }
-func (w *modeWritePaths) MergeStack(context.Context, string, int, string) (string, error) {
+func (w *modeWritePaths) MergeStack(context.Context, string, int, string, bool) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "merge-async")
@@ -198,6 +198,8 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
+	// The staging's push reads its member's changed files, which choose its access.
+	g.pull(1, time.Time{}, "a/a.go")
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)

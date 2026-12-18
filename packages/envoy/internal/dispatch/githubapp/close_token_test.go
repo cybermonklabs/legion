@@ -245,10 +245,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
-			return err
-		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err

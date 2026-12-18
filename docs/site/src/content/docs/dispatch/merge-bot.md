@@ -62,6 +62,24 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
+- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
+  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
+  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
+  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push and
+  the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
+  push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
+  `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
+  member's list GitHub cut short or answered for another head: no read decides those. A read of a
+  change list that fails holds the write until a later step reads it. A ref delete takes
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
+  push carries the grant's placeholder through the proxy, which swaps in the token, and the bot
+  reads the push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  stage, drain or land mode, startup asks for each of the broker's profiles once and reads the
+  repository through each, logs `merge bot profile served` or `merge bot profile refused` for
+  each, and refuses to start when a profile the mode needs failed, or when no broker is
+  configured: stage needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
+  `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there

@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -233,8 +232,8 @@ type stagingTokens struct {
 	err error
 }
 
-func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "test-token", g.err
+func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -473,7 +472,7 @@ func TestMergeBotStagingAConflictLeavesTheConflictingMember(t *testing.T) {
 func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
@@ -523,16 +522,28 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-type refusingStagingChanges struct{ *stagingReads }
+// refusingStagingChanges reads each member's changed files once, for the access its staging push
+// takes, and refuses every later read, which only the run's cause-finding makes.
+type refusingStagingChanges struct {
+	*stagingReads
+	mu   sync.Mutex
+	read map[int]bool
+}
 
-func (g refusingStagingChanges) Changes(context.Context, string, int, string) (mergebot.MemberChange, error) {
-	return mergebot.MemberChange{}, errors.New("changes unavailable")
+func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.read[n] {
+		return mergebot.MemberChange{}, errors.New("changes unavailable")
+	}
+	g.read[n] = true
+	return g.stagingReads.Changes(ctx, repo, n, head)
 }
 func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = refusingStagingChanges{r.g}
+	r.b.StagingGitHub = &refusingStagingChanges{stagingReads: r.g, read: map[int]bool{}}
 	r.step(t)
 	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
 		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())

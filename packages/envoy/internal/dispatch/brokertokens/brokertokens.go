@@ -52,6 +52,14 @@ const Account = "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"
 // fixes no session, and refuses a machine's trade that names none.
 const SessionName = "dispatch-merge-bot"
 
+// WriterAppID and WriterAppSlug name App 5341240, legion-implementer, whose installation token
+// each of the profiles above holds: GitHub names it as the actor of every push, check run and
+// merge made with one of them.
+const (
+	WriterAppID   int64 = 5341240
+	WriterAppSlug       = "legion-implementer"
+)
+
 // requestReason is the reason each request signs, which the broker records beside the grant.
 const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
