@@ -671,9 +671,15 @@ Each build runs in a process group of its own, with CodeGraph's parse pool at on
 above 3,328 MiB it sends the group SIGKILL and logs `codegraph <subcommand> for <workspace> ended at its memory cap: its process group read <size> MiB, over the cap of 3328 MiB`.
 The cap was measured in a Job of an issue pod's shape (2 CPUs, 8Gi, gVisor, the worker image's CodeGraph 1.6.4): `codegraph init` of cybermonklabs/legion, 12,651 indexed files, peaked at 2,792 MiB and of a second repository of 5,412 indexed files at 2,264 MiB, each at one parse worker.
 The cap is the larger plus a quarter, rounded up to a multiple of 256 MiB, unless that is above the guard's 85% mark less the median of the guard's hourly `reading_high` in INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that bound.
-With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB, and a pod whose six roles hold their median stays under the mark: a warm-up no longer takes the pod's sandbox down by itself.
-That bound was taken at the guard's mark of 85%, an issue pod's default then; at an issue pod's default of 75% since dispatch://INFRA-7466 the same median gives a bound of 2,528 MiB, below the cap and below the larger peak itself, so a warm-up near its peak beside six roles at their median can take the pod over the mark, where the guard acts and the warm-up and all it starts are processes it may end ("What it protects, and why" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
-The cap stays at 3,328 MiB, since a cap by the bound at 75%, 2,304 MiB, would end every build of cybermonklabs/legion: the guard ends such a build before the host's kill point, and no role's turn ends.
+With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB.
+At that 85% mark, a pod whose six roles hold their median stays under the mark with a build at the cap.
+At an issue pod's default of 75%, the same median gives a bound of 2,528 MiB, below the cap and the larger peak.
+A warm-up near its peak beside six roles at their median can therefore take the pod over the mark.
+The cap stays at 3,328 MiB, since the cap rule at 75% would give 2,304 MiB and end every build of cybermonklabs/legion.
+At a ranked decision at or above the mark, the largest warm-up set holding the floor precedes ranked commands.
+At or above the urgent share, eligible processes end beside the batch.
+A warm-up set adds no reason to act during the wait after a kill.
+The give-up can end a grown agent while another warm-up set stands ([The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
 The warm-up records a build the guard ended as `killed`, ended by a signal, and that record holds every later warm-up of the workspace under the same CodeGraph and cap, so the workspace has no warm-up index until one of the two changes or the workspace is made again.
 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
