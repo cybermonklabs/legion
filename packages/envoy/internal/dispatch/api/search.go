@@ -3205,6 +3205,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	}
 
 	_, budget := s.searchBounds(ctx)
+	budget = 24 * time.Hour
 	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
