@@ -10,14 +10,19 @@ body: |-
   acknowledges the line with none and the Send and every line behind it are written in order: it
   logs once that Dispatch has no route for a Send's handoff record, acknowledges each later
   handoff line with no record for ten minutes after that answer, and then asks for the record
-  again, so a Dispatch rolled forward records the handoffs again. Any other refusal of the record,
-  a 5xx, a timeout or a 404 without NO_ROUTE, leaves the line unacknowledged. The handoff line of a
-  Send whose reservation this session does not hold, as for a hold the turn state restored after a
-  plugin restart, records the handoff of the attempt its row id names before the line is
-  acknowledged. A transcript_unread answer or line that carries the bridge's report of the take,
-  which evidence other than the Send's row proves, posts that report as the attempt's taken
-  receipt in place of the cannot-tell reply, and the bridge's later settled line still posts the
-  write receipt.
+  again, so a Dispatch rolled forward records the handoffs again; until then no accept asks
+  Dispatch to keep a handoff record. A Send whose accept or recovery Dispatch answered with its
+  handoff pending never takes that fallback: such a Dispatch serves the route, so a 404 NO_ROUTE
+  comes from a replica of an older build during a rollout, and the line stays unacknowledged and
+  starts no fallback. The plugin saves that pending handoff in the turn file (handoff_pending)
+  before the bridge gets the line, so a restarted plugin holds the line the same way. Any other
+  refusal of the record, a 5xx, a timeout or a 404 without NO_ROUTE, leaves the line
+  unacknowledged. The handoff line of a Send whose reservation this session does not hold, as for
+  a hold the turn state restored after a plugin restart, records the handoff of the attempt its row
+  id names before the line is acknowledged. A transcript_unread answer or line that carries the
+  bridge's report of the take, which evidence other than the Send's row proves, posts that report
+  as the attempt's taken receipt in place of the cannot-tell reply, and the bridge's later settled
+  line still posts the write receipt.
 time: 2026-12-17T03:00:00Z
 custom:
   Issue: pr7226

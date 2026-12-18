@@ -63,6 +63,13 @@
 //     with since when one has been held without a break (`inbox_held`), so a restarted server's
 //     late accept of a frame that waited that whole span still says so
 //     (`InboxReceipts.heldThrough`).
+//   - the reason each reservation's first accept stated for coming late (`lateAccept`): that
+//     accept can fail without committing, and the accept a retry makes, also after a restart,
+//     states the same reason, so Dispatch takes it past its minute as it would the first.
+//   - the reservations Dispatch answered with their handoff pending (`handoffOwed`): such a
+//     Dispatch serves the handoff record, so a 404 NO_ROUTE for that record comes from a replica of
+//     an older build, also where the bridge asks for it after a restart, before any answer of the
+//     attempt says so again, and the Send waits for the record (`./user-turn-router`).
 //   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
 //     (`leaveRowSyncToBridge`), whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
@@ -99,7 +106,7 @@ import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
+import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
@@ -190,6 +197,9 @@ interface Withdrawal {
  * has been; a reader of an earlier release ignores it and writes none, so after a rollback and an
  * upgrade back no saved line counts as held, and a frame's late accept states no hold until the
  * bridge holds a line again and a new span covers that frame's wait.
+ * `late_accepts` names the reason each reservation's first accept stated for coming late, and
+ * `handoff_pending` the reservations Dispatch answered with their handoff pending; a reader of an
+ * earlier release ignores both and writes neither.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -214,6 +224,11 @@ export const UserTurnStateSchema = z.object({
   inbox_held: z
     .object({ since: z.number(), lines: z.array(z.tuple([z.string(), z.string()])) })
     .optional(),
+  /** The reason each reservation's first accept stated for coming late, as
+   *  `[attempt key, reason]` (`UserTurnState.lateAccept`). */
+  late_accepts: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** Reservations Dispatch answered with their handoff pending (`UserTurnState.handoffOwed`). */
+  handoff_pending: z.array(z.string()).optional(),
   /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
    *  line (`UserTurnState.takePending`). */
   take_pending: z.array(z.string()).optional(),
@@ -300,16 +315,29 @@ export interface UserTurnState {
   /**
    * Records the attempt `key` as handled, and resolves once the file holding it is in place. The
    * router awaits this before it asks Dispatch to accept: an attempt whose record did not reach
-   * the disk must not be spent.
+   * the disk must not be spent. `late` is the reason the attempt's first accept states for coming
+   * late, saved with the reservation (`lateAccept`); a record that gives none keeps a saved one.
    */
-  handle(key: string): Promise<void>
+  handle(key: string, late?: LateAcceptReason): Promise<void>
   /** Records the attempt `key` as handled, as `handle` does, and holds no reservation of it: an
    *  attempt this session refuses before any accept, which no recovery may accept. */
   handleWithoutReservation(key: string): Promise<void>
   /** Records the attempt `key` as handled, as `handle` does, for a Legion bridge that takes
    *  receipts (`INBOX_RECEIPTS_VARIABLE`, `./legion-inbox`): the receipt of its native write waits
    *  for the bridge's durable take of its line (`takePending`). */
-  handleAwaitingTake(key: string): Promise<void>
+  handleAwaitingTake(key: string, late?: LateAcceptReason): Promise<void>
+  /** The reason the first accept of the reservation `key` names stated for coming late
+   *  (`handle`), which a retry's accept states again, or undefined for none or no reservation. */
+  lateAccept(key: string): LateAcceptReason | undefined
+  /** Records that Dispatch's answer to the accept or recovery of the reservation `key` names holds
+   *  its handoff pending (`AcceptedUserTurnDelivery.handoffPending`), and resolves once the file
+   *  holds it: the bridge may ask for the handoff record after a restart, before any answer of the
+   *  attempt says so again. An attempt that holds no reservation, or already holds it, is left as
+   *  it is. */
+  oweHandoff(key: string): Promise<void>
+  /** Whether Dispatch answered the reservation `key` names with its handoff pending
+   *  (`oweHandoff`), so it serves the handoff record. */
+  handoffOwed(key: string): boolean
   /** Leaves the fsync of every Send's transcript row to the Legion bridge, whose take a receipt
    *  waits for (`handleAwaitingTake`): such a bridge reports a take only once it has synced the
    *  row, and a second syncer could see a success where the writeback error went to the other's
@@ -651,15 +679,16 @@ export type CardReply = InboxDrop | "transcript_unread"
 
 const LASTING_DROPS: readonly InboxDrop[] = ["hook", "prompt_check"]
 const CARD_REPLIES: readonly CardReply[] = [...LASTING_DROPS, "transcript_unread"]
+const LATE_ACCEPT_REASONS: readonly LateAcceptReason[] = ["before_receipts", "behind_bridge_hold"]
 
-/** The `[attempt key, reply]` pairs of a saved list of owed replies (`given_up`, `card_replies`)
- *  whose reply this plugin knows: one of `known`. */
-function savedReplies<T extends string>(
+/** The `[attempt key, value]` pairs of a saved list (`given_up`, `card_replies`,
+ *  `late_accepts`) whose value this plugin knows: one of `known`. */
+function savedPairs<T extends string>(
   saved: readonly (readonly [string, string])[] | undefined,
   known: readonly T[],
 ): [string, T][] {
-  return (saved ?? []).flatMap(([key, reply]): [string, T][] => {
-    const kind = known.find((each) => each === reply)
+  return (saved ?? []).flatMap(([key, value]): [string, T][] => {
+    const kind = known.find((each) => each === value)
     return kind === undefined ? [] : [[key, kind]]
   })
 }
@@ -830,8 +859,8 @@ export function userTurnState(
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let inboxHeld: InboxHeldLines | undefined = restored.inbox_held
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
-  const givenUp = new Map<string, InboxDrop>(savedReplies(restored.given_up, LASTING_DROPS))
-  const cardReplies = new Map<string, CardReply>(savedReplies(restored.card_replies, CARD_REPLIES))
+  const givenUp = new Map<string, InboxDrop>(savedPairs(restored.given_up, LASTING_DROPS))
+  const cardReplies = new Map<string, CardReply>(savedPairs(restored.card_replies, CARD_REPLIES))
   const owesGivenUp = (key: string): boolean =>
     givenUp.has(key) && receipts.get(key) === "reserved" && !recoverNative.has(key)
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
@@ -842,6 +871,15 @@ export function userTurnState(
     const receipt = receipts.get(key)
     return takePending.has(key) && (receipt === "reserved" || receipt === "written")
   }
+  /** Whether the reservation `key` names still stands: reserved, or written and unconfirmed. */
+  const standing = (key: string): boolean => receipts.has(key) && receipts.get(key) !== "confirmed"
+  /** The reason each reservation's first accept stated for coming late (`lateAccept`), and the
+   *  reservations Dispatch answered with their handoff pending (`handoffOwed`), each with entries
+   *  whose reservation has since ended, which the file leaves out. */
+  const lateAccepts = new Map<string, LateAcceptReason>(
+    savedPairs(restored.late_accepts, LATE_ACCEPT_REASONS),
+  )
+  const handoffsOwed = new Set(restored.handoff_pending ?? [])
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   /** The write the withdrawals made since the last one started wait for (`withdraw`). */
@@ -925,6 +963,8 @@ export function userTurnState(
       const receipt = receipts.get(key)
       return receipt === "reserved" || receipt === "written"
     })
+    const lateAccepted = [...lateAccepts].filter(([key]) => standing(key))
+    const owedHandoffs = [...handoffsOwed].filter(standing)
     const afterWrite = [...withdrawals]
       .filter(([, withdrawal]) => withdrawal.afterWrite === true)
       .map(([key]) => key)
@@ -959,6 +999,8 @@ export function userTurnState(
               lines: inboxHeld.lines.map(([id, uuid]): [string, string] => [id, uuid]),
             },
           }),
+      ...(lateAccepted.length === 0 ? {} : { late_accepts: lateAccepted }),
+      ...(owedHandoffs.length === 0 ? {} : { handoff_pending: owedHandoffs }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
@@ -1154,9 +1196,10 @@ export function userTurnState(
    *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
   const mayMarkUnknown = (key: string): boolean =>
     receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
-  const handle = (key: string): Promise<void> => {
+  const handle = (key: string, late?: LateAcceptReason): Promise<void> => {
     rememberHandled(key)
     if (!receipts.has(key)) receipts.set(key, "reserved")
+    if (late !== undefined) lateAccepts.set(key, late)
     pruneReceipts()
     return write()
   }
@@ -1168,10 +1211,20 @@ export function userTurnState(
       rememberHandled(key)
       return write()
     },
-    handleAwaitingTake(key) {
+    handleAwaitingTake(key, late) {
       takePending.add(key)
-      return handle(key)
+      return handle(key, late)
     },
+    lateAccept: (key) => (standing(key) ? lateAccepts.get(key) : undefined),
+    oweHandoff(key) {
+      if (!standing(key) || handoffsOwed.has(key)) return settled
+      handoffsOwed.add(key)
+      return write().catch((error: unknown) => {
+        handoffsOwed.delete(key)
+        throw error
+      })
+    },
+    handoffOwed: (key) => standing(key) && handoffsOwed.has(key),
     takePending: awaitsTake,
     confirmTake(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
@@ -1179,7 +1232,7 @@ export function userTurnState(
       takePending.delete(key)
       return write()
     },
-    canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
+    canRecover: standing,
     async retireReservation(key) {
       const previous = receipts.get(key)
       if (previous === undefined) return settled

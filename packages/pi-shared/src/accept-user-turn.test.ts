@@ -23,6 +23,7 @@ import {
   acceptUserTurn,
   actOnAttempt,
   type HandledSendWords,
+  type LateAcceptReason,
   type QueuedRecovery,
   recoverReservations,
   resetUserTurnAcceptsForTests,
@@ -2553,7 +2554,7 @@ test("a handled attempt Dispatch holds never accepted and unanswered becomes the
     const accepted = await acceptUserTurn({
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
-      recordsHandoff: true,
+      recordsHandoff: () => true,
       dispatch: unacceptedDispatch(session.order, { accepts }),
       handledSends: {
         handledBeforeReceipts,
@@ -2590,6 +2591,119 @@ test("a handled attempt Dispatch holds never accepted and unanswered becomes the
     ]);
   }
 });
+
+// A late first accept states why it comes late, and Dispatch can fail it without committing it, as
+// a 503 does: the frame stays unresolved and keeps its reservation. The ordinary accept a retry
+// makes once Dispatch holds no acceptance, from a redelivered frame or from a recovery pass, states
+// the same reason, which the host saved with the reservation, so Dispatch takes it past its minute
+// as it would have taken the first, and the Send becomes the person's turn, never a card.
+for (const reason of ["behind_bridge_hold", "before_receipts"] as const) {
+  for (const retry of ["a redelivered frame", "a recovery pass"] as const) {
+    test(`a late first accept stating ${reason} that Dispatch fails uncommitted states it again on ${retry}'s accept, and the Send becomes the person's turn`, async () => {
+      const key = `${MESSAGE}#1`;
+      const order: string[] = [];
+      const accepts: { readonly handled?: string }[] = [];
+      const dispatch = unacceptedDispatch(order, {
+        accepts,
+        accept: () => {
+          if (accepts.length === 1) {
+            throw new DispatchServiceError("INTERNAL", 503, "Dispatch could not take the accept");
+          }
+          if (accepts.at(-1)?.handled === undefined) {
+            throw new DispatchServiceError(
+              "ACCEPT_STALE",
+              409,
+              "attempt 1 was requested more than a minute ago"
+            );
+          }
+          return acceptedAnswer(MESSAGE, { body: "stored words" });
+        },
+      });
+      const session = host({ handledAlready: reason === "before_receipts" ? [key] : [] });
+      /** The host's reservations, each with the reason its first accept stated for coming late. */
+      const reserved = new Map<string, LateAcceptReason | undefined>();
+      const reservations = {
+        canRecover: (attempt: string) => reserved.has(attempt),
+        handle: (attempt: string, delivery: DispatchDelivery, late?: LateAcceptReason) => {
+          session.handle(attempt, delivery);
+          reserved.set(attempt, late ?? reserved.get(attempt));
+        },
+        lateAccept: (attempt: string) => reserved.get(attempt),
+        retireReservation: (attempt: string) => {
+          reserved.delete(attempt);
+        },
+      };
+      const storedAtMs = ACCEPT_AT - 115_000;
+      const frame = (delivered: number, received: number) =>
+        acceptUserTurn({
+          ...session,
+          ...reservations,
+          dispatch,
+          rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+          frame: {
+            storedAt: new Date(storedAtMs).toISOString(),
+            storedAtMs,
+            delivered,
+            receivedAtMonotonicMs: ACCEPT_AT_MONOTONIC - received,
+          },
+          bridgeHeld: (from, to) =>
+            reason === "behind_bridge_hold" && ACCEPT_AT - 125_000 <= from && to <= ACCEPT_AT,
+          handledSends: {
+            handledBeforeReceipts: (attempt) =>
+              reason === "before_receipts" && handledBeforeReceipts(attempt),
+            words: noRowOfWords,
+          },
+        });
+      const wall = spyOn(Date, "now").mockImplementation(() => ACCEPT_AT);
+      const monotonic = spyOn(performance, "now").mockImplementation(() => ACCEPT_AT_MONOTONIC);
+      try {
+        await expect(frame(1, 1_000)).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+        expect(reserved.has(key)).toBe(true);
+        order.length = 0;
+        if (retry === "a redelivered frame") {
+          expect(await frame(2, 0)).toMatchObject({
+            receipt: "unwritten",
+            turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+          });
+        } else {
+          const handoffs: string[] = [];
+          const warnings: unknown[] = [];
+          await recoverReservations({
+            state: {
+              ...memoryReservations([]).state,
+              receiptAttempts: () => [...reserved.keys()],
+              retireReservation: reservations.retireReservation,
+              lateAccept: reservations.lateAccept,
+            },
+            commandRunning: () => false,
+            actorId: SESSION,
+            dispatch,
+            recovery: {
+              kind: "handoff",
+              handoff: async (accepted) => {
+                handoffs.push(accepted.turn.body);
+              },
+            },
+            warn: (_id, error) => {
+              warnings.push(error);
+            },
+          });
+          expect(warnings).toEqual([]);
+          expect(handoffs).toEqual(["stored words"]);
+        }
+      } finally {
+        wall.mockRestore();
+        monotonic.mockRestore();
+      }
+      expect(order).toEqual([`recover:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
+      expect(accepts).toEqual([
+        expect.objectContaining({ handled: reason }),
+        expect.objectContaining({ handled: reason }),
+      ]);
+      expect([...reserved.keys()]).toEqual([key]);
+    });
+  }
+}
 
 // Where the host's record of the words cannot be read, whether the host has the Send stays
 // undecided: the frame neither becomes the turn nor keeps its card, but stays unresolved, so the

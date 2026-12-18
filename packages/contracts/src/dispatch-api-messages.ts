@@ -112,7 +112,7 @@ export const messageDeliveryFields = {
   /** Whether the accepting session records its handoff of the Send (`pending`) and has
    *  recorded it (`recorded`, at `handed_over_at`). Absent for a session that records none, and
    *  from a Dispatch older than the field. A recorded handoff whose session is gone reads as
-   *  handed over and not yet known; a pending one as never handed over. */
+   *  handed over and not yet known; a pending one as holding no record of a handoff. */
   handoff: readReason(DeliveryHandoffSchema).nullable().optional(),
   handed_over_at: z.string().nullable().optional(),
   /** When Dispatch itself failed this attempt because its session was gone with neither a native

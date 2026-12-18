@@ -129,6 +129,9 @@ export type AcceptedUserTurnDelivery = {
       readonly receipt: "unwritten";
       /** Confirms a native write, never a queue or a pre-accept handled marker. */
       readonly confirmWrite: () => Promise<void>;
+      /** Dispatch's answer holds the attempt's handoff pending (`recordsHandoff`): Dispatch
+       *  serves the handoff record, and has none of this attempt yet. */
+      readonly handoffPending?: true;
     }
 );
 
@@ -226,6 +229,12 @@ export type UserTurnAcceptFrame = Pick<
   "storedAt" | "storedAtMs" | "delivered" | "receivedAtMonotonicMs"
 >;
 
+/** Why a frame's first accept of an attempt comes past Dispatch's minute, which the accept states
+ *  (`handled`) so that Dispatch takes it: a release before write receipts recorded the attempt
+ *  handled and never accepted it (`unacceptedHandledTurn`), or the frame waited behind the hold of
+ *  the host's bridge (`waitedBehindBridge`). */
+export type LateAcceptReason = "before_receipts" | "behind_bridge_hold";
+
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
   /** The frame as the host rendered it. */
@@ -239,8 +248,17 @@ export interface UserTurnAcceptOptions {
   readonly handled: (key: string) => boolean;
   /** Records the attempt as handled, awaited before Dispatch is asked so no later frame naming
    *  it can be accepted. The delivery comes with it for a host whose record names the message
-   *  and the attempt rather than the key. */
-  readonly handle: (key: string, delivery: DispatchDelivery) => void | Promise<void>;
+   *  and the attempt rather than the key. `late` is the reason the frame's first accept states
+   *  for coming late, where it states one: the host saves it with the reservation the record
+   *  makes (`lateAccept`), and a later record of the attempt that gives none keeps it. */
+  readonly handle: (
+    key: string,
+    delivery: DispatchDelivery,
+    late?: LateAcceptReason
+  ) => void | Promise<void>;
+  /** The reason the first accept of the reserved attempt `key` names stated for coming late, as
+   *  `handle` saved it with the reservation (`UserTurnReservations.lateAccept`). */
+  readonly lateAccept?: (key: string) => LateAcceptReason | undefined;
   /** The session's Dispatch for this one call, bounded by the host's accept timeout; undefined
    *  when Dispatch is not configured, which keeps the card and says nothing. */
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -274,10 +292,11 @@ export interface UserTurnAcceptOptions {
    *  and holds no reservation of (`handledTurn`). A host that gives none keeps every such frame's
    *  card. */
   readonly handledSends?: HandledSendRecovery | undefined;
-  /** Whether the host records each handoff of a Send in Dispatch before it happens
-   *  (`recordMessageDeliveryHandoff`), so its accept asks `handoff: "required"`: a gone session's
-   *  attempt then reads as handed over, or as never handed over, by that record. */
-  readonly recordsHandoff?: boolean;
+  /** Whether the host records the handoff of a Send it accepts now in Dispatch before it happens
+   *  (`recordMessageDeliveryHandoff`), so the accept asks `handoff: "required"`: Dispatch then
+   *  holds the handoff pending until that record, and a gone session's attempt reads by it. Read
+   *  at each accept: a host that cannot make the record for a while asks for none meanwhile. */
+  readonly recordsHandoff?: () => boolean;
   /** Whether the host's bridge held this session's lines unanswered without a break from `from`
    *  to `to`, each in milliseconds since the epoch on the host's clock, as the host's own record
    *  shows it across restarts. A host with no bridge gives none, and none of its frames states
@@ -572,11 +591,14 @@ function acceptedDelivery(
   if (turn === undefined || turn.messageId !== delivery.id) return undefined;
   const receipt = classifyUserTurnReceipt(answer);
   if (receipt === "legacy" || receipt === "written") return { delivery, turn, receipt };
+  const confirm = () => confirmWrite(dispatch, actorId, delivery.id, delivery.attempt);
+  if (receipt === "settled") return { delivery, turn, receipt, confirmWrite: confirm };
   return {
     delivery,
     turn,
     receipt,
-    confirmWrite: () => confirmWrite(dispatch, actorId, delivery.id, delivery.attempt),
+    confirmWrite: confirm,
+    ...(answer.handoff === "pending" ? { handoffPending: true as const } : {}),
   };
 }
 
@@ -585,6 +607,10 @@ export interface UserTurnReservations {
   receiptAttempts(): readonly string[];
   /** Drops the reservation of the attempt `key` names, which leaves no receipt to recover. */
   retireReservation(key: string): void | Promise<void>;
+  /** The reason the first accept of the reserved attempt `key` names stated for coming late,
+   *  saved with the reservation (`UserTurnAcceptOptions.handle`), which the unaccepted path's
+   *  accept states again (`recoverAttempt`). A host whose frames state none saves none. */
+  lateAccept?(key: string): LateAcceptReason | undefined;
   confirmReceipt(key: string): Promise<void>;
   nativeWritten(key: string): boolean;
   settleNativeWrite(key: string, confirm: () => Promise<void>): Promise<void>;
@@ -637,17 +663,19 @@ type AttemptRecovery =
  * withdrawal where its answer is owed (`finishWithdrawal`), and hands the Send to the host in no
  * case. An attempt whose unaccepted path this process already settled is never recovered again:
  * a frame of it makes that accept directly, and so does a pass for one whose withdrawal's answer
- * is owed, which asks Dispatch nothing else of it. A final refusal of either request retires the
  * reservation, and a final refusal of the accept also settles the path; a failure to retire
  * leaves the refusal final. The one exception is the accept's stale refusal of an attempt a Stop
  * withdrew (`withdrawn`), which settles the path and keeps the reservation (`stale-withdrawal`):
  * Dispatch judges an accept stale only once it found no acceptance of the attempt, and no later
  * accept of it can commit, so no answer of the Stop's reaches Dispatch unless this session posts
  * it. Any other failure throws, leaving the reservation to the next frame or pass.
- * `beforeFirstSend` is a frame's recipient check, run before each request's first POST.
+ * `beforeFirstSend` is a frame's recipient check, run before each request's first POST. The accept
+ * states the reason the attempt's first accept stated for coming late, which the host saved with
+ * the reservation (`lateAccept`): that accept may have failed without committing, and Dispatch
+ * takes this one past its minute for the same reason.
  */
 async function recoverAttempt(
-  reservations: Pick<UserTurnReservations, "retireReservation">,
+  reservations: Pick<UserTurnReservations, "retireReservation" | "lateAccept">,
   request: {
     readonly client: DispatchClient;
     readonly key: string;
@@ -658,7 +686,7 @@ async function recoverAttempt(
     /** Whether a Stop withdrew the attempt, read when Dispatch refuses its accept. */
     readonly withdrawn: () => boolean;
     /** Whether the host records its handoffs (`UserTurnAcceptOptions.recordsHandoff`). */
-    readonly recordsHandoff?: boolean | undefined;
+    readonly recordsHandoff?: (() => boolean) | undefined;
   }
 ): Promise<AttemptRecovery> {
   const { client, key, messageId, attempt, beforeFirstSend } = request;
@@ -676,11 +704,13 @@ async function recoverAttempt(
       }
     }
   }
+  const late = reservations.lateAccept?.(key);
   try {
     const answer = await client.acceptMessageDelivery(messageId, attempt, actor, {
       beforeFirstSend,
       writeReceipt: "required",
-      ...(request.recordsHandoff === true ? { handoff: "required" as const } : {}),
+      ...(request.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
+      ...(late === undefined ? {} : { handled: late }),
     });
     return { outcome: "unaccepted", answer };
   } catch (error) {
@@ -768,7 +798,7 @@ export async function recoverReservations(options: {
   readonly withdrawals?: UserTurnWithdrawals;
   /** Whether the host records its handoffs (`UserTurnAcceptOptions.recordsHandoff`), so a
    *  recovery's accept asks `handoff: "required"` as the frame's would. */
-  readonly recordsHandoff?: boolean;
+  readonly recordsHandoff?: () => boolean;
   /** Whether a live command holds this attempt. Read only inside its owned recovery step, so a
    *  command that started while the step waited is left to its running frame too. */
   readonly commandRunning: (key: string) => boolean;
@@ -1112,7 +1142,8 @@ function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolea
  * it and says the attempt was handled so, so Dispatch takes it past its minute, and a refusal that
  * shows the Send's outcome lies elsewhere makes it run in no form ("settled", `refusalSettles`).
  * Any other frame whose wait the host's bridge held throughout says that instead
- * (`waitedBehindBridge`).
+ * (`waitedBehindBridge`). The record saves the reason the accept states, so an unresolved accept's
+ * retry, which the unaccepted path makes (`recoverAttempt`), states it again.
  */
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
@@ -1131,7 +1162,13 @@ async function freshUserTurn(
   key: string,
   handledBefore?: DispatchClient
 ): Promise<AcceptedUserTurnDelivery | "settled" | undefined> {
-  await options.handle(key, delivery);
+  const handled: LateAcceptReason | undefined =
+    handledBefore !== undefined
+      ? "before_receipts"
+      : waitedBehindBridge(options, Date.now())
+        ? "behind_bridge_hold"
+        : undefined;
+  await options.handle(key, delivery, handled);
   let client = handledBefore;
   try {
     options.checkRecipient();
@@ -1151,12 +1188,6 @@ async function freshUserTurn(
     frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
       : undefined;
-  const handled =
-    handledBefore !== undefined
-      ? "before_receipts"
-      : waitedBehindBridge(options, Date.now())
-        ? "behind_bridge_hold"
-        : undefined;
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
@@ -1173,7 +1204,7 @@ async function freshUserTurn(
           }
         },
         writeReceipt: "required",
-        ...(options.recordsHandoff === true ? { handoff: "required" as const } : {}),
+        ...(options.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
         ...(handled === undefined ? {} : { handled }),
         timing,
       }
@@ -1250,6 +1281,8 @@ async function handledTurn(
     if (turn === undefined || turn.messageId !== delivery.id) {
       throw new Error("recovery answered without this message's stored body and mode");
     }
+    // Any write_receipt here (pending, written, unconfirmed, taken) is a receipts-taking plugin's
+    // accept, not an earlier release's, so it never runs again; the deadline answers a pending one.
     if (answer.write_receipt != null) return "settled";
     if (answer.accepted_as !== "user_turn") return undefined;
     const thread = await client.getMessageThread(delivery.id, options.actorId);

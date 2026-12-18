@@ -455,7 +455,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           checkRecipient: check,
           dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
           frame: frameOptions?.frame,
-          handle: state.handle,
+          handle: (key) => state.handle(key),
           handled: state.handled,
           handoffEnds: frameEnds,
           rendered,

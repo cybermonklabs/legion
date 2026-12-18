@@ -42,8 +42,9 @@ After an upgrade back, each dropped list costs this:
   Where a row holds its words, or Dispatch holds the reply reason `transcript_unread`, the frame hands Claude Code nothing and the attempt gets the cannot-tell reply.
   Otherwise it stays a card.
 
-- `receipt_states`, `unknown_writes`, `take_pending`, `take_confirmed`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them, a saved take's write-receipt retry included.
+- `receipt_states`, `unknown_writes`, `take_pending`, `take_confirmed`, `late_accepts`, `handoff_pending`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them, a saved take's write-receipt retry included.
   Each keeps the answer Dispatch already holds, and a frame of one that comes back is handled as above.
+  A Send whose handoff Dispatch holds pending, which the bridge still holds, has its handoff record asked for as any other's, so during a rollout a `404 NO_ROUTE` for it starts the ten-minute fallback, and the bridge writes it with no record.
 
 - `late_writes`: a Send answered "cannot tell yet" keeps that reply.
 

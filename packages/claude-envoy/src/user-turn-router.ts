@@ -981,9 +981,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   let recoverAgain = false
   /** When, on the turn state's clock, Dispatch's router last answered a handoff record `404
    *  NO_ROUTE` with no record taken since: until `HANDOFF_ROUTE_RECHECK_MS` after it, the bridge's
-   *  handoff lines are acknowledged with no record (`recordHandoff`). In memory, so a restarted
-   *  plugin asks the route again at once. */
+   *  handoff lines are acknowledged with no record (`recordHandoff`), and no accept asks for one
+   *  (`recordsHandoff`). In memory, so a restarted plugin asks the route again at once. */
   let handoffRouteAbsentAt: number | undefined
+  /** Whether a handoff record can be asked for now: false within `HANDOFF_ROUTE_RECHECK_MS` of
+   *  Dispatch's router answering one `404 NO_ROUTE`. */
+  const handoffRouteServed = (): boolean =>
+    handoffRouteAbsentAt === undefined ||
+    state.now() - handoffRouteAbsentAt >= HANDOFF_ROUTE_RECHECK_MS
+  /** Whether an accept made now asks Dispatch to hold its Send's handoff pending until the record
+   *  (`UserTurnAcceptOptions.recordsHandoff`): only beside a bridge that asks for the record, and
+   *  only while one can be made, since a pending handoff no record follows would read, once the
+   *  session is gone, as a Send it never handed over. */
+  const recordsHandoff = (): boolean => receiptBridge && handoffRouteServed()
   const inboxReceipts = options.inbox?.receipts
   inboxReceipts?.bind({
     saved: state.inboxHolds(),
@@ -998,7 +1008,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const key = late?.key ?? settledAttempt(hold)
       if (key !== undefined) {
         if (late === undefined) {
-          if (!state.canRecover(key) && !state.receiptConfirmed(key)) await state.handle(key)
+          // An attempt this session handled and holds no reservation of was retired: a Dispatch
+          // with no write receipts accepted it, its frame kept the card, or Dispatch refused it for
+          // good, so it has no receipt to post. Only the bounded history (`HANDLED_ATTEMPTS_MAX`)
+          // forgets such an attempt, which a settled line then reserves once more.
+          if (!state.canRecover(key) && !state.receiptConfirmed(key) && !state.handled(key)) {
+            await state.handle(key)
+          }
           await state.recordNativeWrite(key)
         }
         await state.confirmTake(key)
@@ -1028,7 +1044,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  record to make: it resolves at once, and stderr says so. A Dispatch whose router answers the
    *  record `404 NO_ROUTE` serves no handoff route and could not read a record, so the line is
    *  acknowledged with none rather than held for good: stderr says so once, and no record is asked
-   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. Every other refusal rejects. */
+   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. That holds for no attempt Dispatch
+   *  answered with its handoff pending (`UserTurnState.handoffOwed`): such a Dispatch serves the
+   *  route, so the `404 NO_ROUTE` comes from a replica of an older build in a mixed rollout, and
+   *  the record is asked for, and its line held, until Dispatch takes it. Every other refusal
+   *  rejects. */
   const recordHandoff = async (hold: InboxHold): Promise<void> => {
     const key = heldAttempt(hold)
     const attempt =
@@ -1043,8 +1063,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
       return
     }
-    const absentAt = handoffRouteAbsentAt
-    if (absentAt !== undefined && state.now() - absentAt < HANDOFF_ROUTE_RECHECK_MS) return
+    const owed = key !== undefined && state.handoffOwed(key)
+    if (!owed && !handoffRouteServed()) return
     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
     if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
     const started = Date.now()
@@ -1054,6 +1074,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       })
     } catch (error) {
       if (!handoffRouteAbsent(error)) throw error
+      if (owed) {
+        throw new Error(
+          `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older build during a rollout; the Send waits for the record: ${messageFor(error)}`,
+        )
+      }
       if (handoffRouteAbsentAt === undefined) {
         warn(
           `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
@@ -1674,18 +1699,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       frame,
-      handle: receiptBridge ? state.handleAwaitingTake : state.handle,
+      handle: (key, _delivery, late) =>
+        receiptBridge ? state.handleAwaitingTake(key, late) : state.handle(key, late),
       handoffEnds,
       handled: state.handled,
       handledSends: {
         handledBeforeReceipts: state.handledBeforeReceipts,
         words: sendWords,
       },
+      lateAccept: state.lateAccept,
       rendered,
       receiptConfirmed: state.receiptConfirmed,
-      // The bridge asks this session to record each handoff in Dispatch before it writes the
-      // Send to Claude Code (`handedOver`), so a gone session's Send reads by that record.
-      recordsHandoff: receiptBridge,
+      recordsHandoff,
       reservations: state,
       retireReservation: state.retireReservation,
       withdrawals,
@@ -2239,6 +2264,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const reconciled: UserTurnReservations = {
     receiptAttempts: () => state.receiptAttempts().filter((key) => !state.nativeUnknown(key)),
     retireReservation: state.retireReservation,
+    lateAccept: state.lateAccept,
     confirmReceipt: state.confirmReceipt,
     nativeWritten: state.nativeWritten,
     settleNativeWrite: state.settleNativeWrite,
@@ -2253,7 +2279,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       state: { ...reconciled, receiptAttempts: attempts },
       recovery: { kind: "native-only" },
       withdrawals,
-      recordsHandoff: receiptBridge,
+      recordsHandoff,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
@@ -2374,7 +2400,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       },
       recovery: { kind: "handoff", handoff: answerUnknownWrite },
       withdrawals,
-      recordsHandoff: receiptBridge,
+      recordsHandoff,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
@@ -2404,7 +2430,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         },
       },
       withdrawals,
-      recordsHandoff: receiptBridge,
+      recordsHandoff,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
@@ -2819,6 +2845,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (savedWrite) {
       if (confirmWrite !== undefined) void handSeenAgain(key, confirmWrite)
       return { handoff: startHandoff }
+    }
+    // Saved before the bridge has the line, whose handoff record it may ask for after a restart.
+    if (accept.receipt === "unwritten" && accept.handoffPending === true) {
+      await state.oweHandoff(key)
     }
     return plain(async () => {
       let outcome: PersonWriteOutcome

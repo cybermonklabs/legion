@@ -335,7 +335,10 @@ const writtenAtDispatch = new Set<string>()
  *  accept and each recovery fails as one Dispatch gives no answer to does; with `noAcceptance`,
  *  Dispatch answers each recovery that this session holds no acceptance of the attempt
  *  (`RECOVER_NO_ACCEPTANCE`); and with `threadFails`, each read of the Send's thread fails.
- *  `clock`, where given, is the turn state's clock as the router reads it (`UserTurnState.now`). */
+ *  `clock`, where given, is the turn state's clock as the router reads it (`UserTurnState.now`).
+ *  With `handoffPending`, the accept's and the recovery's answer hold the attempt's handoff
+ *  pending, as a Dispatch that serves the handoff record answers a session that records its
+ *  handoffs. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -352,6 +355,7 @@ async function pane(
     unanswered = false,
     noAcceptance = false,
     threadFails = false,
+    handoffPending = false,
     clock,
   }: {
     readonly stops?: boolean
@@ -368,6 +372,7 @@ async function pane(
     readonly unanswered?: boolean
     readonly noAcceptance?: boolean
     readonly threadFails?: boolean
+    readonly handoffPending?: boolean
     readonly clock?: () => number
   } = {},
 ) {
@@ -415,7 +420,7 @@ async function pane(
         )
       }
       acceptedAtDispatch.add(directory)
-      return accepted(id)
+      return handoffPending ? { ...accepted(id), handoff: "pending" } : accepted(id)
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["recover", id, attempt])
@@ -437,7 +442,9 @@ async function pane(
       }
       return writtenAtDispatch.has(directory)
         ? { ...accepted(id), write_receipt: "written" }
-        : accepted(id)
+        : handoffPending
+          ? { ...accepted(id), handoff: "pending" }
+          : accepted(id)
     },
     confirmMessageDeliveryWritten: async (
       id: string,
@@ -3724,5 +3731,224 @@ test("a held person's Send whose transcript_unread line carries the bridge's rep
     ])
   } finally {
     await session.close()
+  }
+})
+
+// A late first accept that states the bridge's hold, and that Dispatch fails without committing
+// it, leaves the Send's reservation in the turn state with that reason. A restarted plugin's retry,
+// the unaccepted path's accept once Dispatch holds no acceptance, states the hold again, so
+// Dispatch takes it past its minute, and the bridge gets the Send's own line and no card.
+test("a late first accept stating the bridge's hold that Dispatch fails uncommitted states it again on a restarted plugin's retry, and the Send runs as the person's own line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const agentLine = ["evt-agent", "uuid-agent"] as const
+  await userTurnState(userTurnStateFile(directory, SESSION), {
+    handled: [],
+    commands: [],
+    rows: [],
+  }).saveInboxHolds([agentLine], { since: Date.now() - 120_000, lines: [agentLine] })
+  const storedAt = new Date(Date.now() - 90_000).toISOString()
+  const first = await pane(directory, undefined, { unanswered: true })
+  try {
+    first.nats.emitRelay(SESSION, {
+      ...personSend(MESSAGE, 1),
+      seq: 1,
+      reply: "_INBOX.send-1",
+      delivered: 1,
+      storedAt,
+    })
+    expect(await first.nats.settled("_INBOX.send-1")).toBe("nak")
+    expect(first.acceptOptions).toEqual([
+      expect.objectContaining({ handled: "behind_bridge_hold" }),
+    ])
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const second = await pane(directory, new Set(), { staleAccepts: true, noAcceptance: true })
+  try {
+    second.nats.emitRelay(SESSION, {
+      ...personSend(MESSAGE, 1),
+      seq: 1,
+      reply: "_INBOX.send-2",
+      delivered: 2,
+      storedAt,
+    })
+    expect(await second.nats.settled("_INBOX.send-2")).toBe("done")
+    expect(second.acceptOptions).not.toEqual([])
+    for (const options of second.acceptOptions) {
+      expect(options).toMatchObject({ handled: "behind_bridge_hold" })
+    }
+    expect(inbox.sends()).toHaveLength(1)
+    expect(inbox.cards()).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
+
+// A Dispatch with no receipt routes answers an accept with no write receipt, so the plugin keeps
+// no reservation of the attempt it handled, and that Dispatch answers both the write receipt and a
+// recovery 404 NO_ROUTE. The bridge's settled line of that Send's line is acknowledged with no
+// reservation made again, so no recovery pass asks that Dispatch to recover the attempt, each
+// heartbeat, and no write receipt is posted.
+test("a settled line of a Send this session handled and holds no reservation of, as behind a Dispatch with no receipt routes, reserves nothing, and no recovery pass asks to recover it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      inbox_holds: [["other", "other-row"]],
+      handled: [KEY],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+    }),
+  )
+  const noReceiptRoute = Promise.reject(
+    new DispatchServiceError("NO_ROUTE", 404, "no route for POST /api/v1/messages/written"),
+  )
+  noReceiptRoute.catch(() => undefined)
+  const session = await pane(directory, new Set(), { writePosts: { before: noReceiptRoute } })
+  try {
+    await inbox.settle({ id: MESSAGE, uuid: inboxAttemptUUID({ messageId: MESSAGE, attempt: 1 }) })
+    await until("the settled line's acknowledgement", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    expect((await readUserTurnState(file)).receipt_states ?? []).toEqual([])
+    await session.router().recover()
+    await session.router().recover()
+    expect(session.dispatchCalls).toEqual([])
+    expect(session.posts).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// While Dispatch's router answers the handoff record 404 NO_ROUTE, no handoff record can be made,
+// so an accept asks for none: Dispatch then holds no handoff pending that a gone session's Send
+// would read by. The first accept HANDOFF_ROUTE_RECHECK_MS after that answer asks for it again, as
+// its handoff line asks for the record again.
+test("a Send accepted within HANDOFF_ROUTE_RECHECK_MS of Dispatch's router answering a handoff record 404 NO_ROUTE asks for no handoff record, and the first accept after it asks again", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    expect(await session.nats.settled("_INBOX.send")).toBe("done")
+    now += HANDOFF_ROUTE_RECHECK_MS - 1
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 2,
+      reply: "_INBOX.other",
+    })
+    expect(await session.nats.settled("_INBOX.other")).toBe("done")
+    now += 1
+    session.answerHandoffsWith(undefined)
+    session.nats.emitRelay(SESSION, {
+      ...personSend(THIRD_MESSAGE, 1),
+      seq: 3,
+      reply: "_INBOX.third",
+    })
+    expect(await session.nats.settled("_INBOX.third")).toBe("done")
+    expect(
+      session.acceptOptions.map((options) =>
+        typeof options === "object" && options !== null && "handoff" in options
+          ? options.handoff
+          : undefined,
+      ),
+    ).toEqual(["required", undefined, "required"])
+    expect(session.handoffsRecorded).toEqual([[THIRD_MESSAGE, 1]])
+  } finally {
+    await session.close()
+  }
+})
+
+// A Dispatch that answered the accept with the attempt's handoff pending serves the handoff record,
+// so a 404 NO_ROUTE for that record comes from a replica of an older build, in a mixed rollout:
+// the Send and the line behind it stay held, the record is asked again, no fallback starts, and
+// the next Send's accept still asks for its handoff record.
+test("a Send whose accept answered its handoff pending stays held, with the line behind it, while its record is answered 404 NO_ROUTE, until Dispatch records it, and no fallback starts", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  const session = await pane(directory, undefined, { handoffPending: true })
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 2,
+      reply: "_INBOX.agent",
+    })
+    await until(
+      "the handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    expect(inbox.written).toEqual([])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toEqual([])
+    session.answerHandoffsWith(undefined)
+    for (const reply of ["_INBOX.send", "_INBOX.agent"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 3,
+      reply: "_INBOX.other",
+    })
+    expect(await session.nats.settled("_INBOX.other")).toBe("done")
+    expect(writtenLines(inbox)).toEqual([MESSAGE, "evt-42", OTHER_MESSAGE])
+    expect(session.handoffsRecorded).toEqual([
+      [MESSAGE, 1],
+      [OTHER_MESSAGE, 1],
+    ])
+    expect(session.acceptOptions).toEqual([
+      expect.objectContaining({ handoff: "required" }),
+      expect.objectContaining({ handoff: "required" }),
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// The turn state keeps that the accept answered the handoff pending, so after a plugin restart the
+// bridge's handoff line of the Send it holds, which comes before any frame of the Send returns to
+// say so again, is a mixed rollout's too: a 404 NO_ROUTE keeps the line held and starts no
+// fallback, and the record is asked again until Dispatch takes it.
+test("after a plugin restart, the handoff record of a held Send whose accept answered its handoff pending is asked again on 404 NO_ROUTE, and the line stays held until Dispatch records it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const first = await pane(directory, undefined, { handoffPending: true })
+  try {
+    first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const opened = inbox.receipts.length
+  const second = await pane(directory, new Set())
+  second.answerHandoffsWith(noHandoffRoute)
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await inbox.handoff()
+    await until(
+      "the handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(second).length > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    expect(second.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toEqual([])
+    second.answerHandoffsWith(undefined)
+    await until("the handoff's acknowledgement", () => handoffAcks(inbox).length > 0)
+    expect(second.handoffsRecorded).toEqual([[MESSAGE, 1]])
+  } finally {
+    await second.close()
   }
 })
