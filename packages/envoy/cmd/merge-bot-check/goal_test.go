@@ -110,6 +110,20 @@ func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 	}
 }
 
+// Final10048's D4 plant: GitHub's commits/pulls answer gives #1's merge commit, landed-1, to #8, a
+// fast-forward into a scratch branch, and #1's receipt is gone. #1 merged into main by its facts,
+// so a commit its answer gives to another is UNKNOWN naming #1, never a listing outside the count
+// that also lets #1's missing receipt pass unread.
+func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) {
+	t.Parallel()
+	r := readFixture[goalRecord](t, "goal", "merge-commit-owner-swapped")
+	out := checkGoal(&r, options{})
+	want := "#1 merged at 2026-12-09T07:00:00Z in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit landed-1 to #8"
+	if !slices.Contains(out.unknown, want) || strings.Contains(strings.Join(out.summary, "\n"), "#1 into main") {
+		t.Errorf("unknown %q, summary %q; want %q and #1 never listed outside the count", out.unknown, out.summary, want)
+	}
+}
+
 // The plan's top-starved.json is built in memory (goalTopStarvedRecord) and replayed from a file:
 // the highest-ranked ready pull request is unmerged all week while 700 lower-ranked ones each merge
 // within an hour, and the one failure is the hourly reading at which #1 has waited over 4 hours.

@@ -550,10 +550,11 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 // (merge_commit_sha). Where the history can place merges (onMain not nil), a first-parent commit
 // belongs to the one merged pull request its commits/pulls answer names with a matching
 // merge_commit_sha (goalCommit.merge): another whose merge_commit_sha is that commit, a
-// fast-forward onto it as cybermonklabs/legion's #9432 was onto #8503's commit, did not merge into
-// main and is listed outside the count. A merge into main by its facts, base main or not read,
-// whose merge commit main's history does not hold is UNKNOWN; and a merge into another branch,
-// whose merge commit main does not hold, is listed in the report and outside the count. Anything
+// fast-forward onto it into another base as cybermonklabs/legion's #9432 was onto #8503's commit,
+// did not merge into main and is listed outside the count, while one whose facts merge it into
+// main, base main or not read, is UNKNOWN. A merge into main by its facts whose merge commit
+// main's history does not hold is UNKNOWN; and a merge into another branch, whose merge commit
+// main does not hold, is listed in the report and outside the count. Anything
 // UNKNOWN names the pull request, never a merge dropped from merges a day or a merged pull request
 // read as still waiting; so is a number the search lists more than once.
 func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
@@ -596,6 +597,10 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 			// goalCheckHistory names why main's history cannot place merges.
 		case onHistory && number == 0:
 			// goalCheckHistory names the commit whose pull request cannot be read.
+		case onHistory && number != pr.Number && (pr.Base == goalMainBranch || pr.Base == ""):
+			// A merge into main by its facts must own its commit; decision (b)'s listing is for a
+			// fast-forward into another base.
+			out.unread("#%d merged at %s in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, pr.MergeCommitSHA, number)
 		case onHistory && number != pr.Number:
 			fastForwards = append(fastForwards, fmt.Sprintf("#%d into %s (commit %.12s, #%d's merge)", pr.Number, pr.Base, pr.MergeCommitSHA, number))
 		case onHistory:

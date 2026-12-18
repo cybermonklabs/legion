@@ -133,8 +133,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   inside it must be in the search and carry its merge commit. A first-parent commit belongs to the
   one merged pull request its commits/pulls answer names with a matching `merge_commit_sha`: another
   pull request whose `merge_commit_sha` is that commit did not merge into `main`, and the report
-  lists it outside the count. On cybermonklabs/legion #9432 was such a pull request: a
-  fast-forward into a scratch branch whose head was #8503's squash commit. Each merge `main`'s history
+  lists it outside the count when its facts merge it into another branch. On cybermonklabs/legion
+  #9432 was such a pull request: a fast-forward into a scratch branch whose head was #8503's
+  squash commit. One whose facts merge it into `main` (base `main` or not read) while the answer
+  gives its commit to another pull request gives UNKNOWN naming it. Each merge `main`'s history
   counts whose facts goal did not read, as the week before's, must be listed by a merged search,
   so a short or broken week-before search over merges `main` shows is never read as a floor of 0,
   while a genuinely empty week, its history empty too, keeps the floor of 0. A merge into `main` by
