@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  `.omp-pin` moves from `v18.18.6-sami.20261216-034156` to Oh My Pi `v18.18.6-sami.20261218-062443`
-  (`12664cc5`) of cybermonklabs/oh-my-pi, for worker images. The two releases since the previous
+  `.omp-pin` moves from `v18.18.6-sami.20261216-034156` to Oh My Pi `v18.18.6-sami.20261218-162745`
+  (`10ddcaea`) of cybermonklabs/oh-my-pi, for worker images. The three releases since the previous
   pin, each a hotfix on the one before, carry these member changes:
 
   `20261218-014014` (`eceee3e9`):
@@ -34,14 +34,15 @@ body: |-
 
   - The roster rescan is faster (`3cde59e4`). In a session tree of many subagent transcripts, an
     `agent://` read, a `history://` read or search, a message to a parked or unknown agent and a
-    subagent start still wait when the roster is stale, as after each subagent that ends. The
-    rescan still walks the whole tree, but skips the awaited tombstone probe for each transcript
-    whose ref is already registered, defers the listing of its sidecars until needed, and yields to
-    the event loop after each 16 ms of running without an awaited read; an `agent://` lookup or
-    completion lists the agents' output directories in place instead of awaiting each in turn, a
-    lookup stopping at the first directory that has the output. In a busy process with 2,341
-    transcripts those calls had waited 15 minutes to 2 hours; with 2,400 transcripts and the event
-    loop blocked 20 ms a turn, the fork's measurement put a rescan at about 1.2 s instead of 113 s.
+    subagent start still wait when the roster is stale, as after a subagent that is not kept alive
+    ends. The rescan still walks the whole tree, but skips the awaited tombstone probe for each
+    transcript whose ref is already registered, defers the listing of its sidecars until needed,
+    and, between transcripts, yields to the event loop once 16 ms have passed since it last did; an
+    `agent://` lookup or completion lists the agents' output directories in place instead of
+    awaiting each in turn, a lookup stopping at the first directory that has the output. In a busy
+    process with 2,341 transcripts those calls had waited 15 minutes to 2 hours; with 2,400
+    transcripts and the event loop blocked 20 ms a turn, the fork's measurement put a rescan at
+    about 1.2 s instead of 113 s.
   - Oh My Pi's check of whether a live session holds a transcript (the roster scan, the check before
     a parked agent is revived, the roster latch; `session-storage.ts`'s `sessionJournalLiveness`)
     queries the transcript's session lease where it can. There the check neither creates a lock
@@ -50,8 +51,20 @@ body: |-
     of 90 s. On Windows, or where the query is unavailable, the check tries to take the lease and
     releases it if it took it, as before.
 
+  `20261218-162745` (`10ddcaea`):
+
+  - When `max_output_tokens` cuts an OpenAI Responses turn inside a function call, the turn now
+    ends at `length`, and the agent does not run the unfinished call, whose arguments were
+    `{__parseError, __rawJson}`; the length path answers the call and samples again (`635516a7`,
+    `2691b8ad`). A call whose `.done` arguments parse, in a completed output item, still runs, `{}`
+    and JSON that is not an object included. Not fixed in this release: omp's own Responses gateway
+    encoder marks a cut item completed; an incomplete custom or computer call still ends the turn
+    at tool use; without `output_item.done`, an `incomplete` status in the terminal output is
+    ignored, and a blank arguments `.done` alone counts as complete; and the length recovery inside
+    a run has no limit on consecutive cuts.
+
   The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
-  `docs/session.md` are the same at `…034156` and `…062443`; the one changed file under
+  `docs/session.md` are the same at `…034156` and `…162745`; the one changed file under
   `src/session/` is `session-storage.ts`, the lease query above), so a deployment already on
   `18.18.6-sami.20261216-034156` needs no run of the session database's owner login (which makes a
   new table before agent logins use it) before this one.
