@@ -82,7 +82,8 @@ func (f slashWordsFixture) search(t *testing.T, q, kind, mode string) displaymod
 	return searchResponse(t, f.handler, url.Values{"q": {q}, "kind": {kind}, "project": {slashWordsProject}, "keywords_only": {mode}}.Encode())
 }
 
-func searchResultIDs(body displaymodel.SearchResponse) []string {
+// slashWordsResultIDs is the id of each result of body, in its order.
+func slashWordsResultIDs(body displaymodel.SearchResponse) []string {
 	ids := make([]string, 0, len(body.Results))
 	for _, result := range body.Results {
 		ids = append(ids, result.ID)
@@ -106,7 +107,7 @@ func TestAWordJoinedBySlashesIsFoundByEachOfItsWords(t *testing.T) {
 	f := seedSlashWords(t)
 	for _, mode := range []string{"true", "false"} {
 		if body := f.search(t, "write the spec for legion", "issue", mode); len(body.Results) == 0 || body.Results[0].ID != f.titled {
-			t.Errorf("keywords_only=%s: q=\"write the spec for legion\" answers %v; want %s first", mode, searchResultIDs(body), f.titled)
+			t.Errorf("keywords_only=%s: q=\"write the spec for legion\" answers %v; want %s first", mode, slashWordsResultIDs(body), f.titled)
 		}
 		for _, row := range []struct{ q, kind, id string }{
 			{"legion", "issue", f.titled},
@@ -117,8 +118,8 @@ func TestAWordJoinedBySlashesIsFoundByEachOfItsWords(t *testing.T) {
 			// a match by its host alone, which every github.com URL shares, does not count.
 			{`"` + slashWordsLinkURL + `"`, "comment", f.comment},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(slashWordsResultIDs(body), row.id) {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, slashWordsResultIDs(body), row.id)
 			}
 		}
 	}
@@ -141,8 +142,8 @@ func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
 			{slashWordsPath, "document", f.document},
 			{`"` + slashWordsPath + `"`, "document", f.document},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(slashWordsResultIDs(body), row.id) {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, slashWordsResultIDs(body), row.id)
 			}
 		}
 	}
@@ -164,7 +165,7 @@ func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 	const project = "RPHRASE"
 	key := createInteractionIssue(t, handler, project, "Notes on alpha/bravo then charlie/delta zulu", "").Key
 	ids := func(q, mode string) []string {
-		return searchResultIDs(searchResponse(t, handler,
+		return slashWordsResultIDs(searchResponse(t, handler,
 			url.Values{"q": {q}, "kind": {"issue"}, "project": {project}, "keywords_only": {mode}}.Encode()))
 	}
 	for _, mode := range []string{"true", "false"} {
