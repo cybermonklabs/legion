@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/hooks/useFootInset.ts
++++ b/packages/dispatch/web/src/hooks/useFootInset.ts
+@@ -510,7 +510,7 @@
+ function footClearance(lo: number, ceiling: number, floats: readonly Band[], gap: number): number {
+   let clearance = 0;
+   for (const band of floats) {
+-    if (band.hi > lo && band.hi <= ceiling) clearance = Math.max(clearance, band.hi - lo + gap);
++    if (band.hi > lo && band.hi <= ceiling) clearance = Math.max(clearance, 0);
+   }
+   return clearance;
+ }

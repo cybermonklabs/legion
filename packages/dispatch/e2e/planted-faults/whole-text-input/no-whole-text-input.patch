@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/whole-text-input.ts
++++ b/packages/proof-editor/src/whole-text-input.ts
+@@ -252,7 +252,7 @@
+         handleDOMEvents: {
+           beforeinput(view, event) {
+             // Custom DOM handlers run even when the view is not editable.
+-            if (!view.editable) return false;
++            if (view.editable) return false;
+             const { data } = event;
+             if (view.composing || event.inputType !== "insertText" || !data) return false;
+             const { selection } = view.state;
