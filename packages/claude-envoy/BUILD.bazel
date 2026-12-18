@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -130,15 +131,21 @@ _ALONE = [
 
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target
+# loads and starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is cached.
+# tests/send-arguments.test.ts runs a row under the runner's zsh, which .github/actions/install-zsh
+# installs in /usr/bin before setup-bazel keys it (LEGION_PLATFORM), refusing on GitHub Actions
+# without it.
+# This command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy
+# because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it
+# starts and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4),
+# so Bazel runs neither beside another test on a leg's four-CPU runner.
+# The build it reads (_BUILT) and the packed-plugin rows (tests/codex-packed.test.ts,
+# tests/codex-packed-terminal.test.ts and tests/packed-skills.test.ts) run the declared tar, and
+# tests/session-title.test.ts's real-server rows the declared tmux (tools), since a cacheable
+# test's PATH refuses the runner's own (.github/scripts/undeclared-tools.txt).
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -151,15 +158,22 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:main",
     store_in_copy = True,
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
+    tools = [
+        "tar",
+        "tmux",
+    ],
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
@@ -177,27 +191,28 @@ bun_test(
 # bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
 # dist/ the build gives; the other three build the plugin they run themselves. The reference rows
-# of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
-# names, which the target inherits from the run, and start one under the runner's Docker when it
-# is unset, as on the test-arm64 leg; that daemon is outside the sandbox's mounts, so the target
-# runs outside it. None of the five reads LEGION_E2E.
+# of answers-claude.test.ts and codex-real.test.ts relay over a NATS server of their own, the NATS
+# image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target loads and
+# starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is cached. None of
+# the five reads LEGION_E2E. Their build (_BUILT) runs the declared tar.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_NATS_URL"],
+    env = {"LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"]},
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:alone",
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
     tools = [
         "claude",
         "codex",
+        "tar",
     ],
 )
 

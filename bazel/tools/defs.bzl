@@ -55,8 +55,10 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
-    # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
-    # test hands docker itself.
+    # Docker Compose: the release production's hosts install (packages/envoy/deploy/scripts), and
+    # 2.12.2, the oldest release the deploy scripts support, each a plugin binary a test runs
+    # straight.
+    "docker_compose": struct(files = {"DOCKER_COMPOSE": "//bazel/tools:docker_compose"}),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     # The programs gcp:ClusteredNatsHub's live tests run (packages/envoy/infra/gcp), each in its
@@ -144,6 +146,14 @@ TOOLS = {
     # The push rig runs it by that variable and never by name, so it puts nothing on PATH.
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # Pyflakes for the runner's python3: bazel/tools/pyflakes/pyflakes first on PATH, which runs
+    # `python3 -m pyflakes` with LEGION_PYFLAKES, the repository's root, ahead on PYTHONPATH, so
+    # actionlint's `pyflakes` reads the release its row pins and no host copy.
+    "pyflakes": struct(
+        path = ["//bazel/tools:pyflakes/pyflakes"],
+        dirs = {"LEGION_PYFLAKES": "//bazel/tools:pyflakes_row"},
+        data = ["@pyflakes//:pyflakes"],
+    ),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
     "pyyaml": struct(

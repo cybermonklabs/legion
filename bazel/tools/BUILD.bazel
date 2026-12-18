@@ -10,10 +10,12 @@ load(":quint_home.bzl", "quint_home")
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
+# pyflakes/pyflakes: the pyflakes tool's program, whose directory with-tools.sh puts on PATH.
 exports_files(
     [
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "pyflakes/pyflakes",
         "with-tools.sh",
     ],
     visibility = ["//visibility:public"],
@@ -295,6 +297,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "docker_compose",
+    repository = "docker_compose",
+    target = "docker-compose",
+)
+
+linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
@@ -318,6 +326,15 @@ linux_tool(
     repository = "lean",
     row = False,
     target = "toolchain",
+)
+
+# Pyflakes's row, the line naming the release @pyflakes holds: one repository for both CPUs, since
+# the package is pure Python. Its directory is the repository's root, which the pyflakes tool names
+# in LEGION_PYFLAKES.
+alias(
+    name = "pyflakes_row",
+    actual = "@pyflakes//:ci_tools_row.txt",
+    visibility = ["//visibility:public"],
 )
 
 # PyYAML's row, the line naming the release @pyyaml holds: one repository for both CPUs, since the
@@ -476,6 +493,7 @@ _PINS = {
         ],
         "codex": ["codex"],
         "crane": ["crane"],
+        "docker_compose": ["docker_compose"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "gh": ["gh"],
         "go": [],
@@ -500,6 +518,7 @@ _PINS = {
         "postgresql_server": [],
         "prepush_strace": [],
         "pulumi": ["pulumi"],
+        "pyflakes": ["pyflakes"],
         "pyyaml": ["pyyaml"],
         "quint": [
             "quint",

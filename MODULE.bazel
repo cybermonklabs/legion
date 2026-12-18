@@ -89,10 +89,35 @@ oci.pull(
 )
 
 # The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
-# //packages/envoy-client:bun_test starts.
+# //packages/envoy-client:bun_test and //packages/claude-envoy:bun_test and :bun_test_alone start,
+# and testnats.LegacyImage, which //packages/envoy/internal/bus:bus_natslive_test starts.
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The nats-2.15.4 row: testnats.Image, the scratch image, which the natslive tests of
+# packages/envoy start (packages/envoy/internal/testnats/image.go).
+oci.pull(
+    name = "ci_nats_2_15_4",
+    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the clustered hub's server, which the natslive
+# tests of packages/envoy start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -103,6 +128,8 @@ use_repo(
     oci,
     "ci_busybox",
     "ci_nats_2_10",
+    "ci_nats_2_15_4",
+    "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
 )
 
@@ -359,6 +386,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "docker_compose_linux_amd64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose",
+)
+
+ci_tools_archive(
+    name = "docker_compose_linux_arm64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose-aarch64",
+)
+
+ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -446,6 +489,17 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pyyaml",
     strip_prefix = "pyyaml-{version}/lib",
+)
+
+# Pyflakes, the source distribution's pyflakes package: pure Python, so one repository serves both
+# CPUs. Its root, the directory of ci_tools_row.txt, is what LEGION_PYFLAKES names (bazel/tools/
+# defs.bzl's pyflakes tool).
+ci_tools_archive(
+    name = "pyflakes",
+    build_file_content = 'filegroup(name = "pyflakes", srcs = glob(["pyflakes/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyflakes",
+    strip_prefix = "pyflakes-{version}",
 )
 
 # Node.js whole: npm and npx are links from bin/ into lib/node_modules, so the tree is every file of
