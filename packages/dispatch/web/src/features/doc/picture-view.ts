@@ -1,6 +1,11 @@
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
+import {
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ProseMirrorNode,
+  TextSelection,
+} from "@legion/proof-editor";
 
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
@@ -8,6 +13,7 @@ import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  pendingPictureSpec,
   pictureReference,
   referenceHref,
   shortForm,
@@ -95,9 +101,10 @@ export type WatchPicture = (
  * `fallbackLink`; a version-less source shows that link while no latest version is known, and a
  * source that names something other than an artifact is that link at once. `placeCaretAfter` puts
  * the editor's caret just after the node, which the link calls on a primary-button mousedown (the
- * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
- * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
- * `toDOM`, as today, which puts a linked picture inside its link's anchor.
+ * comment in `fallbackLink` says why). Any other source except a pending one
+ * (`pendingPictureSpec`) - a picture on another website, a relative path, a `dispatch://` string
+ * the reference grammar refuses - is drawn by the schema's own `toDOM`, which puts a linked
+ * picture inside its link's anchor.
  *
  * A picture whose node holds a link (`[![shot.png](dispatch://…@v1)](https://u.com)`) is drawn
  * inside the anchor the schema's own drawing puts around a linked picture (`pictureLinkAnchor`),
@@ -113,6 +120,15 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  const pending = pendingPictureSpec(node.attrs);
+  if (pending !== undefined) {
+    const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
+    dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
+    dom.style.borderRadius = "0.25rem";
+    dom.style.padding = "0 0.25rem";
+    return { dom };
+  }
+
   const picture = pictureReference(node.attrs);
   if (picture === undefined) {
     const toDOM = node.type.spec.toDOM;

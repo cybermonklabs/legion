@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "document": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "line": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "document",
+    "artifact_id",
+    "issue",
+    "version",
+    "line"
+  ],
+  "type": "object"
+}

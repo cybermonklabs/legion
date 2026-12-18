@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"reflect"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A person's answer is held once, on the ask's node, and no reader of this build reads it from an
@@ -32,15 +32,15 @@ import (
 // anotherBuildServes reports whether processes.Live, read through q, lists a process of a build
 // that still reads an ask's state and answer from the attributes of its block: one whose
 // registered schema version is below the version at which answers left the markdown
-// (answersLeftTheMarkdown). That version is fixed, `decision`'s since, the one this release
-// introduced: the release before reads the version below it, so a process of it makes two builds,
-// and so does a process of a build older still, which registers no schema number at all and
-// whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process at
-// that version or past it reads every answer from the server, as this build does, so to this
-// guard the fleet is one build however many commits and schema versions it serves: a later
-// release, at the version the next slice sets, which still holds this guard, reads a process of
-// this release as one of its own fleet rather than as a reader of block attributes, and writes
-// them back into nobody's documents.
+// (answersLeftTheMarkdown). That version is fixed: the `decision` type's since, the version of the
+// release that took the answer out of the markdown. A process of a release below it makes two
+// builds, and so does a process of a build older still, which registers no schema number at all
+// and whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process
+// at that version or past it - this build's among them, whatever version its own schema reads -
+// reads every answer from the server, as this build does, so to this guard the fleet is one
+// build however many commits and schema versions it serves: a later release, which still holds
+// this guard, reads a process of this release as one of its own fleet rather than as a reader of
+// block attributes, and writes them back into nobody's documents.
 //
 // The rule reads the schema numbers, never the commits among themselves, for two reasons. This
 // process writes documents before it registers - main restores the decided wordings, repairs the
@@ -53,12 +53,23 @@ import (
 // row without its node; this guard is the ask attributes' alone. A database no process registers
 // in, as a docs test's is, lists none and holds no other build either.
 //
+// Where q is the transaction a ledger queues the writes of (queueFor), the live processes are the
+// ones an answer's or a resolution's copies read read ahead of its block write where it did
+// (blockWriteReads), which this takes rather than reading them again.
+//
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) {
-	live, err := processes.Live(ctx, q)
-	if err != nil {
-		return false, err
+func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
+	var live []processes.Process
+	ahead := false
+	if tx, inTransaction := q.(pgx.Tx); inTransaction {
+		live, ahead = queueFor(ctx, tx).takeLiveAhead()
+	}
+	if !ahead {
+		var err error
+		if live, err = processes.Live(ctx, q); err != nil {
+			return false, err
+		}
 	}
 	left := answersLeftTheMarkdown()
 	for _, process := range live {
@@ -69,13 +80,118 @@ func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) 
 	return false, nil
 }
 
+// blockWriteReads are the reads the write of a block ask's state into its block makes
+// (KeepAskBlockInStep) after its retire check and before any lock of the document, which every
+// route that makes that write sends ahead of it with its copies read (SettleCopiesOf,
+// lockedCopiesOf), one round trip, and keeps on the ledger for it: the live processes
+// anotherBuildServes reads (processes.QueueLive), and, where the transaction holds no write to the
+// document yet, the room-sync members its live write's flush reads, with whether this connection
+// holds the document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
+// the document owner's lock and the copy lock, and before the document's lock, where the write
+// reads them too. Each is taken by the first read it stands in for (Ledger.takeLiveAhead,
+// Ledger.takeMembersAhead), and the members are dropped once the transaction takes the
+// document's lock (lockDocumentRoom), which their read no longer answers for.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+type blockWriteReads struct {
+	ledger  *Ledger
+	room    string
+	live    []processes.Process
+	members *roomMembersRead
+}
+
+// readAheadOfBlockWrite takes, in tx, the owner's lock of the document artifactID, whose ask block
+// KeepAskBlockInStep writes next, with the read beside it of whether the issue is open and the
+// document retired (lockArtifactOwner): the first lock and read that write makes, which the ledger
+// keeps for its retire check and its live write. It answers the reads that write makes after them
+// (blockWriteReads), for the copies read before it to send in its batch, and nil, with no lock
+// taken, where no ledger queues tx's writes. A retired document's block is written nothing, so
+// its reads answer nil too.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*blockWriteReads, error) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return nil, nil
+	}
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	if err != nil || owner.Retired {
+		return nil, err
+	}
+	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
+}
+
+// queue queues the reads in b.
+func (r *blockWriteReads) queue(b *pgx.Batch) {
+	processes.QueueLive(b, &r.live)
+	if r.ledger.liveWriteFor(r.room) == nil {
+		r.members = &roomMembersRead{}
+		queueRoomQueryMembers(b, r.room, true, r.members)
+	}
+}
+
+// keep keeps on the ledger what the reads found, once the batch that held them has run.
+func (r *blockWriteReads) keep() {
+	r.ledger.liveAhead = &r.live
+	if r.members != nil {
+		if r.ledger.membersAhead == nil {
+			r.ledger.membersAhead = make(map[string]roomMembersRead, 1)
+		}
+		r.ledger.membersAhead[r.room] = *r.members
+	}
+}
+
+// takeLiveAhead is the live processes a copies read read ahead of a block write (blockWriteReads),
+// which it takes; false where none was read, and once the write phase has begun.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) takeLiveAhead() ([]processes.Process, bool) {
+	if l == nil || l.sealed || l.liveAhead == nil {
+		return nil, false
+	}
+	live := *l.liveAhead
+	l.liveAhead = nil
+	return live, true
+}
+
+// takeMembersAhead is the room-sync members of room a copies read read ahead of a block write
+// (blockWriteReads), which it takes; false where none was read, and once the write phase has
+// begun.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) takeMembersAhead(room string) (roomMembersRead, bool) {
+	if l == nil || l.sealed {
+		return roomMembersRead{}, false
+	}
+	read, ahead := l.membersAhead[room]
+	delete(l.membersAhead, room)
+	return read, ahead
+}
+
+// dropMembersAhead drops the room-sync members of room read ahead of a block write
+// (blockWriteReads), once the transaction has taken room's lock (lockDocumentRoom).
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) dropMembersAhead(room string) {
+	if l != nil {
+		delete(l.membersAhead, room)
+	}
+}
+
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from
-// its block: the `decision` type's since, read off the installed schema, which is the version of
-// the release that took the answer out of the markdown. A later schema keeps that since as it
-// keeps every element's, so the bound stays where it is when a later build raises its own
-// version, and does not move with the build reading it. A manifest that declares no `decision`
-// type - only one a test installs in place of this build's - bounds the fleet at its own version.
-// It serves anotherBuildServes alone, and goes with it.
+// its block: the version that introduced the `decision` type, read off the installed schema (its
+// since), the version of the release that took the answer out of the markdown. The rule bounds
+// the fleet at the `decision` type's since and not at this build's own version, which a later
+// bump of the block schema moves past it: a process at that since reads every answer from the
+// server and counts as this fleet, and one below it does not. A later schema keeps that since as
+// it keeps every element's, so the number does not move with the build reading it. A manifest
+// that declares no `decision` type - only one a test installs in place of this build's - bounds
+// the fleet at its own version. It serves anotherBuildServes alone, and goes with it.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
@@ -84,16 +200,6 @@ func answersLeftTheMarkdown() int {
 		return versions.Since
 	}
 	return pmdoc.SchemaVersion()
-}
-
-// storedAskAttributes is the server attributes of an ask block that its markdown carries, read off
-// the block schema, which names each once: the seven of the eight a version can store - state,
-// answered_by, answered_at, selected, answer, copied_from and copied_from_document - and never
-// `invalid`, which no rendering writes (pmdoc.BlockAttributeSchema.InMarkdown). pmdoc reads them
-// off each manifest it installs (pmdoc.ServerAttributesInMarkdown), and every caller shares the
-// list, which none writes.
-func storedAskAttributes() []string {
-	return pmdoc.ServerAttributesInMarkdown("ask")
 }
 
 // keptAskState is the write of an ask block's stored attributes once the fleet is one build, for
@@ -109,7 +215,7 @@ func storedAskAttributes() []string {
 // that ask and its document. That is the block that release wrote where its document had no room
 // for the answer (rollWindowAskAttributesWithheld) but for an open ask's state, and the carry's
 // agreement reads either as in step with the ask (askAgreesWithItsNode, copyAgreesWithItsSource).
-// The answer's words and selection (answerWords) are left out. It reports whether it changed the
+// The answer's words and selection are left out. It reports whether it changed the
 // block. Every write of an ask's state makes it on a fleet of one build as it makes
 // rollWindowAskAttributes while two builds serve: the answer, resolve and decline routes
 // (KeepAskBlockInStep), an issue's close and reopen (WriteIssueAskStates; the reopen takes the
@@ -125,24 +231,21 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 }
 
 // withoutUnkeptAskAttributes takes off node, an ask block, what no version written once the fleet
-// is one build holds - the answer's words and selection (answerWords), and an open state, which a
+// is one build holds - the answer's words and selection, and an open state, which a
 // version keeps of no ask (keptAskState) - and reports whether it held any. It is that write, for
 // a block that has an ask (askBlocksWithAnAsk), of a writer that reads no ask's state: a version
-// written without settling (storableVersionTree). The rest stays as the live tree holds it, which
-// every write of an ask's state keeps in step with it (keptAskState).
+// written without settling (storableVersionTree) and the decisions step's restore (writePresent,
+// and movedBlockOf for a block a row of the spec names; a copy movedBlockOf moves takes its
+// source's kept form from the source's node instead). The rest stays as the live tree holds it,
+// which every write of an ask's state keeps in step with it (keptAskState).
 //
 // kept for one release: stored-ask-state
 func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
-	changed := false
-	for _, name := range answerWords {
-		if _, held := node.Attrs[name]; held {
-			delete(node.Attrs, name)
-			changed = true
-		}
-	}
-	if node.Attrs["state"] == asks.StateOpen {
-		delete(node.Attrs, "state")
-		changed = true
+	view := pmdoc.AskOf(node)
+	changed := view.ClearSelected()
+	changed = view.ClearAnswer() || changed
+	if state, _ := view.State(); state == pmdoc.AskStateOpen {
+		changed = view.ClearState() || changed
 	}
 	return changed
 }
@@ -252,7 +355,7 @@ func fleetAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(*pmdo
 // state always; who answered, when, the options chosen (never a nil list, which renders as null
 // from one tree and as [] from the room) and the words, for an answered ask; and for a copy, the
 // ask and copied, the address of the document it is on. Each other attribute of the seven a
-// version can store (storedAskAttributes) is taken off. The write reports whether it changed the
+// version can store (pmdoc.ServerAttributesInMarkdown) is taken off. The write reports whether it changed the
 // block, and is made again on the live document (repairLive). On a fleet of one build it is nil:
 // each write then keeps only what a version keeps (keptAskState), which fleetAskAttributes answers
 // in its place.
@@ -273,7 +376,7 @@ func rollWindowAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(
 
 // rollWindowAskAttributesWithheld is rollWindowAskAttributes's write for a block whose answer the
 // document has no room for: the block says who answered it and when, and carries neither the
-// options chosen nor the words (answerWords), as the release before wrote such a block.
+// options chosen nor the words, as the release before wrote such a block.
 //
 // kept for one release: roll-window-attributes
 func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
@@ -288,68 +391,68 @@ func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.N
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.Node) bool {
+	var desired pmdoc.BlockValues
+	view := pmdoc.AskOfValues(&desired)
+	if ask.State != "" {
+		view.SetState(pmdoc.AskState(ask.State))
+	}
+	if copied != "" {
+		view.SetCopiedFrom(ask.ID)
+		view.SetCopiedFromDocument(copied)
+	}
+	if ask.State == asks.StateAnswered && ask.Answer != nil {
+		if ask.Answer.User != "" {
+			view.SetAnsweredBy(ask.Answer.User)
+		}
+		if !ask.Answer.At.IsZero() {
+			view.SetAnsweredAt(asks.AnsweredAtValue(ask.Answer.At))
+		}
+		if words {
+			view.SetSelected(ask.Answer.Selected)
+			if ask.Answer.Text != nil {
+				view.SetAnswer(*ask.Answer.Text)
+			}
+		}
+	}
 	return func(node *pmdoc.Node) bool {
-		desired := pmdoc.Attrs{}
-		if ask.State != "" {
-			desired["state"] = ask.State
-		}
-		if copied != "" {
-			desired["copied_from"] = ask.ID
-			desired["copied_from_document"] = copied
-		}
-		if ask.State == asks.StateAnswered && ask.Answer != nil {
-			if ask.Answer.User != "" {
-				desired["answered_by"] = ask.Answer.User
-			}
-			if !ask.Answer.At.IsZero() {
-				desired["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-			}
-			if words {
-				desired["selected"] = append([]string{}, ask.Answer.Selected...)
-				if ask.Answer.Text != nil {
-					desired["answer"] = *ask.Answer.Text
-				}
-			}
-		}
 		changed := false
-		for _, name := range storedAskAttributes() {
+		for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
 			want, wanted := desired[name]
-			got, held := node.Attrs[name]
-			switch {
-			case wanted && held && sameAskAttribute(got, want):
-			case wanted:
-				node.Attrs[name] = want
-				changed = true
-			case held:
-				delete(node.Attrs, name)
-				changed = true
+			got, held := node.Attrs.Block[name]
+			if !wanted {
+				if held {
+					delete(node.Attrs.Block, name)
+					changed = true
+				}
+				continue
 			}
+			if items, list := want.([]string); list {
+				if previous, ok := got.([]string); ok && previous != nil && slices.Equal(previous, items) {
+					continue
+				}
+				// Stored selections are never null, and each block owns its slice.
+				want = append([]string{}, items...)
+			} else if held && got == want {
+				continue
+			}
+			if node.Attrs.Block == nil {
+				node.Attrs.Block = make(pmdoc.BlockValues, len(desired))
+			}
+			node.Attrs.Block[name] = want
+			changed = true
 		}
 		return changed
 	}
 }
 
-// answerWords are the attributes of an ask block that carry an answer's caller text: the options
-// it selects, whose labels are the asker's text, and its words. Who answered and when are the
-// server's, and stay on a block whose answer the document has no room for
-// (rollWindowAskAttributesWithheld). The roll window's writes and the form a version keeps once
-// the fleet is one build (withoutUnkeptAskAttributes, holdsKeptAskAttribute) read them, so they go
-// with the last of those.
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-var answerWords = [...]string{"selected", "answer"}
-
-// holdsAnswerWords reports whether node, an ask block, carries an answer's words (answerWords).
+// holdsAnswerWords reports whether an ask block carries a selection or answer text.
 //
 // kept for one release: roll-window-attributes
 func holdsAnswerWords(node *pmdoc.Node) bool {
-	for _, name := range answerWords {
-		if _, held := node.Attrs[name]; held {
-			return true
-		}
-	}
-	return false
+	view := pmdoc.AskOf(node)
+	_, selected := view.Selected()
+	_, answered := view.Answer()
+	return selected || answered
 }
 
 // grownBy is document, the rendering of a document holding the block from, grown by what to, the
@@ -407,56 +510,18 @@ func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
 	return kept
 }
 
-// sameAskAttribute reports whether got, an attribute value an ask block holds, is want: a list
-// of strings equals another of the same items in the same order whichever of []string and []any
-// holds it, as a tree read from the room holds a list another tree holds as []string. It and
-// askStringItems serve the roll window's write and the form a version keeps (rollWindowAskWrite),
-// so they go with the last of those.
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func sameAskAttribute(got, want any) bool {
-	gotItems, gotIsItems := askStringItems(got)
-	wantItems, wantIsItems := askStringItems(want)
-	if gotIsItems || wantIsItems {
-		return gotIsItems && wantIsItems && reflect.DeepEqual(gotItems, wantItems)
-	}
-	return reflect.DeepEqual(got, want)
-}
-
-// askStringItems is value as a list of strings, and whether it is one (sameAskAttribute).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func askStringItems(value any) ([]string, bool) {
-	switch items := value.(type) {
-	case []string:
-		return items, true
-	case []any:
-		out := make([]string, len(items))
-		for index, item := range items {
-			text, ok := item.(string)
-			if !ok {
-				return nil, false
-			}
-			out[index] = text
-		}
-		return out, true
-	default:
-		return nil, false
-	}
-}
-
 // withoutStoredAskAttributes takes the seven attributes a version can store
-// (storedAskAttributes) off node, an ask block, and reports whether it held any: the write once
+// (pmdoc.ServerAttributesInMarkdown) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no
-// row indexes, or one a version writes that has no ask row and is no copy (storableVersionTree) -
-// whose state is no ask's, a forged state or answerer among them where a browser put them on it.
+// row indexes, one the decisions step moves that no row names and is no copy (movedBlockOf), or
+// one a version or the decisions step's restore writes that has no ask row and is no copy
+// (storableVersionTree, writePresent, withoutAsklessAskAttributes) - whose state is no ask's, a
+// forged state or answerer among them where a browser put them on it.
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false
-	for _, name := range storedAskAttributes() {
-		if _, held := node.Attrs[name]; held {
-			delete(node.Attrs, name)
+	for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
+		if _, held := node.Attrs.Block[name]; held {
+			delete(node.Attrs.Block, name)
 			changed = true
 		}
 	}
@@ -470,13 +535,13 @@ func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 //
 // kept for one release: stored-ask-state
 func holdsKeptAskAttribute(node *pmdoc.Node) bool {
-	for _, name := range storedAskAttributes() {
-		value, held := node.Attrs[name]
-		if held && !slices.Contains(answerWords[:], name) && (name != "state" || value != asks.StateOpen) {
-			return true
-		}
-	}
-	return false
+	view := pmdoc.AskOf(node)
+	state, hasState := view.State()
+	_, hasAnswerer := view.AnsweredBy()
+	_, hasTime := view.AnsweredAt()
+	_, hasSource := view.CopiedFrom()
+	_, hasSourceDocument := view.CopiedFromDocument()
+	return (hasState && state != pmdoc.AskStateOpen) || hasAnswerer || hasTime || hasSource || hasSourceDocument
 }
 
 // askBlocksWithAnAsk is the id of each ask block of tree, the document as a write of it read it,
@@ -509,17 +574,14 @@ func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, tree *p
 
 // askReadableWrite is settlement's write to an ask block it reads (readAskBlockStrictly), whose
 // ask, or the ask it is a copy of on the document whose address is copied, is ask: the block
-// parses, so it carries no `invalid` and no old reason shows on it; and its other server
-// attributes are kept in step with ask while another build serves (rollWindowAskAttributes), and
-// once the fleet is one build only those a version keeps (keptAskState).
+// parses (askReadableWith), so it carries no `invalid` and no old reason shows on it; and its
+// other server attributes are kept in step with ask while another build serves
+// (rollWindowAskAttributes), and once the fleet is one build only those a version keeps
+// (keptAskState), as fleetAskAttributes writes them.
 func askReadableWrite(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	keep := fleetAskAttributes(twoBuilds, ask, copied)
-	return func(node *pmdoc.Node) bool {
-		changed := clearAskInvalidAttribute(node)
-		return keep(node) || changed
-	}
+	return askReadableWith(fleetAskAttributes(twoBuilds, ask, copied))
 }
 
 // askReadableWriteWithheld is askReadableWrite while another build serves, for a block whose
@@ -527,7 +589,13 @@ func askReadableWrite(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.
 //
 // kept for one release: roll-window-attributes
 func askReadableWriteWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	keep := rollWindowAskAttributesWithheld(ask, copied)
+	return askReadableWith(rollWindowAskAttributesWithheld(ask, copied))
+}
+
+// askReadableWith is a write to an ask block settlement reads (readAskBlockStrictly): the block
+// parses, so it carries no `invalid` and no old reason shows on it, and keep writes its other
+// server attributes. It reports whether either changed the block.
+func askReadableWith(keep func(*pmdoc.Node) bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed := clearAskInvalidAttribute(node)
 		return keep(node) || changed

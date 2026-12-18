@@ -65,15 +65,20 @@ func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 
 // relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
 // success, its exact status and body for a *cipher.Error (the browser must see the broker's own
-// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), and a call the broker
-// never answered as writeBrokerUnanswered answers it. /api/v2 writes a broker's success body
-// through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go), which writes it
-// under the code the call declares.
+// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), with a 503's
+// Retry-After as the broker wrote it (cipher.Error.RetryAfter), as relayBrokerRefusalV2 relays
+// it, so a page does not ask again sooner than the broker asked, and a call the broker never
+// answered as writeBrokerUnanswered answers it, with no Retry-After. /api/v2 writes a broker's
+// success body through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go),
+// which writes it under the code the call declares.
 func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
 	if err != nil {
 		var brokerErr *cipher.Error
 		if errors.As(err, &brokerErr) {
 			w.Header().Set("Content-Type", "application/json")
+			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
+				w.Header().Set("Retry-After", brokerErr.RetryAfter)
+			}
 			w.WriteHeader(brokerErr.Status)
 			_, _ = w.Write(brokerErr.Body)
 			return

@@ -90,7 +90,7 @@ const CHANGED_ROWS: readonly Row[] = [
     // The image is the paragraph's only inline node, and carries neither of the two marks
     // wrapped around it: before this rule it read with both `strong` and the label's link. The
     // label is a link around the whole image, so the image holds that link as its own `link`
-    // attribute (src/editor/schema/linked-image.ts); before that attribute it held no link at all.
+    // attribute (src/editor/schema/linked-image.ts).
     markdown: "**[![x](i.png)](https://u.test)**",
     name: "an image inside a link inside strong",
     reading: [{ ...leaf("image", "i.png"), link: "https://u.test" }],

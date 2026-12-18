@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -22,8 +20,11 @@ type displayFixture struct {
 
 // displayCorpusDocuments are the documents the display read is held to: every one of
 // testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
+// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), five
+// documents of testdata/corpus - a list nested 33 deep, a mention, a reply quoting a block, a
+// typed block with an attribute the server owns, and typed blocks of every type - and three of
+// testdata/corpus that start with a byte order mark, which the read drops: before a checked task,
+// before front matter, and before a U+0000 and CR LF line endings. Their fixture is a golden of
 // what Go reads, not of what a browser reads: that the two agree is what the differential's
 // cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
@@ -38,6 +39,8 @@ func displayCorpusDocuments(t *testing.T) []string {
 	for _, name := range []string{
 		"linked-images", "list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
+		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
+		"byte-order-mark-before-a-nul-and-crlf-line-endings",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
@@ -188,8 +191,8 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 // block of HTML, which the Proof schema holds nothing like so no writer stores it, is shown as its
 // own text, a paragraph holding its HTML as written (drawDisplayHTML), and the blocks around it keep
 // their formatting. A fenced code block whose language holds a character reference is read decoded
-// in a document's modes, as the browser's engines read it (INFRA-7437 R4-2), and is shown as its
-// own text in a body's, whose readers keep goldmark's reading and refuse it.
+// in a document's modes, as the browser's engines read it, and is shown as its own text in a
+// body's, whose readers keep goldmark's reading and refuse it.
 func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
 	t.Parallel()
 	markdown := "# A heading\n\n<div>\nhtml block\n</div>\n\n*emphasis* after\n"
@@ -205,7 +208,7 @@ func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T
 			t.Fatalf("the display read holds %s", got)
 		}
 		html := doc.Children[1]
-		if html.Type != "paragraph" || len(html.Children) != 1 || html.Children[0].Type != "html" || html.Children[0].Attrs["value"] != "<div>\nhtml block\n</div>" {
+		if html.Type != "paragraph" || len(html.Children) != 1 || html.Children[0].Type != "html" || attrsOf[HTMLAttrs](html.Children[0].Attrs.Core).Value != Some("<div>\nhtml block\n</div>") {
 			got, _ := html.JSON()
 			t.Fatalf("the refused block reads as %s, want one paragraph of its HTML as written", got)
 		}
@@ -217,7 +220,7 @@ func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T
 	fence := "```"
 	language := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
 	if doc := ReadForDisplay(language, DisplayLatest); BlockNames(doc.Children) != "a heading, a code block and a paragraph" ||
-		doc.Children[1].Attrs["language"] != "go&x" {
+		attrsOf[CodeBlockAttrs](doc.Children[1].Attrs.Core).Language != Some("go&x") {
 		t.Fatalf("a document's display read holds %s, want the code block's language decoded", BlockNames(doc.Children))
 	}
 	doc := ReadForDisplay(language, DisplayBody)
@@ -340,10 +343,10 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 // node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
-	attrs := func(path string, values Attrs) {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if text, ok := values[name].(string); ok && strings.ContainsRune(text, 0) {
-				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, name, text))
+	attrs := func(path string, values []attrEntry) {
+		for _, attr := range values {
+			if text, ok := attr.value.(string); ok && strings.ContainsRune(text, 0) {
+				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, attr.name, text))
 			}
 		}
 	}
@@ -353,9 +356,9 @@ func nulsHeld(doc *Node) []string {
 		if strings.ContainsRune(node.Text, 0) {
 			held = append(held, fmt.Sprintf("%s text %q", path, node.Text))
 		}
-		attrs(path, node.Attrs)
+		attrs(path, node.Attrs.entries(node.Type, false))
 		for _, mark := range node.Marks {
-			attrs(path+" mark "+mark.Type, mark.Attrs)
+			attrs(path+" mark "+mark.Type, mark.Attrs.entries(mark.Type))
 		}
 		for _, child := range node.Children {
 			walk(child, path)
@@ -365,7 +368,7 @@ func nulsHeld(doc *Node) []string {
 	return held
 }
 
-// TestTheDisplayReadDrawsADefinitionAsNothingInADocument holds decision 4: DisplayLatest and
+// TestTheDisplayReadDrawsADefinitionAsNothingInADocument holds that DisplayLatest and
 // DisplayVersion draw nothing for a link reference definition and a link for its use, while
 // DisplayBody keeps drawing the definition as a paragraph of its literal text beside the link.
 func TestTheDisplayReadDrawsADefinitionAsNothingInADocument(t *testing.T) {
@@ -375,7 +378,7 @@ func TestTheDisplayReadDrawsADefinitionAsNothingInADocument(t *testing.T) {
 		Type: "paragraph",
 		Children: []*Node{
 			{Type: "text", Text: "See "},
-			{Type: "text", Text: "text", Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/a", "title": nil}}}},
+			{Type: "text", Text: "text", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/a"), Title: Null[string]()}}}}},
 			{Type: "text", Text: "."},
 		},
 	}

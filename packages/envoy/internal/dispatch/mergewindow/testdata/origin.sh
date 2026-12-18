@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared immutable commit graph from priority-conflicts.test.sh.
+# Shared immutable commit graph from .github/scripts/priority-conflicts.test.sh, the harness of CI's
+# former priority check, which commit 0ba29150f1a6 of main holds.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no
@@ -12,7 +13,7 @@ mkdir -p "$HOME"
 export GIT_AUTHOR_DATE="2000-01-01T00:00:00Z" GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
-    -c user.email=ci-test@example.com "$@"
+    -c user.email=ci-test@example.com -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
 # The origin, at the path the script builds from GITHUB_SERVER_URL and GITHUB_REPOSITORY. A bare
@@ -23,6 +24,10 @@ mkdir -p "$server/o"
 git_fixture init -q --bare "$origin"
 git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
+# A push over the file transport starts receive-pack in the origin without the pusher's -c and
+# GIT_CONFIG_* settings, so the origin turns off automatic maintenance in its own configuration.
+git_fixture -C "$origin" config gc.auto 0
+git_fixture -C "$origin" config maintenance.auto false
 
 fixture="$work/fixture"
 git_fixture init -q -b main "$fixture"

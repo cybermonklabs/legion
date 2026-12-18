@@ -45,7 +45,7 @@ export function ThreadReplies({ children }: { children: ReactNode }): ReactNode 
   );
 }
 
-interface ReplyDelivery {
+export interface ReplyDelivery {
   readonly answeredBy?: Actor;
   readonly attempts: readonly TargetedMessageAttempt[];
   readonly retry?: {

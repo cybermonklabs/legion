@@ -7,7 +7,7 @@ import (
 
 // spelledTree is doc with each shape of the five writers that no markdown spells replaced by the
 // tree its nearest spelling reads back as, and a Loss, CauseNearestSpelling, for each node so
-// replaced (INFRA-7437 R4-1). Every other node, and every block's id, is doc's own; only the nodes on
+// replaced. Every other node, and every block's id, is doc's own; only the nodes on
 // the way to a replaced one are copied, and doc itself is returned where nothing is. The shapes:
 //
 //   - Front matter that is not the document's first block is a code block with no language and the
@@ -51,16 +51,19 @@ type spellWalk struct {
 }
 
 type htmlKey struct {
-	value                   string
-	lineStart, later, after bool
+	value                               string
+	lineStart, later, after, afterBreak bool
 }
 
 // blockContext is where a block stands: among the document's blocks, the first of them, and inside
-// which containers; blockID is the id of the nearest block around it that carries one.
+// which containers; blockID is the id of the nearest block around it that carries one. checkbox
+// says the blocks are a task item's, whose checkbox the render writes ahead of the first one's
+// first line (renderer.list), and afterCheckbox that the block is that first one.
 type blockContext struct {
 	topLevel, first                               bool
 	blockID                                       string
 	inList, inQuote, inTyped, inTable, inFootnote bool
+	checkbox, afterCheckbox                       bool
 }
 
 func (w *spellWalk) lose(blockID, writer, shape string) {
@@ -73,6 +76,8 @@ func (w *spellWalk) blocks(nodes []*Node, context blockContext) []*Node {
 	for index, node := range nodes {
 		inner := context
 		inner.first = context.topLevel && index == 0
+		inner.afterCheckbox = context.checkbox && index == 0
+		inner.checkbox = false
 		spelled := w.block(node, inner)
 		if spelled == node {
 			continue
@@ -86,7 +91,7 @@ func (w *spellWalk) blocks(nodes []*Node, context blockContext) []*Node {
 }
 
 func (w *spellWalk) block(node *Node, context blockContext) *Node {
-	if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+	if id := node.ID(); id != "" {
 		context.blockID = id
 	}
 	switch node.Type {
@@ -102,6 +107,7 @@ func (w *spellWalk) block(node *Node, context blockContext) *Node {
 	switch {
 	case node.Type == "list_item":
 		inner.inList = true
+		_, inner.checkbox = attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
 	case node.Type == "blockquote":
 		inner.inQuote = true
 	case node.Type == "table_header" || node.Type == "table_cell":
@@ -124,9 +130,9 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 		text.WriteString(child.Text)
 	}
 	if !context.topLevel || !context.first {
-		attrs := Attrs{"language": nil}
-		if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
-			attrs[BlockIDAttr] = id
+		attrs := Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}
+		if id := node.ID(); id != "" {
+			attrs.BlockID = Some(id)
 		}
 		code := &Node{Type: "code_block", Attrs: attrs}
 		if text.Len() > 0 {
@@ -255,7 +261,7 @@ func holdsWrittenHardBreak(nodes []*Node) bool {
 		nodes = writtenLineBreaks(nodes)
 	}
 	for _, node := range nodes {
-		if node.Type == "hardbreak" && node.Attrs["isInline"] != true {
+		if node.Type == "hardbreak" && !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value() {
 			return true
 		}
 	}
@@ -454,9 +460,12 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 		if node.Type != "html" {
 			continue
 		}
-		value, _ := node.Attrs["value"].(string)
+		value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 		after := strings.TrimSpace(followingText(children, index+1)) != ""
-		start, later := lineStartAt(children, index)
+		start, later, afterBreak := lineStartAt(children, index)
+		// A task item's checkbox stands ahead of its first paragraph's first line, so HTML there
+		// opens no block.
+		lineStart := startsLines && start && (later || !context.afterCheckbox)
 		var written string
 		var kept bool
 		var shapes []string
@@ -467,7 +476,7 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 			}
 			shapes = append(shapes, "line-break")
 		} else {
-			written, kept, shapes = w.nearestHTML(value, startsLines && start, later, after)
+			written, kept, shapes = w.nearestHTML(value, lineStart, later, after, startsLines && afterBreak)
 		}
 		if kept && written == value {
 			continue
@@ -482,7 +491,7 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 		switch {
 		case kept:
 			attrs := cloneAttrs(node.Attrs)
-			attrs["value"] = written
+			attrs.Core = HTMLAttrs{Value: Some(written)}
 			out[index] = &Node{Type: "html", Attrs: attrs}
 		case written == "":
 			out = slices.Delete(out, index, index+1)
@@ -494,36 +503,38 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 }
 
 // lineStartAt reports whether the inline node at index starts a line of its textblock as written -
-// nothing written before it, or a hard break or a line feed in text ending right before it - and
-// whether that line is a later one, after a line of the textblock.
-func lineStartAt(children []*Node, index int) (start, later bool) {
+// nothing written before it, or a hard break or a line feed in text ending right before it -
+// whether that line is a later one, after a line of the textblock, and whether a hard break node
+// opens it.
+func lineStartAt(children []*Node, index int) (start, later, afterBreak bool) {
 	for at := index - 1; at >= 0; at-- {
 		node := children[at]
 		switch {
 		case node.Type == "text" && node.Text == "":
 			continue
 		case node.Type == "hardbreak":
-			return node.Attrs["isInline"] != true, true
+			opens := !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value()
+			return opens, true, opens
 		case node.Type == "text" && !isCodeText(node):
-			return strings.HasSuffix(node.Text, "\n"), true
+			return strings.HasSuffix(node.Text, "\n"), true, false
 		default:
-			return false, false
+			return false, false, false
 		}
 	}
-	return true, false
+	return true, false, false
 }
 
 // nearestHTML is an HTML value as its nearest spelling writes it: the value itself where it reads
 // back (htmlReadsBack); with each carriage return a line feed, as an HTML value still, where that
 // reads back; and otherwise that text written as text (kept false), with the shapes lost.
-func (w *spellWalk) nearestHTML(value string, lineStart, later, after bool) (written string, kept bool, shapes []string) {
-	if !strings.Contains(value, "\r") && w.htmlReadsBack(value, lineStart, later, after) {
+func (w *spellWalk) nearestHTML(value string, lineStart, later, after, afterBreak bool) (written string, kept bool, shapes []string) {
+	if !strings.Contains(value, "\r") && w.htmlReadsBack(value, lineStart, later, after, afterBreak) {
 		return value, true, nil
 	}
 	written = LineFeeds(value)
 	if written != value {
 		shapes = append(shapes, "carriage-return")
-		if w.htmlReadsBack(written, lineStart, later, after) {
+		if w.htmlReadsBack(written, lineStart, later, after, afterBreak) {
 			return written, true, shapes
 		}
 	}
@@ -533,41 +544,53 @@ func (w *spellWalk) nearestHTML(value string, lineStart, later, after bool) (wri
 // htmlReadsBack reports whether an HTML value written as it stands reads back as that one HTML
 // node: the parser reads one paragraph holding it alone as HTML, at a line's start where lineStart
 // says (an HTML block opens only there) and after text otherwise, with text after it on its line
-// where after says (a complete tag alone on its line opens one). A value that is not one HTML
+// where after says (a complete tag alone on its line opens one). On a line a hard break opens
+// (afterBreak), where the render writes the line four columns in where it would open a block
+// (indentHTMLLine), the value reads back written either way. A value that is not one HTML
 // construct, holds a blank line or a line that opens a block, or opens a block of HTML where it
 // stands, does not.
-func (w *spellWalk) htmlReadsBack(value string, lineStart, later, after bool) bool {
-	key := htmlKey{value: value, lineStart: lineStart, later: later, after: after}
+func (w *spellWalk) htmlReadsBack(value string, lineStart, later, after, afterBreak bool) bool {
+	key := htmlKey{value: value, lineStart: lineStart, later: later, after: after, afterBreak: afterBreak}
 	if verdict, held := w.html[key]; held {
 		return verdict
 	}
-	markdown := value
-	switch {
-	case !lineStart:
-		markdown = "x " + markdown
-	case later:
-		markdown = "x\\\n" + markdown
-	}
-	if after {
-		markdown += " y"
-	}
-	verdict := false
-	if parsed, err := parseUnstampedWith(markdown, fromStart, false, readBackBudget(), documentReadOptions); err == nil &&
-		len(parsed.Children) == 1 && parsed.Children[0].Type == "paragraph" {
-		count := 0
-		for _, child := range parsed.Children[0].Children {
-			if child.Type == "html" {
-				count++
-				held, _ := child.Attrs["value"].(string)
-				verdict = held == value
-			}
-		}
-		verdict = verdict && count == 1
+	verdict := htmlProbeReadsBack(value, lineStart, later, after, "")
+	if !verdict && lineStart && later && afterBreak {
+		verdict = htmlProbeReadsBack(value, lineStart, later, after, "    ")
 	}
 	if w.html == nil {
 		w.html = make(map[htmlKey]bool)
 	}
 	w.html[key] = verdict
+	return verdict
+}
+
+// htmlProbeReadsBack reports whether value, written where htmlReadsBack says behind indent, reads
+// back as that one HTML node.
+func htmlProbeReadsBack(value string, lineStart, later, after bool, indent string) bool {
+	markdown := value
+	switch {
+	case !lineStart:
+		markdown = "x " + markdown
+	case later:
+		markdown = "x\\\n" + indent + markdown
+	}
+	if after {
+		markdown += " y"
+	}
+	verdict := false
+	if parsed, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, false, "", readBackBudget(), nil); err == nil &&
+		len(parsed.Children) == 1 && parsed.Children[0].Type == "paragraph" {
+		count := 0
+		for _, child := range parsed.Children[0].Children {
+			if child.Type == "html" {
+				count++
+				held := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
+				verdict = held == value
+			}
+		}
+		verdict = verdict && count == 1
+	}
 	return verdict
 }
 

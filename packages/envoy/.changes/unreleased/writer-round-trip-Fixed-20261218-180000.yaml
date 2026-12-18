@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A stored document reads back as the tree that was written where five writers of the renderer
+  wrote their text as it stands: a front-matter node's text, an inline HTML node's value, a code
+  block's language, a link's or an image's title and a code span's text. A tree that markdown
+  spells is stored with character references, an escape, a longer fence or a setext heading; a
+  tree that no markdown spells is stored in its nearest spelling, the room and the write's answer
+  are brought to the tree that spelling reads as, and the write is logged with its writer and its
+  shape. No write that the release before takes is refused.
+time: 2026-12-18T18:00:00Z
+custom:
+  Issue: writer-round-trip

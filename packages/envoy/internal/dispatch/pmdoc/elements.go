@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -90,6 +91,25 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	return count
 }
 
+// spend charges the write weight more elements, with reserved more counted against its limit that
+// a later charge spends, and reports whether the write is still within that limit. A count with no
+// limit, on which a parse counts nothing (countParse), charges nothing and is always within it.
+func (c *elementCount) spend(weight, reserved int) bool {
+	if c.limit == 0 {
+		return true
+	}
+	c.made += weight
+	return c.made+reserved <= c.limit
+}
+
+// tooMany is the refusal of a write whose text, what names it (its markdown, an exchange), makes
+// more elements than the write may: passing names where it passed the limit, then line.
+// advice is any additional guidance for that write.
+func (c *elementCount) tooMany(what, passing string, line int, advice string) error {
+	return fmt.Errorf("%w: this write's %s makes more than %d elements, %s %d; %s. Shorten the change, or split the document%s",
+		ErrTooManyElements, what, c.limit, passing, line, weights, advice)
+}
+
 func (p *parseCount) charge(n, offset int) bool {
 	if p.passed() || offset < p.server {
 		return p.passed()
@@ -149,7 +169,7 @@ const (
 	rawHTMLWeight = 2
 	// imageWeight is an image: the Proof tree makes it a node of its own carrying its source, its
 	// alt text and its title as attributes, and the live document an element with all three and
-	// with its `link` and `linkTitle` (linkedImage, liveNulls), splitting its textblock's text, so
+	// with its `link` and `linkTitle` (linkedImage, imageFields), splitting its textblock's text, so
 	// it costs what a block does. A linked image weighs what it weighed before it kept its link:
 	// this and its link's inlineWeight, one for each of the two nodes goldmark makes of it.
 	// Weighed as one inline node, the heaviest document of `![](u)` the limit admitted held 327 to
@@ -301,10 +321,13 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // next to nothing - measures as markdown past the element limit: a 101-column header over 200
 // one-cell rows measured 407 elements where it weighs 82,111 written whole. The renderer refuses a
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
-// unwritten.
+// unwritten. A byte order mark the markdown starts with is dropped before the front matter and
+// the blocks are read (text.WithoutLeadingMark), as the upload's parse drops it, so the elements
+// are those of the markdown without it; Bytes counts the markdown as given, the mark included.
 func MeasureDocument(markdown string) DocumentSize {
 	size := DocumentSize{Bytes: len(markdown)}
-	source := []byte(markdown)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
 	if err != nil || count.passed() {
@@ -332,8 +355,7 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		if p.server > 0 && nodeOffset(node) < p.server {
 			continue
 		}
-		p.write.made += nodeWeight(node, source)
-		if p.write.made > p.write.limit {
+		if !p.write.spend(nodeWeight(node, source), 0) {
 			p.at = nodeOffset(node)
 			return
 		}
@@ -358,8 +380,7 @@ func (p *parseCount) refusal(source []byte, firstLine int) error {
 		passing = "too many to read past line"
 	}
 	line := firstLine + bytes.Count(source[:min(p.at, len(source))], []byte("\n"))
-	return fmt.Errorf("%w: this write's markdown makes more than %d elements, %s %d; %s. Shorten the change, or split the document; an upload of data rather than prose can go up as a file of another content type",
-		ErrTooManyElements, p.write.limit, passing, line, weights)
+	return p.write.tooMany("markdown", passing, line, "; an upload of data rather than prose can go up as a file of another content type")
 }
 
 // plainTextSyntax is the characters of plain text that its markdown writes escaped, or bare as the
@@ -371,11 +392,17 @@ const plainTextSyntax = "\\*_~`[]<"
 // hard break, beside the text after it, or, two at once, as a paragraph and its text.
 const lineFeedWeight = (blockWeight + inlineWeight) / 2
 
+// PlainTextLineFeedWeight returns the minimum element weight charged for a line feed in plain text.
+func PlainTextLineFeedWeight() int { return lineFeedWeight }
+
+// PlainTextEscapeWeight returns the minimum element weight of a syntax character in plain text.
+func PlainTextEscapeWeight() int { return escapeWeight }
+
 // RefusePlainText is the refusal of texts, which a caller writes into a document as plain text -
-// an ask's question and its options - when what their rendering weighs at least, an element for
-// each syntax character (plainTextSyntax) and lineFeedWeight for each line feed, would take the
-// write b budgets past its element limit, or nil. Plain text is made into nodes, rendered escaped
-// and read back run by run (inlineWithEscapes) before any parse of its rendering counts what it
+// an ask's question and its options - when their rendering's minimum weight would take the write
+// past its element limit: an element for each syntax character (plainTextSyntax) or lone carriage
+// return written as a reference, and lineFeedWeight for each line feed. Plain text is made into
+// nodes, rendered escaped and read back run by run (inlineWithEscapes) before any parse counts what it
 // makes: a 920 KB option description of `)_` held 417 MiB to render, and one of 330,000 lines
 // did not finish its write in twenty minutes. Nothing is charged here; the parse of the rendering
 // charges the write what it makes.
@@ -386,7 +413,7 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 			switch {
 			case text[index] == '\n':
 				weight += lineFeedWeight
-			case strings.IndexByte(plainTextSyntax, text[index]) >= 0:
+			case loneCRAt(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
 				weight += escapeWeight
 			}
 		}

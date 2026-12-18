@@ -20,7 +20,6 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
-import { streamDeliversNothing } from "./stream-topics";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -186,8 +185,8 @@ const ErrorWireSchema = z.object({
   code: z.string().optional(),
   // Why the listener refused. This list is the one every other comment in these packages points
   // at, and it is the listener's own (`cmd/listener/session_delivery.go`'s delivery reason
-  // constants and the refusals that carry them, and `cmd/listener/sender_limit.go`'s
-  // `senderRateLimitedAnswer`). A registration it can give the session no consumer: 503
+  // constants and the refusals that carry them, and `listenerwire.SenderRateLimited`, which
+  // `cmd/listener/sender_limit.go` builds). A registration it can give the session no consumer: 503
   // `consumer_error` (a consumer call that failed, or a listener holding no session-consumer
   // connection), 503 `no_grant` (the listener's NATS user may not manage session consumers), 503
   // `consumer_limit` (the stream holds as many consumers as its `max_consumers` allows, so the
@@ -362,9 +361,12 @@ export type EnvoyClientConfig = {
   readonly baseUrl: string;
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
-  /** Whether a request a network error or a 5xx failed is sent once more, after 250 ms. Default
-   * true; false for a best-effort read that must not hold its caller past one timeout. */
+  /** Whether a request that failed with a network error or a 5xx is sent once more, after a
+   * uniform draw from 125 to 250 ms. Default true; false for a best-effort read that must not
+   * hold its caller past one timeout. */
   readonly retry?: boolean;
+  /** The retry wait's draw from 0 to 1, Math.random unless a test supplies its own. */
+  readonly retryDraw?: () => number;
   /**
    * What every call presents (`EnabledEnvoySettings.credential`): the listener's bearer, as it
    * always was; or an access token the secrets broker traded this machine's identity for, or the
@@ -384,7 +386,62 @@ export type EnvoyClientConfig = {
    * never reads as stopping.
    */
   readonly stopping?: () => boolean;
+  /**
+   * Why `credential` is unset, where the settings say why (`EnabledEnvoySettings.noCredential`):
+   * what `withoutCredential` is told for each attempt. Unset, an attempt sent with no credential
+   * configured tells it nothing.
+   */
+  readonly noCredential?: string | undefined;
+  /**
+   * Asked, as an attempt is about to go to the listener with no credential, for the notice of
+   * that attempt, and told why: the credential could not be minted in the attempt's time (a broker
+   * trade that failed, or one still waiting when its share ended), or there is none
+   * (`noCredential`). It is given the session the call acts for where the call names one
+   * (`RequestOptions.actingSession`), and fixes the session it counts the attempt to then, before
+   * the request leaves. The notice it answers is given once the request may have reached the
+   * listener, and never for one that reached nothing. A listener that asks for no credential
+   * answers such a request as it answers any other, so nothing else says it went without one.
+   * `withoutCredentialOncePerSession` makes this one log line per session.
+   */
+  readonly withoutCredential?:
+    | ((why: string, actingSession: string | undefined) => () => void)
+    | undefined;
 };
+
+/** The fixed middle of every line `withoutCredentialOncePerSession` writes, which a reader of a
+ *  log (a test among them) matches it by. */
+export const WITHOUT_CREDENTIAL_NOTICE =
+  "sent a request to the listener with no credential (said once per session)";
+
+/**
+ * A `withoutCredential` (`EnvoyClientConfig`) that writes one line to `log` per session: at the
+ * first request sent for that session with no credential, naming why. A call that names no
+ * session is counted to the one `session` names as its request is about to leave, the session its
+ * credential would have traded for, so a host that moves to another session while the request
+ * waits counts it to the session it was sent for. A session already named writes nothing more,
+ * whatever the reason of its later requests, so a broker that stays down writes one line per
+ * session rather than one per call.
+ */
+export function withoutCredentialOncePerSession(
+  log: (line: string) => void,
+  session: () => string
+): (why: string, actingSession: string | undefined) => () => void {
+  const named = new Set<string>();
+  return (why, actingSession) => {
+    const own = (actingSession ?? "").trim() || session().trim();
+    return () => {
+      if (named.has(own)) return;
+      named.add(own);
+      const who = own === "" ? "a caller acting as no session" : `session ${own}`;
+      log(`${who} ${WITHOUT_CREDENTIAL_NOTICE}: ${why}`);
+    };
+  };
+}
+
+/** Why an attempt went without the credential, where the credential could not be minted. */
+function unmintedText(error: unknown): string {
+  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
+}
 
 export type Interest = z.infer<typeof InterestWireSchema>;
 
@@ -623,10 +680,11 @@ export type UnsubscribeInput = {
 
 /**
  * The concrete subjects a registration carries for each topic: a `<base>.>` wildcard, and its
- * base as a subject of its own when the stream stores a publish to that base. A base no stream
- * subject captures is left out: nothing can be published on it, and the listener would leave it
- * out of the row it stores and warn about it at every registration
- * (`streamDeliversNothing`).
+ * base as a subject of its own, since `<base>.>` matches nothing published on the base itself.
+ * The base is carried whether or not the stream subjects this build was compiled with capture it:
+ * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
+ * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
+ * with a warning (`registrationTopics` in `stream-topics.ts`).
  */
 export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
   const expanded = new Set<string>();
@@ -642,7 +700,7 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
-    if (!streamDeliversNothing(base)) expanded.add(base);
+    expanded.add(base);
     expanded.add(topic);
   }
   return [...expanded];
@@ -696,9 +754,21 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
     readonly keep?: boolean;
   };
 
+/** State kept by one worker boot across outer 503 retries. */
+export type RoleClaimRetryState = {
+  conditioned: boolean;
+  legacy: boolean;
+  /** The predecessor, including absence, is fixed by the first claim. */
+  previousSessionID?: string;
+};
+
 export type SetRoleInput = {
   readonly sessionID: string;
   readonly role: string;
+  /** Keep the first claim's usual rules, but condition retries after a lost answer. */
+  readonly retryUnansweredConditionally?: boolean;
+  /** Kept across a worker boot's outer retries; omitted by callers that do not retry outside this call. */
+  readonly retryState?: RoleClaimRetryState;
   /**
    * Claim only if the role is unheld, its holder is no longer live, or its
    * holder is `previousSessionID` and that predecessor is this client
@@ -746,7 +816,7 @@ export type SetRoleResult =
       readonly interest: Interest;
       readonly warnings: readonly string[];
     }
-  | { readonly claimed: false; readonly holder: string };
+  | { readonly claimed: false; readonly holder: string; readonly conditioned?: true };
 
 export type ListSessionsInput = {
   readonly directory?: string;
@@ -906,12 +976,8 @@ export class EnvoyApiError extends Error {
    *  `repository_not_in_project`), each as the registration carried it, when the body names any. */
   readonly refused: readonly string[] | undefined;
   /**
-   * Whether the call sent nothing, by the listener's own word: its `503` for a send or a publish
-   * the message bus refused before anything went out, because the deployed stream does not capture
-   * the topic (`MESSAGE_NOT_SENT_PREFIX`), and no earlier attempt of the call got a 5xx or no
-   * answer, after which the message may have been stored (`shown.afterUnanswered`). Nothing was
-   * stored, so the message may be sent again later: the listener's text says so, and `request`
-   * sends it once more under the same key, as it does every 5xx.
+   * Whether the listener says the call wrote nothing, with no earlier unanswered attempt.
+   * Message sends use `MESSAGE_NOT_SENT_PREFIX`; role claims use `role_claim_not_written`.
    */
   readonly notSent: boolean;
 
@@ -939,6 +1005,7 @@ export class EnvoyApiError extends Error {
       readonly tokens?: Tokens;
       readonly redirectTo?: string | undefined;
       readonly afterUnanswered?: boolean;
+      readonly roleClaim?: boolean;
     } = {}
   ) {
     let parsed: z.infer<typeof ErrorWireSchema> | undefined;
@@ -953,10 +1020,14 @@ export class EnvoyApiError extends Error {
         ? ""
         : ` (a redirect to ${shown.redirectTo}, which this client does not follow)`;
     const notSentAnswer =
-      details.status === 503 && parsed?.error.startsWith(`${MESSAGE_NOT_SENT_PREFIX}: `) === true;
+      details.status === 503 &&
+      (parsed?.error.startsWith(`${MESSAGE_NOT_SENT_PREFIX}: `) === true ||
+        (shown.roleClaim === true && parsed?.code === "role_claim_not_written"));
     const earlier =
       notSentAnswer && shown.afterUnanswered === true
-        ? " An earlier attempt got no answer, a 5xx or a 408, so that attempt may have stored the message."
+        ? shown.roleClaim === true
+          ? " An earlier role claim may have landed."
+          : " An earlier attempt got no answer, a 5xx or a 408, so that attempt may have stored the message."
         : "";
     // The reason joins the message: a refused registration must fail with the listener's own
     // machine-readable why in what the session is shown, not only in the client's field.
@@ -982,9 +1053,11 @@ export class EnvoyApiError extends Error {
  * Whether `error` is the listener's bus-outage answer: an `EnvoyApiError` with status 503 whose
  * message begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`, the literal the listener's
  * `busUnansweredPrefix` is generated from). The message after the prefix names the call the
- * bus did not answer, and says `bus: NATS is reconnecting` when NATS was reconnecting. The work
- * the listener did before that call can have landed: an unsubscribe gets this answer after it
- * wrote the session's record, when only the update of the consumer's filter met the reconnect.
+ * bus did not answer, and says `bus: NATS is reconnecting` when NATS was reconnecting, or
+ * `bus: the request was lost with its NATS connection` when the call's request was lost with its
+ * connection. The work the listener did before that call can have landed: an unsubscribe gets
+ * this answer after it wrote the session's record, when only the update of the consumer's filter
+ * met the reconnect or lost its request with the connection.
  * A registration (`subscribe`) or a removal (`unsubscribe`) that got this answer on an attempt
  * fails with it, also where a later attempt got no answer or a 5xx that names no reason
  * (`busUnansweredStands`), so this reads true for it. Every other call throws the error of its
@@ -1166,6 +1239,8 @@ export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => 
 type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  /** An earlier attempt of the same logical call may have taken effect. */
+  readonly afterUnanswered?: boolean;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
    *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
    *  have acted on. */
@@ -1244,6 +1319,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   // replaces it, and a listener at the wrong URL can echo that (`holdUrlUserinfo`).
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
+  const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
   // The tokens this client presented lately, which every excerpt of an answer redacts beside the
@@ -1287,9 +1363,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // What a credential that could not mint said, where one could not. A listener that asks for
     // no credential answers the same with or without one, so a broker that is down or refused
     // this machine's trade must not take those calls down: the request goes without the headers
-    // and stands or falls on the listener's own answer. A listener that did want one answers 401,
-    // and that is reported as the failed trade it really is, below.
+    // and stands or falls on the listener's own answer, and `withoutCredential`'s notice says why,
+    // since such a listener's answer does not say. A listener that did want one answers 401, and
+    // that is reported as the failed trade it really is, below.
     let unminted: unknown;
+    // The notice of this attempt's going without a credential, where it does and the reason is
+    // known: asked for as the request leaves, so it names the session it was sent for, and given
+    // once the request may have reached the listener.
+    let withoutNotice: (() => void) | undefined;
     // One deadline for the whole attempt, `deadlineMs` (the listener's 5 s), and the credential
     // waits on all of it but the request's reserve (`credentialDeadline`: 4 s of 5, the request
     // 1 s). A broker credential that hands over its live token when its wait ends leaves the
@@ -1316,6 +1397,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       if (refusedByStop()) return { stopping: true };
       sent.note(presented);
       for (const [name, value] of Object.entries(presented ?? {})) headers.set(name, value);
+      if (presented === undefined) {
+        const why = unminted === undefined ? config.noCredential : unmintedText(unminted);
+        if (why !== undefined) withoutNotice = config.withoutCredential?.(why, actingSession);
+      }
       // No call follows a redirect: the listener answers none, so a 3xx is something in its
       // place, and followed it would turn a POST into a GET (301, 302, 303) or send it again to
       // another origin (307, 308). The 3xx is the call's answer, which reached no listener.
@@ -1327,10 +1412,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       });
     } catch (error) {
       // A name that did not resolve, or a connection nothing took, sent nothing to any listener:
-      // retried as an unanswered attempt is, but never one the listener may have acted on.
+      // retried as an unanswered attempt is, but never one the listener may have acted on. Only
+      // a request that may have left is told as sent without a credential.
       const failed = noAnswer(init.method, url, error);
-      return reachedNothing(error) ? { notSent: failed } : { unanswered: failed };
+      if (reachedNothing(error)) return { notSent: failed };
+      withoutNotice?.();
+      return { unanswered: failed };
     }
+    withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
       // The listener wanted the credential this machine could not mint: a listener that requires
       // one answers a request without it 401 at its auth gate, before any route runs
@@ -1343,7 +1432,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // its answer.
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and this machine's Envoy credential could not be minted: ${messageFor(unminted)}`,
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
           { cause: unminted }
         ),
       };
@@ -1380,7 +1469,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let sent = false;
     // Whether an earlier attempt got no answer, a 5xx or a 408, after which the listener may have
     // acted on the call: a later answer that it sent nothing then speaks for that attempt alone.
-    let unanswered = false;
+    let unanswered = options.afterUnanswered === true;
     // What the call throws where no attempt follows the last failed one: the error that attempt
     // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
@@ -1431,6 +1520,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             tokens: redacted,
             redirectTo: redirectOrigin(response, url, redacted),
             afterUnanswered: unanswered,
+            roleClaim: call === "setRole",
           }
         );
         // An attempt answered with a 5xx or a 408 is sent again (`mayHaveReachedServer`). The
@@ -1453,7 +1543,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       lastEnd = end;
       if (attempt + 1 < tries) {
-        await waitForRetry(retryDelayMs);
+        await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
         continue;
       }
       throw end();
@@ -1712,7 +1802,20 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // predecessor is still decided by the instance id each side's registry
       // entry carries (`SubscribeInput.clientInstanceID`).
       const soft = input.soft === true;
-      const previous = input.previousSessionID ?? "";
+      const retryState: RoleClaimRetryState = input.retryState ?? {
+        conditioned: false,
+        legacy: false,
+      };
+      if (
+        input.retryUnansweredConditionally === true &&
+        retryState.previousSessionID === undefined
+      ) {
+        retryState.previousSessionID = input.previousSessionID ?? "";
+      }
+      const previous =
+        input.retryUnansweredConditionally === true
+          ? (retryState.previousSessionID ?? "")
+          : (input.previousSessionID ?? "");
       const body: {
         session_id: string;
         role: string;
@@ -1728,9 +1831,69 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           ? {}
           : { client_instance_id: input.clientInstanceID }),
       };
+      let conditioned = retryState.conditioned;
       let raw: string;
       try {
-        raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+        if (input.retryUnansweredConditionally !== true || retryState.legacy) {
+          raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+        } else {
+          // Thirty seconds covers a short listener restart. Each attempt has at most five
+          // seconds; the doubling wait is capped at two seconds and at the remaining budget.
+          const deadline = performance.now() + 30_000;
+          let wait = 250;
+          for (;;) {
+            let unanswered = false;
+            let notSent = false;
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            try {
+              raw = await post(
+                "setRole",
+                conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
+                conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
+                {
+                  actingSession: input.sessionID,
+                  retry: false,
+                  afterUnanswered: conditioned,
+                  timeoutMs: Math.min(timeoutMs, remaining, 5_000),
+                  onUnanswered: () => {
+                    unanswered = true;
+                  },
+                  onNotSent: () => {
+                    notSent = true;
+                  },
+                }
+              );
+              break;
+            } catch (error) {
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
+                // An older listener knows no conditional route: retain its original retry rules.
+                retryState.legacy = true;
+                retryState.conditioned = false;
+                conditioned = false;
+                raw = await post("setRole", "/v1/roles/set", body, {
+                  actingSession: input.sessionID,
+                });
+                break;
+              }
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
+                throw error;
+              }
+              if (!conditioned && unanswered) {
+                conditioned = true;
+                retryState.conditioned = true;
+              }
+              const notWritten = error instanceof EnvoyApiError && error.notSent;
+              if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
+                throw error;
+              }
+              const left = deadline - performance.now();
+              if (left <= 0) throw error;
+              await waitForRetry(Math.min(wait, left));
+              if (performance.now() >= deadline) throw error;
+              wait = Math.min(wait * 2, 2_000);
+            }
+          }
+        }
       } catch (error) {
         // A soft claim refused by a live holder is an outcome, not a failure:
         // the listener answers 409 with the holder's id.
@@ -1743,7 +1906,13 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             throw error;
           }
           const held = RoleHeldWireSchema.safeParse(answer);
-          if (held.success) return { claimed: false, holder: held.data.holder };
+          if (held.success) {
+            return {
+              claimed: false,
+              holder: held.data.holder,
+              ...(conditioned ? { conditioned: true } : {}),
+            };
+          }
         }
         throw error;
       }

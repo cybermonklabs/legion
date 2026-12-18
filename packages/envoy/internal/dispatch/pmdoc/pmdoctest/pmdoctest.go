@@ -1,7 +1,9 @@
-// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, and holds
-// the schema numbers of the release before that they register. It is an ordinary package rather
-// than a _test.go file because api and docs cannot import one another's test helpers, and keeping
-// it out of pmdoc keeps package testing out of the server binary.
+// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, holds the
+// schema numbers of the earlier releases that they register, and checks that a stored text holds
+// no raw lone carriage return and reads as the text it stands for (RequireStoredWithoutLoneCR). It
+// is an ordinary package rather than a _test.go file because api and docs cannot import one
+// another's test helpers, and keeping it out of pmdoc keeps package testing out of the server
+// binary.
 package pmdoctest
 
 import (
@@ -12,29 +14,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the schema numbers a process of
-// the release before the one that took an ask's answer out of the markdown registers
-// (processes.Register): the version its pmdoc/schema/blocks.json reads, one below the `decision`
-// type's since, and the highest version it creates. A test registers a process with them so that
-// the fleet guard (docs' anotherBuildServes) is driven at its real boundary: the guard counts a
-// process below the `decision` type's since (docs' answersLeftTheMarkdown) as another build, and
-// that since does not move when this build's version does.
+// MarkdownAnswersSchemaVersion and MarkdownAnswersSchemaCreatable are the schema numbers a process
+// of the last release whose build still reads an ask's answer from its markdown registers
+// (processes.Register): version 11, creating 8, one below the `decision` type's since (docs'
+// answersLeftTheMarkdown). A test that drives the ask roll-window guard (docs'
+// anotherBuildServes) with a build that counts as a second build registers these. They do not
+// move with a later bump of this build's schema, since the `decision` type keeps its since.
 const (
-	ReleaseBeforeSchemaVersion   = 11
-	ReleaseBeforeSchemaCreatable = 8
+	MarkdownAnswersSchemaVersion   = 11
+	MarkdownAnswersSchemaCreatable = 8
 )
 
 // BeforeLinkedImagesSchemaVersion and BeforeLinkedImagesSchemaCreatable are the schema numbers of
-// the release before the image's link and link title (INFRA-7437), built from
-// pmdoc/schema/blocks.json version 13: what each of its processes registers, and what each of its
-// pages presents on a document socket, as schema_version and schema_creatable, with the version
-// alone as its token (packages/dispatch/web/src/features/doc/connection.ts). Such an editor knows
-// no image link and drops it from its copy of a document, and the numbers are what a process of a
-// later build tells it apart by (docs' schemaFleet). They are a past build's, so they do not move
-// when this build's version does.
+// the release before the image's link and link title, built from pmdoc/schema/blocks.json version
+// 18: what each of its processes registers, and what each of its pages presents on a document
+// socket, as schema_version and schema_creatable, with the version alone as its token
+// (packages/proof-editor/src/transport.ts). Such an editor knows no image link and drops it from
+// its copy of a document, and the numbers are what a process of a later build tells it apart by
+// (docs' schemaFleet). They are a past build's, so they do not move when this build's version does.
 const (
-	BeforeLinkedImagesSchemaVersion   = 13
-	BeforeLinkedImagesSchemaCreatable = 11
+	BeforeLinkedImagesSchemaVersion   = 18
+	BeforeLinkedImagesSchemaCreatable = 16
 )
 
 // UseBlockSchema makes schema the block schema for the rest of t, as if the server had been built

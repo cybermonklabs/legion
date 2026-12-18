@@ -59,7 +59,13 @@ func localProxyEnv(t *testing.T, databaseURL string) []string {
 // healthz answers GET /healthz at addr: its status and body.
 func healthz(t *testing.T, addr string) (int, string) {
 	t.Helper()
-	resp, err := http.Get("http://" + addr + "/healthz")
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("GET http://%s/healthz: %v", addr, err)
 	}
@@ -356,9 +362,9 @@ func renewedOnceDue(renewed *x509.Certificate, due time.Time) (ok bool, earliest
 // by can refuse: renewsWhenDue answers no for the moment this broker records, and renewedOnceDue
 // answers no for the certificate it takes. That certificate starts at the recorded moment plus the
 // real time the renewal took, less the 5-minute backdate, so renewedOnceDue refuses it unless the
-// renewal took an hour or more; an hour is past the test binary's -timeout (20m in the unit step
-// of .github/workflows/ci-job-envoy-go.yaml), where testwait.Until gives up first, so no verdict
-// rests on how long the renewal took.
+// renewal took an hour or more; an hour is past the test binary's Go timeout, which rules_go sets
+// from cipherd_test's Bazel timeout (BUILD.bazel), where testwait.Until gives up first, so no
+// verdict rests on how long the renewal took.
 func TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly(t *testing.T) {
 	t.Parallel()
 	rig := startRenewalRig(t, "BROKER_PROXY_TEST_RENEWAL_MARGIN=49h")

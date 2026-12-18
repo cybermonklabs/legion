@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -208,8 +209,8 @@ func roomURL(base *url.URL, artifact string) string {
 	return room.String()
 }
 
-// typePeer connects one peer, waits until it holds the room's document, and types until ctx ends,
-// recording what it did in r.
+// typePeer connects one peer, authenticates it at the schema version, waits until it holds the
+// room's document, and types until ctx ends, recording what it did in r.
 func typePeer(ctx context.Context, cfg config, room string, header http.Header, random *rand.Rand, r *result) {
 	connectCtx, cancelConnect := context.WithTimeout(ctx, cfg.connectTimeout)
 	defer cancelConnect()
@@ -219,6 +220,15 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 		return
 	}
 	defer peer.Close()
+	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), cfg.connectTimeout)
+	if err != nil {
+		r.err = fmt.Errorf("authenticate with the room: %w", err)
+		return
+	}
+	if scope != "read-write" {
+		r.err = fmt.Errorf("the room admitted the peer %q, want read-write", scope)
+		return
+	}
 	if err := peer.AskForDocument(); err != nil {
 		r.err = fmt.Errorf("ask for the room's document: %w", err)
 		return

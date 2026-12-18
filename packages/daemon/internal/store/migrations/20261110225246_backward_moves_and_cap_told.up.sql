@@ -36,6 +36,8 @@
 -- if it exists before adding it, so it is safe on a database ending at either branch.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back.
 alter table phases add column backward_moves jsonb not null default '{}'::jsonb;
 alter table phases add column cap_told integer not null default 0;
 

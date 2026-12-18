@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // schemaPage is the schema a page presents on its document socket: version is C, the
@@ -18,10 +19,10 @@ import (
 // manifest has, or no schema_creatable at all, is not valid, and is admitted read-only: a live
 // process of a build before the fleet columns counts as reading version 0 (schemaFleet), so an R
 // at or below 0 would pass that bound. A page that sends no schema_creatable is one built before
-// the manifest (#2461), which fetched GET /api/v1/schema/blocks and presented the version that
-// answered: it can present this build's version while it knows none of the elements added since,
-// such as the image's link (pmdoc's node attributes), so no number it sends says what it can
-// represent, and an edit it saves drops what it does not know. Every page built since sends one.
+// the manifest, which fetched GET /api/v1/schema/blocks and presented the version that answered:
+// it can present this build's version while it knows none of the elements added since, such as
+// the image's link (pmdoc's node attributes), so no number it sends says what it can represent,
+// and an edit it saves drops what it does not know. Every page built since sends one.
 type schemaPage struct {
 	version, creatable int
 	valid              bool
@@ -52,7 +53,7 @@ func schemaPageOf(query url.Values) schemaPage {
 //
 // The fleet's numbers are all that separate an editor that knows an element from one that does
 // not, so a page is judged by the numbers it presents and by nothing else: an editor built before
-// the image's link (manifest version 13, creating up to 11) presents 13, below the 14 every
+// the image's link (manifest version 18, creating up to 16) presents 18, below the 19 every
 // process of this build creates up to, and is read-only while one serves. A page that sends no
 // schema_creatable presents no R to judge, so it is read-only on every fleet (schemaPage); a
 // process of a build before this rule counts it as creating up to 1.
@@ -60,7 +61,7 @@ type schemaFleet struct {
 	minVersion, maxCreatable int
 }
 
-func readSchemaFleet(ctx context.Context, db processes.Querier) (schemaFleet, error) {
+func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error) {
 	fleet := schemaFleet{minVersion: pmdoc.SchemaVersion(), maxCreatable: pmdoc.SchemaCreatable()}
 	live, err := processes.Live(ctx, db)
 	if err != nil {
@@ -95,20 +96,25 @@ type schemaAdmissionKey struct {
 }
 
 // schemaAdmission is one document socket's admission: what its page presented, the documentSince
-// it was admitted against, whether it was admitted writable, and the cancel of the request context
-// ygo serves that socket on. revoked is set once a re-check has closed the socket (revokeUnless).
-// It travels on the socket's own request context (connectionState), which is how the answer to
-// that socket's token finds it and no other's.
+// it was admitted against, whether it was admitted writable, and the cancel of the socket's own
+// context, which ygo serves it on. revoked is set once a re-check has closed the socket
+// (revokeUnless). It travels on the socket's own context (connectionState), which is how the
+// answer to that socket's token finds it and no other's.
 type schemaAdmission struct {
 	key           schemaAdmissionKey
 	page          schemaPage
 	documentSince int
 	writable      bool
 	revoked       bool
-	// cancel ends the socket's request context. Cancelling it with errSchemaRevoked makes ygo send
+	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
 	cancel context.CancelCauseFunc
+	// end is the connection's end decision state. ServeHTTP passes it to the connection's
+	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
+	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
+	// and socketEnd observes it at each decision.
+	end *socketEnd
 }
 
 // schemaAdmissions is the admission of every document socket this process serves, from authorize
@@ -145,10 +151,15 @@ func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token stri
 }
 
 // revokeUnless closes every writable socket that fleet no longer admits: it cancels the socket's
-// request context with errSchemaRevoked, on which ygo sends the peer that close frame and closes
-// the connection. The admission stays here, marked revoked, until its own ServeHTTP removes it, so
-// its token is answered read-only from then on and a later pass leaves it as it is: its connection
-// is closing. It returns the sockets it closed.
+// own context with errSchemaRevoked, on which ygo sends the peer that close frame and closes
+// the connection. The cancel ends the socket's connection to every frame but the remaining
+// payload of a frame already admitted and the close, and to every message the page completes,
+// before it returns (socketEnd), so no room update ygo writes once this has returned reaches a
+// revoked socket, and no edit its page completes after it reaches the room, however late ygo's
+// context watcher runs.
+// The admission stays here, marked revoked, until its own ServeHTTP removes it, so its token is
+// answered read-only from then on and a later pass leaves it as it is: its connection is closing.
+// It returns the sockets it closed.
 func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -179,31 +190,32 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
+			if _, err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
 				s.log().Warn("dispatch: re-check the document sockets' schema admission", "error", err)
 			}
 		}
 	}
 }
 
-// recheckSchemaAdmissions is one pass of RunSchemaAdmission. A socket it closes gets
-// contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
-// reconnect's admission decides again: read-only, unless a process that admits the page serves it.
-// A pass that cannot read the live processes closes nothing.
-func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
+// recheckSchemaAdmissions is one pass of RunSchemaAdmission, and answers how many sockets it
+// closed. A socket it closes gets contracts.DocumentAdmissionRevokedCloseCode, on which the
+// provider reconnects, and the reconnect's admission decides again: read-only, unless a process
+// that admits the page serves it. A pass that cannot read the live processes closes nothing.
+func (s *Service) recheckSchemaAdmissions(ctx context.Context) (int, error) {
 	fleet, err := readSchemaFleet(ctx, s.store.Pool)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, admission := range s.schemaAdmissions.revokeUnless(fleet) {
+	revoked := s.schemaAdmissions.revokeUnless(fleet)
+	for _, admission := range revoked {
 		s.log().Info("dispatch: close a writable document socket the live server processes no longer admit; the provider reconnects",
 			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}
-	return nil
+	return len(revoked), nil
 }
 
-// errSchemaRevoked is the cause a re-check cancels a revoked socket's request context with. ygo
+// errSchemaRevoked is the cause a re-check cancels a revoked socket's own context with. ygo
 // reads CloseCode off the cause and sends the peer that close frame before it closes the
 // connection; what that send waits for and what a peer too slow to take it reads instead are in
 // cmd/dispatch/README.md, "Two builds at once".

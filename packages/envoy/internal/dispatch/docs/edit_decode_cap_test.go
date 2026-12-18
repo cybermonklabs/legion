@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// An edit near the decode cap is taken where the base (84720ebc) takes it (INFRA-7437 decision 17).
+// An edit near the decode cap is taken where the base, the build before linked images, takes it.
 // This build writes every image element with its `link` and `linkTitle`, "" where the image has
 // none and a linked image's link as its value: two items an element the base writes without. So
 // an edit whose images take a history just under the cap past it in this build's form, and leave it
@@ -26,8 +26,8 @@ import (
 // of 4,096 paragraphs written each over the last, to within the room of one version past margin
 // under the cap. Each edit inserts one paragraph of pictures, each picture the element and its
 // attributes: four items in the base's form, six in this build's. The near edits take a fifth of
-// the room left: in the base's form four fifths of it, in this build's six fifths. At 2c510179,
-// which wrote every write in this build's form alone, both near edits were refused at the cap.
+// the room left: in the base's form four fifths of it, in this build's six fifths. A build that
+// wrote every write in this build's form alone refused both near edits at the cap.
 func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 	// Not parallel: it holds a history of a million items in two documents
 	// (TestAnUploadPastTheDecodeCapRebuildsTheDocument measured what one costs).

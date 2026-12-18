@@ -7,7 +7,7 @@ import (
 )
 
 // fallbackCandidate is one node holding one of the five writers' shapes that Spell may write in its
-// fallback spelling where the document byte bound needs it (INFRA-7437 R4-3): the block holding it,
+// fallback spelling where the document byte bound needs it: the block holding it,
 // by its path from the document, and for an inline node its textblock's children from and to. Its
 // fallback changes that node alone and is no longer than the base's bytes for it:
 //
@@ -52,7 +52,7 @@ func fallbackCandidates(tree *Node) []fallbackCandidate {
 	var candidates []fallbackCandidate
 	var visit func(node *Node, path []int, blockID string, prefix int)
 	visit = func(node *Node, path []int, blockID string, prefix int) {
-		if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+		if id := node.ID(); id != "" {
 			blockID = id
 		}
 		at := slices.Clone(path)
@@ -68,7 +68,7 @@ func fallbackCandidates(tree *Node) []fallbackCandidate {
 			}
 			return
 		case "code_block":
-			language, _ := node.Attrs["language"].(string)
+			language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()
 			if language != "" && spelledLanguage(language, codeBlockFence(node)[0]) != language {
 				candidates = append(candidates, fallbackCandidate{path: at, writer: WriterLanguage, shape: "escaped-character", blockID: blockID,
 					upper: 5 * len(language), fallback: languageFallback})
@@ -108,14 +108,14 @@ func inlineCandidates(block *Node, path []int, blockID string, prefix int, lossy
 	for index, node := range children {
 		switch {
 		case node.Type == "image":
-			title, _ := node.Attrs["title"].(string)
-			linkTitle, _ := node.Attrs["linkTitle"].(string)
-			if holdsLineBreak(title) || holdsLineBreak(linkTitle) {
+			image := attrsOf[ImageAttrs](node.Attrs.Core)
+			title, linkTitle := image.Title.Value(), image.LinkTitle.Value()
+			if holdsLineFeed(title) || holdsLineFeed(linkTitle) {
 				add(index, index+1, WriterTitle, "line-break", titleUpper(title)+titleUpper(linkTitle), imageTitleFallback)
 			}
 		case node.Type == "html":
 			if lossy[node] {
-				value, _ := node.Attrs["value"].(string)
+				value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 				add(index, index+1, WriterHTML, "paragraph-text", 5*len(value)+(prefix+2)*strings.Count(value, "\n"), htmlFallback)
 			}
 		}
@@ -128,7 +128,7 @@ func inlineCandidates(block *Node, path []int, blockID string, prefix int, lossy
 				for end < len(children) && sameLinkTitle(children[end], link) {
 					end++
 				}
-				title, _ := link.Attrs["title"].(string)
+				title := attrsOf[LinkAttrs](link.Attrs.Core).Title.Value()
 				add(index, end, WriterTitle, "line-break", titleUpper(title), linkTitleFallback)
 			}
 		}
@@ -150,19 +150,10 @@ func inlineCandidates(block *Node, path []int, blockID string, prefix int, lossy
 // titleUpper is the most bytes a title's spelling writes past its fallback's: a reference for each
 // line break, and the setext underline a heading holding it may take.
 func titleUpper(title string) int {
-	if !holdsLineBreak(title) {
+	if !holdsLineFeed(title) {
 		return 0
 	}
 	return 4*(strings.Count(title, "\n")+strings.Count(title, "\r")) + len("\n===")
-}
-
-func titledLink(node *Node) (Mark, bool) {
-	for _, mark := range node.Marks {
-		if title, _ := mark.Attrs["title"].(string); mark.Type == "link" && holdsLineBreak(title) {
-			return mark, true
-		}
-	}
-	return Mark{}, false
 }
 
 func sameLinkTitle(node *Node, link Mark) bool {
@@ -187,8 +178,9 @@ func linkTitleFallback(block *Node, from, to int) *Node {
 		copied := *children[index]
 		copied.Marks = cloneMarks(copied.Marks)
 		for at, mark := range copied.Marks {
-			if title, _ := mark.Attrs["title"].(string); mark.Type == "link" && holdsLineBreak(title) {
-				copied.Marks[at].Attrs["title"] = lineBreaksAsSpaces(title)
+			if link := attrsOf[LinkAttrs](mark.Attrs.Core); mark.Type == "link" && holdsLineFeed(link.Title.Value()) {
+				link.Title = Some(lineBreaksAsSpaces(link.Title.Value()))
+				copied.Marks[at].Attrs.Core = link
 			}
 		}
 		children[index] = &copied
@@ -198,12 +190,16 @@ func linkTitleFallback(block *Node, from, to int) *Node {
 
 func imageTitleFallback(block *Node, from, _ int) *Node {
 	children := slices.Clone(block.Children)
-	image := &Node{Type: "image", Attrs: cloneAttrs(children[from].Attrs)}
-	for _, name := range []string{"title", "linkTitle"} {
-		if title, ok := image.Attrs[name].(string); ok {
-			image.Attrs[name] = lineBreaksAsSpaces(title)
-		}
+	attrs := cloneAttrs(children[from].Attrs)
+	core := attrsOf[ImageAttrs](attrs.Core)
+	if title, held := core.Title.Get(); held {
+		core.Title = Some(lineBreaksAsSpaces(title))
 	}
+	if title, held := core.LinkTitle.Get(); held {
+		core.LinkTitle = Some(lineBreaksAsSpaces(title))
+	}
+	attrs.Core = core
+	image := &Node{Type: "image", Attrs: attrs}
 	children[from] = image
 	return withChildren(block, children)
 }
@@ -219,7 +215,7 @@ func codeFallback(block *Node, from, to int) *Node {
 }
 
 func htmlFallback(block *Node, from, _ int) *Node {
-	value, _ := block.Children[from].Attrs["value"].(string)
+	value := attrsOf[HTMLAttrs](block.Children[from].Attrs.Core).Value.Value()
 	text := plainText(value)
 	if text == "" {
 		return withChildren(block, slices.Delete(slices.Clone(block.Children), from, from+1))
@@ -230,7 +226,7 @@ func htmlFallback(block *Node, from, _ int) *Node {
 }
 
 func languageFallback(block *Node, _, _ int) *Node {
-	language, _ := block.Attrs["language"].(string)
+	language := attrsOf[CodeBlockAttrs](block.Attrs.Core).Language.Value()
 	fence := codeBlockFence(block)[0]
 	for {
 		var kept strings.Builder
@@ -245,11 +241,11 @@ func languageFallback(block *Node, _, _ int) *Node {
 		language = kept.String()
 	}
 	attrs := cloneAttrs(block.Attrs)
-	if language == "" {
-		attrs["language"] = nil
-	} else {
-		attrs["language"] = language
+	value := Null[string]()
+	if language != "" {
+		value = Some(language)
 	}
+	attrs.Core = CodeBlockAttrs{Language: value}
 	return &Node{Type: block.Type, Attrs: attrs, Text: block.Text, Marks: block.Marks, Children: block.Children}
 }
 
@@ -268,8 +264,8 @@ func frontmatterFallback(block *Node, _, _ int) *Node {
 		end--
 	}
 	var attrs Attrs
-	if id, _ := block.Attrs[BlockIDAttr].(string); id != "" {
-		attrs = Attrs{BlockIDAttr: id}
+	if id := block.ID(); id != "" {
+		attrs = Attrs{BlockID: Some(id)}
 	}
 	paragraph := &Node{Type: "paragraph", Attrs: attrs}
 	if plain := plainText(strings.Join(lines[start:end], " ")); plain != "" {

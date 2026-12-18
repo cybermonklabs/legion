@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/PostCorrectionV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "deleted_at",
+    "deleted_by",
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

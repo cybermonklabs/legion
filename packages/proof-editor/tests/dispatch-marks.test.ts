@@ -92,7 +92,7 @@ const docJson = (...nodes: string[]) => `{"type":"doc","content":[${nodes.join("
 // in the document. Their documents are main's runner's: 8a9540682d's `parseMarkdown.runner` put in
 // this tree's src/dispatch-marks.ts, which gives each of the seven documents above byte for byte,
 // printed the same way. The image's `link` and `linkTitle`, `null` for an image no link holds, are
-// the two attributes src/editor/schema/linked-image.ts gave the image after those were printed.
+// src/editor/schema/linked-image.ts's, which that runner's schema did not have.
 const nestedAsks: (readonly [string, string, string])[] = [
   [
     "the block-level shape A{P(first), B{P(inner)}, P(after)}",

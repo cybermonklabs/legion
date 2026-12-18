@@ -21,31 +21,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The renderer's round trip on every write path (INFRA-7437 R4, c-round-trip). The five writers
-// that write their text as it stands - a front-matter node's text, an inline HTML node's value, a
-// code block's language, a link's title and a code span's text - store a tree markdown spells so it
-// reads back as written, and a tree no markdown spells in its nearest spelling, whose tree the room
-// and the write's answer then hold, with one log line naming the writer and the shape. This file
-// uses only seams the base (b37f9598) has, so it compiles there, where its rows fail.
+// The renderer's round trip on every write path. The five writers that write their text as it
+// stands - a front-matter node's text, an inline HTML node's value, a code block's language, a
+// link's title and a code span's text - store a tree markdown spells so it reads back as written,
+// and a tree no markdown spells in its nearest spelling, whose tree the room and the write's answer
+// then hold, with one log line naming the writer and the shape.
 
 // roundTripLossLine is the line a write that stored a nearest spelling logs.
 const roundTripLossLine = "dispatch: a write stored a tree that no markdown spells, in its nearest spelling"
 
-// roundTripLossyRoom is a document a browser's edit can leave in a room, holding each of the six
-// shapes of c-round-trip: front matter holding a line `---` and a line `- one`, an HTML value `~~~`
-// before a paragraph, a code span holding a line `~~~`, a language holding a line feed, a language
-// opening with tildes and holding a backtick, and a title holding a blank line.
+// roundTripLossyRoom is a document a browser's edit can leave in a room, holding six shapes: front
+// matter holding a line `---` and a line `- one`, an HTML value `~~~` before a paragraph, a code
+// span holding a line `~~~`, a language holding a line feed, a language opening with tildes and
+// holding a backtick, and a title holding a blank line.
 func roundTripLossyRoom() *pmdoc.Node {
 	text := func(value string) *pmdoc.Node { return &pmdoc.Node{Type: "text", Text: value} }
 	paragraph := func(children ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "paragraph", Children: children} }
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		{Type: "frontmatter", Children: []*pmdoc.Node{text("---\n---\n- one\n---")}},
-		paragraph(&pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{"value": "~~~"}}),
+		paragraph(&pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("~~~")}}}),
 		paragraph(text("after")),
 		paragraph(&pmdoc.Node{Type: "text", Text: "a\n~~~\nb", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}),
-		{Type: "code_block", Attrs: pmdoc.Attrs{"language": "a\nb"}, Children: []*pmdoc.Node{text("x")}},
-		{Type: "code_block", Attrs: pmdoc.Attrs{"language": "~~a`b"}, Children: []*pmdoc.Node{text("x")}},
-		paragraph(text("see "), &pmdoc.Node{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.Attrs{"href": "https://u.test", "title": "a\n\nb"}}}}),
+		{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Some("a\nb")}}, Children: []*pmdoc.Node{text("x")}},
+		{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Some("~~a`b")}}, Children: []*pmdoc.Node{text("x")}},
+		paragraph(text("see "), &pmdoc.Node{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some("a\n\nb")}}}}}),
 	}}
 	pmdoc.EnsureBlockIDs(tree)
 	return tree
@@ -248,8 +247,8 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
-			{Type: "text", Text: "lead"}, {Type: "hardbreak", Attrs: pmdoc.Attrs{"isInline": false}}, {Type: "text", Text: "x "},
-			{Type: "html", Attrs: pmdoc.Attrs{"value": "<div>"}}, {Type: "text", Text: " tail"},
+			{Type: "text", Text: "lead"}, {Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(false)}}}, {Type: "text", Text: "x "},
+			{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("<div>")}}}, {Type: "text", Text: " tail"},
 		}}}})
 		if err := joinedWrite(service, func(ctx context.Context) error {
 			if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "delete", Find: "x "}}, alice, nil); err != nil {
@@ -420,14 +419,13 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, filler+titled(spacedBreaks), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
-		t.Run("a seed at the limit holding carriage returns", func(t *testing.T) {
+		t.Run("a seed at the limit holding a title of many line breaks", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
-			raw := strings.Repeat("a\r", 300) + "b"
-			filler := plain(pmdoc.MaxDocumentBytes - 1 - len(referenced.written) - len(titled(raw)))
-			seed := referenced.sent + filler + titled(strings.Repeat("a&#13;", 300)+"b")
-			if len(seed) > pmdoc.MaxDocumentBytes {
-				t.Fatalf("the seed is %d bytes, want it within the bound", len(seed))
+			filler := plain(pmdoc.MaxDocumentBytes - 1 - len(referenced.written) - len(titled(breaks)))
+			seed := referenced.sent + filler + titled(spelledBreaks)
+			if len(seed) > pmdoc.MaxDocumentBytes || len(referenced.written+filler+titled(spelledBreaks)) <= pmdoc.MaxDocumentBytes {
+				t.Fatalf("the seed is %d bytes, want it within the bound and its faithful spelling past it", len(seed))
 			}
 			var answer string
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -436,9 +434,9 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("seed: %v", err)
 			}
-			want := referenced.written + filler + titled(strings.Repeat("a ", 300)+"b")
+			want := referenced.written + filler + titled(spacedBreaks)
 			if answer != want {
-				t.Fatalf("the seed answers %d bytes, want %d, each carriage return a space", len(answer), len(want))
+				t.Fatalf("the seed answers %d bytes, want %d, the title's line breaks spaces", len(answer), len(want))
 			}
 			settleBrowserWrite(t, service, artifactID)
 			requireStored(t, service, artifactID, want, nil)
@@ -493,11 +491,11 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		t.Run("the rule loses more than the fewest", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
-			spelled := titled("a&#13;b&#13;c&#13;d")
+			spelled := titled("a\n&#10;b\n&#10;c\n&#10;d")
 			filler := plain(pmdoc.MaxDocumentBytes + 1 - len(spelled))
 			seedRoom(t, service, artifactID, "Start.\n", parsed(t, filler+spelled))
 			settleBrowserWrite(t, service, artifactID)
-			requireStored(t, service, artifactID, filler+titled("a b c d"), nil)
+			requireStored(t, service, artifactID, filler+titled("a  b  c  d"), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
 		t.Run("the rule walks from the document's end", func(t *testing.T) {
@@ -673,7 +671,7 @@ func nearCapHistory(t *testing.T, service *Service, artifactID string, room func
 	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
 	var fixed []*pmdoc.Node
 	for range nearCapHTML {
-		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "html", Attrs: pmdoc.Attrs{"value": "~~~"}}}})
+		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}})
 	}
 	fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
 	padding := []byte("p" + strings.Repeat("abcdefghij", 10))
@@ -804,10 +802,15 @@ func storeTrees(t *testing.T, service *Service, artifactID string, trees ...*pmd
 	appendUpdates(t, NewPgVersioned(service.store), artifactID, crdt.EncodeStateAsUpdateV1(writer, nil))
 }
 
+// htmlNode is an inline HTML node of value.
+func htmlNode(value string) *pmdoc.Node {
+	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
+}
+
 // htmlBeforeAParagraph is a tree holding an HTML value `~~~` before a paragraph, with block ids.
 func htmlBeforeAParagraph() *pmdoc.Node {
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "html", Attrs: pmdoc.Attrs{"value": "~~~"}}}},
+		{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}},
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}},
 	}}
 	pmdoc.EnsureBlockIDs(tree)
@@ -817,7 +820,7 @@ func htmlBeforeAParagraph() *pmdoc.Node {
 // withHTMLParagraph is tree with a paragraph holding an HTML node of value after its blocks, given
 // a block id as a browser's editor gives each block it adds.
 func withHTMLParagraph(tree *pmdoc.Node, value string) *pmdoc.Node {
-	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "html", Attrs: pmdoc.Attrs{"value": value}}}})
+	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode(value)}})
 	pmdoc.EnsureBlockIDs(tree)
 	return tree
 }
@@ -826,7 +829,8 @@ func withHTMLParagraph(tree *pmdoc.Node, value string) *pmdoc.Node {
 func holdsHTML(tree *pmdoc.Node, value string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "html" && node.Attrs["value"] == value
+		html, ok := node.Attrs.Core.(pmdoc.HTMLAttrs)
+		held = node.Type == "html" && ok && html.Value.Value() == value
 		return !held
 	})
 	return held
@@ -886,14 +890,13 @@ func versionNumber(t *testing.T, service *Service, artifactID string) int {
 	return number
 }
 
-// TestEveryWriteOfALiveTreeSpellsIt is R4-4's inventory: every pmdoc.Update, UpdateDocument and
+// TestEveryWriteOfALiveTreeSpellsIt is the inventory of every write's spelling: every pmdoc.Update, UpdateDocument and
 // UpdateHolding call in this package's non-test files writes a tree that came from a write's
 // spelling (spellWrite, pmdoc.Form.Spell, pmdoc.Spell, or a function of this package that calls
 // one), or is a function a table below names with the reason it may write the tree it does.
 func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 	t.Parallel()
 	exempt := map[string]string{
-		"rewriteLive":   "it writes back the room's tree read in its own transaction, changed only by its edit - settlement's reconciled typed-block attributes, the block-id stamp - and spelled first where its caller hands it a spell (spellWrite)",
 		"rebuildUpload": "an upload's rebuild writes as a fresh history the fork's own tree, which the upload's callback wrote spelled (ReplaceText)",
 	}
 	fset := token.NewFileSet()
@@ -974,6 +977,10 @@ func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 		}
 		switch current := expr.(type) {
 		case *ast.CallExpr:
+			// A tree validated for its write (pmdoc.ValidateDocument) is the tree it validated.
+			if callee(current) == "ValidateDocument" && len(current.Args) > 0 {
+				return spelled(fn, current.Args[0], depth+1)
+			}
 			return spells[callee(current)]
 		case *ast.SelectorExpr:
 			return spelled(fn, current.X, depth+1)
@@ -1001,6 +1008,10 @@ func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 					return !found
 				}
 				for index, lhs := range assign.Lhs {
+					// A field a write sets (batchWrite.valid) is set on its holder's name.
+					for selector, ok := lhs.(*ast.SelectorExpr); ok; selector, ok = lhs.(*ast.SelectorExpr) {
+						lhs = selector.X
+					}
 					if ident, ok := lhs.(*ast.Ident); !ok || ident.Name != current.Name {
 						continue
 					}

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,15 +15,16 @@ import (
 
 // Update writes want into frag with the same element and rich-text layout that
 // y-prosemirror's updateYFragment produces. Unchanged Yjs types are retained. It validates want
-// first, and refuses a want holding an element this build may not create yet that frag does not
-// hold already (refuseUncreatable). It writes want in this build's own form: Form.Update writes
-// it in another.
+// first, and judges it against what frag holds already (refuseUncreatable): it refuses an element
+// this build may not create yet that frag does not hold, and a `minutes` value set or changed to
+// one this build may not write (refuseSetMinutes). It writes want in this build's own form:
+// Form.Update writes it in another.
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	return Form{}.Update(txn, frag, want)
 }
 
 // Update is Update of want in form f: of f's tree of want (Form.Tree), each element written with
-// the live values f gives an attribute that is none (Form.liveAttrs).
+// the live values f writes (Form.liveEntries).
 func (f Form) Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -35,9 +37,10 @@ func (f Form) Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node)
 
 // UpdateHolding is Update for a write whose content the document holds already as held, not as
 // frag does: a rebuild seeds an empty fragment with its latest saved version's own tree, and an
-// element that version holds is not created by the seed, so refuseUncreatable refuses only an
-// element want holds and held does not. It writes want in this build's own form: Form.UpdateHolding
-// writes it in another.
+// element or a `minutes` value that version holds is not written by the seed, so refuseUncreatable
+// judges want against held: it keeps what held holds, and refuses what want adds or changes as
+// it refuses any write's. It writes want in this build's own form: Form.UpdateHolding writes it in
+// another.
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
 	return Form{}.UpdateHolding(txn, frag, want, held)
 }
@@ -53,21 +56,21 @@ func (f Form) UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want
 	return f.writeDocument(txn, frag, f.Tree(want), func() *Node { return held })
 }
 
-// UpdateDocument is Update of want, a tree its holder has already validated, without validating
-// it again. It is a write like any other, so it refuses an element this build may not create yet
-// as Update does. The zero ValidDocument is Update's error for a nil document. It writes want in
-// this build's own form: Form.UpdateDocument writes it in another.
-func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument) error {
-	return Form{}.UpdateDocument(txn, frag, want)
+// UpdateDocument is UpdateHolding of want, a tree its holder has already validated, without
+// validating it again: it writes want into frag, judged against held, the document the write
+// starts from (refuseUncreatable). The zero ValidDocument is Update's error for a nil document. It
+// writes want in this build's own form: Form.UpdateDocument writes it in another.
+func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+	return Form{}.UpdateDocument(txn, frag, want, held)
 }
 
 // UpdateDocument is UpdateDocument of want in form f, as Form.Update is Update in it. f's tree of
 // a valid tree is valid, since every attribute it leaves out is one a node may go without.
-func (f Form) UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument) error {
+func (f Form) UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return f.writeDocument(txn, frag, f.Tree(want.doc), heldInFragment(frag))
+	return f.writeDocument(txn, frag, f.Tree(want.doc), func() *Node { return held })
 }
 
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
@@ -80,10 +83,10 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-// writeDocument refuses a write that makes an element this build may not create yet and held, the
-// document the write starts from, does not hold already (refuseUncreatable), and then writes
-// want's children into frag in form f. It is what every writer here does once the tree it writes
-// is validated and in f's form.
+// writeDocument refuses a write that makes an element this build may not create yet, or sets or
+// changes a `minutes` value to one this build may not write, judged against held, the document the
+// write starts from (refuseUncreatable), and then writes want's children into frag in form f. It
+// is what every writer here does once the tree it writes is validated and in f's form.
 func (f Form) writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
@@ -93,12 +96,14 @@ func (f Form) writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
 // into frag starts from. refuseUncreatable calls it only where the write makes an element this
-// build may not create yet, so the read costs nothing on every other write.
+// build may not create yet, or holds a `minutes` value of an attribute this build creates outside
+// the bound, and the document is read once at most (sync.OnceValue), so the read costs
+// nothing on every other write.
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
-	return func() *Node {
+	return sync.OnceValue(func() *Node {
 		held, _ := readDocument(frag, readTextInTransaction, false)
 		return held
-	}
+	})
 }
 
 type normalizedChild struct {
@@ -132,6 +137,7 @@ func (child normalizedChild) isText() bool {
 func (f Form) updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node) error {
 	pchildren := normalizePNodeContent(want)
 	ychildren := frag.Children()
+	updateWork.Add(uint64(len(ychildren)))
 	left, right := 0, 0
 	limit := len(ychildren)
 	if len(pchildren) < limit {
@@ -190,16 +196,18 @@ func (f Form) updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, wan
 			// that could not match either: the right end, which decided nothing here, is the same
 			// for each. The run is deleted and its replacements inserted in one call each, which
 			// writes what replacing them one at a time wrote - each replacement lands before the
-			// run's first deleted child. ygo's Delete and Insert each walk the fragment from its
-			// start to the index they are given (leftChildAt, deleteChildRange), so each run costs
-			// a walk to its index: a document whose replaced children stand apart, every other
-			// block changing type, costs a walk per replaced child, as it did before runs were
-			// batched.
+			// run's first deleted child. ygo's Delete and Insert find the child at the index they
+			// are given from the fragment's nearest search marker (crdt/yxml.go leftChildAt and
+			// deleteChildRange, in the pinned fork), which the calls for the run before this one
+			// left there, so each run costs its distance from that run: a document whose replaced
+			// children stand apart, every other block changing type, costs work in proportion to
+			// its blocks.
 			run := 1
 			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
 				run++
 			}
 			frag.Delete(txn, left, run)
+			updateWork.Add(uint64(run))
 			if err := f.insertPChildren(txn, frag, left, pchildren[left:left+run]); err != nil {
 				return err
 			}
@@ -210,12 +218,15 @@ func (f Form) updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, wan
 	deleteCount := len(ychildren) - left - right
 	if len(ychildren) == 1 && len(pchildren) == 0 {
 		if text, ok := ychildren[0].(*crdt.YXmlText); ok {
-			text.Delete(txn, 0, text.Len())
+			length := text.Len()
+			updateWork.Add(uint64(length))
+			text.Delete(txn, 0, length)
 			return nil
 		}
 	}
 	if deleteCount > 0 {
 		frag.Delete(txn, left, deleteCount)
+		updateWork.Add(uint64(deleteCount))
 	}
 	return f.insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right])
 }
@@ -237,73 +248,38 @@ func (f Form) updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, wa
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
-	current := Attrs(element.GetAttributeValues())
-	wantAttrs := f.liveAttrs(want)
-	// Attribute changes are written in name order, as createTypeFromElementNode writes them.
-	for _, key := range slices.Sorted(maps.Keys(wantAttrs)) {
-		value := wantAttrs[key]
-		if value == nil {
-			if _, ok := current[key]; ok {
-				element.DeleteAttribute(txn, key)
+	current := element.GetAttributeValues()
+	for _, attr := range f.liveEntries(want) {
+		value, exists := current[attr.name]
+		delete(current, attr.name)
+		if attr.value == nil {
+			if exists {
+				element.DeleteAttribute(txn, attr.name)
 			}
-			continue
-		}
-		if !attrsEqual(Attrs{key: value}, Attrs{key: current[key]}) {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+		} else if !sameYjsAttribute(attr.value, value) {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(current)) {
-		if value, ok := wantAttrs[key]; !ok || value == nil {
-			element.DeleteAttribute(txn, key)
-		}
+		element.DeleteAttribute(txn, key)
 	}
 	return f.updateChildren(txn, &element.YXmlFragment, want.Children)
 }
 
-// liveNulls is, by node type, the value the live document holds for an attribute whose tree value
-// is null, where the browser editor's schema gives an absent attribute a default other than null.
-// That editor builds each node it loads with its schema, so an absent attribute takes the default,
-// and it writes the default back into the live document for any node it edits. A table cell with
-// no alignment holds "none": the default, left, would turn an unaligned column left-aligned at its
-// first edit, while "none" it keeps and writes unaligned, as the tree's null is written. A code
-// block with no language and an image with no title hold "", that editor's default and its value
-// for none, and so does an image with no link and one with no link title (`link` and `linkTitle`,
-// packages/proof-editor/src/editor/schema/linked-image.ts), which the tree holds only on a linked
-// image (linkedImage). An image element written before those two attributes holds neither key,
-// which reads as none too.
-// readElement reads each back as null (treeAttrs). BaseForm gives none for an attribute the release
-// before does not know (Form.leavesOut): that release's image holds no `link` or `linkTitle` key.
-var liveNulls = map[string]map[string]any{
-	"table_cell":   {"alignment": "none"},
-	"table_header": {"alignment": "none"},
-	"code_block":   {"language": ""},
-	"image":        {"title": "", "link": "", "linkTitle": ""},
-}
-
-// liveAttrs is node's attributes as form f writes them into the live document: each that is none
-// and liveNulls gives a value for holds that value, but where f leaves it out (Form.leavesOut).
-func (f Form) liveAttrs(node *Node) Attrs {
-	var attrs Attrs
-	for name, value := range liveNulls[node.Type] {
-		if node.Attrs[name] != nil || f.leavesOut(node.Type, name) {
-			continue
+func sameYjsAttribute(value, current any) bool {
+	if widths, ok := value.([]float64); ok {
+		switch items := current.(type) {
+		case []any:
+			return slices.EqualFunc(widths, items, func(a float64, b any) bool {
+				n, ok := coreNumber(b)
+				return ok && sameAttrNumber(a, n)
+			})
+		case []float64:
+			return slices.EqualFunc(widths, items, sameAttrNumber)
 		}
-		if attrs == nil {
-			// The size of a map's make is a hint that nothing reads, so it names the
-			// attributes copied below rather than them and the live null set after: a sum
-			// of a length is what CodeQL's go/allocation-size-overflow refuses, and the map
-			// holds the same entries either way.
-			attrs = make(Attrs, len(node.Attrs))
-			for key, current := range node.Attrs {
-				attrs[key] = current
-			}
-		}
-		attrs[name] = value
+		return false
 	}
-	if attrs == nil {
-		return node.Attrs
-	}
-	return attrs
+	return sameCarriedValue(value, current)
 }
 
 // emptyChildren is an empty slice of ygo's unexported node type, which insertPChildren's batch must
@@ -314,19 +290,20 @@ func (f Form) liveAttrs(node *Node) Attrs {
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
 // insertPChildren creates the Yjs type of each of children and inserts them into frag at index in
-// one call. ygo's fragment insert walks the fragment's children to index (leftChildAt), and an
-// element no document holds yet copies the children it buffers on every insert, so inserting a
-// fragment's n children one at a time took n walks, time quadratic in n (LEGION-465). One call
-// walks to index once, and writes what one insert per child at consecutive indexes wrote: each
-// child's origin is the child before it, and its right origin the child that stood at index. It is
-// how y-prosemirror writes a fragment's new children (updateYFragment's tail insert, and
-// createTypeFromElementNode's). A call still walks to index, so its cost grows with index as well
-// as with children.
+// one call. createTypeFromElementNode passes it an element no document holds yet, and such an
+// element copies the children it buffers on every insert, so an insert per child would copy them
+// again for each child. One call finds index once, and writes what one insert per child at
+// consecutive indexes would write: each child's origin is the child before it, and its right origin
+// the child that stood at index. It is how y-prosemirror writes a fragment's new children
+// (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
+// finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
+// call costs its distance from that marker as well as its children.
 func (f Form) insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
 	if len(children) == 0 {
 		return nil
 	}
 	nodes := slices.Grow(slices.Clip(emptyChildren), len(children))
+	updateWork.Add(uint64(len(children)))
 	for _, child := range children {
 		if child.isText() {
 			text, err := createTypeFromTextNodes(txn, child.text)
@@ -368,12 +345,9 @@ func (f Form) createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crd
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	attrs := f.liveAttrs(node)
-	// Attributes are written in name order, so the update an element makes does not depend on map
-	// iteration order.
-	for _, key := range slices.Sorted(maps.Keys(attrs)) {
-		if value := attrs[key]; value != nil && key != "ychange" {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+	for _, attr := range f.liveEntries(node) {
+		if attr.value != nil && attr.name != "ychange" {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	if err := f.insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
@@ -396,13 +370,14 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
 // a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree, and allocates
-// nothing of its own.
+// as it walks them, rather than building that slice at each level of the tree. It compares
+// raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(treeAttrs(element.NodeName, element.GetAttributeValues()), node.Attrs) {
+	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
 	ychildren := element.Children()
+	updateWork.Add(uint64(len(ychildren)))
 	child := 0
 	for index := 0; index < len(node.Children); child++ {
 		if child >= len(ychildren) {
@@ -429,6 +404,67 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	return child == len(ychildren)
 }
 
+func equalYElementAttrs(raw map[string]any, node *Node) bool {
+	a := node.Attrs
+	wantID, wantIDHeld := a.BlockID.Get()
+	rawIDValue := raw[BlockIDAttr]
+	rawID, idHeld := rawIDValue.(string)
+	if wantIDHeld != idHeld || wantID != rawID {
+		return false
+	}
+	skipID := idHeld || rawIDValue == nil
+	if typ, typed := typedBlock(node.Type); typed {
+		if skipID {
+			rawIDValue = nil
+		}
+		if !sameCarriedValue(rawIDValue, a.carried[BlockIDAttr]) {
+			return false
+		}
+		for name, value := range raw {
+			if name == BlockIDAttr {
+				continue
+			}
+			if !equalYBlockValue(typ.Attributes.Get(name), value, a.Block[name]) {
+				return false
+			}
+		}
+		for name, value := range a.Block {
+			if value != nil && raw[name] == nil {
+				return false
+			}
+		}
+		for name := range a.carried {
+			if name != BlockIDAttr {
+				return false
+			}
+		}
+		return true
+	}
+	if c, ok := nodeAttrCodecs[node.Type]; ok {
+		return c.matches(raw, a.Core, a.carried, true, skipID)
+	}
+	return matchCarried(raw, a.carried, nil, skipID, 0)
+}
+
+func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
+	if decl.Kind == BlockAttributeStringList || decl.Kind == BlockAttributeBlockList {
+		if list, ok := raw.([]any); ok {
+			strings, held := want.([]string)
+			equal := held && len(strings) == len(list)
+			for i, value := range list {
+				item, ok := value.(string)
+				if !ok {
+					// A malformed list stays in its original form.
+					return sameBlockValue(raw, want)
+				}
+				equal = equal && strings[i] == item
+			}
+			return equal
+		}
+	}
+	return sameBlockValue(raw, want)
+}
+
 // equalYTextPText reports whether the delta text would hand back is nodes: it is
 // yTextDeltaInTransaction's loop with the same merge rule, comparing each run against the node it
 // must equal as the run grows, so it builds no delta and joins no run's text. A run that ends
@@ -439,22 +475,31 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 	var runAttrs crdt.Attributes
 	run := -1
 	matched := 0
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if run < 0 || !attrsEqual(Attrs(runAttrs), Attrs(current)) {
-				if run >= 0 && matched != len(nodes[run].Text) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(runAttrs, current) {
+				if matched != len(nodes[run].Text) {
 					return false
 				}
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if !runOpen {
 				run++
 				if run >= len(nodes) || !equalYMarks(current, nodes[run].Marks) {
 					return false
 				}
 				runAttrs = cloneYAttributes(current)
 				matched = 0
+				runOpen = true
 			}
 			want := nodes[run].Text
 			if matched+len(content.Str) > len(want) || want[matched:matched+len(content.Str)] != content.Str {
@@ -467,6 +512,7 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		default:
 			return false
 		}
@@ -483,13 +529,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 	}
 	for name, value := range attributes {
 		markName := yattrToMarkName(name)
-		attrs, err := attrsFromY(value)
-		if err != nil {
+		raw, ok := rawMarkAttrs(value)
+		if !ok {
 			return false
 		}
 		found := false
 		for _, mark := range marks {
-			if mark.Type == markName && attrsEqual(attrs, mark.Attrs) {
+			if mark.Type == markName && equalYMarkAttrs(raw, mark) {
 				found = true
 				break
 			}
@@ -501,8 +547,16 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 	return true
 }
 
+func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
+	if c, ok := markAttrCodecs[mark.Type]; ok {
+		return c.matches(raw, mark.Attrs.Core, mark.Attrs.carried, false, false)
+	}
+	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
+}
+
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
+	updateWork.Add(uint64(len(children)))
 	normalized := normalizePNodeContent(node.Children)
 	limit := len(children)
 	if len(normalized) < limit {
@@ -557,9 +611,11 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	index, remove, insert := simpleDiff(current.String(), desired.String())
 	if remove > 0 {
 		text.Delete(txn, index, remove)
+		updateWork.Add(uint64(remove))
 	}
 	if insert != "" {
 		text.Insert(txn, index, insert, nil)
+		updateWork.Add(uint64(len(insert)))
 	}
 
 	actual, err := yTextDeltaInTransaction(text)
@@ -692,11 +748,7 @@ func marksToAttributes(marks []Mark) crdt.Attributes {
 	}
 	attributes := make(crdt.Attributes, len(marks))
 	for _, mark := range marks {
-		value := make(crdt.Attributes, len(mark.Attrs))
-		for key, attr := range mark.Attrs {
-			value[key] = attr
-		}
-		attributes[markAttributeKey(mark)] = value
+		attributes[markAttributeKey(mark)] = markAttributeValue(mark)
 	}
 	return attributes
 }
@@ -721,13 +773,21 @@ func TextInTransaction(text *crdt.YXmlText) string {
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 	current := make(crdt.Attributes)
 	var delta []crdt.Delta
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if len(delta) > 0 && attrsEqual(Attrs(delta[len(delta)-1].Attributes), Attrs(current)) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if runOpen {
 				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
 				continue
 			}
@@ -736,12 +796,14 @@ func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 				Insert:     content.Str,
 				Attributes: cloneYAttributes(current),
 			})
+			runOpen = true
 		case *crdt.ContentFormat:
 			if content.Val == nil {
 				delete(current, content.Key)
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		case *crdt.ContentEmbed:
 			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
 		default:
@@ -820,13 +882,33 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 // held, so the failure surfaced as a hang rather than an error). Every element attribute
 // write goes through here so the two paths (create and update) agree with the reader, which
 // already accepts either shape.
-func yjsAttributeValue(value any) any {
-	if items, ok := value.([]string); ok {
-		out := make([]any, len(items))
-		for index, item := range items {
-			out[index] = item
+func yjsAttributeValue(attr attrEntry) any {
+	// lib0 writes small integers as tag 125, but keeps the sign of negative zero.
+	lib0Number := func(n float64) any {
+		if math.Abs(n) <= math.MaxInt32 && n == math.Trunc(n) && !(n == 0 && math.Signbit(n)) {
+			return int(n)
+		}
+		return n
+	}
+	switch value := attr.value.(type) {
+	case []string:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = item
 		}
 		return out
+	case float64:
+		if attr.core {
+			return lib0Number(value)
+		}
+	case []float64:
+		if attr.core {
+			out := make([]any, len(value))
+			for i, n := range value {
+				out[i] = lib0Number(n)
+			}
+			return out
+		}
 	}
-	return value
+	return attr.value
 }

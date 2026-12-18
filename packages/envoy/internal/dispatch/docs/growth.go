@@ -37,12 +37,13 @@ import (
 // already past the bound - stored before it, or grown by browser edits, which no server write
 // carries - can still be trimmed or split. A write that what this build adds to it takes past the
 // rendering's bound, where the base's bytes of the same write fit (pmdoc.BaseBytes: no linked
-// image's link, and the five writers of R4 as the base writes them), is taken within the bytes the
-// base's weigh allows, its nodes holding R4's shapes in their fallback spellings and then, where a
-// linked image's link still does not fit, in the base's form; one the decode cap refuses in this
-// build's spelling is taken with the tree as written, and one it refuses in this build's form,
-// where the base's form fits, in that form (formRetry). Each refusal is ErrDocumentTooLarge, served
-// as 413 CAP_EXCEEDED. An answer is no text of the document's: it is held on its ask's node alone,
+// image's link, and the five verbatim writers as the base writes them), is taken within the bytes
+// the base's weigh allows, its nodes holding those writers' shapes in their fallback spellings and
+// then, where a linked image's link still does not fit, in the base's form; one the decode cap
+// refuses in this build's spelling is taken with the tree as written, and one it refuses in this
+// build's form, where the base's form fits, in that form (formRetry). Each refusal is
+// ErrDocumentTooLarge, served as 413 CAP_EXCEEDED. An answer is no text of the document's: it is
+// held on its ask's node alone,
 // and while another build serves the server keeps a copy of it in the
 // block for that build's pages (rollWindowAskAttributes), whose words the answer route and
 // settlement each leave out of a block the document has no room for, as the release before does
@@ -109,13 +110,13 @@ func refuseGrowth(g growth) error {
 // formRetry is the refusal of a write in one form by a bound the same write may pass in another,
 // next, in which applyLiveOperation runs it again from a fork built again (abandon, forkLive):
 //
-//   - A rendering past the byte bound whose base's bytes fit (pmdoc.BaseBytes): R4's spellings can
-//     write a title or a language longer than the base did, and a linked image's link adds bytes
-//     the base does not write. The write runs again within the bytes the base's weigh allows
-//     (pmdoc.Form.Within), each node holding R4's shapes taking its fallback from the document's
-//     end until the rendering fits (pmdoc.Spell), and, where a link still does not fit, in the
-//     base's form (pmdoc.BaseForm), every image without its link and link title (INFRA-7437
-//     decision 17). A write the base's bytes do not fit is refused as the base refuses it.
+//   - A rendering past the byte bound whose base's bytes fit (pmdoc.BaseBytes): the verbatim
+//     writers' spellings can write a title or a language longer than the base did, and a linked
+//     image's link adds bytes the base does not write. The write runs again within the bytes the
+//     base's weigh allows (pmdoc.Form.Within), each node holding those writers' shapes taking its
+//     fallback from the document's end until the rendering fits (pmdoc.Spell), and, where a link
+//     still does not fit, in the base's form (pmdoc.BaseForm), every image without its link and
+//     link title. A write the base's bytes do not fit is refused as the base refuses it.
 //   - A live state past the decode cap (refuseUndecodable) of a write that spelled its tree
 //     otherwise than written (spellWrite): the update that brings the history to the spelled tree
 //     is skipped, and the write runs again with the tree as written (pmdoc.Form.Unspelled), whose
@@ -181,11 +182,17 @@ func weigh(before, after rendering) error {
 // cold reads at once to 1,223 MiB, past the production task's 1,024 MiB.
 const maxMarginBytes = pmdoc.MaxDocumentBytes
 
+// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
+func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
+
 // maxMarginRecordBytes is the most text one margin record may hold: a comment's body and its
 // replies, or a suggestion's and the replacement it proposes. A record is written whole every time
 // it changes - a reply, an edit, a resolve, an accept - so it also bounds what each of those writes
 // adds to the document's stored history.
 const maxMarginRecordBytes = 256 << 10
+
+// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
+func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 // marginWatch is the margin records one write changes on its transaction's fork, each as it was
 // before the write. A comment's or suggestion's projection (ProjectMark) is the only server write
@@ -243,6 +250,9 @@ func (w *marginWatch) refusal() error {
 // live document. It is as much as the margin may hold.
 const maxAnchorBytes = maxMarginBytes
 
+// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
+func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
+
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks
 // are weighed as a new document's would be: against none.
@@ -271,10 +281,12 @@ func anchorText(tree *pmdoc.Node) int {
 			default:
 				continue
 			}
-			id, _ := mark.Attrs["id"].(string)
+			id := mark.Attrs.ID().Value()
 			if key := mark.Type + "\x00" + id; !seen[key] {
 				seen[key] = true
-				text += textIn(map[string]any(mark.Attrs))
+				for value := range mark.Strings() {
+					text += len(value)
+				}
 			}
 		}
 		return true
@@ -353,10 +365,10 @@ func elements(size pmdoc.DocumentSize) string {
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
 // grew the document: storing it would leave every read unable to load it. A write whose tree the
-// base's form writes otherwise first runs again in that form (formRetry). An upload's state
-// past the cap in the form it is then written in is stored as a fresh history instead, unless a
-// room of the document may be open in a case holdRoomForRebuild names (recordLiveOperation,
-// rebuildUpload).
+// base's form writes otherwise first runs again in that form (formRetry). An upload's state past
+// the cap in the form it is then written in, or the decisions step's own write
+// (applyDecisionsStep), is stored as a fresh history instead, unless a room of the document may be
+// open in a case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {

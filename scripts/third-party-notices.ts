@@ -314,17 +314,32 @@ export async function viteBundleInputs(
   return inputs;
 }
 
-// `bun scripts/third-party-notices.ts <metafile>... <out>` writes the notices for one or more `bun
-// build --metafile=<metafile>` runs in the current directory, which the metafiles' input paths are
-// relative to: a package that ships several bundles lists every package any of them inlines.
+// `bun scripts/third-party-notices.ts [--input <file>]... <metafile>... <out>` writes the notices
+// for one or more `bun build --metafile=<metafile>` runs in the current directory, which the
+// metafiles' input paths are relative to: a package that ships several bundles lists every package
+// any of them inlines. Each `--input` names one more file whose package is listed, such as the
+// `package.json` of a package a tarball carries whole, which no bundle inlines and whose files the
+// tarball ships (scripts/pi-plugin-prepack.sh passes each package scripts/bundled-dependencies.ts
+// lists).
 if (import.meta.main) {
+  const usage =
+    "usage: bun scripts/third-party-notices.ts [--input <file>]... <metafile>... <out>\n";
   const args = process.argv.slice(2);
+  const inputs: string[] = [];
+  while (args[0] === "--input") {
+    const file = args[1];
+    if (file === undefined) {
+      process.stderr.write(usage);
+      process.exit(2);
+    }
+    inputs.push(file);
+    args.splice(0, 2);
+  }
   const out = args.pop();
   if (out === undefined || args.length === 0) {
-    process.stderr.write("usage: bun scripts/third-party-notices.ts <metafile>... <out>\n");
+    process.stderr.write(usage);
     process.exit(2);
   }
-  const inputs: string[] = [];
   for (const metafile of args) {
     const parsed = JSON.parse(await readFile(metafile, "utf8")) as {
       inputs: Record<string, unknown>;

@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { EditorState } from "@milkdown/kit/prose/state";
-import { EditorView } from "@milkdown/kit/prose/view";
+import { EditorState, EditorView } from "@legion/proof-editor/testing";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
@@ -13,15 +12,15 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { pictureNodeView } from "./picture-view";
 
 /**
- * The class "each place Dispatch draws a picture" (dispatch://INFRA-7437, plan step 6): every
- * place draws a link around one whole picture (`[![x](i.png)](https://u.com "lt")`, the image
- * node's `link` and `linkTitle`) as a text link is drawn there. A web link and a `dispatch://`
- * link are one anchor around the picture, which stays drawn; an address no text link would draw
- * (`javascript:`) is no anchor at all, and the picture is drawn as an unlinked one. A new place
- * that draws a picture joins `SURFACES`.
+ * The class "each place Dispatch draws a picture": every place draws a link around one whole
+ * picture (`[![x](i.png)](https://u.com "lt")`, the image node's `link` and `linkTitle`) as a text
+ * link is drawn there. A web link and a `dispatch://` link are one anchor around the picture,
+ * which stays drawn; an address no text link would draw (`javascript:`) is no anchor at all, and
+ * the picture is drawn as an unlinked one. A new place that draws a picture joins `SURFACES`.
  *
  * Each place draws a picture on another website and a Dispatch artifact picture pinned to its
  * version: the document editor's picture view (`pictureNodeView`) in the live document and in a
@@ -124,7 +123,12 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
 function body(surface: "margin-comment-body" | "conversation-message" | "ask-card-question") {
   return (markdown: string): HTMLElement =>
     renderWithQueries(
-      <MarkdownBody markdown={markdown} surface={surface} tree={displayTree(markdown)} />
+      <MarkdownBody
+        markdown={markdown}
+        surface={surface}
+        taskComments={WHOLE_TEXT}
+        tree={displayTree(markdown)}
+      />
     ).container;
 }
 
@@ -148,7 +152,12 @@ const SURFACES: readonly Surface[] = [
     draw: (markdown) =>
       renderWithQueries(
         <ReferenceHostIs host="control">
-          <MarkdownPreview lines={2} markdown={markdown} tree={displayTree(markdown)} />
+          <MarkdownPreview
+            lines={2}
+            markdown={markdown}
+            taskComments={WHOLE_TEXT}
+            tree={displayTree(markdown)}
+          />
         </ReferenceHostIs>
       ).container,
     editor: false,

@@ -1,19 +1,16 @@
 /**
  * A link around one whole image - a README badge, `[![x](i.png)](https://u.com)` - is an image that
- * keeps its link: the image node's `link` and `linkTitle` attributes (dispatch://INFRA-7437, as
- * dispatch://INFRA-190's design, version 9, gives them), which `src/editor/schema/linked-image.ts`
- * reads and writes. Before them, every reader dropped the link.
+ * keeps its link: the image node's `link` and `linkTitle` attributes, which
+ * `src/editor/schema/linked-image.ts` reads and writes.
  *
- * The values are those of dispatch://INFRA-7437's plan, decision 8: a parse gives `link: null,
- * linkTitle: null` for an image no link holds, `link: "u", linkTitle: null` for a linked image with
- * no titles, and both strings when both titles are there; a Y.Doc and a DOM read of an image give
- * the schema's default, `""`, where the image holds none. Each means "no link" alike, so `linkOf`
- * reads both as none.
+ * A parse gives `link: null, linkTitle: null` for an image no link holds, `link: "u",
+ * linkTitle: null` for a linked image with no titles, and both strings when both titles are there;
+ * a Y.Doc and a DOM read of an image give the schema's default, `""`, where the image holds none.
+ * Each means "no link" alike, so `linkOf` reads both as none.
  *
- * The plan's decision 7 decides which links are read so: a link whose label is exactly one image
- * and whose destination is not empty. Every other shape reads and writes as it did before the
- * change; the bytes each of those rows names were written by `createHeadlessProof` at the base of
- * this change (`ebb78e1c`), before `linked-image.ts` existed.
+ * Only a link whose label is exactly one image and whose destination is not empty is read so, as
+ * Go's reader reads it. Every other shape reads and writes as the headless engine reads and writes
+ * it without `linked-image.ts`, which wrote the bytes each of those rows names.
  */
 
 import { expect, test } from "bun:test";
@@ -49,7 +46,7 @@ function images(doc: ProseMirrorNode): ImageReading[] {
   return found;
 }
 
-/** The link an image holds, or null for none: `null` and `""` both mean none (decision 8). */
+/** The link an image holds, or null for none: `null` and `""` both mean none. */
 function linkOf(image: ImageReading): string | null {
   const { link } = image.attrs;
   return typeof link === "string" && link !== "" ? link : null;
@@ -115,7 +112,7 @@ test("a linked image survives the Y.Doc", async () => {
   }
 });
 
-test("decision 7: only a link around one whole image is read as a linked image", async () => {
+test("only a link around one whole image is read as a linked image", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   for (const [shape, markdown, written] of [
     ["a link around one whole image", LINKED, LINKED],
@@ -131,7 +128,7 @@ test("decision 7: only a link around one whole image is read as a linked image",
     ).toEqual([[]]);
     expect(serializeMarkdown(doc), shape).toBe(written);
   }
-  // Each written as the base writes it, the bytes captured at the base.
+  // Each written as the headless engine writes it without `linked-image.ts`.
   for (const [shape, markdown, base] of [
     [
       "a link around text and an image",
@@ -168,7 +165,7 @@ test("decision 7: only a link around one whole image is read as a linked image",
   }
 });
 
-test("the live editor's parsers read decision 7 as the headless engine does", async () => {
+test("the live editor's parsers read a link around a whole image as the headless engine does", async () => {
   const rows = [
     ["**[![x](i.png)](https://u.com)**", "https://u.com"],
     ["[![x](i.png)<https://u.test>](https://u.com)", null],
@@ -341,7 +338,7 @@ test("toDOM draws a linked image inside an anchor only for a link a text link wo
   });
 });
 
-test("an image inside an Ask span keeps its link, and the span writes it [![alt](src)](link)", async () => {
+test("an image inside an Ask span keeps its link, and the span writes it as it writes a text link", async () => {
   const ask = '<span data-dispatch="ask" data-id="a" data-by="user:a">';
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   const doc = parseMarkdown(`${ask}see ${LINKED_WITH_TITLES.trim()} here</span>\n`);
@@ -353,30 +350,34 @@ test("an image inside an Ask span keeps its link, and the span writes it [![alt]
     `${ask}see</span> [![x](i.png "t")](https://u.com "lt") <span data-dispatch="ask" data-id="a" data-by="user:a">here</span>\n`
   );
 
-  // An ask a reader writes over a selection holds the image too, and the span's own writer
-  // (`renderInlineNode`) writes no title: it is the clipboard's text, and stores nothing.
-  await withMarksEditor(`see ${LINKED_WITH_TITLES.trim()} here`, ({ view }) => {
-    const paragraph = view.state.doc.firstChild;
-    if (paragraph === null) throw new Error("the document has no paragraph");
-    const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
-    if (marked === null) throw new Error("the ask mark was not written");
-    expect(images(view.state.doc)).toEqual([
-      {
-        attrs: { src: "i.png", alt: "x", title: "t", link: "https://u.com", linkTitle: "lt" },
-        marks: ["dispatchAsk"],
-      },
-    ]);
-    expect(copiedDocument(view).text).toBe(
-      `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com) here</span>\n`
-    );
-  });
+  // An ask a reader writes over a selection holds the image too, and the span's writer writes its
+  // content as the document's writer does (src/proof-mark-writer.ts): the linked image and a text
+  // link beside it each with their titles.
+  await withMarksEditor(
+    `see ${LINKED_WITH_TITLES.trim()} and [a](https://v.com "vt") here`,
+    ({ view }) => {
+      const paragraph = view.state.doc.firstChild;
+      if (paragraph === null) throw new Error("the document has no paragraph");
+      const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+      if (marked === null) throw new Error("the ask mark was not written");
+      expect(images(view.state.doc)).toEqual([
+        {
+          attrs: { src: "i.png", alt: "x", title: "t", link: "https://u.com", linkTitle: "lt" },
+          marks: ["dispatchAsk"],
+        },
+      ]);
+      expect(copiedDocument(view).text).toBe(
+        `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png "t")](https://u.com "lt") and [a](https://v.com "vt") here</span>\n`
+      );
+    }
+  );
 });
 
 // Go writes each line feed and carriage return of a linked image's link title as `&#10;` or
 // `&#13;` (`linkTitleSuffix`, packages/envoy/internal/dispatch/pmdoc/render.go), and so does the
 // editor: a raw line ending ends a heading or a table row, and two of them make a blank line that
 // ends the paragraph, so the title would not read back. An `&#10;` the title holds as text is
-// still escaped (`\&#10;`). A text link's title and an image's own title are written as before.
+// still escaped (`\&#10;`). A text link's title and an image's own title keep a raw line feed.
 test("a link title's line feeds and carriage returns are written as &#10; and &#13;, and read back", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   const linkTitles = (doc: ProseMirrorNode) => images(doc).map(({ attrs }) => attrs.linkTitle);
@@ -414,18 +415,18 @@ test("a link title's line feeds and carriage returns are written as &#10; and &#
     expect(handle.getMarkdown()).toBe(twoLineFeeds);
   });
 
-  // A text link's title and an image's own title keep their raw line feed, as before.
+  // A text link's title and an image's own title keep their raw line feed.
   const otherTitles = '[text](https://u.com "a\nb") and ![x](i.png "c\nd")\n';
   expect(serializeMarkdown(parseMarkdown(otherTitles))).toBe(otherTitles);
 
-  // An Ask span's own writer writes the link as it writes every link, with no title.
+  // An Ask span's writer writes the link title as the document's writer does.
   await withMarksEditor(`see ${twoLineFeeds.trim()} here`, ({ view }) => {
     const paragraph = view.state.doc.firstChild;
     if (paragraph === null) throw new Error("the document has no paragraph");
     const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
     if (marked === null) throw new Error("the ask mark was not written");
     expect(copiedDocument(view).text).toBe(
-      `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com) here</span>\n`
+      `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com "a&#10;&#10;b") here</span>\n`
     );
   });
 });

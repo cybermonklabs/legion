@@ -21,14 +21,14 @@ import { type BrowserContext, expect, type Locator, type Page, test } from "./te
 import { asUser } from "./users";
 
 // A link around one whole picture - `[![x](i.png)](https://u.com "lt")`, a README badge - is a
-// picture that keeps its link (dispatch://INFRA-7437, dispatch://INFRA-190's design, version 9):
-// the shape `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/linked-images.md` holds, whose
-// reading Go's fixture tests pin for both readers. Every place Dispatch draws a picture draws its
-// link as it draws a text link, so these rows bring a linked picture into a document both ways a
-// document takes one - a paste into the live editor and a write through the documents API - and
-// into a comment, and open it the way each place opens a link: the live editor on a Ctrl or Cmd
-// click (a plain click selects the picture), a past version's read-only view on a plain click, and
-// a comment as the browser follows any link. A `dispatch://` link opens the issue it names in the
+// picture that keeps its link: the shape
+// `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/linked-images.md` holds, whose reading
+// Go's fixture tests pin for both readers. Every place Dispatch draws a picture draws its link as
+// it draws a text link, so these rows bring a linked picture into a document both ways a document
+// takes one - a paste into the live editor and a write through the documents API - and into a
+// comment, and open it the way each place opens a link: the live editor on a Ctrl or Cmd click (a
+// plain click selects the picture), a past version's read-only view on a plain click, and a
+// comment as the browser follows any link. A `dispatch://` link opens the issue it names in the
 // dashboard, the picture still drawn, and a link no text link would draw draws no link at all.
 
 declare global {

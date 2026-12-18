@@ -1,0 +1,41 @@
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0930091Z ##[group]Run go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0932566Z ^[[36;1mgo test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/^[[0m
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0987834Z shell: /usr/bin/bash -e {0}
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0988120Z env:
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0988370Z   GOPROXY: https://proxy.golang.org|direct
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0988716Z   JOB_TIMEOUT_MINUTES: 60
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0989248Z   LEGION_TEST_PG_DSN: ***localhost:5432/postgres?sslmode=disable
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0989626Z   TESTCONTAINERS_RYUK_DISABLED: true
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0989905Z   GOTOOLCHAIN: local
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0990202Z   LEGION_TEST_OMP: /home/runner/work/_temp/omp/bin/omp
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0990931Z   LEGION_TEST_CLAUDE: /home/runner/work/_temp/claude-code-2.1.311/node_modules/.bin/claude
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0991590Z   LEGION_E2E_DAEMON_LOG: /home/runner/work/_temp/step-models-evidence/daemon.log
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0992138Z   LEGION_E2E_STEP_MODELS_EVIDENCE: /home/runner/work/_temp/step-models-evidence
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:10:34.0992550Z ##[endgroup]
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5632041Z === RUN   TestTheStandInGivesEachResponseItsOwnID
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5633434Z === PAUSE TestTheStandInGivesEachResponseItsOwnID
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5634850Z === RUN   TestStepModelsLive
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5635671Z === PAUSE TestStepModelsLive
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5636603Z === CONT  TestTheStandInGivesEachResponseItsOwnID
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5637466Z === RUN   TestTheStandInGivesEachResponseItsOwnID/two_responses_have_two_ids
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5638238Z === CONT  TestStepModelsLive
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5639045Z === RUN   TestTheStandInGivesEachResponseItsOwnID/one_response_of_two_blocks_carries_one_id
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5640082Z --- PASS: TestTheStandInGivesEachResponseItsOwnID (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5641378Z     --- PASS: TestTheStandInGivesEachResponseItsOwnID/two_responses_have_two_ids (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:11:14.5642822Z     --- PASS: TestTheStandInGivesEachResponseItsOwnID/one_response_of_two_blocks_carries_one_id (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4907135Z --- PASS: TestStepModelsLive (152.93s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4908090Z     --- PASS: TestStepModelsLive/the-chain (78.82s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4908897Z     --- PASS: TestStepModelsLive/the-captures (12.57s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4909592Z     --- PASS: TestStepModelsLive/claude-pane-registers (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4910172Z     --- PASS: TestStepModelsLive/omp-agent-ended-recorded (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4910963Z     --- PASS: TestStepModelsLive/claude-agent-ended-recorded (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4911810Z     --- PASS: TestStepModelsLive/omp-stopped-recorded (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4912462Z     --- PASS: TestStepModelsLive/claude-stopped-recorded (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4913122Z     --- PASS: TestStepModelsLive/live-at-both-reads-verdict (0.38s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4913715Z     --- PASS: TestStepModelsLive/c-real-verdict (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4914177Z     --- PASS: TestStepModelsLive/control-lower-one (0.39s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4914779Z     --- PASS: TestStepModelsLive/control-wrong-settings (0.36s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4915354Z     --- PASS: TestStepModelsLive/claude-capture (0.00s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4915803Z     --- PASS: TestStepModelsLive/set-model-held (0.01s)
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.4916228Z PASS
+step-models-chain / step-models-chain	UNKNOWN STEP	2026-12-03T19:13:47.7321953Z ok  	github.com/sjawhar/legion/daemon/internal/daemon	153.223s

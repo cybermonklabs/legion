@@ -13,7 +13,7 @@ import (
 )
 
 // A settlement's spelling repair is computed, checked and written in one transaction of the room's
-// document (INFRA-7437 R4-3, settlement.repairSpelling): a second update log the test opens on the
+// document (settlement.repairSpelling): a second update log the test opens on the
 // room's document records the updates in commit order, and the hooks afterSettleStateRead and
 // afterSettleRepairChecked let a peer's update land after the state vector is read and inside the
 // transaction. Unless a row says otherwise, the history's clock estimate passes the decode cap and

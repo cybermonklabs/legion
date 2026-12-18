@@ -12,10 +12,10 @@ import (
 
 // Query is the query a page of this build presents on its document socket: schema_version, the
 // schema version this build reads, and schema_creatable, the highest since among the elements it
-// creates (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), as the dashboard's page sends them
-// (packages/dispatch/web/src/features/doc/connection.ts). A dialer that sends schema_version
-// alone presents a page from before the manifest, which a process of this build admits read-only
-// (docs' schemaPage). The page's token is the version alone.
+// creates (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), as the editor's transport sends them
+// (packages/proof-editor/src/transport.ts). A dialer that sends schema_version alone presents a
+// page from before the manifest, which a process of this build admits read-only (docs'
+// schemaPage). The page's token is the version alone.
 func Query() string {
 	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 }

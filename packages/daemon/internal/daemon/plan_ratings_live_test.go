@@ -166,11 +166,14 @@ func (l *planRatingsLive) readByProject() {
 // ratingRequired is the rule of the rating for a plugin at the new contract: the rig's fourth issue
 // walks to its retro, and the implementer's completion of the retro with no rating, from a claim
 // at api.PlanRatingContract or later, is refused 400 PLAN_RATING_REQUIRED, and the issue stays in
-// retro. The control sends the same completion with planRating 4 and a reason, which moves the
-// issue to merging, so the refusal is the rating's and no refusal of every retro.
+// retro. The run is one of the release before the retro beside the merge (walkTodaysLine), whose
+// sign-off moves the issue into its retro. The control sends the same completion with planRating 4
+// and a reason, which moves the issue to merging, so the refusal is the rating's and no refusal of
+// every retro.
 func (l *planRatingsLive) ratingRequired() {
 	t := l.t
 	l.on(l.issues[3].key)
+	l.walkTodaysLine()
 	l.walkToRetro()
 	l.note("planning, implementing, testing, an approving review and the architect's sign-off walked %s to its retro", l.key)
 

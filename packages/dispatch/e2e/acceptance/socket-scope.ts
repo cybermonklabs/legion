@@ -3,10 +3,10 @@
  *  version, and prints the scope the server's authentication answers: `readonly` or `read-write`.
  *  It speaks the frames the browser's Hocuspocus provider speaks: the request names the version in
  *  `schema_version` and the page's creatable version in `schema_creatable`, and the one token
- *  frame carries the version again, as `connection.ts` sends them. The creatable version is the
- *  one a page of the declared version presents for this checkout's manifest (`schemaCreatable`
- *  with the manifest's version set to it), since a page that sends none is read-only on every
- *  process of a build since the image's link. The answer is read as docs/websocket_test.go
+ *  frame carries the version again, as `packages/proof-editor/src/transport.ts`'s
+ *  `createDocumentConnection` sends them. The creatable version is the one a page of the declared
+ *  version presents for this checkout's manifest (`schemaCreatable` with the manifest's version set
+ *  to it), since a page that sends none is read-only. The answer is read as docs/websocket_test.go
  *  TestHocuspocusAuthenticationCommunicatesSchemaReadOnly reads it: the first authentication
  *  frame, its subtype Authenticated, then its scope. A refusal, a close or no answer within ten
  *  seconds exits 1 and says which. e2e/acceptance/ci-check.sh runs it. */

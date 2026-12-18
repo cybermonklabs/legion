@@ -202,7 +202,7 @@ func (r *liveRig) checkPodBaseline() error {
 	note("operator", "exec test -d %s: a directory, made by the shim before Oh My Pi started", profileDir)
 	tmp := want["TMPDIR"]
 	if _, err := r.exec(root, "test", "-d", tmp); err != nil {
-		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since nothing else creates the temporary directory a role is told and a role told one that does not exist fails its first mktemp", tmp, err)
+		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
 	if shim["PI_CONFIG_FILES"] != operatorOverlays {

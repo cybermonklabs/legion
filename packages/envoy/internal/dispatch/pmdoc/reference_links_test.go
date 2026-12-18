@@ -8,11 +8,11 @@ import (
 )
 
 // TestAReferenceStyleLinkIsSpelledInline holds the document write parse to every reference-link
-// shape of testdata/corpus-display/reference-links.md (INFRA-7437, decisions 1 and 2): each
-// resolved use is spelled inline and every definition is dropped through ParseForWrite,
-// ParseWritten, ParseWrittenAsReplacement and ParseFragment. Each row that holds a definition
-// block still fails Parse and ParseWithSourceStarts (decision 2's boundary); each control row
-// with no definition block is taken by Parse and reads as the base reads it.
+// shape of testdata/corpus-display/reference-links.md: each resolved use is spelled inline and
+// every definition is dropped through ParseForWrite, ParseWritten, ParseWrittenAsReplacement and
+// ParseFragment. Each row that holds a definition block still fails Parse and
+// ParseWithSourceStarts, which keep refusing a definition; each control row with no definition
+// block is taken by Parse and reads as the release before reads it.
 func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -167,7 +167,7 @@ func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 						{
 							Type:  "text",
 							Text:  "https://example.com/escaped",
-							Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/escaped", "title": nil}}},
+							Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/escaped"), Title: Null[string]()}}}},
 						},
 					},
 				}},
@@ -182,7 +182,7 @@ func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 				Type: "doc",
 				Children: []*Node{{
 					Type:     "code_block",
-					Attrs:    Attrs{"language": "markdown"},
+					Attrs:    Attrs{Core: CodeBlockAttrs{Language: Some("markdown")}},
 					Children: []*Node{{Type: "text", Text: "[code]: https://example.com/in-code"}},
 				}},
 			},
@@ -235,10 +235,10 @@ func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 
 			if test.hasDefinition {
 				if _, err := Parse(test.markdown); !errors.Is(err, ErrSchema) {
-					t.Errorf("Parse() = %v, want ErrSchema (decision 2 boundary)", err)
+					t.Errorf("Parse() = %v, want ErrSchema: Parse refuses a definition", err)
 				}
 				if _, _, err := ParseWithSourceStarts(test.markdown); !errors.Is(err, ErrSchema) {
-					t.Errorf("ParseWithSourceStarts() = %v, want ErrSchema (decision 2 boundary)", err)
+					t.Errorf("ParseWithSourceStarts() = %v, want ErrSchema: it refuses a definition", err)
 				}
 				return
 			}
@@ -254,7 +254,7 @@ func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 	}
 }
 
-// TestALongParagraphOfDefinitionsIsRefused holds decision 5: under the write parse option, a
+// TestALongParagraphOfDefinitionsIsRefused holds that, under the write parse option, a
 // paragraph longer than maxReferenceLines lines from whose first maxReferenceLines lines goldmark
 // took a definition is refused with its own reason naming its first line; 1,024 lines of
 // definitions are stored; 1,025 lines of prose with no definition are stored as at the base; a
@@ -325,7 +325,7 @@ func TestALongParagraphOfDefinitionsIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnInlineSpellingPastTheDocumentBoundIsRefused holds decision 6: each resolved reference use
+// TestAnInlineSpellingPastTheDocumentBoundIsRefused holds that each resolved reference use
 // charges its inline spelling's added bytes (destination + title) to the write budget, refusing
 // once past MaxDocumentBytes before conversion and rendering with the size refusal (ErrTooManyElements),
 // while one use fewer than the bound allows is stored.

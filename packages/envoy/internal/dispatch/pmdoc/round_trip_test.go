@@ -11,7 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The five writers that write their text as it stands (INFRA-7437 R4): a front-matter node's text,
+// The five writers that write their text as it stands: a front-matter node's text,
 // an inline HTML node's value, a code block's language, a link's or an image's title, and a code
 // span's text. A tree markdown spells is written so both parses read it back as written; a tree no
 // markdown spells is written in its nearest spelling, whose tree Spell returns with the loss.
@@ -29,24 +29,28 @@ func roundTripCode(text string) *Node {
 }
 
 func roundTripLink(text, title string) *Node {
-	return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://u.test", "title": title}}}}
+	return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://u.test"), Title: Some(title)}}}}}
 }
 
-func roundTripHTML(value string) *Node { return &Node{Type: "html", Attrs: Attrs{"value": value}} }
+func roundTripHTML(value string) *Node {
+	return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+}
 
 func roundTripHeading(level int, children ...*Node) *Node {
-	return &Node{Type: "heading", Attrs: Attrs{"level": level, "id": ""}, Children: children}
+	return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{ID: Some(""), Level: Some(float64(level))}}, Children: children}
 }
 
 func roundTripCodeBlock(language, text string) *Node {
-	return &Node{Type: "code_block", Attrs: Attrs{"language": language}, Children: []*Node{roundTripText(text)}}
+	return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some(language)}}, Children: []*Node{roundTripText(text)}}
 }
 
 func roundTripFrontmatter(text string) *Node {
 	return &Node{Type: "frontmatter", Children: []*Node{roundTripText(text)}}
 }
 
-func roundTripHardBreak() *Node { return &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}} }
+func roundTripHardBreak() *Node {
+	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+}
 
 // roundTripContexts are the blocks an inline shape is written in: each template's `X` is the
 // shape's nodes.
@@ -232,8 +236,8 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			"code/line-feed")
 	})
 
-	// R4-1's last column: each reads back at the base, which wrote these bytes (captured at
-	// b37f9598), and keeps them: ParseForWrite takes them, and they render again byte for byte.
+	// The controls: each reads back in the bytes the release before writes, and keeps them:
+	// ParseForWrite takes them, and they render again byte for byte.
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -332,10 +336,10 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			{"a title holding a carriage return", func() []*Node { return []*Node{roundTripText("see "), roundTripLink("x", "a\rb")} }},
 			{"a title opening a line with a block", func() []*Node { return []*Node{roundTripText("see "), roundTripLink("x", "a\n# b\n- c\n> d")} }},
 			{"an image's title holding a blank line", func() []*Node {
-				return []*Node{roundTripText("see "), {Type: "image", Attrs: Attrs{"src": "i.png", "alt": "x", "title": "a\n\nb"}}}
+				return []*Node{roundTripText("see "), {Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Some("a\n\nb")}}}}
 			}},
 			{"a linked image's link title holding a blank line", func() []*Node {
-				return []*Node{roundTripText("see "), {Type: "image", Attrs: Attrs{"src": "i.png", "alt": "x", "title": nil, "link": "https://u.test", "linkTitle": "a\n\nb"}}}
+				return []*Node{roundTripText("see "), {Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Null[string](), Link: Some("https://u.test"), LinkTitle: Some("a\n\nb")}}}}
 			}},
 			{"a code span holding a line feed", func() []*Node { return []*Node{roundTripCode("c\nd")} }},
 			{"a code span holding a fence line", func() []*Node { return []*Node{roundTripCode("a\n~~~\nb")} }},
@@ -383,7 +387,7 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		requireSpelling(t,
 			roundTripDoc(roundTripParagraph(roundTripText("x")), roundTripFrontmatter("---\na: 1\n---")),
 			"x\n\n```\n---\na: 1\n---\n```\n",
-			roundTripDoc(roundTripParagraph(roundTripText("x")), &Node{Type: "code_block", Attrs: Attrs{"language": nil}, Children: []*Node{roundTripText("---\na: 1\n---")}}),
+			roundTripDoc(roundTripParagraph(roundTripText("x")), &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{roundTripText("---\na: 1\n---")}}),
 			"frontmatter/not-first")
 		requireSpelling(t,
 			roundTripDoc(roundTripFrontmatter("x"), roundTripParagraph(roundTripText("after"))),
@@ -398,11 +402,11 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 	})
 
 	// The fallbacks: from the document's end, each node holding one of the five writers' shapes
-	// takes its own fallback until the rendering fits (plan.md v24's rule).
+	// takes its own fallback until the rendering fits.
 	t.Run("fallbacks", func(t *testing.T) {
 		t.Parallel()
 		filler := roundTripParagraph(roundTripText(strings.Repeat("filler ", 40)))
-		spell := func(t *testing.T, tree *Node, room int) Spelling {
+		spell := func(t *testing.T, tree *Node, room int) DocumentSpelling {
 			t.Helper()
 			valid, err := ValidateDocument(tree, "test")
 			if err != nil {
@@ -419,18 +423,19 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			return spelling
 		}
 		t.Run("the rule loses more than the fewest", func(t *testing.T) {
-			// One carriage return written as a space would fit; the node's fallback writes all three
-			// so.
-			tree := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\rb\rc\rd")))
+			// One blank line written as spaces would fit; the node's fallback writes all three so.
+			// Every render writes a title's carriage return as `&#13;`, the base's too, so blank
+			// lines are the title's shape that the fallback shortens.
+			tree := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb\n\nc\n\nd")))
 			faithful, err := Render(tree)
 			if err != nil {
 				t.Fatal(err)
 			}
 			spelling := spell(t, tree, len(faithful)-1)
-			want := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a b c d")))
+			want := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a  b  c  d")))
 			if !asWritten(spelling.Tree).Equal(asWritten(want)) {
 				got, _ := spelling.Tree.JSON()
-				t.Fatalf("Spell().Tree = %s, want each carriage return a space", got)
+				t.Fatalf("Spell().Tree = %s, want each line feed a space", got)
 			}
 			if got := lossKeys(spelling.Losses); !slices.Equal(got, []string{"title/line-break/bound"}) {
 				t.Fatalf("Spell() lost %q, want the title's line breaks, bound", got)
@@ -470,7 +475,7 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			}
 		})
 		t.Run("no fallback fits", func(t *testing.T) {
-			tree := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\rb")))
+			tree := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")))
 			valid, err := ValidateDocument(tree, "test")
 			if err != nil {
 				t.Fatal(err)

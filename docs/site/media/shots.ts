@@ -1,7 +1,7 @@
 // Takes every docs screenshot: Dispatch's set (`shots.config.ts`) and each section's own
 // `<section>/shots.config.ts`, all against one harness boot and in one browser.
 //
-//   DATABASE_URL=<a database this may truncate> bun docs/site/media/shots.ts [--only id,id] [--set name]
+//   LEGION_TEST_PG_DSN=<a server> bun docs/site/media/shots.ts [--only id,id] [--set name]
 //
 // See README.md beside this file.
 import { join } from "node:path";
@@ -26,8 +26,6 @@ const configs = [
 ];
 const sets: ShotSet<unknown>[] = [];
 for (const config of configs) {
-  // The sets are found on disk, so each is imported by the path found. A config exports one set
-  // or a list of them.
   const exported = (await import(config)).default as ShotSet<unknown> | ShotSet<unknown>[];
   for (const set of Array.isArray(exported) ? exported : [exported]) {
     if (values.set === undefined || values.set === set.set) sets.push(set);

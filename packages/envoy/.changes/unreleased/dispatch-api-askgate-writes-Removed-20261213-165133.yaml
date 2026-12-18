@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The generated `dispatch_api` tool description no longer says that the command refuses a write in
+  a session whose AskGate reviews Dispatch writes: the command sends every method in every session.
+time: 2026-12-13T16:51:33Z
+custom:
+  Issue: dispatch-api-askgate-writes

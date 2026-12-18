@@ -2,16 +2,15 @@
  * A link around one whole image: `[![x](i.png)](https://u.com "lt")`, a README badge.
  *
  * The commonmark preset reads that as an image under a link mark, and the editor drops every mark
- * on an image (./leaf-marks.ts), so the link was lost. Here the image keeps it as two attributes of
- * its own, `link` and `linkTitle`, as dispatch://INFRA-190's design (version 9) and
- * dispatch://INFRA-7437 give them, and as Go's reader of the same document
+ * on an image (./leaf-marks.ts). Here the image keeps the link as two attributes of its own, `link`
+ * and `linkTitle`, as Go's reader of the same document
  * (`packages/envoy/internal/dispatch/pmdoc/parse.go`) reads them:
  *
  * - `remarkLinkedImages` reads a link as a linked image when its label is exactly one image and
  *   its destination is not empty. Every other shape - text beside the image, white space around it,
- *   a mark between the link and the image, an empty destination - is left as it was, and the image
- *   loses the link as before. A mark around the link (`**[![x](i.png)](u)**`) keeps the link, and
- *   the image drops the mark as it drops every mark. It runs before the nested-link hoist
+ *   a mark between the link and the image, an empty destination - is left as it was, and its image
+ *   holds no link. A mark around the link (`**[![x](i.png)](u)**`) keeps the link, and the image
+ *   drops the mark as it drops every mark. It runs before the nested-link hoist
  *   (../../nested-links.ts), which splits a label that holds another link, so such a label
  *   (`[![x](i.png)<https://u.test>](u)`) is not one whole image.
  * - The image schema declares both attributes as the preset declares `title` (default `""`), and
@@ -39,11 +38,10 @@ import {
   Slice,
 } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import type { Root } from "@milkdown/kit/transformer";
-import { $prose, $remark } from "@milkdown/kit/utils";
+import { $prose } from "@milkdown/kit/utils";
 import { imageAttr, imageSchema, linkSchema, sanitizeLinkHref } from "@milkdown/preset-commonmark";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import type { Processor, Transformer } from "unified";
+import type { Processor } from "unified";
 import { dispatchHrefAttribute } from "../../dispatch-links";
 
 type MdastNode = {
@@ -133,12 +131,12 @@ const linkedImageToMarkdown = {
 } as RemarkStringifyOptions;
 
 /**
- * remark plugin: every parse seam registers it, after remark-inline-links (so a reference link
- * around an image is a link already) and before the nested-link hoist, and the headless engine's
- * writer registers it beside remark-gfm. Its transformer reads a linked image, and runs on parse
- * and never on `stringify`; its writer (`linkedImageToMarkdown`, registered as remark-gfm registers
- * its own) writes one, and runs on `stringify` alone. The live editor's one remark processor parses
- * and writes, so its `$remark` plugin (`libraryRemarkLinkedImagesPlugin`) installs both.
+ * remark plugin, a step of the one parse list (../../remark-plugins.ts), right after
+ * remark-inline-links (so a reference link around an image is a link already) and before the
+ * nested-link hoist. Its transformer reads a linked image, and runs on parse and never on
+ * `stringify`; its writer (`linkedImageToMarkdown`, registered as remark-gfm registers its own)
+ * writes one, and runs on `stringify` alone, which is why the headless serializer registers the
+ * step too. The live editor's one remark processor parses and writes, so it holds both.
  */
 export function remarkLinkedImages(this: Processor) {
   const data = this.data();
@@ -147,11 +145,6 @@ export function remarkLinkedImages(this: Processor) {
     readLinkedImages(tree);
   };
 }
-
-export const libraryRemarkLinkedImagesPlugin = $remark(
-  "remarkLinkedImages",
-  () => remarkLinkedImages as () => Transformer<Root, Root>
-);
 
 /** Whether `element` is an anchor whose only child is a picture: the anchor of a linked image. */
 function linksOnePicture(element: Element): boolean {

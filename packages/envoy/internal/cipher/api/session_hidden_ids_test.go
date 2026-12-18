@@ -11,8 +11,10 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // pubReason names an issue of PUB, a public project, so a request signed with it touches a
@@ -87,6 +91,33 @@ var sessionRoutes = []sessionRoute{
 	{"revoke", http.MethodPost, func(id string) string { return "/v1/grants/" + id + "/revoke" }, true, http.StatusNotFound, "NOT_FOUND"},
 }
 
+// heldReadsOnFake is the clock of newSessionHiddenRig's server: its clocktest.Fake for the time
+// and every timer, and the wall clock (clock.Real()) for every deadline context. readHeld reads a
+// held read's arrival (answer.Recorder.Arrived) and the time it has left with Now and arms each of
+// its steps with NewTimer, so the holder's ?wait=1 read runs on the fake and its row moves the
+// fake step by step (heldToTheEnd) rather than waiting the read's second out. Every bound
+// server.handle arms for a route (routeHandler.bound) is a WithTimeout, which stays on the wall
+// clock: wire.ReleaseDeadline on POST /v1/grants/{id}/values among them, so a release, and the
+// reads of Dispatch a non-holder's call of it makes, each ending its reserve before that deadline
+// (projectaccess.ReadContext), run under real deadlines. A fake's deadline context keeps its
+// deadline to itself (clock.WithShownDeadline), so on the fake those reserves would end nothing.
+// It also leaves a held read's steps the only timers armed on the fake, as nextOf reads them.
+type heldReadsOnFake struct{ *clocktest.Fake }
+
+var _ clock.Clock = heldReadsOnFake{}
+
+func (heldReadsOnFake) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return clock.Real().WithTimeout(ctx, d)
+}
+
+func (heldReadsOnFake) WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+	return clock.Real().WithTimeoutCause(ctx, d, cause)
+}
+
+func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return clock.Real().WithDeadline(ctx, at)
+}
+
 // sessionHiddenRig is a broker whose Dispatch holds PRIV, private and testApprover's with carol on
 // its list, and PUB, public, and these sessions: holder, testApprover's, naming PRIV, which asked
 // for SHARED_KEY with privReason (hiddenRequest, pending) and holds DEEL_API_KEY's grant asked
@@ -104,6 +135,7 @@ var sessionRoutes = []sessionRoute{
 type sessionHiddenRig struct {
 	ts                            *testServer
 	access                        *projectaccesstest.Swappable
+	fake                          *clocktest.Fake
 	holder, sameNaming, sameBlind enrolled
 	other                         enrolled
 	hiddenRequest, hiddenGrant    string
@@ -123,9 +155,11 @@ func newSessionHiddenRig(t *testing.T) *sessionHiddenRig {
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
-	ts, access := hiddenServer(t, func(d *api.Deps) { d.Machine.Exchange = pods })
+	fake := clocktest.New(time.Now())
+	ts, access := hiddenServerOn(t, heldReadsOnFake{fake}, func(d *api.Deps) { d.Machine.Exchange = pods })
 	access.Serve(privAndPubDispatch(t))
 	r := &sessionHiddenRig{ts: ts, access: access, missingRequest: uuid.NewString(), missingGrant: uuid.NewString()}
+	r.fake = fake
 	r.holder = ts.sessionAs(t, "holder", testApprover, "PRIV")
 	r.sameNaming = ts.sessionAs(t, "same-naming", testApprover, "PRIV")
 	r.sameBlind = ts.sessionAs(t, "same-blind", testApprover)
@@ -283,11 +317,16 @@ func TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas(t *testi
 	t.Run("the holder whose reason cites a private project it does not name still reads and releases", func(t *testing.T) {
 		blindHolder := ts.sessionAs(t, "blind-holder", testApprover)
 		own := ts.askWith(t, blindHolder, privReason, "SHARED_KEY", "pending")
-		for _, path := range []string{"/v1/requests/" + own.RequestID + "?wait=1", "/v1/requests/" + own.RequestID} {
-			status, body := ts.session(t, blindHolder.key, blindHolder.id, http.MethodGet, path, nil)
-			if got := decode[wireRequestStatus](t, body); status != http.StatusOK || got.State != "pending" {
-				t.Fatalf("GET %s by the session that asked = %d %s; want 200 pending", path, status, body)
-			}
+		arrived := r.fake.Now()
+		read := ts.startRead(t, blindHolder.key, blindHolder.id, "/v1/requests/"+own.RequestID, "wait=1")
+		steps, got := heldToTheEnd(t, r.fake, read)
+		if got.status != http.StatusOK || decode[wireRequestStatus](t, got.body).State != "pending" {
+			t.Fatalf("GET /v1/requests/%s?wait=1 by the session that asked = %d %s; want 200 pending", own.RequestID, got.status, got.body)
+		}
+		endsAt(t, steps, arrived.Add(time.Second), "a read that asked one second is held one second from its arrival")
+		path := "/v1/requests/" + own.RequestID
+		if status, body := ts.session(t, blindHolder.key, blindHolder.id, http.MethodGet, path, nil); status != http.StatusOK || decode[wireRequestStatus](t, body).State != "pending" {
+			t.Fatalf("GET %s by the session that asked = %d %s; want 200 pending", path, status, body)
 		}
 		ts.decide(t, testApprover, *own.RecordID, true)
 		grant := ts.grantOf(t, own.RequestID)

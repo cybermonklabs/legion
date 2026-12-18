@@ -62,7 +62,7 @@ func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 // build installs such a store at its own version, the nodes keeping only the attributes that
 // version reads (pmdoc.Install), so it may no longer create the element that gave it its creatable
 // number, whether that element is a type or attribute of the store or a node attribute of the
-// build's own file (the image's link, INFRA-7437). The migration finds the nodes by their since in
+// build's own file (the image's link). The migration finds the nodes by their since in
 // the store, so it names none: which element is newest changes with blocks.json. The numbers the
 // row must reach are the ones this build's own install of that store answers, read in the test's
 // process.

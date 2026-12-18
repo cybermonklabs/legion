@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,7 +84,7 @@ func (c *statementCounter) count(since int, text, first string) int {
 }
 
 // The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
-// with cookie identity, for the caller's session (store.PgSessionStore.CurrentSessionGeneration,
+// with cookie identity, for the caller's session (peoplestore.PgSessionStore.CurrentSessionGeneration,
 // which identity.CookieIdentity.Login reads once per resolution of the caller).
 const (
 	issueReadText = "coalesce(i.closed_at is null, true)"
@@ -119,7 +120,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	}
 
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?" + schemapage.Query()
 	header := http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}

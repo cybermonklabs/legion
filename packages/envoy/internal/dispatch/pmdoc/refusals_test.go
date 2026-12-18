@@ -85,12 +85,12 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 			t.Errorf("Parse(%q) = %v, want it read", markdown, err)
 			continue
 		}
-		if got := doc.Children[0].Attrs["language"]; got != language {
+		if got := attrsOf[CodeBlockAttrs](doc.Children[0].Attrs.Core).Language.Value(); got != language {
 			t.Errorf("Parse(%q) language = %v, want %q", markdown, got, language)
 		}
 	}
 	// A document's reads - the write parse and the read back of a rendering - read the language
-	// decoded, as the browser editor's parser does, and refuse none (INFRA-7437 R4-2).
+	// decoded, as the browser editor's parser does, and refuse none.
 	for markdown, language := range map[string]string{
 		"```a\\*b\nx\n```\n":         "a*b",
 		"```a&amp;b\nx\n```\n":       "a&b",
@@ -116,10 +116,10 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 				t.Errorf("%s(%q) = %v, want it read", read.name, markdown, err)
 				continue
 			}
-			var got any
+			var got string
 			Walk(doc, func(node *Node) bool {
 				if node.Type == "code_block" {
-					got = node.Attrs["language"]
+					got = attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()
 					return false
 				}
 				return true
@@ -222,7 +222,7 @@ func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
 			read := false
 			for _, node := range nodes {
 				written := node.Text
-				if value, ok := node.Attrs["value"].(string); ok {
+				if value, ok := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get(); ok {
 					written = value
 				}
 				read = read || node.Type == test.kind && strings.Contains(written, test.written)

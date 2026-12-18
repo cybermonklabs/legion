@@ -1,5 +1,5 @@
 // linked-image-corpus.ts - a corpus of links around images, for the pmdoc differential
-// (differential.sh): every shape of a link and an image that INFRA-7437's plan names (decision 7),
+// (differential.sh): every shape of a link and an image the linked-image rule reads (linkedImage),
 // in every mark context and container.
 //
 //   bun linked-image-corpus.ts <out.jsonl>

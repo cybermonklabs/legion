@@ -27,7 +27,6 @@
 package main
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"slices"
@@ -35,13 +34,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -116,12 +113,8 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 		t.Fatalf("both brokers bound %s, want an address each: the move this test drives is between two broker addresses", brokerA.Addr)
 	}
 
-	ctx := context.Background()
-	db, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect to the brokers' database: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close(ctx) })
+	db := connectToBroker(t, databaseURL)
+	ctx := testwait.Context(t)
 
 	// A rig per broker, each naming its own broker's address as the address it dials and the
 	// base every proof and request object is signed for, as TestASessionsGrantFollowsItToANewBox
@@ -188,8 +181,8 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 		"the new request's record is the request object signed for B's address, which B's own approval page can verify")
 
 	// The end's line: one, on B, naming the four ids; none on A, which ended nothing.
-	awaitLogCaughtUp(rigB, brokerB)
-	awaitLogCaughtUp(rigA, brokerA)
+	awaitLogCaughtUp(t, brokerB)
+	awaitLogCaughtUp(t, brokerA)
 	lines := recordsWith(brokerB.Log(), brokerMovedMessage, nil)
 	if len(lines) != 1 {
 		t.Fatalf("broker B logged %d %q lines, want 1, for the one request it ended:\n%s", len(lines), brokerMovedMessage, brokerB.Log())
@@ -217,7 +210,7 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 		t.Fatalf("after the session's next ask the brokers hold %+v for session %s, want the ended request and the one pending request, both on B's enrollment %s",
 			held, brokerMovedSession, onB.enrollmentID)
 	}
-	awaitLogCaughtUp(rigB, brokerB)
+	awaitLogCaughtUp(t, brokerB)
 	if lines := recordsWith(brokerB.Log(), brokerMovedMessage, nil); len(lines) != 1 {
 		t.Fatalf("after the session's next ask broker B has logged %d %q lines, want still 1: a request signed for this broker is no end", len(lines), brokerMovedMessage)
 	}
@@ -296,24 +289,4 @@ func requireSignedFor(rig carryRig, recordID, audience, proves string) {
 	if _, err := record.VerifyRequestObject(parsed.Request, audience, movedRecordSkew, created); err != nil {
 		rig.t.Fatalf("record %s's request object does not verify for %s: %v; want it to: %s", recordID, audience, err, proves)
 	}
-}
-
-// awaitLogCaughtUp waits until broker's log holds every line it wrote while answering what this
-// test has sent it so far, so that a count of a line read next counts all of them. A line is in
-// the log only once the process's stderr has been copied into it, which can come after the answer
-// it was written for has reached the test. So this sends broker one call it refuses, a request
-// with no proof, and waits for that refusal's own line, which the broker writes after every line
-// of the calls answered before it, under the answer id the refusal's body names.
-func awaitLogCaughtUp(rig carryRig, broker *brokerProcess) {
-	rig.t.Helper()
-	pods := rig.pods()
-	status, body := pods.post("/v1/requests", nil, map[string]any{})
-	var refused struct {
-		AnswerID string `json:"answer_id"`
-	}
-	pods.decode(body, &refused)
-	if status != http.StatusUnauthorized || refused.AnswerID == "" {
-		rig.t.Fatalf("a request with no proof to %s = %d %s, want 401 naming its answer_id", rig.base, status, strings.TrimSpace(string(body)))
-	}
-	broker.AwaitRecord(rig.t, answer.RefusalMessage, map[string]any{"answer_id": refused.AnswerID})
 }

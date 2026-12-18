@@ -252,7 +252,9 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 
 // TestRetroIsOnTheImplementersBar: one bar per role, "implementer (implementing and retro, because
 // the daemon gives retro to the implementer: `RoleFor` in packages/daemon/internal/phase/phase.go)
-// ... and merger (merging and awaiting merge)" (the spec's metric 2). Before observations the
+// ... and merger (merging and awaiting merge)" (the spec's original metric 2).
+// The current daemon assigns retro through record.PlaceRole (packages/daemon/internal/record)
+// and stores that role on each run. Before observations the
 // `retro` status starts retro, and the merger's first event starts merging for this issue, which
 // is never sent back: after a send-back a role's first event starts no phase at all (the spec's
 // "No re-entry by a first event"). On the observed timeline the daemon names all three.
@@ -506,6 +508,33 @@ func TestTheNoRoleBarHoldsAParentsWaitOnItsChildren(t *testing.T) {
 	}
 	if hours := barOf(t, w, "tester").Hours; hours != 3 {
 		t.Fatalf("the tester bar = %g hours, want the three hours of testing after the wait", hours)
+	}
+}
+
+// TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks: `verifying`, the phase a merged issue waits
+// in while its close waits for the checks of its Verification document, is a phase no role works
+// (the daemon's record.Issue.RunWorkerAt names none there, in packages/daemon/internal/record), as
+// `awaiting_person`, `awaiting_children` and `held`
+// are, so its hours are on the "no role" bar. Unlike `done`, it is inside the workflow and inside
+// the work time, so a phase left off every bar would leave the seven bars short of the work time
+// and metric 1's card and metric 2's would disagree about the same issue. The issue below
+// implements for two hours, merges for one, and waits three hours for its checks before its close.
+func TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks(t *testing.T) {
+	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(6)).
+		observeString(legion.FieldPhase, hour(0), "implementing").
+		observeString(legion.FieldPhase, hour(2), "merging").
+		observeString(legion.FieldPhase, hour(3), "verifying").
+		observeString(legion.FieldPhase, hour(6), "done")
+	partitionsItsWorkTime(t, issue)
+	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	if hours := barOf(t, w, barNoRole).Hours; hours != 3 {
+		t.Fatalf("the no-role bar = %g hours, want the three the merged issue waited for its checks", hours)
+	}
+	if hours := barOf(t, w, "merger").Hours; hours != 1 {
+		t.Fatalf("the merger bar = %g hours, want the one hour of merging: the wait after the merge is no role's", hours)
+	}
+	if hours := barOf(t, w, "implementer").Hours; hours != 2 {
+		t.Fatalf("the implementer bar = %g hours, want the two hours of implementing", hours)
 	}
 }
 
