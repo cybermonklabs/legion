@@ -211,7 +211,10 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 		name, rules, reason string
 	}{
 		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
-		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "(no-sandbox)"},
+		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "no-sandbox"},
+		// bazel/go/services.bzl's service_test_tags takes a service owner's sandbox exits away and
+		// keeps external: its tests still read the checkout and the host's tools, which no input holds.
+		{"external", rule(`{"name":"tags","stringListValue":["block-network","deadline:65","external"]},{"name":"local","booleanValue":false}`), "(external)"},
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
 		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
