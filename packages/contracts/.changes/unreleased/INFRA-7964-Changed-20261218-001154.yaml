@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  MergeBotStagingLeftV2's reason adds failed_alone: a member of a staging that held only it, or a
+  layer of a staging that held only its stack's unit, that failed on failed-target evidence that
+  is not complete and names no member alone.
+time: 2026-12-18T00:11:54Z
+custom:
+  Issue: INFRA-7964

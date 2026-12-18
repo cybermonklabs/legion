@@ -15,7 +15,8 @@
         "own_failure",
         "cancelled_three_times",
         "conflict",
-        "stale_stack"
+        "stale_stack",
+        "failed_alone"
       ],
       "type": "string"
     },
