@@ -205,8 +205,8 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
-	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's try fails
-	// with its pod's gateway-class mark still due (relaunch), nil for a runtime that tells nobody.
+	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
+	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
 	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
 	// launchAfterTemplate and launchBeforeRunning are Options.LaunchAfterTemplate and
 	// LaunchBeforeRunning: the live proof's holds of a launch at either side of its mark's

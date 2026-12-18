@@ -373,18 +373,26 @@ func (w *workflowRuntime) closeNATS() {
 	}
 }
 
-// stopGatewayClassMarks ends the boot's own runner of the gateway-class lane, where the boot started
-// one, and waits for it to return, the row it runs settled first (startGatewayClassLane): its write
-// is bounded (sandbox's markRowBound) and its finish too (settleContext), so the wait is. run calls
-// it before supervision's stop on every path that ends the daemon, whose wait has no bound, and
-// once more before the store closes, so no write of the mark runs once the daemon has begun to
-// stop, nor after the store closes when run's wait for supervision gives up. It may be called more
-// than once (the lane's stop is a sync.OnceFunc), and on a nil workflow.
+// stopGatewayClassMarks ends the drainer of the launches' words (launchMarks.bind), where the boot
+// bound one, and the boot's own runner of the gateway-class lane, where the boot started one, and
+// waits for each to return, the row the runner runs settled first (startGatewayClassLane): the
+// drainer's queue is bounded (launchMarksTry), the runner's write (sandbox's markRowBound) and its
+// finish too (finishGatewayClass), so the wait is. run calls it before supervision's stop on every
+// path that ends the daemon, whose wait has no bound, and once more before the store closes, so no
+// write of the mark runs once the daemon has begun to stop, nor after the store closes when run's
+// wait for supervision gives up; a launch's word that comes after it is logged at Error, and the
+// daemon's next start finds its mark among its differences. It may be called more than once (both
+// stops are sync.OnceFuncs), and on a nil workflow.
 func (w *workflowRuntime) stopGatewayClassMarks() {
-	if w == nil || w.stopGatewayClassLane == nil {
+	if w == nil {
 		return
 	}
-	w.stopGatewayClassLane()
+	if w.stopLaunchMarks != nil {
+		w.stopLaunchMarks()
+	}
+	if w.stopGatewayClassLane != nil {
+		w.stopGatewayClassLane()
+	}
 }
 
 // stop ends the boot's own runner of the gateway-class lane, where it still runs

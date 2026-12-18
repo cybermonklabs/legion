@@ -144,9 +144,11 @@ type workflowRuntime struct {
 	// catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
 	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
 	// and the outbox attach builds leaves the lane to it.
-	// stopGatewayClassLane ends it and waits for it to return (stop).
+	// stopGatewayClassLane ends it and waits for it to return (stop). stopLaunchMarks ends the
+	// drainer of the launches' words (launchMarks.bind) and waits for it, nil where none was bound.
 	gatewayClassLane     atomic.Pointer[outbox]
 	stopGatewayClassLane func()
+	stopLaunchMarks      func()
 	catchUps             *catchUpPacing
 	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
 	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in

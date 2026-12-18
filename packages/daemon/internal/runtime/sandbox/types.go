@@ -619,17 +619,18 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
-	// LaunchMarkRefused is the daemon's word that a launch's try fails with the gateway-class mark
-	// of its pod still due: Kubernetes refused a write of the mark the launch made, or its answer
-	// was lost, and no later write of the launch landed it. The writes are the create of the
-	// launch's Sandbox, its pod template, a pass of its mark's writes, and the write-back of that
-	// pass's mark before the write that starts the pod. relaunch calls it
-	// once, before the try fails and before any pod starts, with the launch's target (the issue's
-	// key, or the controller, whose launch names no issue) and the uid of the Sandbox it wrote,
-	// none for a create that left no Sandbox the launch read. The daemon queues a gateway_class row
-	// for that target, a fresh write of it that reads the Sandbox and the record, so the mark
-	// lands at the row's pace whatever becomes of the launch and its budget, as LaunchTook tells
-	// it what a launch did. nil tells nobody.
+	// LaunchMarkRefused is the daemon's word that the gateway-class mark of a launch's pod is due:
+	// Kubernetes refused a write of the mark the launch made, or its answer was lost. The writes are
+	// the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and the
+	// write-back of that pass's mark before the write that starts the pod. relaunch calls it at
+	// most once a try: at step 3's first write-back that fails its test (setLaunchRunning), after
+	// which the try may still start its pod, or otherwise before the try fails with the mark still
+	// due and before any pod starts. It passes the launch's target (the issue's key, or the
+	// controller, whose launch names no issue) and the uid of the Sandbox it wrote, none for a
+	// create that left no Sandbox the launch read. The daemon takes the word at once, without
+	// waiting on its store, and queues a gateway_class row for that target, a fresh write of it
+	// that reads the Sandbox and the record, so the mark lands at the row's pace whatever becomes
+	// of the launch and its budget, as LaunchTook tells it what a launch did. nil tells nobody.
 	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
 	// builds its pod (caseOverlap of scripts/e2e/gateway-class-kind.sh's driver): relaunch calls the

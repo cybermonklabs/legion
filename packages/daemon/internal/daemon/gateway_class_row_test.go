@@ -811,7 +811,8 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 		t.Fatalf("the boot asked the differences %+v, want once", calls)
 	}
 	marks := &launchMarks{}
-	marks.bind(w.enqueueGatewayClass, log)
+	stopMarks := marks.bind(context.Background(), w.enqueueGatewayClass, log)
+	defer stopMarks()
 	refused := runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-controller-launch"}
 	marks.refused(context.Background(), refused)
 	spawned := runtime.GatewayClassTarget{Issue: "OTHER-6"}
@@ -896,6 +897,65 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	}
 	if rows := gatewayRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the outbox holds %+v after the stop, want the row queued after it, untaken", rows)
+	}
+}
+
+// A launch's word of a due mark (launchMarks.refused) returns at once while the store holds the
+// queue of its row, and the holder owns the row from then: a queue that fails is logged at Warn and
+// tried again until it lands, once. A word given after the holder stopped is logged at Error, so
+// none is lost without a line.
+func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	target := runtime.GatewayClassTarget{Issue: "LEGION-208", SandboxUID: "uid-issue"}
+	held := make(chan struct{})
+	var mu sync.Mutex
+	var queued []runtime.GatewayClassTarget
+	calls := 0
+	queue := func(ctx context.Context, targets ...runtime.GatewayClassTarget) error {
+		mu.Lock()
+		calls++
+		call := calls
+		mu.Unlock()
+		if call == 1 {
+			// The store holds the first queue until the test lets it go, then refuses it.
+			select {
+			case <-held:
+			case <-ctx.Done():
+			}
+			return errors.New("the store refused the row")
+		}
+		mu.Lock()
+		queued = append(queued, targets...)
+		mu.Unlock()
+		return nil
+	}
+	marks := &launchMarks{}
+	stop := marks.bind(context.Background(), queue, log)
+	started := time.Now()
+	marks.refused(context.Background(), target)
+	if took := time.Since(started); took > time.Second {
+		t.Fatalf("the launch's word took %s to hand over while the store held its queue, want it taken at once", took)
+	}
+	close(held)
+	testwait.Eventually(t, "the word's row to be queued after the store refused it once", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(queued) == 1 && queued[0] == target
+	})
+	if again := loggedMessages(t, logs.String(), "daemon: the gateway-class write a launch could not make is not queued yet; trying again"); len(again) != 1 {
+		t.Fatalf("the holder logged %d lines of a queue tried again, want one: %v", len(again), again)
+	}
+	stop()
+	marks.refused(context.Background(), runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-late"})
+	if dropped := loggedMessages(t, logs.String(), "daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences"); len(dropped) != 1 {
+		t.Fatalf("the holder logged %d lines of a word given after its stop, want one: %v", len(dropped), dropped)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queued) != 1 {
+		t.Fatalf("the holder queued %+v, want only the word given before its stop", queued)
 	}
 }
 

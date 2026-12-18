@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1072,42 +1073,133 @@ func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(cont
 
 // launchMarks is the seam between the Kubernetes runtime, which prepareSandbox builds before the
 // workflow opens, and the workflow's queue of a gateway_class row: the runtime's launch tells it of
-// each gateway-class mark it could not write before its try failed
-// (sandbox.Options.LaunchMarkRefused), and the boot binds it to the workflow's queue the moment the
-// workflow is open (plan.launchMarks, daemon.run), before the runtime is built. A daemon
-// under `runtime: kubernetes` always opens the workflow (config's checkKubernetesKeys refuses a
-// file that names no dispatch_url), so only a boot that skipped the bind leaves it unbound, and an
-// unbound holder logs each word it drops.
+// each gateway-class mark that is due on its pod (sandbox.Options.LaunchMarkRefused), and the boot
+// binds it to the workflow's queue the moment the workflow is open (plan.launchMarks, daemon.run),
+// before the runtime is built. A daemon under `runtime: kubernetes` always opens the workflow
+// (config's checkKubernetesKeys refuses a file that names no dispatch_url), so only a boot that
+// skipped the bind leaves it unbound, and an unbound holder logs each word it drops.
 //
-// It is filled once, on the boot's own goroutine, before any launch can tell it anything: there is
-// nothing to lock, and nothing ever replaces what was filled.
+// The launch's word never waits on the store: refused hands it to the holder's own drainer, which
+// queues each target's row and, where the queue fails, tries it again until it lands or the
+// daemon stops (drain). The holder owns that retry from the moment refused returns.
 type launchMarks struct {
-	queue func(context.Context, ...runtime.GatewayClassTarget) error
-	log   *slog.Logger
+	queue   func(context.Context, ...runtime.GatewayClassTarget) error
+	log     *slog.Logger
+	pending chan runtime.GatewayClassTarget
+	// mu orders refused's hand-off against stop: once stopped is set, no word enters pending, and
+	// the drainer's last read of pending logs every word that did.
+	mu      sync.Mutex
+	stopped bool
 }
+
+const (
+	// launchMarksPending is how many launch words wait for the drainer at once; launchMarksTry
+	// bounds one queue of a word's row, and launchMarksPause is the pause before the next.
+	launchMarksPending = 256
+	launchMarksTry     = 10 * time.Second
+	launchMarksPause   = time.Second
+)
 
 // bind gives the holder the workflow's queue of gateway_class rows
-// (workflowRuntime.enqueueGatewayClass) and the log a row it could not queue is told in.
-func (m *launchMarks) bind(queue func(context.Context, ...runtime.GatewayClassTarget) error, log *slog.Logger) {
+// (workflowRuntime.enqueueGatewayClass) and the log a word's fate is told in, and starts its drainer
+// on ctx. It answers the drainer's stop, which ends it and waits for it to return
+// (workflowRuntime.stopGatewayClassMarks); a word the drainer had not queued is logged at Error, and
+// the daemon's next start finds its mark among its differences (queueGatewayClassBoot).
+func (m *launchMarks) bind(ctx context.Context, queue func(context.Context, ...runtime.GatewayClassTarget) error, log *slog.Logger) (stop func()) {
 	m.queue, m.log = queue, log
+	m.pending = make(chan runtime.GatewayClassTarget, launchMarksPending)
+	draining, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.drain(draining)
+	}()
+	return sync.OnceFunc(func() {
+		m.mu.Lock()
+		m.stopped = true
+		m.mu.Unlock()
+		cancel()
+		<-done
+	})
 }
 
-// refused queues one gateway_class row for target, the launch's issue or the controller, naming
-// the uid of the Sandbox the launch wrote (none for a create whose answer the launch never read),
-// in a transaction of its own that wakes the row's lane as it commits, so the mark the launch could
-// not write lands at the row's pace whatever becomes of the launch and its budget. The launch calls
-// it on its own goroutine, so the queue takes a hold mark of its own (pg.Worker). It
-// answers nothing, since the launch fails either way: a row it could not queue is logged at Error
-// with the target, and the next start of the daemon finds that mark among its differences
-// (queueGatewayClassBoot).
-func (m *launchMarks) refused(ctx context.Context, target runtime.GatewayClassTarget) {
+// refused hands the drainer one gateway_class row to queue for target, the launch's issue or the
+// controller, naming the uid of the Sandbox the launch wrote (none for a create whose answer the
+// launch never read), and returns at once, so the launch waits on no store: the row, queued in a
+// transaction of its own that wakes its lane as it commits, lands the mark at the row's pace
+// whatever becomes of the launch and its budget. A word the holder cannot take (unbound, stopped,
+// or more words waiting than launchMarksPending) is logged at Error with the target, and the next
+// start of the daemon finds that mark among its differences (queueGatewayClassBoot).
+func (m *launchMarks) refused(_ context.Context, target runtime.GatewayClassTarget) {
 	if m.queue == nil {
 		slog.Default().Error("daemon: the gateway-class write a launch could not make was not queued: the holder of the launch's word was never bound to the workflow (daemon.go, plan.launchMarks.bind)",
 			"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID)
 		return
 	}
-	if err := m.queue(pg.Worker(ctx, pg.ClassSupervise), target); err != nil {
-		m.log.Error("daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences",
-			"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID, "error", err)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.stopped {
+		select {
+		case m.pending <- target:
+			return
+		default:
+		}
 	}
+	m.log.Error("daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences",
+		"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID, "stopped", m.stopped)
+}
+
+// drain queues each word refused hands it, one at a time, each try bounded by launchMarksTry and
+// marked as a concurrent worker's (pg.Worker): a queue that fails is logged at Warn and tried again
+// after launchMarksPause, until it lands or ctx ends. Once ctx ends, every word it had not queued is
+// logged at Error, and the daemon's next start finds its mark among its differences.
+func (m *launchMarks) drain(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			m.dropPending()
+			return
+		case target := <-m.pending:
+			for {
+				attempt, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), launchMarksTry)
+				err := m.queue(attempt, target)
+				cancel()
+				if err == nil {
+					break
+				}
+				if ctx.Err() != nil {
+					m.drop(target)
+					m.dropPending()
+					return
+				}
+				m.log.Warn("daemon: the gateway-class write a launch could not make is not queued yet; trying again",
+					"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID, "error", err)
+				select {
+				case <-ctx.Done():
+					m.drop(target)
+					m.dropPending()
+					return
+				case <-time.After(launchMarksPause):
+				}
+			}
+		}
+	}
+}
+
+// dropPending logs every word still waiting in pending (drop).
+func (m *launchMarks) dropPending() {
+	for {
+		select {
+		case target := <-m.pending:
+			m.drop(target)
+		default:
+			return
+		}
+	}
+}
+
+// drop logs at Error one word the drainer did not queue before the daemon stopped.
+func (m *launchMarks) drop(target runtime.GatewayClassTarget) {
+	m.log.Error("daemon: the gateway-class write a launch could not make was not queued before the daemon stopped; its next start finds the mark among its differences",
+		"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID)
 }

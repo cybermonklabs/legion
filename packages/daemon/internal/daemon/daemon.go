@@ -587,10 +587,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if plan.volumeReports != nil {
 			plan.volumeReports.bind(workflow.pool, workflow.handlers)
 		}
-		// A launch's word of a gateway-class mark it could not write queues its row through the
-		// workflow's records (launchMarks), bound before the runtime is built (openSupervision).
+		// A launch's word of a gateway-class mark that is due queues its row through the
+		// workflow's records (launchMarks), bound before the runtime is built (openSupervision);
+		// its drainer stops with the mark's lane (stopGatewayClassMarks), before the store closes.
 		if plan.launchMarks != nil {
-			plan.launchMarks.bind(workflow.enqueueGatewayClass, log)
+			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
