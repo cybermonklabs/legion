@@ -147,6 +147,9 @@ func (s *Store) ReadBM25Index(ctx context.Context, index string, bounds BM25Boun
 func (s *Store) CompactBM25Step(ctx context.Context, index string, bounds BM25Bounds) (bool, error) {
 	var ran bool
 	err := s.inBM25Pass(ctx, bounds, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `lock table search_items in share mode`); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `select bm25_compact_step($1::regclass)`, index).Scan(&ran)
 	})
 	return ran, err
