@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index acae9f2207..368b0afad0 100644
+index 5b59bd9a14..f6fcc89627 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
 @@ -759,12 +759,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
@@ -8,12 +8,12 @@ index acae9f2207..368b0afad0 100644
  		}
 -		if owners, ok := payload.(record.Notice); ok {
 -			notice, key := owners.Published(row.ID)
--			if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
+-			if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
 -				return err
 -			}
 -		}
-+		// Mutant l4i-message-refused: the owner's notice whose message the listener refused ends with
-+		// no hand-off to the controller.
++		// Mutant l4i-message-refused: a telling whose message the listener refused is neither written
++		// on its issue nor alerted.
  		// Nobody else is told, and the line is what says the message is lost. It is at Error, since
  		// the daemon built a message the listener will never take.
  		follow := r.refusedNoReaderEnd(row, payload, kept)

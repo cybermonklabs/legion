@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 3581f58322..cd62289e91 100644
+index af645e961e..db6c573abb 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -245,9 +245,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+@@ -368,9 +368,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
  		actions = append(actions, heldActStop)
  	}
  	actions = append(actions, heldActSuspend, heldActFresh)

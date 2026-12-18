@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 3581f58322..de23f9e029 100644
+index af645e961e..4906410603 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -188,10 +188,8 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
+@@ -311,10 +311,8 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
  		}
  		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), covers, task
  	}

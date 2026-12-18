@@ -1,15 +1,16 @@
 diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
-index 42282fd85a..b416b04269 100644
+index adb3f40a28..17c62c3086 100644
 --- a/packages/daemon/internal/daemon/notice_exceptions.go
 +++ b/packages/daemon/internal/daemon/notice_exceptions.go
-@@ -287,7 +287,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
+@@ -289,9 +289,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
  		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
  			return err
  		}
--		if err := r.handToController(ctx, noArchitectWillHear, row.Issue, row.ID, notice, key, architect, ended); err != nil {
-+		// Mutant l4g-architect-ended: this ending hands over a disk notice alone, so a refresh-held
-+		// telling ends here with nobody told.
-+		if err := r.handToController(ctx, diskNotice, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+-			return err
+-		}
++		// Mutant l4g-architect-ended: a telling whose owner will not hold its role again is neither
++		// written on its issue nor alerted.
+ 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
  			return err
  		}
- 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",

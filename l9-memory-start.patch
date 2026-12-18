@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index 2bcca312fa..55782bcf6f 100644
+index 6908e31de7..fc9097b507 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
-@@ -44,6 +44,9 @@ type supervision struct {
+@@ -45,6 +45,9 @@ type supervision struct {
  	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
  	// stream listens. The worker stream and the reach keeper will open their lines through it.
  	alerts *fleetalert.Writer
@@ -13,17 +13,17 @@ index 2bcca312fa..55782bcf6f 100644
  	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
  	// openSupervision beside the wake limiter). Supervision keeps the reference because the
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 3581f58322..2e285a58dd 100644
+index af645e961e..720978dff5 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -73,6 +73,10 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
- 		if err != nil {
- 			return nil, err
- 		}
-+		// Mutant l9-memory-start: the hold counts from the first decision this process saw, not from
-+		// the start the store keeps, so a restart starts it again.
-+		since, _ := s.heldStarts.LoadOrStore(fmt.Sprintf("%s:%d", c.Token, held.Generation), now)
-+		hold.HeldSince = since.(time.Time)
- 		eventID, covers, task := heldRefreshDue(c, hold, limit, now)
- 		if eventID == "" {
- 			return nil, nil
+@@ -156,6 +156,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant l9-memory-start: the hold counts from the first decision this process saw, not from
++	// the start the store keeps, so a restart starts it again.
++	since, _ := s.heldStarts.LoadOrStore(fmt.Sprintf("%s/%d", c.Token, held.Generation), now)
++	hold.HeldSince = since.(time.Time)
+ 	limit := s.cfg.WorkerBackground
+ 	eventID, covers, task := heldRefreshDue(c, hold, limit, now)
+ 	if eventID == "" {

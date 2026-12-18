@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 3581f58322..72070d92b8 100644
+index af645e961e..b6c07fd751 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -233,7 +233,8 @@ const (
+@@ -356,7 +356,8 @@ const (
  	heldActEnd     = "let the work end in the session of the role"
  	heldActStop    = "ask the controller to stop the role (in a turn, the stop ends the turn)"
  	heldActSuspend = "ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout)"

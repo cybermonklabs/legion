@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 3e30f3e277..9784b1a909 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -742,6 +742,11 @@ const (
+ // which posts a claim this rule holds with no credit of the refresh gate (internal/daemon's
+ // refreshStalePlugins).
+ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold {
++	// Mutant controller-report-hold: the controller is let through only in a turn or on a failed
++	// read; otherwise its report holds it as any claim's does.
++	if claim.IsController(c.Role, c.Issue, c.Tree) && c.Locator != nil && c.State != StateWorking && readErr == nil {
++		return reportHold(c, report, readErr)
++	}
+ 	if hold, decided := claimHold(c); decided {
+ 		return hold
+ 	}
