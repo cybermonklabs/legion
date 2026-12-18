@@ -4004,8 +4004,9 @@ let fakeOmpRelease: FakeRelease | undefined;
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
  * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds; with SESSIONS, rpc_sessions
- * that directory. PANE's lines go after the run's own, and its bin goes first on the pane's PATH and
- * on the rig's. */
+ * that directory; with NOTICE, rpc_notice_publish that shell command, the owner's background
+ * catch-up publisher. PANE's lines go after the run's own, and its bin goes first on the pane's PATH
+ * and on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -4017,7 +4018,8 @@ function rpcRun(
     bound = 30,
     poll = 0.3,
     sessions,
-  }: { thens?: string[]; check?: string; bound?: number; poll?: number; sessions?: string } = {}
+    notice,
+  }: { thens?: string[]; check?: string; bound?: number; poll?: number; sessions?: string; notice?: string } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -4057,6 +4059,7 @@ function rpcRun(
     `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
+    ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -4417,6 +4420,25 @@ describe("launch_rpc", () => {
     if (end === undefined || look === undefined)
       throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
+  });
+
+  // Catches: a background catch-up publisher that fails with nobody reading its status, as
+  // rpc_end's `wait … || true` read it: the owner gets no catch-up, no turn starts, and the run
+  // waits out its whole bound to end exit=bound as "no turn started", its cause only in
+  // logs/notice.log. The look at the run's end reads the publisher's exit, so its failure fails the
+  // run at once, naming that log. The control: the look without that check, under which this run
+  // waits its 30 s bound and ends exit=bound.
+  test("a catch-up publisher that fails fails the run at once, naming its log", () => {
+    const started = Date.now();
+    const run = rpcRun("rpc-notice-fails", {}, [], {}, { notice: "echo 'the listener answered HTTP 403'; exit 3" });
+    const notice = path.join(run.evidence, "logs/notice.log");
+    expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
+      code: 1,
+      out: "",
+      log: "the listener answered HTTP 403\n",
+    });
+    expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
+    expect(Date.now() - started).toBeLessThan(20_000);
   });
 });
 

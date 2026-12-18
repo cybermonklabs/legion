@@ -651,7 +651,11 @@ type DispatchIssue = z.infer<typeof DispatchIssue>;
 /** Issue `key` as the daemon's planOwner reads it (cachedIssueReader), from the run's Dispatch, or
  * the daemon's refusal: 404 `ISSUE_NOT_FOUND` where Dispatch answers 404, and the read's 502
  * `DISPATCH_FAILED` for any other failure, where the daemon reads the project's listing before it
- * answers 502 (the stand-in reads no listing, which the replay would log as a read of the run's). */
+ * answers 502 (the stand-in reads no listing, which the replay would log as a read of the run's).
+ * A replay answers a read it holds no record of `404 REBUILD_NOT_CAPTURED` (dispatchRead's
+ * `missing`), and this answers that as Dispatch's "no such issue", as the document read beside it
+ * does; the read stays in the run's `case/dispatch-reads.jsonl`, so a row's `uncaptured` names it
+ * as the owner's reads are named. */
 async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
   const read = await dispatchRead(
     dispatch,

@@ -102,12 +102,11 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
-	// An owner's launch gives the owner the card the head daemon's notice gives it: the card of
-	// the launch's publish reads `from: agent` and offers no reply hint (rigCard), as the card of
-	// the same notice does when the daemon's own publisher (notify.HTTPPublisher) publishes it,
-	// the row's control. The two publishes name the same source and source session, none of
-	// either, so the two cards agree under any rule of envoy-client's that reads those two fields.
-	t.Run("the owner card reads from: agent with no reply hint, as the daemon card does", func(t *testing.T) {
+	// An owner's launch gives the owner the card the head daemon's notice gives it: the launch's
+	// publish names the same source and source session as the same notice published by the
+	// daemon's own publisher (notify.HTTPPublisher), the row's control, none of either, so the
+	// two cards agree under any rule of envoy-client's that reads those two fields.
+	t.Run("the owner card's publish names the source and source session the daemon's does", func(t *testing.T) {
 		t.Parallel()
 		launchAt, daemonAt := newLaunchListener(t), newLaunchListener(t)
 		rigLaunch(t, rigOwnLaunch(t, launchAt.URL))
@@ -126,17 +125,8 @@ func TestRigLaunch(t *testing.T) {
 		if len(daemons) != 1 {
 			t.Fatalf("the daemon's listener received %+v, want one publish", daemons)
 		}
-		const want = "from: agent, no reply hint"
-		for _, card := range []struct {
-			name    string
-			publish launchListenerPublish
-		}{{"the launch's", sent}, {"the daemon's", daemons[0]}} {
-			if got := rigCard(card.publish); got != want {
-				t.Errorf("%s publish gives the owner the card %q, want %q", card.name, got, want)
-			}
-		}
-		if sent.Source != daemons[0].Source || sent.SourceSession != daemons[0].SourceSession {
-			t.Errorf("the launch's publish names source %q and source session %q, want the daemon's, %q and %q",
+		if sent.Source != daemons[0].Source || sent.SourceSession != daemons[0].SourceSession || sent.Source != "" || sent.SourceSession != "" {
+			t.Errorf("the launch's publish names source %q and source session %q, want the daemon's, %q and %q, both empty",
 				sent.Source, sent.SourceSession, daemons[0].Source, daemons[0].SourceSession)
 		}
 	})
@@ -842,25 +832,4 @@ func (l *launchListener) publishes() []launchListenerPublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.seen)
-}
-
-// rigCard is what the card of publish p says of its sender, as envoy-client renders the envelope
-// the listener makes of the publish. The listener sends a publish that names no source as `agent`
-// (listenerMessage, contracts.MessageEnvelope) and passes its source session on; the card names
-// the source session, else the source (senderLabel, packages/envoy-client/src/delivery.ts), and
-// offers a reply hint to the source session only for an `agent` envelope that names one
-// (replyWith). The listener adds a title to the sender only for a session that registered, and no
-// publish of TestRigLaunch names one.
-func rigCard(p launchListenerPublish) string {
-	source := p.Source
-	if source == "" {
-		source = "agent"
-	}
-	switch {
-	case p.SourceSession == "":
-		return "from: " + source + ", no reply hint"
-	case source != "agent":
-		return "from: " + p.SourceSession + ", no reply hint"
-	}
-	return "from: " + p.SourceSession + ", a reply hint to " + p.SourceSession
 }

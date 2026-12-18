@@ -494,7 +494,9 @@ owner_cases_launch() {
 # the topic, message and key from ANSWER's one publish and the payload, compact, from REQUEST's one
 # notice (the bytes task.txt records), publishes to the batch's listener with its token
 # (service_value), and retries a 404 (no live holder yet, the owner not having claimed its role)
-# every two seconds up to BOUND seconds; any other answer fails the run.
+# every two seconds up to BOUND seconds; any other answer, or the bound, ends it with a failure,
+# which launch_rpc reads at its next look and fails the run with, naming its log (rpc.sh
+# rpc_notice_check).
 owner_cases_publish_notice() {
   local answer=$1 request=$2 bound=$3
   local url token_file topic message key body route status deadline

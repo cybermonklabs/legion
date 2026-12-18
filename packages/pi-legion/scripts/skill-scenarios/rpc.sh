@@ -30,7 +30,8 @@
 # (rpc_notice_pid): an owner-cases owner's publish of its catch-up to its role topic, retried until
 # the owner holds the role, so the card reaches it live with no kept_at, as a head daemon's wake
 # does (owner-cases.sh owner_cases_publish_notice). It runs while launch_rpc waits for the notice
-# turn that card starts.
+# turn that card starts, and each look at the run's end reads its exit: a failure fails the run at
+# once, naming its log (rpc_notice_check).
 
 # launch_rpc's clock: the most seconds between two looks at a run's end (a turn's agent_end wakes
 # the look sooner, rpc_rest), and the bound on the claim's claims/ready.
@@ -194,6 +195,7 @@ rpc_wait() {
       [ "${now#* }" -lt "$end_before" ] || return 1
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
     [ -n "$end_before" ] || [ "$SECONDS" -lt "$2" ] || return 1
     rpc_rest
   done
@@ -253,9 +255,23 @@ rpc_part() {
       return 0
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
     [ "$SECONDS" -lt "$2" ] || return 1
     rpc_rest
   done
+}
+
+# rpc_notice_check reads the background catch-up publisher's end (rpc_notice_pid), where one ran
+# and has exited: one that published exits 0 and is reaped, and one that failed fails the run at
+# once, naming its log, since the owner then gets no catch-up and no turn of it could start before
+# the run's bound. A publisher that still runs is left to run.
+rpc_notice_check() {
+  local status=0
+  [ -n "$rpc_notice_pid" ] || return 0
+  ! kill -0 "$rpc_notice_pid" 2>/dev/null || return 0
+  wait "$rpc_notice_pid" 2>/dev/null || status=$?
+  rpc_notice_pid=''
+  [ "$status" = 0 ] || fail "the owner's catch-up publisher exited $status; see $evidence/logs/notice.log"
 }
 
 # rpc_reminders prints how many reminders of Legion's the session's transcripts hold
