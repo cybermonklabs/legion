@@ -21,23 +21,11 @@ Only seed mode stamps its two server builds with production's `-ldflags "-X main
 The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
 The distinct main binary carries the validated `--base-commit` value.
 Scenario and wrong-build overlay arguments remain unchanged, and the seed generator remains unmodified.
-Builds are serial and each uses `-p 2`.
+Builds are serial.
 Go's cache, module cache and temporary files stay under its private `TMPDIR` directory.
-Each build, baseline fetch/archive, proof driver and cleanup operation prints labelled begin/end lines with elapsed seconds and status.
-The helper copies stdout and stderr to the retained Job output and each stage's log, including the existing build logs, `head.log`, control logs and outer `seed.log`.
-The output copy stays alive during an INT or TERM sent to the process group so the driver's shutdown output can drain; the proof processes still receive the signal.
+Each build, baseline fetch/archive, proof driver and cleanup operation is a stage of [`lib/proof-stages.sh`](proof-stages.md), which prints its labelled begin and end lines with elapsed seconds and status and copies its stdout and stderr to the retained Job output and the stage's log: the build logs, `head.log`, the control logs and the outer `seed.log`.
 `stages/<label>.txt` holds each shell stage's closed end record.
-EXIT cleanup explicitly binds `GOMODCACHE` to that directory's `go-mod` child and runs `go clean -modcache` before removing the exact mktemp directory.
-Go removes its read-only module-cache directories; cleanup never clears an inherited or shared cache, even when setup failed before exporting the private cache settings.
-The helper uses [`lib/run-verdict.sh`](run-verdict.md) and calls `run_end` only after the final verdict checkpoint.
-A zero exit status before that completion mark is a failure.
-It prints `PASS` once only if proof work, the final checkpoint and both cleanup operations succeed without a signal.
-INT and TERM outside EXIT cleanup retain their signal termination status.
-During EXIT cleanup, handlers record INT as 130 and TERM as 143 while still attempting both cleanup operations.
-An original proof failure keeps its status ahead of cleanup signals, cleanup command failures and evidence errors.
-Without a proof failure, cleanup signals take precedence over cleanup command failures, which take precedence over capture/checkpoint failures.
-The failure verdict is `FAIL cf-<mode>; evidence: <dir>` on stderr.
-Evidence under `--output` is retained on success and failure.
+Its EXIT cleanup and verdict are that file's ([Cleanup and verdict](proof-stages.md#cleanup-and-verdict)); the helper calls `run_end` only after the final verdict checkpoint.
 
 When the runner supplies `RT_STORE`, the helper checkpoints source identities, closed binary-hash snapshots, stage records and the produced top-level verdict with visible `"$RT_STORE" put <file> <name>` calls.
 The driver also checkpoints server settings, database names, completed record JSON and per-case verdicts as they close.
@@ -52,8 +40,7 @@ Names under `cf-scenarios/`, `cf-freeze-all/` or `cf-seed/` mirror the wrapper's
 A direct driver invocation also includes its output directory's basename, which must use the store's safe name characters: letters, digits, `.`, `_` and `-`, and must not be `.` or `..`.
 Without `RT_STORE`, the same local evidence and streamed output remain available; neither helper discovers or installs a storage tool.
 
-A failing command keeps its exit status even when capture or checkpointing also fails.
-If the command succeeds, a capture, closed-stage write or checkpoint failure still makes the wrapper exit nonzero.
+A failing command keeps its exit status even when capture or checkpointing also fails, as [`lib/proof-stages.sh`](proof-stages.md#stages) says.
 Expected wrong-build failures are checked separately from capture/store failures: their driver runs without `RT_STORE`, and the wrapper checkpoints their closed JSON before accepting their exact behavioral verdict.
 Go-side child, close and checkpoint errors keep that order, reporting secondary errors without replacing an existing proof failure.
 JSON evidence keeps its existing shape, indented bytes, final newline and permissions.

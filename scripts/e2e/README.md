@@ -415,6 +415,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/index-upkeep-judge-controls.sh](docs/lib/index-upkeep.md#libindex-upkeep-judge-controlssh)
 
+## [lib/proof-stages.sh](docs/lib/proof-stages.md)
+
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
 ## [lib/omp-home.sh](docs/lib/omp-home.md)
