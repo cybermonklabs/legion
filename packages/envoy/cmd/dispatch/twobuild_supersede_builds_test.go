@@ -166,7 +166,8 @@ func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 	binaries := map[string]string{}
 	for _, variant := range f.BuiltVariants() {
 		tree := baseTree
-		if variant == pgmigratetest.SupersedeHeadDriver {
+		// Scratch control (never merge): the L-only release is built from the candidate's tree.
+		if variant == pgmigratetest.SupersedeHeadDriver || variant == pgmigratetest.SupersedeLanded {
 			tree = thisTree
 		}
 		plan, err := f.Build(variant, tree, t.TempDir())
