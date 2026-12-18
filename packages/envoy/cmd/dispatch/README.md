@@ -3126,12 +3126,14 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   No gap holds a pass a change woke: a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, so a row stands at most the pass running when the event that moved it committed, a lease retry (`legionfacts.PassRetry`) and its own pass behind that event, from the moment the safe horizon can pass it.
   A row holds its issue's facts closed at the newest input they read and how fast each grows after it (`as_of`, `growth`), so a pass that computes an issue whose inputs did not move writes nothing, and a read closes each open part at its own clock (`legionfacts.Row.At`).
   A project the running build has not read whole is read whole once (`issue_facts_computed`).
-  The consumer keeps each issue's inputs in its own process between its passes (`metrics.Kept`, `legionfacts.keptInputs`), so a pass reads the observations written since its last computation (`id > <the newest id it covers>`, a range of the primary key) and the other inputs (status marks, ask turns, role events, handoffs, plans, runs, merge times and phase work) of only the issues its feeds named: an event's issue, the issues a retitle and a delivery change name, and the issues the workflow feed names.
-  It reads an issue whole when it holds none of it: after the process starts, after a page finds the cursor rows other than its own last page wrote them (another process's pass, the lease having moved, or a reset), after it reads the issue's project whole, and after it forgot the issue to stay within 4,000,000 kept rows, those used longest ago first; a compare the workflow feed owes (below) forgets every issue's plans and runs.
-  The kept inputs are the lease holder's alone and no other process reads them.
-  Each page writes its rows and its cursors in one transaction.
-  Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
-  After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
+
+  - The consumer keeps each issue's inputs in its own process between its passes (`metrics.Kept`, `legionfacts.keptInputs`), so a pass reads the observations written since its last computation (`id > <the newest id it covers>`, a range of the primary key) and the other inputs (status marks, ask turns, role events, handoffs, plans, runs, merge times and phase work) of only the issues its feeds named: an event's issue, the issues a retitle and a delivery change name, and the issues the workflow feed names.
+    It reads an issue whole when it holds none of it: after the process starts, after a page finds the cursor rows other than its own last page wrote them (another process's pass, the lease having moved, or a reset), after it reads the issue's project whole, and after it forgot the issue to stay within 4,000,000 kept rows, those used longest ago first; a compare the workflow feed owes (below) forgets every issue's plans and runs.
+    The kept inputs are the lease holder's alone and no other process reads them.
+
+  - Each page writes its rows and its cursors in one transaction.
+    Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
+    After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
 
   - Before it reads the horizon, each pass logs `dispatch: Legion facts pass started` at Info level with `started`.
     When it returns, it logs `dispatch: Legion facts pass` with the same `started`, including when it fails.
