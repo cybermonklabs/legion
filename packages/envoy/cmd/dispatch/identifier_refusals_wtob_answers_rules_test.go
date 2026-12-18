@@ -638,6 +638,111 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			})
 		})
 
+		t.Run("attempted-role", func(t *testing.T) {
+			retry := wtobTestUnkeyed(http.MethodPost, "/api/v2/messages/{id}/deliveries", "/api/v2/messages/m-1/deliveries")
+			roleItem := func(role, session string) expectedRecipientItem {
+				holder, same := session, session
+				return expectedRecipientItem{Kind: "role", ID: role, State: "attempted", SessionID: &holder,
+					Attempts: []expectedRecipientAttempt{{ItemID: "m-1", Target: "role:" + role, SessionID: &same, State: "failed", Delivery: "aside", Attempt: 1}}}
+			}
+			retried := func(edit func(*expectedWriteRecipients)) expectedWriteRecipients {
+				want := expectedWriteRecipients{Known: true, EventIDs: []int64{7}, Items: []expectedRecipientItem{roleItem("reviewer", "ses-h")}}
+				if edit != nil {
+					edit(&want)
+				}
+				return want
+			}
+			attempt := func(edit func(*expectedRecipientAttempt)) func(*expectedWriteRecipients) {
+				return func(w *expectedWriteRecipients) { edit(&w.Items[0].Attempts[0]) }
+			}
+			other := "ses-x"
+			sendRoute := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/messages", "/api/v1/issues/K-1/messages")
+			for _, tc := range []struct {
+				name     string
+				answer   string
+				r        wtobTestRequest
+				want     expectedWriteRecipients
+				extended bool
+				ok       bool
+			}{
+				{"aged-retry", "aged_retry", retry, retried(nil), true, true},
+				{"rnk-bare-retry", "rnk_bare_retry", retry, retried(nil), true, true},
+				{"rnk-pref-retry", "rnk_pref_retry", retry, retried(nil), true, true},
+				{"an-answer-outside-the-three", "retry", retry, retried(nil), true, false},
+				{"an-unnamed-answer", "", retry, retried(nil), true, false},
+				{"another-route", "aged_retry", sendRoute, retried(nil), true, false},
+				{"outside-the-extended-patterns", "aged_retry", retry, retried(nil), false, false},
+				{"a-second-attempt", "aged_retry", retry, retried(func(w *expectedWriteRecipients) {
+					second := w.Items[0].Attempts[0]
+					second.Attempt = 2
+					w.Items[0].Attempts = append(w.Items[0].Attempts, second)
+				}), true, false},
+				{"pending", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.State = "pending" })), true, false},
+				{"queued-and-kept", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.State, a.Kept = "queued", true })), true, false},
+				{"kept", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.Kept = true })), true, false},
+				{"two-role-items", "aged_retry", retry, retried(func(w *expectedWriteRecipients) { w.Items = append(w.Items, roleItem("approver", "ses-a")) }), true, false},
+				{"no-item-session", "aged_retry", retry, retried(func(w *expectedWriteRecipients) { w.Items[0].SessionID = nil }), true, false},
+				{"the-attempt-of-another-session", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.SessionID = &other })), true, false},
+				{"the-target-of-another-role", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.Target = "role:approver" })), true, false},
+				{"another-message", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.ItemID = "m-2" })), true, false},
+				{"attempt-2", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.Attempt = 2 })), true, false},
+				{"steer", "aged_retry", retry, retried(attempt(func(a *expectedRecipientAttempt) { a.Delivery = "steer" })), true, false},
+				{"two-events", "aged_retry", retry, retried(func(w *expectedWriteRecipients) { w.EventIDs = []int64{7, 8} }), true, false},
+				{"unknown", "aged_retry", retry, retried(func(w *expectedWriteRecipients) { w.Known = false }), true, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c := wtobTestCase(tc.r, wtobTestAnswer(0, 201, "{}\n", nil), wtobTestAnswer(1, 201, "{}\n", nil), identifierWToBFixture{})
+					c.Answer = tc.answer
+					pattern, err := wtobContractPattern(&c, tc.want, tc.extended)
+					if (err == nil) != tc.ok || tc.ok && pattern != "attempted role" {
+						t.Fatalf("pattern %q error %v, want accepted %v", pattern, err, tc.ok)
+					}
+				})
+			}
+
+			recipients := `{"known":true,"items":[{"kind":"role","id":"reviewer","state":"attempted","session_id":"ses-h","attempts":[` +
+				`{"item_id":"m-1","target":"role:reviewer","session_id":"ses-h","state":"failed","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[7]}`
+			answered := func(name, value string, fixed expectedWriteRecipients) identifierWToBCase {
+				c := wtobTestCase(retry, wtobTestAnswer(0, 201, `{"message_id":"m-1","state":"failed"}`+"\n", nil),
+					wtobTestAnswer(1, 201, `{"message_id":"m-1","state":"failed","write_recipients":`+value+`}`+"\n", nil),
+					identifierWToBFixture{AnswerRecipients: map[string]expectedWriteRecipients{name: fixed}})
+				c.Answer = name
+				return c
+			}
+			kept := retried(attempt(func(a *expectedRecipientAttempt) { a.Kept = true }))
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"the-recorded-retry", answered("aged_retry", recipients, retried(nil)), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"b-s-attempt-other-than-the-fixture-s", answered("rnk_bare_retry", strings.Replace(recipients, `"state":"failed","kept"`, `"state":"pending","kept"`, 1), retried(nil)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"an-answer-outside-the-three", answered("retry", recipients, retried(nil)), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+				{"a-kept-failed-attempt", answered("aged_retry", strings.Replace(recipients, `"kept":false`, `"kept":true`, 1), kept), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+			})
+
+			t.Run("from-the-window-s-rows", func(t *testing.T) {
+				changed := func(key string, after map[string]any) r4TableRow {
+					return r4TableRow{Key: key, Columns: map[string]any{"operation": "changed", "after": after}}
+				}
+				contract := func(name string) (expectedWriteRecipients, string, error) {
+					b := wtobTestAnswer(1, 201, "{}\n", nil)
+					b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{
+						"events":   {wtobTestEvent(7, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")})},
+						"messages": {changed("id=m-1", map[string]any{"id": "m-1", "target": "role:reviewer", "broadcast_id": nil})},
+						"message_deliveries": {changed("message_id=m-1,attempt=1", map[string]any{
+							"message_id": "m-1", "attempt": json.Number("1"), "state": "failed", "delivery": "aside", "session_id": "ses-h",
+						})},
+					}, nil)
+					c := wtobTestCase(retry, wtobTestAnswer(0, 201, "{}\n", nil), b, identifierWToBFixture{})
+					c.Answer = name
+					return wtobContractWant(&c, true)
+				}
+				if want, pattern, err := contract("rnk_pref_retry"); err != nil || pattern != "attempted role" || !reflect.DeepEqual(want, retried(nil)) {
+					t.Fatalf("recipients %+v pattern %q err %v, want the role item B builds from the delivery row", want, pattern, err)
+				}
+				if _, _, err := contract("send"); err == nil {
+					t.Fatal("a role item outside the recorded Retry answers is outside the contract")
+				}
+			})
+		})
+
 		reads := func(t *testing.T, events []r4TableRow, calls ...map[string]any) identifierWToBRules {
 			b := answer(known, nil)
 			b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": events}, map[string][]map[string]any{"listener": calls})
@@ -1167,6 +1272,50 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"WB-6c-legacy-recovery", wtobTestCase(recovered(commentCreate, wtobReplayWCreated), comment, commentB, fixture), wtobShapeRecovered, wtobWB6cAnswer, wtobTestNoRule},
 			{"WB-6d-legacy-status-change", wtobTestCase(recovered(statusChange, wtobReplayWCreated), status, statusB(wtobTestUnknown), identifierWToBFixture{}), wtobShapeRecovered, wtobWB6dAnswer, wtobTestNoRule},
 		})
+	})
+
+	t.Run("WB-6a-at-this-b", func(t *testing.T) {
+		const caseID = "r4/refusal/structured-exceptions/status-change"
+		stored := func(events ...int64) identifierWToBFixture {
+			return identifierWToBFixture{
+				AnswerRecipients: map[string]expectedWriteRecipients{"window:replay": {Known: true, Items: []expectedRecipientItem{}, EventIDs: events}},
+				EventSubjects:    map[int64][]string{42: {wtobTestSubjectKey, wtobTestSubjectProject}, 43: {}},
+			}
+		}
+		window := func(caseID, answer string, r wtobTestRequest, fixture identifierWToBFixture, reads ...string) identifierWToBCase {
+			calls := make([]map[string]any, len(reads))
+			for i, subject := range reads {
+				calls[i] = wtobTestRead(subject)
+			}
+			w := wtobFxDelta(wtobTestWindows[0], nil, map[string][]map[string]any{"listener": {}}, map[string]int64{"listener_requests": 0})
+			b := wtobFxDelta(wtobTestWindows[1], nil, map[string][]map[string]any{"listener": calls}, map[string]int64{"listener_requests": int64(len(calls))})
+			return identifierWToBCase{Mode: compareWToB, CaseID: caseID, Answer: answer, Fixture: fixture,
+				W: identifierObservedAnswer{Window: w.Window, RequestEffects: w}, B: identifierObservedAnswer{Window: b.Window, RequestEffects: b},
+				Request: identifierWToBRequest{Method: r.method, Pattern: r.pattern, Path: r.path, IdempotencyKey: r.key, Replay: r.replay, KeyOrigin: r.origin}}
+		}
+		replay := recovered(statusChange, wtobReplayBCreated)
+		storedAnswer := statusChange.with(func(r *wtobTestRequest) { r.replay = wtobReplayBCreated })
+		both := []string{wtobTestSubjectKey, wtobTestSubjectProject}
+		for _, tc := range []struct {
+			name string
+			mode identifierComparisonMode
+			c    identifierWToBCase
+			pass bool
+		}{
+			{"one-read-per-topic-subject-of-the-stored-event", compareWToB, window(caseID, "window:replay", replay, stored(42), both...), true},
+			{"the-same-rules-in-b-to-h", compareBToH, window(caseID, "window:replay", replay, stored(42), both...), false},
+			{"a-second-read-on-the-replay", compareWToB, window(caseID, "window:replay", replay, stored(42), wtobTestSubjectKey, wtobTestSubjectProject, wtobTestSubjectKey), false},
+			{"a-read-of-another-subject", compareWToB, window(caseID, "window:replay", replay, stored(42), wtobTestSubjectKey, "notifications.dispatch.issue.K-2.issue.updated"), false},
+			{"another-case-s-status-change-replay", compareWToB, window("r4/other/status-change", "window:replay", replay, stored(42), both...), false},
+			{"the-case-s-other-window", compareWToB, window(caseID, "window:in_flight", replay, stored(42), both...), false},
+			{"a-repeat-answered-from-its-stored-answer", compareWToB, window(caseID, "window:replay", storedAnswer, stored(42), both...), false},
+			{"a-stored-event-the-fixture-records-no-subjects-for", compareWToB, window(caseID, "window:replay", replay, stored(44), both...), false},
+			{"two-stored-events", compareWToB, window(caseID, "window:replay", replay, stored(42, 43), both...), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wtobFxExpect(t, tc.name, tc.pass, wtobFxEffects(tc.mode, tc.c, wtobWB6aAnswer))
+			})
+		}
 	})
 
 	t.Run("WB-6f", func(t *testing.T) {
