@@ -133,6 +133,68 @@ use_repo(
     "ci_pgvector_textsearch",
 )
 
+# The images this repository builds with rules_oci (bazel/image): rules_pkg packs the files this
+# repository writes into layers, and rules_distroless resolves Debian packages from a dated
+# snapshot, whose index digests are facts of MODULE.bazel.lock, and fetches each by its sha256.
+# The rules of bazel/image read a layer with the bsdtar of tar.bzl's toolchain and an image's
+# manifest with the jq of aspect_bazel_lib's, the two rules_oci registers, at the versions it
+# selects.
+bazel_dep(name = "rules_pkg", version = "1.4.0")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
+bazel_dep(name = "tar.bzl", version = "0.7.0")
+bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+
+tar_toolchains = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(tar_toolchains, "bsd_tar_toolchains")
+
+# rules_distroless 0.9.4 (and v0.11.2 on GitHub) exports packages.bzl from each dependency-set hub
+# but never writes it, and gives targets only for apt.install's own names, so a dependency's
+# control tar, name and version reach no target. This patch writes packages.bzl with every package
+# of the set's closure. Drop it when upstream writes that file.
+single_version_override(
+    module_name = "rules_distroless",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_distroless-closure-packages.patch"],
+    version = "0.9.4",
+)
+
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
+    suites = [
+        "bookworm",
+        "trixie",
+    ],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],
+)
+
+# The set //bazel/patches:rules_distroless_closure_test reads: curl, whose closure holds packages,
+# libc6 among them, that the set does not name.
+apt.install(
+    dependency_set = "closure_fixture",
+    packages = ["curl"],
+    suites = ["trixie"],
+)
+
+# ca-certificates of each Debian release an image builds on, bookworm and trixie, whose bundle
+# //bazel/image:cacerts_test holds to the one that release's update-ca-certificates writes.
+apt.install(
+    dependency_set = "cacerts_bookworm",
+    packages = ["ca-certificates"],
+    suites = ["bookworm"],
+)
+apt.install(
+    dependency_set = "cacerts_trixie",
+    packages = ["ca-certificates"],
+    suites = ["trixie"],
+)
+use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture")
+
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in

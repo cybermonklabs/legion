@@ -491,6 +491,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/image:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

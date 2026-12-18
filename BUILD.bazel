@@ -601,6 +601,8 @@ filegroup(
         "//bazel/go:all_files",
         "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/image:all_files",
+        "//bazel/image/testdata/row:all_files",
         "//bazel/images:all_files",
         "//bazel/nats:all_files",
         "//bazel/patches:all_files",

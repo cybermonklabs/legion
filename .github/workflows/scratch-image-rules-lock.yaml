@@ -1,0 +1,42 @@
+# Never merged: INFRA-8857 t-image-rules. Evaluates the apt extension once with a runner's heap,
+# writes MODULE.bazel.lock and runs the image rules' tests. Started by a push to its branch alone.
+name: Scratch image-rules lock
+on:
+  push:
+    branches: [scratch/image-rules-lock]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+      - name: Evaluate the module extensions and write the lock
+        run: |
+          set -x
+          start=$SECONDS
+          bazel mod deps --lockfile_mode=update
+          echo "mod deps seconds=$((SECONDS - start))"
+          bazel info peak-heap-size used-heap-size max-heap-size
+          mkdir -p "$RUNNER_TEMP/out"
+          cp MODULE.bazel.lock "$RUNNER_TEMP/out/"
+          bazel mod graph --output=json > "$RUNNER_TEMP/out/mod-graph.json"
+      - name: Run the image rules' tests
+        run: |
+          set +e
+          bazel test --lockfile_mode=error --test_output=errors --keep_going \
+            //bazel/patches:rules_distroless_closure_test //.github/scripts:check_ci_images_test \
+            $(bazel query 'tests(//bazel/image/...)' 2>/dev/null) 2>&1 | tee "$RUNNER_TEMP/out/tests.log"
+          cp -RL bazel-testlogs/bazel "$RUNNER_TEMP/out/testlogs" 2>/dev/null
+          exit 0
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: image-rules-lock
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
