@@ -912,10 +912,12 @@ def returnsLacking (s : State) (t : Task) : Bool :=
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, or merges and waits for attestation at the merge's gate, implements nothing, and
-cannot be read (`unreadable`; LEGION's decision of 2026-12-17 08:05Z; main's `returnLacking`,
-`workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at
-its gate too). INFRA-3570. -/
+main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
+merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
+passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
+read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
+asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
+which joins again such a task at its gate too). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&

@@ -503,6 +503,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateAttesterUnreadWaits",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
+        "Cores.Workflow.Faults.GateUnreadableWaits",
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.L15",
@@ -570,6 +571,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -616,6 +618,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.Main9982",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
@@ -805,6 +808,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.GateUnreadWaits": [
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Faults.GateUnreadableWaits": [
+        "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
     "Cores.Workflow.Faults.GateWaits": [
@@ -1029,6 +1036,9 @@ MODULES = {
     ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.GateUnreadRules": [
+        "Cores.Workflow.UnreadRules",
     ],
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
@@ -1284,6 +1294,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.GateUnreadable": [
+        "Cores.Workflow.GateUnreadRules",
     ],
     "Cores.Workflow.Witnesses.Main9982": [
         "Cores.Workflow.Witnesses.MergedGate",
