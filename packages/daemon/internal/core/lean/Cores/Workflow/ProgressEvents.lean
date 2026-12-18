@@ -75,7 +75,7 @@ theorem agent_ne_empty : WaitAgent ≠ "" := by decide
 /-- A running task at a step, waiting for its agent on a held start, carries what it must. -/
 theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitAgent)
     (hs : (stepAt t t.«at»).2 = true) (hh : ∃ i, HeldStart s t i) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inl hw⟩, fun _ => hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
+  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inl hw⟩, fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
   · rintro (hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) agent_ne_attestation
@@ -87,7 +87,7 @@ theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t
 /-- A running task at a step that is no merge, waiting for nothing and owed its start, carries what it must. -/
 theorem carried_owed {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = "")
     (hs : (stepAt t t.«at»).2 = true) (hm : phaseAt t ≠ Merging) (ho : StartOwed s t) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inl hw, fun _ => hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_⟩
+  refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_⟩
   · rintro (hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) empty_ne_attestation

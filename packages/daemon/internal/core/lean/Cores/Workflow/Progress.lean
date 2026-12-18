@@ -402,8 +402,9 @@ def Ledger (P : List (String × Int64)) (s : State) : Prop :=
   ∀ t ∈ s.tasks, (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     ((t.id, t.«at») ∉ P → Carried s t)
 
-/-- Each occupant of the running steps names a task of the state that runs at its step and waits for nothing, or for a
-join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant): the record's running
+/-- Each occupant of the running steps names a task of the state that runs at a step and waits for nothing, or for a
+join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant). A task that has not
+started stands at no step and runs nothing, so it is no occupant. The record's running
 steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
 attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
@@ -412,7 +413,8 @@ only in such a list). -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents, a.childrenHeld = false →
-    ∃ t ∈ s.tasks, t.id = a.task ∧ (Idle t ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+    ∃ t ∈ s.tasks, t.id = a.task ∧
+      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
 
 /-- The invariant a fact keeps: the contract, no forbidden hold, every task's history, and the running steps. -/
 def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
@@ -444,7 +446,8 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
-  ra.Pairwise (fun a b => a.task < b.task) ∧ ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t
+  ra.Pairwise (fun a b => a.task < b.task) ∧
+    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t ∧ (stepAt t t.«at»).2 = true
 
 /-- The starts a write leaves the fact to hand the core: each task of `s` that runs at a step and waits for nothing or
 for its agent (R36: "Returning the issue to `todo` restores the same work"; a re-admission carries the plan). -/

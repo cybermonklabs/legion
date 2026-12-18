@@ -141,6 +141,8 @@ theorem stale_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (
   | waitsOn ha _ _ => exact hA ha
   | notice _ hn _ => cases hn <;> exact hI ‹Idle staleTask›
   | mergeQueued hm => exact hI hm.1
+  | needsWait hu _ _ _ _ => exact hI hu.idle
+  | startReady hu _ => exact hI hu.idle
 
 /-! ## The owe beside an old run -/
 
@@ -231,6 +233,8 @@ theorem apart_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Merging›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Reviewing›) (by decide)
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
+  | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by kdecide)
+  | startReady hu _ => exact absurd hu.2.2 (by kdecide)
 
 /-- info: 'Workflow.ProgressEventsFindings.stale_fact_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_fact_iff
