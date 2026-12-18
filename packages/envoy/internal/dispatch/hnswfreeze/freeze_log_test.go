@@ -24,10 +24,11 @@ const freezeLogHold = longtx.After + time.Second
 // The transaction log leaves out the pass's VACUUM and nothing else. The pass runs on a store whose
 // transaction watch writes every record, its span records at a microsecond, so every statement's
 // span writes its records. Another session holds the pass's heap in SHARE UPDATE EXCLUSIVE past 5 s,
-// so its VACUUM is open that long. Beside it, on connections of the same store, a statement held
-// past 5 s on a connection named as the freeze's, and the freeze's statement held past 5 s on a
-// connection named otherwise, are each logged; the pass's VACUUM writes no record of the log, and
-// the pass's backend has spans that are not exempt, its other statements'.
+// so its VACUUM is open that long. Beside it, on connections opened as the pass opens its own (a
+// copy of the store's configuration, named at startup), a statement held past 5 s on a connection
+// named as the freeze's, and the freeze's statement held past 5 s on a connection named otherwise,
+// are each logged; the pass's VACUUM writes no record of the log, and the pass's backend has spans
+// that are not exempt, its other statements'.
 func TestTheLogLeavesOutTheFreezesVacuumAlone(t *testing.T) {
 	// Not parallel: the store's transaction watch writes its records to slog's default logger, which it swaps for the run.
 	ctx := testwait.Context(t)
@@ -82,16 +83,17 @@ func TestTheLogLeavesOutTheFreezesVacuumAlone(t *testing.T) {
 	})
 	queued := time.Now()
 
-	named, err := watched.Pool.Dedicated(ctx, ApplicationName)
-	if err != nil {
-		t.Fatal(err)
+	connect := func(name string) *pgx.Conn {
+		config := watched.Pool.Config().ConnConfig
+		config.RuntimeParams["application_name"] = name
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close(context.Background()) })
+		return conn
 	}
-	defer named.Close(context.Background())
-	other, err := watched.Pool.Dedicated(ctx, "dispatch-test-not-the-freeze")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close(context.Background())
+	named, other := connect(ApplicationName), connect("dispatch-test-not-the-freeze")
 	sleptPID, otherPID := named.PgConn().PID(), other.PgConn().PID()
 	slept, vacuumed := make(chan error, 1), make(chan error, 1)
 	go func() {
