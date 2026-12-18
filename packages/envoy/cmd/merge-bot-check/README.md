@@ -179,59 +179,69 @@ On every exit the command dequeues its own entries still queued, including after
 partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
 requests as evidence and does not alter a repository's rulesets.
 
-## Measure a stack merged with no queue
+## Measure how the bot lands a stack
 
-`github-stack` writes too. It measures the route the merge bot uses to land a GitHub stack with no
-merge queue. It needs a scratch repository whose `main` rules require `merge-bot` from App 5341240
-and no other check, require linear history and hold no merge queue, and an installation token of
-App 5341240.
+`github-stack` writes too. It lands a group of one plain pull request and a native GitHub stack the
+way the merge bot does, and runs four negative cases. It needs a scratch repository whose `main`
+rules hold linear history, squash as the one merge method, no `merge_queue` rule, and `merge-bot`
+required from App 5341240 alone, and an installation token of App 5341240. Other required checks
+may stand: the run waits for each of them at every head before it posts, as `github-groups` does.
 
 ```sh
 go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --top-layer-only --record top-only.json
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --main-moves --record main-moves.json
-go run ./cmd/merge-bot-check github-stack --from-file main-moves.json --layers 3 --main-moves
+go run ./cmd/merge-bot-check github-stack --from-file stack.json --layers 3
 ```
 
 The command refuses `cybermonklabs/legion`. Before it reads anything else, it reads the repository
 and refuses it unless GitHub answers it under the `--repo` name: GitHub answers a renamed
 repository's old name with the repository it names now, and sends writes there too. It then reads
-the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and records them; any
+the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and records them; a
 rule above that is not met refuses the run before its first write, and a record of such rules gives
 UNKNOWN.
 
-It reads `main` (the tested main) and its tree, opens `--layers` one-file pull requests (2 through
-30), each on the one below it and the first on `main`, makes them a native stack
-(`POST /repos/<repo>/stacks`) and reads each layer's stack object back: a layer without one gives
-UNKNOWN. The tested tree is `main`'s tree with every layer's file. For each layer, bottom first, it
-reads `main` and posts `merge-bot` success at the layer's head only while `main` is still the tested
-main: GitHub keeps a `merge-bot` success valid after `main` moves, so the post must follow the read.
-After one more read that finds the tested main, it calls `PUT /repos/<repo>/pulls/<top layer>/merge-async`
-with `merge_method` `squash` and `sha` at the top layer's head, and reads the request's result
-until it reads `merged` or `failed`, for at most 5 minutes. It records every read of `main` and
-every post with their times, the call's answer and its last result, each layer at the end with its
-merge commit's parents and tree, and `main`'s head and tree at the end.
+The group: it reads `main` (the tested main), opens one plain one-file pull request on `main` and
+`--layers` one-file layers (2 through 30), each on the one below it and the first on `main`, makes
+the layers a native stack (`POST /repos/<repo>/stacks`) and reads each layer's stack object back. It
+commits the staging tree, `main`'s tree with every file of the group, on the tested main, and pushes
+it to a staging ref. It then reads `main` and posts `merge-bot` success on the plain pull request's
+head, and squash-merges it with `PUT /repos/<repo>/pulls/<n>/merge` and `sha` pinned. It posts
+`merge-bot` on every layer's head, each after a read of `main` that finds the plain pull request's
+squash, and calls `PUT /repos/<repo>/pulls/<top layer>/merge-async` once, with `merge_method`
+`squash` and `sha` at the top layer's tested head. It reads the request's result until it reads
+`merged` or `failed`, for at most 5 minutes. A read of `main` that finds another commit stops the
+run. GitHub keeps a `merge-bot` success valid after `main` moves, so each post follows its read.
 
-It passes when the request reads `merged`, every layer merged, `main` gained one squash commit per
-layer in stack order, each with one parent and the first on the tested main, `main`'s tree is the
-tested tree, and each post and the call followed a read of `main` that found the tested main. It
-fails a merge commit with two parents, squash commits out of stack order, a layer left open after
-`merged`, a call without `squash` or at another head, a post or call made after `main` moved or
-without a read of `main` before it, a post from another App, a tree that differs, and a record of
-`cybermonklabs/legion`. It gives UNKNOWN for a record with no call, no result or no reads of
-`main`, a result that never ended, an unreadable layer or commit, `main` rules that are not the
-route's, and a run whose guard found `main` moved, so it made no call.
+It passes when `main` took the plain pull request's squash commit and then one squash commit per
+layer in stack order, each with one parent and the first on the tested main; every pull request
+reads merged by the App (`merged_by` is `<slug>[bot]`, the slug read from the App's own check run);
+GitHub closed the stack (`GET /repos/<repo>/stacks/<n>` answers `open: false`); and `main`'s tree
+is the staging tree. It fails a pull request left open or merged by another login, a stack left
+open, the plain pull request merged after a layer, squash commits out of stack order, a merge commit
+with two parents, a tree that differs, a group call not on the top layer at its tested head or
+without `squash`, a recorded merge call for a lower layer or any unstack call, and a record of
+`cybermonklabs/legion`.
 
-`--top-layer-only` posts `merge-bot` on the top layer alone. It passes when GitHub refuses the stack
-(the result reads `failed`, as GitHub answered `Required status check "merge-bot" was not set by the
-expected GitHub app.`), every layer stays open and `main` stays at the tested main; it fails when a
-layer merged or `main` moved. `--main-moves` moves `main` after the posts: it opens one plain
-one-file pull request on `main`, posts `merge-bot` at its head and squash-merges it with
-`PUT /repos/<repo>/pulls/<n>/merge` and `sha` pinned. It passes when the guard before the call
-found `main` at that squash and made no call, and no layer merged; it fails when a call was made or
-a layer merged. GitHub alone accepts a stale `merge-bot`, so this control tests the run's guard,
-not GitHub. The two controls run apart. A replay needs the record's `--layers`, `--top-layer-only`
-and `--main-moves`. On every exit the command keeps the pull requests and refs as evidence.
+The negative cases each run on their own fresh two-layer stack, and the check needs all four:
+
+- `no-merge-method` posts on every layer and calls `merge-async` with no `merge_method`. GitHub must
+  refuse it, or leave no merge commit; a merge commit on `main` fails.
+- `lower-layer-unchecked` posts on the top layer only and calls with `squash`. GitHub must refuse
+  the stack whole; a layer that merges fails.
+- `merge-queue-action` posts on every layer and calls with `merge_action` `merge_queue`. GitHub must
+  refuse it; a merge fails.
+- `moved-head` pushes one commit to the top layer's branch after its test, posts on every layer's
+  current head, the moved top included, and calls with `sha` at the tested top head. GitHub must
+  refuse it by the pinned `sha`; a merge fails.
+
+A refusal is an HTTP 4xx answer to the call or a result that reads `failed`, and the record keeps
+GitHub's message. After a refused call, or a result that reads `failed`, the run posts `merge-bot`
+failure on each head where it posted success, so no success stands on a head it did not merge.
+
+It gives UNKNOWN for unreadable stack state (a stack object, the stack's `open`) or `main` history
+(a merge commit, its parents, `main`'s tree), a request whose result never ended, an answer GitHub
+did not judge (none, 401, 403, 404, 429 or 5xx), a negative case whose outcome cannot be read or that
+did not test what it names, and a record with no writes. A replay needs the record's `--layers`. On
+every exit the command keeps the pull requests and refs as evidence.
 
 ## Local tests
 

@@ -1,15 +1,17 @@
 kind: Added
 body: |-
-  `merge-bot-check github-stack --repo <scratch>` measures how the merge bot lands a GitHub stack
-  with no merge queue, in a scratch repository whose `main` requires `merge-bot` from App 5341240
-  and linear history. It opens a native stack of `--layers` one-file pull requests (2 through 30, 3
-  by default), posts `merge-bot` on each layer's head right after a read of `main` finds it
-  unmoved, and after one more such read calls `merge-async` on the top layer with `merge_method`
-  `squash` and `sha` pinned. It passes when every layer merged as one squash commit in stack order,
-  each with one parent, and `main`'s tree is the tested tree. `--top-layer-only` passes when GitHub
-  refuses a stack with `merge-bot` on the top layer only; `--main-moves` passes when the run makes
-  no call after `main` moved. A record with no call, no result or no reads of `main` is UNKNOWN; it
-  refuses `cybermonklabs/legion` and any `--repo` that GitHub answers under another name.
+  `merge-bot-check github-stack --repo <scratch>` lands a group of one plain pull request and a
+  native GitHub stack of `--layers` layers (2 through 30, 3 by default) the way the merge bot does,
+  in a scratch repository whose `main` requires linear history, squash as the one merge method and
+  `merge-bot` from App 5341240. It posts `merge-bot` on the plain pull request's head after a read
+  of `main` and squash-merges it with `sha` pinned, then posts on every layer's head and makes one
+  `merge-async` call on the top layer with `merge_method` `squash` and `sha` pinned. It passes when
+  `main` took the plain pull request's squash commit and then one squash commit per layer in stack
+  order, each with one parent, every pull request reads merged by the App, GitHub closed the stack,
+  and `main`'s tree is the staging tree, and when GitHub refuses four negative cases on their own
+  stacks: no merge method, a lower layer without `merge-bot`, the `merge_queue` action, and a moved
+  top head. It refuses `cybermonklabs/legion` and any `--repo` that GitHub answers under another
+  name.
 time: 2026-12-17T23:58:11Z
 custom:
   Issue: pr10159
