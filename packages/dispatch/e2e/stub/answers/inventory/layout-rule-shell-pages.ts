@@ -2,7 +2,8 @@
  *  Settings and the machine sign-in page. Each answer is what the state writes: the review
  *  corpus's and the stress layer's asks and comments (`e2e/workspace-texts.ts`,
  *  `e2e/layout-seed-texts.ts`), the delivery fixture's settings (`e2e/delivery-fixture.ts`), and the
- *  server's own empty lists where the state writes nothing. A time is the fixed run's, `minted`. */
+ *  server's own empty lists where the state writes nothing. A time is `minted`: the fixed run's,
+ *  or for a read the fixed run never sent, one taken from it as the comment beside it says. */
 import { DELIVERY_SETTINGS, PIPELINE_JOB_NAMES, SEED_ACTOR } from "../../../delivery-fixture";
 import { ANSWERS_TITLE, STRESS_TITLE } from "../../../layout-seed-texts";
 import { WORKSPACE_TITLES } from "../../../workspace-texts";
@@ -79,7 +80,9 @@ const answerRow = (input: {
 };
 
 /** When the stress layer's second session asked the question of 160-character options, and when
- *  the reader answered it. */
+ *  the reader answered it. The answer's time is the fixed run's. The fixed run never read the
+ *  ask's thread, so the asked time is the answer's less the 25.199 ms between the two in a run of
+ *  the same seed on 2026-12-13. */
 const DONE_ASKED = at("17:56:30.431616");
 const DONE_ANSWERED = at("17:56:30.456815");
 
@@ -256,7 +259,8 @@ const doneAgreements = defineGetEntry(layoutStressState, {
 });
 
 /** The replies the reader dismissed, which Done lists beside her answers: none. `as_of` is the
- *  moment of the read. */
+ *  moment of the read; the fixed run never sent it, so it is that run's `as_of` of the Inbox's
+ *  replies read (`layoutStressRepliesInbox`). */
 const doneDismissedReplies = defineGetEntry(layoutStressState, {
   id: "layout-rule-done-dismissed-replies",
   answer: () => meReplies({ limit: 200, as_of: at("17:56:31.141602") }),

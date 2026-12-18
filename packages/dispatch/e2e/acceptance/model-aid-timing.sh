@@ -34,6 +34,7 @@
 # its build, or a before window BEFORE_BUILD names that holds no record). A window that enumerated
 # nothing because its read failed, found nothing, or a filter dropped all it read is a 2, never a 0
 # or a 3. Exit 2 comes before exit 3.
+# See model-aid-timing.md, beside this file, for how to run it and its fixture test.
 
 set -euo pipefail
 set +x

@@ -10,7 +10,8 @@
  *  Writes raw 204 answers under `$DISPATCH_E2E_STUB_CAPTURES` when that environment variable is
  *  set.
  *
- *  Not a `*.e2e.ts` file and not under `e2e/__tests__/`: runs only in its CI job (`stub-values`). */
+ *  Not a `*.e2e.ts` file and not under `e2e/__tests__/`: CI runs it as the step test
+ *  `//packages/dispatch:e2e_stub_values` (packages/dispatch/BUILD.bazel). */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveServerFrame } from "@legion/contracts";
