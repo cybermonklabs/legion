@@ -281,12 +281,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 				st.moveOn(ti, carried, ended, worked)
 			}
 		case VerdictFail:
-			if rerun {
-				// A fail of a step that runs again at the merge returns the task as R24 says (point 2);
-				// the return leaves the merge (Q2), and the approval stays ended.
+			switch {
+			case rerun && onMain(t):
+				// On work already on main the fail is main's, so the run passes (LEGION 15:32Z: "its
+				// step passes" at a rerun means that run passes).
+				st.rerunPassed(ti, place, worked)
+			case rerun:
+				// A fail of a step that runs again at the merge returns the task as R24 says (point
+				// 2); the return leaves the merge (Q2), and the approval stays ended.
 				st.clearReruns(ti)
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			default:
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 			}
-			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
 	case Reviewing:
 		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)

@@ -514,12 +514,13 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 					row.Decision.Refused = why
 					st.s.Rows = putRow(st.s.Rows, row)
 				}
-			} else if pr.Decision.State == "" {
-				// The copy sets the linked pull request as it stood before consume (Step.lean's reviewOn).
-				refused := pr
-				refused.Decision.Refused = why
+			} else if cur := st.s.Linked[li]; cur.Decision.State == "" {
+				// The refusal is written on the linked pull request as the consumption left it, so the
+				// newest deciding review it consumed stays marked (LEGION 22:53Z; R27, "Of two reviews that
+				// decide one run, the later one decides, in GitHub's order").
+				cur.Decision.Refused = why
 				st.s.Linked = slices.Clone(st.s.Linked)
-				st.s.Linked[li] = refused
+				st.s.Linked[li] = cur
 			}
 			return
 		}
@@ -528,10 +529,15 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	}
 	// After the round, at the merge: a request for changes ends the approval and returns the task as
 	// R24 says (A5(d); Q2: "that return leaves the merge, and the open retro keeps running"); any other
-	// review decides nothing (N8).
+	// review decides nothing (N8). On work already on main it sends nothing back: the reviewer is told
+	// the failure is main's (S1's merged-never-back over S3; LEGION 22:52Z).
 	if !roundStands(t) {
 		a := st.s.PullRequest.Approval
 		if own && rv.State == DecisionChangesRequested && standing(t) == Merging && a.Head != "" && a.State != ApprovalEnded {
+			if onMain(t) {
+				st.tellRejection(t, rowAt(st.s.Rows, t.ID, place, Reviewer), 0)
+				return
+			}
 			st.startApproval(ReviewDecision{}, rv)
 			merger, _ := entryRun(st.s.Runs, t.ID, t.At, Merger)
 			st.clearReruns(ti)
@@ -646,6 +652,11 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		by = byComparison
 	default:
 		st.changeOn(ti, p)
+	}
+	// A passed task whose work is on main moves nothing at a pull-request event: the event writes the
+	// round's record, as S1's pullRequestEvent does (S1's merged-never-back over S3).
+	if onMain(t) && stepsPassed(t) {
+		return st.s, st.effects
 	}
 	st.roundAfter(ti, by)
 	return st.s, st.effects
