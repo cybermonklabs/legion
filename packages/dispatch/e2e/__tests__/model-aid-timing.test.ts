@@ -12,7 +12,11 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build;
 // `nothing-read` holds a whole RUM answer with no action and no log line, as a project or an
 // environment that holds no Dispatch answers; `queued` holds `ready`'s after window of runs, each
-// record carrying its queue time, as the build that writes it does.
+// record carrying its queue time, as the build that writes it does; `split` holds three builds of
+// Rewrites that say whether they gave instructions: SPLITOK1 with 10 shown with instructions and
+// 11 without (one of them a build's press that says nothing), each p90 100 ms over; SPLITSLO the
+// same but its whole answers with instructions 1,100 ms over; SPLITFEW 4 shown with and 12
+// without.
 
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
@@ -20,26 +24,33 @@ const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture",
 const WEB = { after: "/assets/index-AFTER111.js", before: "/assets/index-BEFORE00.js" };
 const SERVER = { after: "a".repeat(40), before: "b".repeat(40) };
 
-/** The script in `mode` over the fixture `name`, before window `before`, RUM environment `rumEnv`
- *  (prod unless given), and the aid AID where given: its exit status and the lines it printed. It
- *  prints nothing on stderr. */
+/** The script in `mode` over the fixture `name`, before window `before`, after window `after`,
+ *  RUM environment `rumEnv` (prod unless given), the aid AID and the field SPLIT where given: its
+ *  exit status and the lines it printed. It prints nothing on stderr. */
 async function timing(
   mode: "server" | "visible",
   name: string,
-  { aid, before, rumEnv = "prod" }: { aid?: string; before?: string; rumEnv?: string } = {}
+  {
+    after,
+    aid,
+    before,
+    rumEnv = "prod",
+    split,
+  }: { after?: string; aid?: string; before?: string; rumEnv?: string; split?: string } = {}
 ): Promise<{ code: number; lines: string[] }> {
   const builds = mode === "visible" ? WEB : SERVER;
   const { code, stderr, stdout } = await runBounded({
     argv: ["bash", script, mode],
     bound: "short",
     env: {
-      AFTER_BUILD: builds.after,
+      AFTER_BUILD: after ?? builds.after,
       ...(aid === undefined ? {} : { AID: aid }),
       BEFORE_BUILD: before ?? builds.before,
       FIXTURE: `${fixtures}/${name}`,
       LOGGING_PROJECT: "example-project",
       PATH: process.env.PATH,
       RUM_ENV: rumEnv,
+      ...(split === undefined ? {} : { SPLIT: split }),
     },
     from: import.meta.url,
   });
@@ -215,6 +226,100 @@ test(
       lines: [
         "UNKNOWN: the run records of rewrite: none was read in the last 30 days; check LOGGING_PROJECT and DAYS",
       ],
+    });
+  },
+  rowLimit("short", "short")
+);
+
+const SPLIT_BUILDS = {
+  few: "/assets/index-SPLITFEW.js",
+  ok: "/assets/index-SPLITOK1.js",
+  slow: "/assets/index-SPLITSLO.js",
+};
+
+/** The script over `split` for Rewrite, its after window the build `after`, split by
+ *  instructions. */
+function split(after: string) {
+  return timing("visible", "split", {
+    after,
+    aid: "rewrite",
+    before: "none",
+    split: "instructions",
+  });
+}
+
+test(
+  "MT11: 10 shown Rewrites with instructions and 10 or more without decide, and each p90 within 1,000 ms passes",
+  async () => {
+    expect(await split(SPLIT_BUILDS.ok)).toEqual({
+      code: 0,
+      lines: [
+        "rewrite before: none (BEFORE_BUILD is none: no build before the after window records this measure)",
+        `rewrite after ${SPLIT_BUILDS.ok}: abandoned 1, failed 1, shown 21; failed share 4.3%; first_word_ms p50 1500 p90 1900; whole_ms p50 5500 p90 5900`,
+        "rewrite: the after window is ready: 21 shown of the 10 it needs",
+        `rewrite after ${SPLIT_BUILDS.ok} with instructions: shown 10; first_word_ms p50 1500 p90 1900; whole_ms p50 5500 p90 5900`,
+        `rewrite after ${SPLIT_BUILDS.ok} without instructions: shown 11; first_word_ms p50 1400 p90 1800; whole_ms p50 5400 p90 5800`,
+        "rewrite by instructions: passes: each p90 with instructions is within 1000 ms of the one without (first_word_ms +100 ms, whole_ms +100 ms)",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "MT12: a p90 with instructions more than 1,000 ms from the one without fails and exits 4",
+  async () => {
+    const { code, lines } = await split(SPLIT_BUILDS.slow);
+    expect(code).toBe(4);
+    expect(lines.slice(3)).toEqual([
+      `rewrite after ${SPLIT_BUILDS.slow} with instructions: shown 10; first_word_ms p50 1500 p90 1900; whole_ms p50 6500 p90 6900`,
+      `rewrite after ${SPLIT_BUILDS.slow} without instructions: shown 10; first_word_ms p50 1400 p90 1800; whole_ms p50 5400 p90 5800`,
+      "rewrite by instructions: fails: a p90 with instructions is more than 1000 ms from the one without (first_word_ms +100 ms, whole_ms +1100 ms)",
+    ]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "MT13: fewer than 10 shown Rewrites with instructions print the counts and not decided, and exit 3",
+  async () => {
+    const { code, lines } = await split(SPLIT_BUILDS.few);
+    expect(code).toBe(3);
+    expect(lines.slice(3)).toEqual([
+      `rewrite after ${SPLIT_BUILDS.few} by instructions: shown 4 with, 12 without; not decided: it needs 10 shown with instructions and 10 without`,
+    ]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "MT14, the control: builds that send no instructions field read every press as without, and print no instructions used yet",
+  async () => {
+    const { code, lines } = await timing("visible", "ready", {
+      aid: "rewrite",
+      split: "instructions",
+    });
+    expect(code).toBe(3);
+    expect(lines).toEqual([
+      ...READY_VISIBLE_REWRITE,
+      `rewrite after ${WEB.after} by instructions: no instructions used yet: shown 0 with, 10 without; not decided`,
+    ]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "MT15: a split of the server's records, or of every aid at once, exits 2 and prints UNKNOWN",
+  async () => {
+    expect(await timing("server", "ready", { aid: "rewrite", split: "instructions" })).toEqual({
+      code: 2,
+      lines: [
+        "UNKNOWN: SPLIT splits the page's RUM actions; the server's run records carry no instructions field",
+      ],
+    });
+    expect(await timing("visible", "ready", { split: "instructions" })).toEqual({
+      code: 2,
+      lines: ["UNKNOWN: SPLIT needs AID: name the aid whose RUM actions carry instructions"],
     });
   },
   rowLimit("short", "short")

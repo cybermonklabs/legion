@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
 
 // The one mark a rewrite leaves: Rewriting… while it runs, Rewritten once it is
@@ -81,6 +82,57 @@ test("a surface with no key for the original names none in the tooltip", () => {
     );
   } finally {
     view.unmount();
+  }
+});
+
+// A run of instructions that asked for a change a rewrite does not make, which the model kept,
+// is applied: its badge reads Rewritten, and its tooltip says first which rule kept that change,
+// as Rewrite failed's says why it failed; inside `NoTooltips` that is its description.
+test("a rewrite that kept what its instructions asked to change names the rule in its tooltip", () => {
+  const reason = "A rewrite keeps each option's label.";
+  const view = render(
+    <RewriteBadge
+      onToggle={() => {}}
+      rewrite={{ reason, state: "rewritten" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge.textContent).toBe("Rewritten");
+    expect(badge).toHaveAttribute("title", `${reason} Show the original wording (w)`);
+    view.rerender(
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal
+        toggleKey="w"
+      />
+    );
+    expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute(
+      "title",
+      `${reason} Show the rewrite (w)`
+    );
+  } finally {
+    view.unmount();
+  }
+  const page = render(
+    <NoTooltips>
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal={false}
+        toggleKey="w"
+      />
+    </NoTooltips>
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge).not.toHaveAttribute("title");
+    expect(badge).toHaveAccessibleDescription(`${reason} Show the original wording (w)`);
+  } finally {
+    page.unmount();
   }
 });
 
