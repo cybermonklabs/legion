@@ -18,6 +18,10 @@ Its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'
 The driver, `TestTheGatewayClassMarkLive` (`internal/daemon/gateway_class_live_test.go`, `-tags e2e`), boots the whole daemon as `legion start` does (`run`, through the package's `startDaemonLoggingFor`), from the `controller: daemon` `legion.yaml` the daemon's own loader reads (`config.Load`; `internal/daemon/gateway_class_kind_test.go` writes it), with `runtime: kubernetes` on the cluster.
 So the daemon's own Sandbox runtime makes every pod, under gVisor, and Dispatch's `issue.updated` events reach its real intake over the driver's own JetStream.
 It watches every pod and Sandbox of its namespace from before the boot, so a pod's first watch event (`ADDED`) is the pod as Agent Sandbox made it.
+Before the boot it records one P1 root of `octocat/Hello-World`, `<project>-41`, in the store, admitted at implementing as an earlier start of the daemon leaves a root, and the Dispatch stand-in holds it in progress at P1 (`seedBootRoot`).
+A project's controller pod holds a gh directory for each owner of the repositories the project's live records name (`appauth.ControllerCredential`), and the daemon replaces that pod the first time it serves an owner the pod lacks, since no update round covers the controller's pod (`movedInPod`, `DriftGhOwner`).
+With no live record at boot the controller's first pod would hold no directory and be replaced at case 2's first issue, which the end's uid comparison would read as a changed pod.
+The boot's listing cannot record that root: it records no issue of a repository the daemon has not read yet, and leaves that repository to the recovery after the boot (`prepareRead`).
 It measures each change's 30 seconds from the insert of its `gateway_class` row, which the record's commit makes in its own transaction, to the pod's watch event that carries the change.
 
 | check | what it holds |

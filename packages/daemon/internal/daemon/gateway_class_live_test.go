@@ -51,6 +51,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -71,10 +72,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The mark as an operator reading a live object spells it: the pod template's label and its value,
@@ -119,6 +123,17 @@ const (
 	issueLastDemote  = 23 // case 5, second hold: P0 demoted to P1
 	issueLastRaise   = 24 // case 5, second hold: P1 promoted to P0
 	issueSuspended   = 31 // case 6: promoted while its Sandbox is Suspended
+	// boot: a P1 root of the run's repository that the store records, admitted, before the daemon
+	// boots, as a root an earlier start recorded, and the board holds at the same status, priority
+	// and sequence (seedBootRoot). The controller's gh directories are the owners of the
+	// repositories the project's live records name (appauth.ControllerCredential over
+	// repositories.liveRepositories), and the daemon replaces the controller's pod the first time it
+	// serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod no round
+	// covers). With no live record at boot, the controller's first pod would hold no directory and be
+	// replaced at case 2's first issue, which the end's uid comparison reads as a changed pod. The
+	// boot's listing could not give it one: it records no issue of a repository the daemon has not
+	// read yet, and leaves that repository to the recovery after the boot (prepareRead).
+	issueBoot = 41
 )
 
 var (
@@ -363,9 +378,12 @@ func (r *markLive) controllerSandbox() string {
 	return sandbox.SandboxName(claim.ControllerToken(r.project))
 }
 
-// boot boots the whole daemon from the loaded configuration, waits for its first /readyz 200, and
-// requires the one count line of the boot's gateway-class step, which the daemon has logged by then.
+// boot records the boot's root (seedBootRoot), boots the whole daemon from the loaded
+// configuration, waits for its first /readyz 200, requires the one count line of the boot's
+// gateway-class step, which the daemon has logged by then, and requires the state to show the
+// boot's root.
 func (r *markLive) boot(t *testing.T) {
+	key := r.seedBootRoot(t)
 	r.d = startDaemonLoggingFor(r.t, t, r.cfg, r.o, r.log)
 	// A launch held when the run ends is let go before the daemon's stop, which a cleanup
 	// registered earlier runs after this one.
@@ -376,7 +394,50 @@ func (r *markLive) boot(t *testing.T) {
 	if len(ids) != 1 || len(lines) != 1 {
 		t.Fatalf("the daemon logged boots %v and %d lines of the boot's gateway-class step, want one of each", ids, len(lines))
 	}
-	r.observe("boot=%d readyz_200=%s gateway_class_step_rows=%v step_at=%s", ids[0], stamp(ready), lines[0].fields["rows"], stamp(lines[0].at))
+	if _, recorded := r.state(t).Issues[key]; !recorded {
+		t.Fatalf("the state does not show %s, the P1 root of %s the store recorded before the boot, at the daemon's first /readyz 200", key, gatewayClassKindRepository)
+	}
+	r.observe("boot=%d readyz_200=%s gateway_class_step_rows=%v step_at=%s boot_root=%s repo=%s", ids[0], stamp(ready), lines[0].fields["rows"], stamp(lines[0].at),
+		key, gatewayClassKindRepository)
+}
+
+// seedBootRoot records the boot's root (issueBoot) before the daemon boots: a P1 root of the run's
+// repository standing at implementing on the plan and run that put it there (seedIssueAt), in the
+// next free admission slot, its tree's lifecycle held by the workflow, as a root an earlier start
+// of the daemon recorded and admitted. The board holds it in progress at P1 and at the record's
+// sequence. The daemon's first read of the live records names the run's repository, so the
+// controller's first pod holds its owner's gh directory. It answers the root's key.
+func (r *markLive) seedBootRoot(t *testing.T) string {
+	t.Helper()
+	key := r.key(issueBoot)
+	records := record.NewStore()
+	repo := gatewayClassKindRepository.String()
+	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: repo, DefaultBranch: gatewayClassKindDefaultBranch, GitHubRepo: repo,
+			Project: r.cfg.Project, Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			HandedOver: true, Rank: "U", Priority: record.P1, LastDispatchSeq: 1}, phase.Implementing); err != nil {
+			return err
+		}
+		taken, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		index := 0
+		for _, slot := range taken {
+			index = max(index, slot.Index+1)
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatalf("record %s, the boot's root: %v", key, err)
+	}
+	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.cfg.Project, key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s, the boot's root: %v", key, err)
+	}
+	r.board.place(key, "in_progress", "", true)
+	r.board.prioritize(key, ownP1)
+	r.board.sequence(key, "U", 1)
+	r.setClass(key, 1, false)
+	return key
 }
 
 // caseController is case 1: the controller's Sandbox carries the mark when the daemon makes it,
