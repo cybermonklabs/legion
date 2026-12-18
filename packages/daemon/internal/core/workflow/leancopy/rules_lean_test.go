@@ -2729,7 +2729,8 @@ func TestLean_Faults_HeadsUnrecorded_refutes(t *testing.T) {
 var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
 	"Workflow.ReviewHandler.handler_leaves_unstood",
 	"Workflow.ReviewHandler.route_rejoins",
-	"Workflow.ReviewHandler.sheet_state_moves")
+	"Workflow.ReviewHandler.sheet_state_moves",
+	"Workflow.ReviewHandler.handler_cases")
 
 func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
@@ -2741,6 +2742,10 @@ func TestLean_ReviewHandler_route_rejoins(t *testing.T) {
 
 func TestLean_ReviewHandler_sheet_state_moves(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.sheet_state_moves")
+}
+
+func TestLean_ReviewHandler_handler_cases(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_cases")
 }
 
 var workUnstoodRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.WorkUnstoodRules",
