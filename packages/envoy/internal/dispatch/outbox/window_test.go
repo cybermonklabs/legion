@@ -32,9 +32,8 @@ import (
 // that write has its own bound (recordTimeout), past which it is left undone and the events are
 // read again, which a loaded database reaches. No row answers such a batch, so its publishes are
 // answered at once and kept apart (sentAgain), rather than held for an answer that never comes: in
-// RunnerMemory's run 50114608865 the batch's record timed out, the batch read again sent event 1 a
-// sixth time, and TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch waited 57
-// minutes on it.
+// run 50114608865 the batch's record timed out, the batch read again sent event 1 a sixth time,
+// and TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch waited 57 minutes on it.
 type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
@@ -113,15 +112,14 @@ func (p *heldPublisher) sentAgain() []string {
 }
 
 // waitFor waits until condition holds, as the package's waitFor does, for a step of the batch.
-// A window that sent after the batch means the batch ended before the step: its outcome write
-// passed recordTimeout before the row's sends were done, and the outbox read the events again.
-// The step can then never come, so the wait fails at once, naming that, rather than at the test
+// A window that sent after the batch means the batch ended before the step, so the step can never
+// come; the wait then fails at once, naming the later batch's sends, rather than at the test
 // binary's deadline.
 func (p *heldPublisher) waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	waitFor(t, what, func() bool {
 		if again := p.sentAgain(); len(again) > 0 {
-			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v, as one does when the batch's outcome write passes recordTimeout", what, again)
+			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v", what, again)
 		}
 		return condition()
 	})
