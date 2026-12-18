@@ -371,7 +371,7 @@ async function loadPriorityPage(
     const editor = main.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toBeVisible({ timeout: 120_000 });
     await expect(editor).toContainText(options.text, { timeout: 60_000 });
-    await expect(editor.locator(".dispatch-reference")).toHaveCount(titles, { timeout: 60_000 });
+    await expect.soft(editor.locator(".dispatch-reference"), "the editor's titles").toHaveCount(titles, { timeout: 60_000 });
     await expect(main.getByRole("group", { name: "Issues by status" })).toBeVisible({
       timeout: 60_000,
     });
@@ -722,9 +722,9 @@ test("accept (4a): a priority with no description moves nothing on its page or i
   ).toHaveLength(1);
 });
 
-// (4b) A description citing a deleted comment, a key no issue holds, a token shaped like a key, and
+// (4b) A description citing a deleted comment, a key no issue holds, tokens shaped like keys, and
 // four records of a private project the reader does not see: no title of a record the reader may
-// not read is sent or drawn, and the first row stays; a reader who sees the project gets them.
+// not read is sent or drawn, and the first row stays; the project's owner gets them.
 test("accept (4b): deleted and unreadable references send and draw no title the reader may not read @phone", async ({
   page,
   browser,
@@ -749,12 +749,9 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
   ].join("\n");
   const priority = await createPriority({ description, owner: "alice", title: "Cites the vault" });
   await addWork(priority.id, 3);
-  const hidden = await sql(`
-    with unlisted as (delete from project_access where project_key = 'PRIV'),
-         hidden as (update projects set owner = 'bob', visibility = 'private'
-                    where key = 'PRIV' returning owner || ' ' || visibility as state)
-    select state from hidden`);
-  expect(hidden, "PRIV hidden from alice").toBe("bob private");
+  // PRIV is alice's and private, so bob does not see it (as github-line-snippets.e2e.ts's VAULT).
+  const hidden = await sql("update projects set visibility = 'private' where key = 'PRIV' returning visibility");
+  expect(hidden, "PRIV made private").toBe("private");
   const secrets = ["Quokka migration ledger", "Quokka brief of the vault"];
   const privRefs = [
     `dispatch://${secret.key}`,
@@ -782,15 +779,16 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
     return { load, members, v1Text, v2Status: v2.status(), v2Text };
   };
 
-  const alice = await readAs(page.context(), page, 2);
+  // alice owns PRIV and reads it; bob does not see it.
+  const owner = await readAs(page.context(), page, 6);
   const bobContext = await asUser(browser, "bob", deviceOf(testInfo));
-  let bob: Awaited<ReturnType<typeof readAs>>;
+  let outsider: Awaited<ReturnType<typeof readAs>>;
   try {
-    bob = await readAs(bobContext, await bobContext.newPage(), 6);
+    outsider = await readAs(bobContext, await bobContext.newPage(), 2);
   } finally {
     await bobContext.close();
   }
-  const record = (reader: typeof alice) => ({
+  const record = (reader: typeof owner) => ({
     editorTitles: reader.load.editorTitles,
     facts: pageFacts(reader.load.probe),
     firstRow: reader.load.probe.firstRow,
@@ -800,42 +798,44 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
     v2HasSecret: secrets.filter((one) => reader.v2Text.includes(one)),
     v2Status: reader.v2Status,
   });
-  evidence(testInfo, "unreadable", { alice: record(alice), bob: record(bob), privRefs });
+  evidence(testInfo, "unreadable", { alice: record(owner), bob: record(outsider), privRefs });
 
-  // The instrument sees a title where the reader may read it: bob, who owns PRIV.
+  // The instrument sees a title where the reader may read it: alice, who owns PRIV.
   expect(
-    secrets.filter((one) => bob.v1Text.includes(one)),
-    "control: the private titles in bob's priorities read"
+    secrets.filter((one) => owner.v1Text.includes(one)),
+    "control: the private titles in alice's priorities read"
   ).toEqual(secrets);
-  expect(bob.load.probe.leaks.length, "control: the private titles drawn on bob's page").toBeGreaterThan(0);
+  expect(owner.load.probe.leaks.length, "control: the private titles drawn on alice's page").toBeGreaterThan(0);
 
-  const aliceMembers = alice.members.filter((member) => privRefs.includes(String(member.ref)));
-  expect(
-    secrets.filter((one) => alice.v1Text.includes(one)),
-    "(4) the private titles in alice's v1 priorities read"
+  const outsiderMembers = outsider.members.filter((member) => privRefs.includes(String(member.ref)));
+  expect.soft(
+    secrets.filter((one) => outsider.v1Text.includes(one)),
+    "(4) the private titles in bob's v1 priorities read"
   ).toEqual([]);
-  expect(
-    secrets.filter((one) => alice.v2Text.includes(one)),
-    "(4) the private titles in alice's v2 priorities read"
+  expect.soft(
+    secrets.filter((one) => outsider.v2Text.includes(one)),
+    "(4) the private titles in bob's v2 priorities read"
   ).toEqual([]);
-  expect(
-    aliceMembers.map((member) => ({ fields: Object.keys(member).sort(), gone: member.gone, name: member.name })),
-    "(4) alice's members of the private references: gone, named nothing, and carrying nothing else"
+  expect.soft(
+    outsiderMembers.map((member) => ({ fields: Object.keys(member).sort(), gone: member.gone, name: member.name })),
+    "(4) bob's members of the private references: gone, named nothing, and carrying nothing else"
   ).toEqual(privRefs.map(() => ({ fields: ["gone", "kind", "name", "ref"], gone: true, name: "" })));
-  expect(alice.load.probe.leaks, "(4) the private titles ever drawn on alice's page").toEqual([]);
+  expect.soft(outsider.load.probe.leaks, "(4) the private titles ever drawn on bob's page").toEqual([]);
   for (const ref of privRefs) {
-    expect(
-      alice.load.editorTitles.filter((title) => title.href === ref),
-      `(4) alice's editor title of ${ref}`
+    expect.soft(
+      outsider.load.editorTitles.filter((title) => title.href === ref),
+      `(4) bob's editor title of ${ref}`
     ).toEqual([]);
   }
-  const deletedTitle = alice.load.editorTitles.find(
+  const deletedTitle = outsider.load.editorTitles.find(
     (title) => title.href === `dispatch://${cited.key}/comment/${gone.id}`
   );
-  expect(deletedTitle?.text ?? "", "(4) the deleted comment's title").toMatch(/deleted/i);
-  expect(
-    pageFacts(alice.load.probe).rowTops,
-    "(4) alice's first row's top until the page is quiet"
+  expect.soft(deletedTitle?.text ?? "", "(4) the deleted comment's title").toContain(
+    POST_MARK_WORDS.deleted_by
+  );
+  expect.soft(
+    pageFacts(outsider.load.probe).rowTops,
+    "(4) bob's first row's top until the page is quiet"
   ).toHaveLength(1);
 });
 
