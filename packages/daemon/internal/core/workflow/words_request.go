@@ -9,26 +9,6 @@ import (
 // the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
 // engine's sentence, word for word. The Lean copy's RequestWords.lean holds the same words.
 
-// stepWord is step as the engine's words name it, its plan word (record.PlanStep.Role): the owner's
-// step is `acceptance`, the one plan word whose step runs as another role, the issue's architect
-// (plan's validateSteps: the owner key is acceptance's alone); every other step's word is its role.
-func stepWord(step LineStep) string {
-	if step.Owner {
-		return "acceptance"
-	}
-	return step.Role
-}
-
-// stepListWord is step as the engine's list of a task's steps writes it (plan.Words,
-// plan.Step.String): its plan word (stepWord), then a colon and its key where it has one, so the
-// owner's acceptance is `acceptance:owner`.
-func stepListWord(step LineStep) string {
-	if step.Key == "" {
-		return stepWord(step)
-	}
-	return stepWord(step) + ":" + step.Key
-}
-
 // taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
 	if stands == "" {

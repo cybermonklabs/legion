@@ -46,18 +46,6 @@ def backwardStaleEntryWords (issue : String) (asked current : StepEntry) : Strin
 def theRoles (roles : List String) : String :=
   if roles.length == 0 then "" else "the " ++ " and the ".intercalate roles
 
-/-- The engine's `record.PlanStep.Role` of a step, the word a refusal names it by in "step N (word)" (`returnStep`,
-`backwardRefusal`, `backwardReturn`): the role the plan names it with. The line's role of the owner's acceptance is its
-architect (`record.PlaceRole`), and the plan names it acceptance, the one role the key owner goes with
-(`plan/validate_steps.go:79`); every other step's line role is its plan's. -/
-def stepWord (step : LineStep) : String := if step.owner then "acceptance" else step.role
-
-/-- The engine's `plan.Step.String` of a step, its word in a refusal's list of the task's steps (`plan.Words`): the
-step's word (`stepWord`), then `:` and its key where it has one, `role:key` (`plan/plan.go:58-63`), so the owner's
-acceptance is `acceptance:owner`. -/
-def stepListWord (step : LineStep) : String :=
-  if step.key == "" then stepWord step else stepWord step ++ ":" ++ step.key
-
 def backwardNoToWords (role issue : String) : String :=
   s!"a backward move names the phase it moves to; the {role}'s move of {issue} named none, so it changed nothing"
 

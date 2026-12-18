@@ -3556,23 +3556,28 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
           simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
           exact Or.inr hm
         · exact absurd hh (by decide)
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
-        b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
+    have hids2 :
+        (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).map
+          (·.id) = b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
+    have hlt' :
+        ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).length := by
       unfold putTask
       rw [List.length_set]
       exact hlt
-    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
-        { b.s.tasks.getD ti default with state := TaskRunning } := C5Frames.getD_set_self hlt
+    have hget :
+        (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).getD
+          ti default = { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false } :=
+      C5Frames.getD_set_self hlt
     have hidx : C5Frames.DistinctTasks s →
-        taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+        taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false })
           (b.s.tasks.getD ti default).id = (ti, true) := fun hd => by
       have h1 := C5Frames.taskIndex_nodup (by rw [hids2, hbi hd]; exact hd) hlt'
       rw [hget] at h1
       exact h1
     refine ⟨Ok.enter (ok_update hb (C5Frames.lines_putTask hb.lines (C5Frames.linked_of_fields hlink rfl rfl)))
       (C5Frames.linked_of_fields hlink rfl rfl) hentry (fun hd => ⟨ti, hidx hd, hget⟩), fun hd => ?_⟩
-    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+    have hf : (taskIndex
+        (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false })
         (b.s.tasks.getD ti default).id).2 = true := by rw [hidx hd]
     refine ((SettleFrame.frame_enter _ _ _ _ _ _ hf (by rw [hids2, hbi hd]; exact hd)).1.2.2.1).trans ?_
     exact hids2.trans (hbi hd)

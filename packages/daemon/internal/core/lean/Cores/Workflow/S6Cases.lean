@@ -219,6 +219,154 @@ theorem worker_lost_owes :
     step (at_ 3) (NewWorkerLost 200 { lostTester with role := Reviewer }) = (at_ 3, []) := by
   decide +kernel
 
+/-! ## A fail names each step as its plan names it
+
+The report's fail check (`returnRefusal`) names a step as the engine's one judge of a named place does
+(`workflow/line.go:811-838` at `origin/main` `2847aebb`, `returnStep` with `failReport`): by its plan's word. -/
+
+/-- Task `a` of `planner implementer tester acceptance:owner`, at its tester's step 3, each step before it and its own
+entered once. -/
+def ownerAfterTester : State :=
+  { at_ 3 with
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 3, state := TaskRunning,
+      line := [stepOf Planning Planner "p", stepOf Implementing Implementer "i" true, stepOf Testing Tester "t",
+        { (default : LineStep) with
+          phase := Accepting, role := Architect, claim := "L-1/architect", type := "acceptance", owner := true,
+          key := "owner" }] }] }
+
+/-- The tester's fail naming returnTo 4, the owner's acceptance after its own step. -/
+def failToAcceptance : Report := { tester VerdictFail with returnTo := 4 }
+
+/-- The engine's refusal of that fail, word for word (`returnStep`'s not-before refusal with `failReport`, on `L-7`). -/
+def failAcceptanceWords : String :=
+  "returnTo is 4, and step 4 (acceptance) of task a of L-7 is not before step 3 (tester), the step that failed; " ++
+    "send the fail again naming an earlier step, or without returnTo; this report moved nothing"
+
+/-- The tester's fail that names the owner's acceptance is refused in the engine's words, which name that step
+`acceptance`, its plan's word, and not `architect`, its line's role; it moves no task. -/
+theorem fail_names_acceptance :
+    (step ownerAfterTester (NewReport 200 failToAcceptance)).2.map (fun f => (f.refuse.code, f.refuse.words)) =
+      [("RETURN_REFUSED", failAcceptanceWords)] ∧
+    (step ownerAfterTester (NewReport 200 failToAcceptance)).1.tasks = ownerAfterTester.tasks := by
+  decide +kernel
+
+/-! ## A retry of a parent held for its children
+
+A parent held for its children waits before its retro on either line, so a retry reads it as the retro's, the
+implementer's (`retryRole`, LEGION 2026-12-18): the implementer is told its hold, and every other role that its step is
+not its own. -/
+
+/-- The runs of task `a`'s steps before its retro, each entered once. -/
+def heldRuns : List Run := [run 1 Planner "p" 1, run 2 Implementer "i" 1, run 3 Tester "t" 1, run 4 Reviewer "v" 1]
+
+/-- Task `a` held for its children at its retro's own place 5, `L-9` beneath it still in the workflow. -/
+def heldAtRetro : State :=
+  { at_ 5 with tasks := [{ task with «at» := 5, state := TaskHeldForChildren }], runs := heldRuns, beneath := ["L-9"] }
+
+/-- The same parent on the line of the retro beside the merge, which holds no retro place: held at its merge, place 5. -/
+def heldBesideMerge : State :=
+  { heldAtRetro with
+    tasks := [{ task with
+      «at» := 5, state := TaskHeldForChildren,
+      line := [stepOf Planning Planner "p", stepOf Implementing Implementer "i" true, stepOf Testing Tester "t",
+        stepOf Reviewing Reviewer "v", stepOf Merging Merger "m"] }] }
+
+/-- The operator's retry of the claim of `role`. -/
+def roleRetry (role claim : String) : Retry := { (default : Retry) with role, claim, reason := "again" }
+
+/-- The roles of `TestAParentHeldForItsChildrenIsReadAsOnTheOldLine`'s retries, each with its claim. -/
+def retriedRoles : List (String × String) :=
+  [(Planner, "p"), (Implementer, "i"), (Tester, "t"), (Reviewer, "v"), (Merger, "m")]
+
+/-- The code of `stepFn`'s answer to the retry of each of `retriedRoles` on `s`, "" for none. -/
+def retryCodes (stepFn : State → Event → State × List Effect) (s : State) : List String :=
+  retriedRoles.map fun (role, claim) => ((stepFn s (NewRetry 200 (roleRetry role claim))).2.map (·.refuse.code)).headD ""
+
+/-- Each retry of a held parent moves no task of `s`. -/
+def retriesMoveNothing (s : State) : Bool :=
+  retriedRoles.all fun (role, claim) => (retryAt s (roleRetry role claim)).1.tasks == s.tasks
+
+/-- `held_for_children_lines_test.go:1157` `TestAParentHeldForItsChildrenIsReadAsOnTheOldLine`, its row of the
+operator's retry of each role's claim: on both lines, the parent held at its retro and the parent held at its merge
+beside the retro, the implementer is refused `HELD_FOR_CHILDREN` in the hold's words, which name what the parent waits
+before, the one difference of the lines; the planner, tester, reviewer and merger are refused `PHASE_NOT_RESTARTED`;
+no retry moves a task. -/
+theorem held_parent_retried_on_both_lines :
+    retryCodes step heldAtRetro =
+      ["PHASE_NOT_RESTARTED", "HELD_FOR_CHILDREN", "PHASE_NOT_RESTARTED", "PHASE_NOT_RESTARTED", "PHASE_NOT_RESTARTED"] ∧
+    retryCodes step heldBesideMerge = retryCodes step heldAtRetro ∧
+    (retryAt heldAtRetro (roleRetry Implementer "i")).2.map (·.refuse.words) =
+      [retryHeldParentWords heldAtRetro (heldAtRetro.tasks.getD 0 default)] ∧
+    (retryAt heldBesideMerge (roleRetry Implementer "i")).2.map (·.refuse.words) =
+      [retryHeldParentWords heldBesideMerge (heldBesideMerge.tasks.getD 0 default)] ∧
+    (heldBefore (heldAtRetro.tasks.getD 0 default)).1 = "its retro" ∧
+    (heldBefore (heldBesideMerge.tasks.getD 0 default)).1 = "its merge and its retro" ∧
+    retriesMoveNothing heldAtRetro = true ∧ retriesMoveNothing heldBesideMerge = true := by
+  decide +kernel
+
+/-! ## A parent moved back out of merging is told the move that held it -/
+
+/-- `implementer reviewer` with its retro and its merge: a plan with no acceptance step. -/
+def mergeLine : List LineStep :=
+  [stepOf Implementing Implementer "i" true, stepOf Reviewing Reviewer "v", stepOf Retro Implementer "i",
+   stepOf Merging Merger "m"]
+
+/-- Task `a` at its merge, place 4, each place before it entered once, `L-9` beneath it in the workflow. -/
+def mergingParent : State :=
+  { at_ 4 with
+    tasks := [{ (default : Task) with id := "a", line := mergeLine, «at» := 4, state := TaskRunning }],
+    runs := [run 1 Implementer "i" 1, run 2 Reviewer "v" 1, run 3 Implementer "i" 2, run 4 Merger "m" 1],
+    beneath := ["L-9"] }
+
+/-- The merger's move back into the retro. -/
+def mergerBack : Backward :=
+  { (default : Backward) with role := Merger, to := Retro, reason := "the retro missed a finding" }
+
+/-- The move back, which holds the parent before its retro for `L-9`. -/
+def movedBackHeld : State × List Effect := step mergingParent (NewBackward 200 mergerBack)
+
+/-- `L-9` left, and `L-11`, a Dispatch child never released, holds the parent. -/
+def childLeft : State :=
+  { movedBackHeld.1 with beneath := [], openChildren := [{ key := "L-11", status := "backlog", cycle := "" }] }
+
+/-- The settle after the child's leave, which tells the hold of `L-11` again for the same run. -/
+def retold : State × List Effect := step childLeft (NewSettle 300)
+
+/-- The settle once no child holds the parent: the release. -/
+def releasedAfterMove : State × List Effect := step { retold.1 with openChildren := [] } (NewSettle 400)
+
+/-- The words of each retro-held notice of `effs`. -/
+def heldNoticeWords (effs : List Effect) : List String :=
+  (effs.filter (·.notice.kind == NoticeRetroHeld)).map (·.notice.why)
+
+/-- The engine's first notice of `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`, on `L-7` and `L-9`. -/
+def movedBackBeneathWords : String :=
+  "L-7 moved back from merging, and Legion holds it before its retro while these issues beneath it are still in the " ++
+    "workflow: L-9. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. " ++
+    "Run each one to done, or end it. " ++ heldParentRetroStarts ++ " " ++ endChildWords
+
+/-- Its second notice, of the open Dispatch child `L-11`. -/
+def movedBackOpenWords : String :=
+  "L-7 moved back from merging, and Legion holds it before its retro while these Dispatch children of it are open: " ++
+    "L-11 (backlog). A parent is accepted after its children, a child that runs as a tree of its own included: run " ++
+    "each one to done, releasing one that was never released. A child of another project is not yours to release or " ++
+    "end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own " ++
+    "architect or a person moves it. A child that runs as a tree of its own is moved by its own architect or a person. " ++
+    heldParentRetroStarts ++ " " ++ endChildWords
+
+/-- `retro_hold_test.go:325` `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`: the merger's move back holds
+the parent before its retro, the task carrying the move (`retroHeldMovedBack`), and its owner's notice names the move
+back out of merging; the settle after the child's leave tells the hold of the open child for the same run in the words
+of the same move; the release, once nothing holds the parent, clears the move. -/
+theorem moved_back_hold_told :
+    movedBackHeld.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskHeldForChildren, true)] ∧
+    heldNoticeWords movedBackHeld.2 = [movedBackBeneathWords] ∧
+    retold.1.tasks.map (fun t => (t.state, t.retroHeldMovedBack)) = [(TaskHeldForChildren, true)] ∧
+    heldNoticeWords retold.2 = [movedBackOpenWords] ∧
+    releasedAfterMove.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskRunning, false)] := by
+  decide +kernel
+
 /-- info: 'Workflow.S6Cases.tester_moves_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms tester_moves_back
 /-- info: 'Workflow.S6Cases.retry_holds_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -229,5 +377,11 @@ theorem worker_lost_owes :
 #guard_msgs in #print axioms owner_names_acceptance
 /-- info: 'Workflow.S6Cases.keyed_steps_listed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms keyed_steps_listed
+/-- info: 'Workflow.S6Cases.fail_names_acceptance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fail_names_acceptance
+/-- info: 'Workflow.S6Cases.held_parent_retried_on_both_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_parent_retried_on_both_lines
+/-- info: 'Workflow.S6Cases.moved_back_hold_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moved_back_hold_told
 
 end Workflow.S6Cases

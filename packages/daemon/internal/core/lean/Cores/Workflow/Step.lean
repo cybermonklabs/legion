@@ -1017,9 +1017,15 @@ def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Eff
     let st := applyBackward { s, effects := [], «at» } ti target b
     (st.s, st.effects)
 
+/-- Go's `retryRole`: the role a retry reads as the one working `t`'s `step`: the retro's role, the implementer, for a
+parent held for its children, which waits before its retro on either line (the retro at its own place, and beside the
+merge, where it stands at its merge); else the step's own role (LEGION, 2026-12-18). -/
+def retryRole (t : Task) (step : LineStep) : String :=
+  if t.state == TaskHeldForChildren then Implementer else step.role
+
 /-- Go's `retryScope`: the task a retry is of: the task it names, else the task of its claim's run of its role of the
-highest entry, else the first task whose step at its place is its role's (running, or held before its retro); else
-the first task, whose works check refuses it. -/
+highest entry, else the first task whose step at its place its role works (`retryRole`: running, or held before its
+retro); else the first task, whose works check refuses it. -/
 def retryScope (s : State) (r : Retry) : Nat := Id.run do
   if r.task != "" then
     let (ti, ok) := taskIndex s.tasks r.task
@@ -1035,7 +1041,7 @@ def retryScope (s : State) (r : Retry) : Nat := Id.run do
   let mut i := 0
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskRunning || t.state == TaskHeldForChildren) && step.role == r.role then
+    if ok && (t.state == TaskRunning || t.state == TaskHeldForChildren) && retryRole t step == r.role then
       return i
     i := i + 1
   return 0
@@ -1102,8 +1108,9 @@ def retryOwe (s : State) (t : Task) (step : LineStep) (r : Retry) : Owe :=
     reason := r.reason, fresh := r.fresh }
 
 /-- Go's `retryJudge`: what the one restart of the worker of a step decides (LEGION's answers to Q1, Q5 and Q6,
-2026-12-17 23:01Z). The role must work the task's step (`PHASE_NOT_RESTARTED`); a parent held before its retro is
-refused as its hold says; a lingering tree moves nothing; a retry asked for one claim is refused where another claim
+2026-12-17 23:01Z). The role must work the task's step (`PHASE_NOT_RESTARTED`), as `retryRole` reads it; a parent held
+before its retro is refused as its hold says, to the implementer, on either line; a lingering tree moves nothing; a retry
+asked for one claim is refused where another claim
 works the step now. A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it waits
 since, where it was not fresh (Fresh := old ∨ new), and a plain retry, or a fresh one of a start held fresh, changes
 nothing. A task that runs free at its step has the entry its step stands on owed again to the step's worker, raising no
@@ -1114,7 +1121,8 @@ def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
   let ti := retryScope s r
   let t := s.tasks.getD ti default
   let step := (stepAt t t.«at»).1
-  let works := (stepAt t t.«at»).2 && step.role == r.role && (t.state == TaskRunning || t.state == TaskHeldForChildren)
+  let works := (stepAt t t.«at»).2 && retryRole t step == r.role &&
+    (t.state == TaskRunning || t.state == TaskHeldForChildren)
   if s.outOfWorkflow || !works then .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
   else if t.state == TaskHeldForChildren then .refused 409 "HELD_FOR_CHILDREN" (retryHeldParentWords s t)
   else if s.lingers then .refused 409 "TREE_LINGERING" (restartLingeringWords s.tree r.role s.issue)
@@ -1248,7 +1256,7 @@ def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
     if holds then
       st := holdRetro st ti t hold default
       continue
-    let t := { t with state := TaskRunning }
+    let t := { t with state := TaskRunning, retroHeldMovedBack := false }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := { st with s.movedAt := st.«at» }
     st := enter st t false (lastReport st.s t) "" default

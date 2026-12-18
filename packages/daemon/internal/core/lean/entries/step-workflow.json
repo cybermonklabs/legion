@@ -76,6 +76,9 @@
       "Cores.Workflow.Faults.S6LostWorkerSilent",
       "Cores.Workflow.Faults.S6CountedTwice",
       "Cores.Workflow.Faults.S6StepNamedByRole",
+      "Cores.Workflow.Faults.S6RetryReadsStepRole",
+      "Cores.Workflow.Faults.S6RetellPassed",
+      "Cores.Workflow.RetroHeldMove",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack"
     ],
@@ -5530,6 +5533,51 @@
       "test": "TestLean_S6Cases_keyed_steps_listed"
     },
     {
+      "name": "Workflow.S6Cases.fail_names_acceptance",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_fail_names_acceptance"
+    },
+    {
+      "name": "Workflow.S6Cases.held_parent_retried_on_both_lines",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_held_parent_retried_on_both_lines"
+    },
+    {
+      "name": "Workflow.S6Cases.moved_back_hold_told",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_moved_back_hold_told"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.holdRetro_task",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_holdRetro_task"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.holdRetro_words",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_holdRetro_words"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.holdsStart_sets_move",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_holdsStart_sets_move"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.holdsStart_words",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_holdsStart_words"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.retell_keeps_move",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_retell_keeps_move"
+    },
+    {
+      "name": "Workflow.RetroHeldMove.retell_after_hold",
+      "module": "Cores.Workflow.RetroHeldMove",
+      "test": "TestLean_RetroHeldMove_retell_after_hold"
+    },
+    {
       "name": "Workflow.Faults.S6OnMainMovesBack.fires",
       "module": "Cores.Workflow.Faults.S6OnMainMovesBack",
       "test": "TestLean_Faults_S6OnMainMovesBack_fires"
@@ -5628,6 +5676,16 @@
       "name": "Workflow.Faults.MergedSentBack.copy_refuses_main",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_copy_refuses_main"
+    },
+    {
+      "name": "Workflow.Faults.S6RetryReadsStepRole.fires",
+      "module": "Cores.Workflow.Faults.S6RetryReadsStepRole",
+      "test": "TestLean_Faults_S6RetryReadsStepRole_fires"
+    },
+    {
+      "name": "Workflow.Faults.S6RetellPassed.fires",
+      "module": "Cores.Workflow.Faults.S6RetellPassed",
+      "test": "TestLean_Faults_S6RetellPassed_fires"
     }
   ],
   "faults": [
@@ -7417,6 +7475,26 @@
       "test": "TestLean_Faults_MergedSentBack_drops_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "s6-retry-reads-step-role",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.S6RetryReadsStepRole",
+      "refutes": "Workflow.S6Cases.held_parent_retried_on_both_lines",
+      "witness": "Workflow.Faults.S6RetryReadsStepRole.refutes",
+      "test": "TestLean_Faults_S6RetryReadsStepRole_refutes",
+      "valid": "Workflow.Faults.S6RetryReadsStepRole.control",
+      "valid_test": "TestLean_Faults_S6RetryReadsStepRole_control"
+    },
+    {
+      "id": "s6-retell-passed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.S6RetellPassed",
+      "refutes": "Workflow.S6Cases.moved_back_hold_told",
+      "witness": "Workflow.Faults.S6RetellPassed.refutes",
+      "test": "TestLean_Faults_S6RetellPassed_refutes",
+      "valid": "Workflow.Faults.S6RetellPassed.control",
+      "valid_test": "TestLean_Faults_S6RetellPassed_control"
     }
   ]
 }
