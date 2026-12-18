@@ -238,7 +238,7 @@ func TestAProxyMissReadSendsNoClientETag(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		fmt.Fprint(w, `{"title":"unchanged"}`)
+		_, _ = fmt.Fprint(w, `{"title":"unchanged"}`)
 	}
 	path := "repos/acme/web/pulls/706"
 	for i := range 2 {

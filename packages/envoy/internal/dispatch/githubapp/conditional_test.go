@@ -306,7 +306,7 @@ func TestACancelClientReadWithItsValidatorIsNotKept(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+			_, _ = fmt.Fprint(w, `{"id":5,"status":"queued"}`)
 		}
 	})
 	cancel := fake.cancelClient(t)
