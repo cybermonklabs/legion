@@ -75,6 +75,16 @@ var transactionSources = map[string]connectionSource{
 		what:    "the server process registry's pool, a copy of the shared pool's configuration",
 		bound:   transactionBound{text: "none", why: "each heartbeat is one statement under its caller's context; the registry installs no whole-transaction timeout"},
 	},
+	"internal/dispatch/hnswfreeze.(*Worker).Pass": {
+		watched: "w.Pool.Config()",
+		what:    "the HNSW freeze's direct connection of each pass (store.HNSWFreezeConnections), a copy of the shared pool's configuration",
+		bound: transactionBound{text: "none", why: "every statement is sent with no begin: the try of its work lock, the catalog reads and the session settings around each VACUUM, each watched, " +
+			"and the VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) of one HNSW heap, which PostgreSQL runs outside any transaction block under lock_timeout 30 s with no statement or transaction timeout, for as long as the heap takes. " +
+			"The transaction log leaves out that VACUUM alone, on a backend whose application_name is the freeze's (store.hnswFreezeVacuum), as it leaves out autovacuum, a non-goal of the 5 s rule. " +
+			"That holds only while the freeze keeps its trigger and its options: it vacuums a heap only once age(relfrozenxid) passes autovacuum_freeze_max_age less Margin, 50,000,000, " +
+			"read at each pass (hnswfreeze/freeze.go:28, :153, :183), and passes hourly from a tick at start (:26, :68), and its VACUUM freezes the heap and cleans no index (:255). " +
+			"A change that vacuums below that age, cleans indexes or does other work in that statement or session makes it Dispatch's own long transaction under the 5 s rule"},
+	},
 	"internal/dispatch/store.CheckVersions": {
 		what:   "the connection of envoy-dispatch versions, configured by store.ConnConfig",
 		reason: "a standalone operator command's, which the serving process never opens",

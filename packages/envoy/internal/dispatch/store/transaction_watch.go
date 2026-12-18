@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -47,9 +48,10 @@ import (
 // in its CustomData, so a short statement allocates nothing: the opening stack is symbolized only
 // when a record is written. A call on a context withoutTransactionWatch has marked opens an exempt
 // candidate, which the observer never reads: the migration runner's, and the search index build's
-// call that sends its concurrent statements. The shared pool's configuration holds the tracer, so
-// each configuration copied from it, the separate pools', the observer's and the process
-// registry's among them, keeps it.
+// call that sends its concurrent statements; so does the HNSW freeze's VACUUM (hnswFreezeVacuum).
+// The shared pool's configuration holds the tracer, so each configuration copied from it, the
+// separate pools', the observer's, the process registry's and the HNSW freeze's among them, keeps
+// it.
 //
 // While the span threshold is set (WithTransactionSpansAfter), every candidate, an exempt one and
 // the observer's own among them, also writes span records (transaction_spans.go): its span's open
@@ -219,25 +221,50 @@ type unwatchedKey struct{}
 //     pgmigrate.IndexBuildLockTimeout and runs for minutes at production's volume.
 //
 // traced reads the mark at each call, so a later call on an unmarked context, on the same
-// connection, is watched again, as the rest of each index build is.
+// connection, is watched again, as the rest of each index build is. It exempts one call more,
+// with no mark: the HNSW freeze's VACUUM (hnswFreezeVacuum).
 func withoutTransactionWatch(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unwatchedKey{}, true)
 }
 
+// HNSWFreezeApplicationName is the application_name of the HNSW freeze's connection
+// (internal/dispatch/hnswfreeze), which the freeze takes from here, and HNSWFreezeVacuum the start
+// of the statement it sends for each heap, before the heap's quoted name, which the freeze spells
+// itself: a freeze changed to send another statement is watched (hnswFreezeVacuum).
+const (
+	HNSWFreezeApplicationName = "dispatch-hnsw-freeze"
+	HNSWFreezeVacuum          = "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) "
+)
+
+// hnswFreezeStatement is HNSWFreezeVacuum of one heap, named schema and table, each quoted as
+// pgx.Identifier.Sanitize quotes it, and nothing after it.
+var hnswFreezeStatement = regexp.MustCompile(`^` + regexp.QuoteMeta(HNSWFreezeVacuum) + `"(?:[^"\x00]|"")+"\."(?:[^"\x00]|"")+"$`)
+
+// hnswFreezeVacuum is whether a call of sql on a connection named application is the HNSW freeze's
+// VACUUM, which the transaction log leaves out as it leaves out autovacuum, a non-goal of the 5 s
+// rule: a heap-only freeze of one heap, outside any transaction block, that takes SHARE UPDATE
+// EXCLUSIVE, which no read or write waits on. It is that only for a backend that names itself the
+// freeze's and that statement alone: any other statement of the freeze's connection, and that
+// statement on any other connection, stays watched.
+func hnswFreezeVacuum(application, sql string) bool {
+	return application == HNSWFreezeApplicationName && hnswFreezeStatement.MatchString(sql)
+}
+
 const transactionWatchKey = "dispatch.store.transactionWatch"
 
-// traced records, before a traced call writes anything, whether its context carries
-// withoutTransactionWatch's mark, the connection's application_name, which a candidate the call
-// opens takes, and when the call began: work it starts before its first write, such as a copy's
-// rows, belongs to the candidate too.
-func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn) {
+// traced records, before a traced call of sql writes anything, whether the call is exempt, as its
+// context carries withoutTransactionWatch's mark or it is the HNSW freeze's VACUUM, the
+// connection's application_name, which a candidate the call opens takes, and when the call began:
+// work it starts before its first write, such as a copy's rows, belongs to the candidate too. A
+// batch or a copy passes no sql.
+func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql string) {
 	pg := conn.PgConn()
 	state, _ := pg.CustomData()[transactionWatchKey].(*watchedConn)
 	if state == nil {
 		return
 	}
-	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil)
 	state.application = pg.ParameterStatus("application_name")
+	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql))
 	state.calledAt = time.Now()
 }
 
@@ -259,8 +286,8 @@ func (w *transactionWatch) untraced(ctx context.Context, conn *pgx.Conn, err err
 	}
 }
 
-func (w *transactionWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	w.traced(ctx, conn)
+func (w *transactionWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.traced(ctx, conn, data.SQL)
 	return ctx
 }
 
@@ -269,7 +296,7 @@ func (w *transactionWatch) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, da
 }
 
 func (w *transactionWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	w.traced(ctx, conn)
+	w.traced(ctx, conn, "")
 	return ctx
 }
 
@@ -280,7 +307,7 @@ func (w *transactionWatch) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, da
 }
 
 func (w *transactionWatch) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
-	w.traced(ctx, conn)
+	w.traced(ctx, conn, "")
 	return ctx
 }
 

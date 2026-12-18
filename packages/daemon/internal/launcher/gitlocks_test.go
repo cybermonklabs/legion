@@ -1312,6 +1312,31 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		requireKept(t, log, taken, "a process of the container holds it open")
 	})
 
+	// The writer of the row above writes into the lock between the reads and still holds it:
+	// the file is the same and its mtime moved, and the line names the holder.
+	t.Run("a writer takes it between the two reads and writes into it", func(t *testing.T) {
+		c := newLockClone(t)
+		taken := c.lock("index.lock", "free at the first read", time.Hour)
+		log := &lockedBuffer{}
+		proc := newGatedProc(t, os.Getpid())
+		s := c.sweep(log, proc.dir)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pass(context.Background(), false) }()
+		proc.through(t, "first")
+		file, err := os.OpenFile(taken, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		written := time.Now().Add(-30 * time.Minute)
+		if err := os.Chtimes(taken, written, written); err != nil {
+			t.Fatal(err)
+		}
+		proc.through(t, "second")
+		awaitPass(t, done, log)
+		requireKept(t, log, taken, "a process of the container holds it open")
+	})
+
 	// Linux shows a thread-group leader that has exited ahead of its other threads as a zombie,
 	// whose own fd directory lists nothing (or cannot be read), while the threads still running
 	// share the one table of open files the leader held: the read goes through a live thread's
@@ -1525,6 +1550,63 @@ func TestAClockPassKeepsALockThatChangedBetweenTheTwoReads(t *testing.T) {
 		awaitPass(t, done, log)
 		requireKept(t, log, path, "it changed between the two reads")
 	})
+
+	// A descriptor of the container's that matches the first read's device and inode holds the
+	// first file, which another writer's file replaced at the path (here kept open after its
+	// removal; on a busy machine, any file that took its freed inode number): the lock at the
+	// path changed, and nothing holds it.
+	t.Run("another file took its place while the first stays open", func(t *testing.T) {
+		c := newLockClone(t)
+		path := c.lock("index.lock", "stale at the first read", time.Hour)
+		log := &lockedBuffer{}
+		proc := newGatedProc(t, os.Getpid())
+		s := c.sweep(log, proc.dir)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pass(context.Background(), false) }()
+		proc.through(t, "first")
+		first, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		c.plant(path, "a second writer's", time.Hour)
+		proc.through(t, "second")
+		awaitPass(t, done, log)
+		requireKept(t, log, path, "it changed between the two reads")
+	})
+}
+
+// A second read that fails, with anything but the lock being gone, shows no change: the pass keeps
+// the lock and names the failure. Here a file takes the place of the lock's directory between the
+// reads, so the lock's path reads as no directory.
+func TestAClockPassKeepsALockWhoseSecondReadFails(t *testing.T) {
+	t.Parallel()
+	c := newLockClone(t)
+	path := c.lock("refs/heads/legion.lock", "stale at the first read", time.Hour)
+	log := &lockedBuffer{}
+	proc := newGatedProc(t, os.Getpid())
+	s := c.sweep(log, proc.dir)
+	done := make(chan struct{})
+	go func() { defer close(done); s.pass(context.Background(), false) }()
+	proc.through(t, "first")
+	heads := filepath.Dir(path)
+	if err := os.Rename(heads, heads+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	c.write(heads, "no directory")
+	proc.through(t, "second")
+	awaitPass(t, done, log)
+	_, read := os.Lstat(path)
+	if read == nil {
+		t.Fatalf("the lock's path still reads after its directory became a file: %s", path)
+	}
+	if !strings.Contains(log.String(), "kept the git lock "+strconv.Quote(path)+",") ||
+		!strings.Contains(log.String(), fmt.Sprintf(": its second read failed (%q)", read)) {
+		t.Fatalf("the log holds no line keeping %s for its failed second read (%v); it holds:\n%s", path, read, log.String())
+	}
 }
 
 // The sweep waits for no quiet container: a git or jj of the issue that holds no descriptor of

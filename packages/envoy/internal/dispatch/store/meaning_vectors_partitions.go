@@ -63,6 +63,14 @@ func (e *meaningVectorsAttachPassedBound) Error() string {
 
 func (e *meaningVectorsAttachPassedBound) Unwrap() error { return e.err }
 
+// meaningVectorProjectHasPartition is true when the project p has its partition of
+// meaning_vectors, named by meaning_vectors_partition_name.
+const meaningVectorProjectHasPartition = `exists (
+		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
+		   join pg_namespace n on n.oid=c.relnamespace
+		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
+		    and c.relname=public.meaning_vectors_partition_name(p.key))`
+
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
 // No Dispatch writer copies a vector into the default partition (migration 20261216010614); the
 // attach moves out the rows of the project a writer outside Dispatch or a release before that one
@@ -75,11 +83,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	}
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
-		where not exists (
-		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
-		   join pg_namespace n on n.oid=c.relnamespace
-		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
-		    and c.relname=public.meaning_vectors_partition_name(p.key))
+		where not `+meaningVectorProjectHasPartition+`
 		order by p.key`)
 	if err != nil {
 		return fmt.Errorf("list missing meaning vector partitions: %w", err)

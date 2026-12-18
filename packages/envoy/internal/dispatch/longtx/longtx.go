@@ -149,8 +149,8 @@ const (
 	// names on, " < " between two.
 	InitiatingPathKey = "initiating_path"
 	// ExemptKey is, on a span record, whether the call that opened the span ran under the store's
-	// withoutTransactionWatch mark (the migration runner's, a concurrent index build's), which the
-	// transaction log leaves out.
+	// withoutTransactionWatch mark (the migration runner's, a concurrent index build's) or was the
+	// HNSW freeze's VACUUM, which the transaction log leaves out.
 	ExemptKey = "exempt"
 	// SpanKey is a span's id, "<process>/<pid>/<seq>": the writing process, the backend's pid and
 	// the span's number in the process.
