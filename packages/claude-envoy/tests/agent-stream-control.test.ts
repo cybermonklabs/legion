@@ -1,4 +1,5 @@
-import { describe, expect, jest, test } from "bun:test"
+import { describe, expect, jest, spyOn, test } from "bun:test"
+import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -4814,6 +4815,156 @@ test("the restore cut is the follower's place in the transcript, not the clock",
       { at: 50_001, id: "u:signal" },
     ])
   } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+/** A transcript holding one row, `ready`, and the file the live view notes row identities in. */
+async function readyTranscript() {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, contextLine("ready", null, 1_000))
+  return {
+    configDir,
+    identities: join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`),
+    path,
+  }
+}
+
+/** A live view whose follower finds the transcript only once `found` is called. */
+function liveWithHeldDiscovery(configDir: string) {
+  const { promise: finding, resolve: found } = Promise.withResolvers<void>()
+  const discover = async (...args: Parameters<typeof waitForTranscript>) => {
+    await finding
+    return waitForTranscript(...args)
+  }
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, discover, sessionId: SESSION },
+  })
+  return { found, live }
+}
+
+/** The conversation once a step's row is in the transcript: the step shows once, as itself. */
+const STEP_ONCE = [
+  { at: 1_000, id: "e:ready" },
+  { at: 5_000, id: "a:turn:0" },
+]
+
+// Claude Code writes a step's row only after the mod reports it, and the mod reports each such row
+// between the step's first snapshot and its last (`fixtures/claude-2.1.310-turn.json`). A viewer
+// that watches and asks for a replay before the follower goes live reads the row with the identity
+// this process noted for it, which names the step: the step shows once.
+test("a watch before the follower goes live, once a step's reported row is in the transcript, shows the step once", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  try {
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    await live.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual(STEP_ONCE)
+    found()
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the follower's place for the row",
+    )
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(STEP_ONCE)
+  } finally {
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The mod only queues a row's report for its event worker (`hooks/mod.ts`, `send`), and Claude Code
+// writes the row as the hook returns: the row's line can reach the transcript before its report
+// reaches this process. A viewer can watch and ask for a replay then, before the follower goes live.
+test("a watch before the follower goes live, between a step's row reaching the transcript and its report, shows the step once", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  try {
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false))
+    await settle()
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    await live.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual(STEP_ONCE)
+    live.mod.push(
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    found()
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the follower's place for the row",
+    )
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(STEP_ONCE)
+  } finally {
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The report of a step's row can reach this process after the follower has found the transcript,
+// while it first reads it. A viewer that watches and asks for a replay then, before the follower
+// goes live, reads the row with the identity this process noted for it: the step shows once.
+test("a watch while the follower first reads the transcript, after a step's row is reported, shows the step once", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  // The follower's first read waits, once it has found the transcript, until the test lets it on:
+  // the spy holds followTranscript's open of the file (`open(path, "r")`,
+  // `../src/codex/codex-transcript.ts`).
+  let opened = false
+  const reads = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path && args[1] === "r") {
+      opened = true
+      await reads.promise
+    }
+    return realOpen(...args)
+  })
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false))
+    await settle()
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    await waitFor(async () => opened, "the follower's first open of the transcript")
+    live.mod.push(
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    await live.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual(STEP_ONCE)
+    reads.resolve()
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the follower's place for the row",
+    )
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(STEP_ONCE)
+  } finally {
+    reads.resolve()
+    opens.mockRestore()
     live.runner.stop()
     live.mod.close()
   }
