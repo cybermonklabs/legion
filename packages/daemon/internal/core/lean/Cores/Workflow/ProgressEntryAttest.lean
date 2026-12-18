@@ -274,7 +274,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
       dsimp only at hs
       rw [hrun] at hs
       exact absurd hs (by decide)
-    · intro _ o ho _ hid
+    · intro _ o ho hid
       exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
@@ -406,7 +406,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           dsimp only at hs
           rw [hst, hrun.1] at hs
           exact absurd hs (by decide)
-        · intro _ _ _ _ _
+        · intro _ _ _ _
           have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
           exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
         · show (t.id, t.«at») ∈ _
