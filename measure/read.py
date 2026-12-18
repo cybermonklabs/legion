@@ -160,7 +160,8 @@ def join_checkpoints(durations, checkpoints):
 
 
 def test_events(test_log, package):
-    """Top-level and sub-test outcomes from the test log, through go tool test2json."""
+    """Top-level and sub-test outcomes from the test log, through go tool test2json (package only
+    labels the events)."""
     with open(test_log, "rb") as f:
         out = subprocess.run(["go", "tool", "test2json", "-p", package], stdin=f, capture_output=True, check=True).stdout
     counts = collections.Counter()
@@ -183,63 +184,120 @@ def shape(text):
     return s[:200]
 
 
+def new_row(label):
+    return {
+        "label": label,
+        "servers": [],
+        "buckets": collections.defaultdict(lambda: {"entries": 0, "statements": 0, "seconds": 0.0}),
+        "checkpoints": {"requested": 0, "requested_by": collections.Counter(), "by_cause": collections.Counter(),
+                        "unattributed": [], "other_binaries_same_server": 0},
+        "span": None,
+    }
+
+
+def add_durations(row, durations, shape_rows):
+    for d in durations:
+        b = row["buckets"][d["bucket"]]
+        b["entries"] += 1
+        if d["phase"] in ("statement", "execute", "fastpath function call"):
+            b["statements"] += 1
+        b["seconds"] += d["ms"] / 1000
+        if d["phase"] in ("statement", "execute"):
+            shape_rows[row["label"]][(d["bucket"], d["db"].split("_")[0] if d["db"] else "", shape(d["text"]))] += 1
+        start = d["time"] - timedelta(milliseconds=d["ms"])
+        span = row["span"]
+        row["span"] = (min(span[0], start), max(span[1], d["time"])) if span else (start, d["time"])
+
+
+def own_server(row, log, shape_rows):
+    """A target's own server: every entry is that target's binary."""
+    durations, checkpoints, levels = read_server(log)
+    classify(durations)
+    j = join_checkpoints(durations, checkpoints)
+    c = row["checkpoints"]
+    c["requested"] += j["requested"]
+    c["requested_by"].update(j["requested_by"])
+    c["by_cause"].update(j["by_cause"])
+    c["unattributed"] += j["unattributed"]
+    row["servers"].append({"log": log.name, "kind": "own", "other_log_entries": dict(levels)})
+    add_durations(row, durations, shape_rows)
+
+
+def shared_server(rows, log, shape_rows, unattributed):
+    """The Job's shared server: each entry is the binary its application_name names (the label's
+    last 63 bytes); an entry whose name names no target is unattributed. A requested checkpoint is
+    each covering binary's; for every other binary it is one another binary requested where it
+    falls within that binary's span."""
+    durations, checkpoints, levels = read_server(log)
+    classify(durations)
+    by_tail = {row["label"][-63:]: row for row in rows.values()}
+    for d in durations:
+        d["row"] = by_tail.get(d["app"])
+    j = join_checkpoints(durations, checkpoints)
+    for row in rows.values():
+        row["servers"].append({"log": log.name, "kind": "shared"})
+    for d in durations:
+        if d["row"] is None:
+            unattributed[(d["app"], d["db"].split("_")[0] if d["db"] else "", d["bucket"], shape(d["text"]))] += 1
+    for row in {id(d["row"]): d["row"] for d in durations if d["row"]}.values():
+        add_durations(row, [d for d in durations if d["row"] is row], shape_rows)
+    requested = []
+    for cp in checkpoints:
+        if set(cp["flags"]) & UNREQUESTED:
+            continue
+        covering = [d for d in durations if d.get("checkpoints") and
+                    d["time"] - timedelta(milliseconds=d["ms"] + 1) <= cp["time"] <= d["time"] + timedelta(milliseconds=1)]
+        requested.append((cp, {id(d["row"]): d["row"] for d in covering if d["row"]}))
+    for row in rows.values():
+        if not row["span"]:
+            continue
+        for cp, owners in requested:
+            if id(row) in owners:
+                row["checkpoints"]["requested"] += 1
+            elif row["span"][0] <= cp["time"] <= row["span"][1]:
+                row["checkpoints"]["other_binaries_same_server"] += 1
+    return {"log": log.name, "requested": j["requested"], "by_cause": dict(j["by_cause"]),
+            "unattributed_checkpoints": j["unattributed"], "other_log_entries": dict(levels)}
+
+
 def main():
     out, json_out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     shapes_out = pathlib.Path(sys.argv[sys.argv.index("--shapes") + 1]) if "--shapes" in sys.argv else None
-    rows = []
-    shape_rows = collections.defaultdict(lambda: collections.Counter())
+    rows = {}
+    shape_rows = collections.defaultdict(collections.Counter)
     for test_log in sorted(out.glob("testlogs/**/test.log")):
         target_dir = test_log.parent
         rel = target_dir.relative_to(out / "testlogs")
-        package_dir, target = str(rel.parent), rel.name
-        label = f"//{package_dir}:{target}"
-        logs = sorted(target_dir.glob("test.outputs/**/postgres-*.log"))
-        row = {"label": label, "servers": len(logs)}
+        label = f"//{rel.parent}:{rel.name}"
+        row = rows[label] = new_row(label)
         text = test_log.read_text(encoding="utf-8", errors="replace")
         m = CLONE_LINE.search(text)
         row["storetest_clones_line"] = m.group(0) if m else None
         try:
-            row["tests"] = dict(test_events(test_log, "github.com/sjawhar/envoy/" + package_dir.removeprefix("packages/envoy/")))
+            row["tests"] = dict(test_events(test_log, str(rel.parent)))
         except (OSError, subprocess.CalledProcessError) as err:
             row["tests"] = f"not read: {err}"
-        buckets = collections.defaultdict(lambda: {"entries": 0, "statements": 0, "seconds": 0.0})
-        joined = {"requested": 0, "requested_by": collections.Counter(), "unattributed": [], "by_cause": collections.Counter()}
-        other = collections.Counter()
-        for log in logs:
-            durations, checkpoints, levels = read_server(log)
-            classify(durations)
-            j = join_checkpoints(durations, checkpoints)
-            joined["requested"] += j["requested"]
-            joined["requested_by"].update(j["requested_by"])
-            joined["unattributed"] += j["unattributed"]
-            joined["by_cause"].update(j["by_cause"])
-            other.update(levels)
-            for d in durations:
-                b = buckets[d["bucket"]]
-                b["entries"] += 1
-                if d["phase"] in ("statement", "execute", "fastpath function call"):
-                    b["statements"] += 1
-                b["seconds"] += d["ms"] / 1000
-                if d["phase"] in ("statement", "execute"):
-                    shape_rows[label][(d["bucket"], d["db"].split("_")[0] if d["db"] else "", shape(d["text"]))] += 1
-        row["buckets"] = {k: {**v, "seconds": round(v["seconds"], 3)} for k, v in sorted(buckets.items())}
-        row["checkpoints"] = {
-            "requested": joined["requested"],
-            "requested_by": dict(joined["requested_by"]),
-            "unattributed": joined["unattributed"],
-            "by_cause": dict(joined["by_cause"]),
-            "other_binaries_same_server": 0 if logs else None,
-        }
-        row["other_log_entries"] = dict(other)
-        rows.append(row)
-    json_out.write_text(json.dumps(rows, indent=2, default=str) + "\n")
+        for log in sorted(target_dir.glob("test.outputs/**/postgres-*.log")):
+            own_server(row, log, shape_rows)
+    unattributed = collections.Counter()
+    shared = [shared_server(rows, log, shape_rows, unattributed) for log in sorted(out.glob("shared-server/*"))]
+    result = {"targets": [], "shared_servers": shared,
+              "unattributed_shared_statements": [list(k) + [n] for k, n in unattributed.most_common()]}
+    for row in rows.values():
+        row["buckets"] = {k: {**v, "seconds": round(v["seconds"], 3)} for k, v in sorted(row["buckets"].items())}
+        row["checkpoints"]["requested_by"] = dict(row["checkpoints"]["requested_by"])
+        row["checkpoints"]["by_cause"] = dict(row["checkpoints"]["by_cause"])
+        row["span"] = [t.isoformat() for t in row["span"]] if row["span"] else None
+        result["targets"].append(row)
+    json_out.write_text(json.dumps(result, indent=2, default=str) + "\n")
     if shapes_out:
         with open(shapes_out, "w") as f:
             for label, counter in shape_rows.items():
                 for (bucket, db, s), n in counter.most_common():
                     f.write(f"{label}\t{bucket}\t{db}\t{n}\t{s}\n")
-    for r in rows:
-        print(r["label"], r["servers"], json.dumps(r["buckets"]), json.dumps(r["checkpoints"], default=str))
+    for r in result["targets"]:
+        print(r["label"], json.dumps(r["buckets"]), json.dumps(r["checkpoints"], default=str))
+    print("unattributed shared statements:", sum(k[-1] for k in result["unattributed_shared_statements"]))
 
 
 if __name__ == "__main__":
