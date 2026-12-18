@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -136,14 +137,74 @@ func insertFileVersion(t *testing.T, store *Store, objects *filestest.Memory, ar
 	}
 }
 
-// extractFileTexts runs one batch of the extractor and fails t if it fails.
+// extractFileTexts runs one batch of the extractor over every owed row (the zero FileTextLane)
+// and fails t if it fails.
 func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 	t.Helper()
-	claimed, err := store.ExtractFileTexts(context.Background(), openerOf(objects))
+	claimed, err := store.ExtractFileTexts(context.Background(), openerOf(objects), FileTextLane{})
 	if err != nil {
 		t.Fatalf("a batch of the file text extractor: %v", err)
 	}
 	return claimed
+}
+
+// TestEachLaneClaimsItsOwnRowsAndNoRowTwice: the fresh lane (FileTextLane{Since}) claims only the
+// rows owed at or after Since, the backlog lane (Backlog) only the rows owed before it, and the
+// zero lane every owed row; and a row one lane claimed is claimed by no lane for a minute, though
+// two lanes' predicates, a fresh lane of one process and a backlog lane of another with a later
+// Since, both take it.
+func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	file := func(name string, owedAgo time.Duration) string {
+		t.Helper()
+		id := seedFileTextArtifact(t, store, "file", name)
+		insertFileVersion(t, store, nil, id, 1, []byte(name+" in its row\n"), true)
+		seedSearchItemsExec(t, store, "when "+name+" became owed", `update file_text set owed_at = now() - $2::interval where artifact_id = $1`, id, owedAgo.String())
+		return id
+	}
+	stored, owed := file("stored-before.txt", time.Hour), file("owed-now.txt", 0)
+	start, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := start.Add(-time.Minute)
+	claimed := func(lane FileTextLane) []string {
+		t.Helper()
+		claims, err := store.claimFileTexts(ctx, lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(claims))
+		for _, claim := range claims {
+			ids = append(ids, claim.artifactID)
+		}
+		return ids
+	}
+	if got := claimed(FileTextLane{Since: since, Backlog: true}); !slices.Equal(got, []string{stored}) {
+		t.Errorf("the backlog lane claimed %v, want only the file owed before Since, %s", got, stored)
+	}
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{owed}) {
+		t.Errorf("the fresh lane claimed %v, want only the file owed since Since, %s", got, owed)
+	}
+	if got := claimed(FileTextLane{}); len(got) != 0 {
+		t.Errorf("the zero lane claimed %v within a minute of both rows' claims, want none", got)
+	}
+
+	// A process that started later: its backlog lane's Since is after the row became owed, and
+	// the first process's fresh lane takes the same row; the claim keeps the second off it.
+	both := file("owed-between.txt", 0)
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{both}) {
+		t.Fatalf("the first process's fresh lane claimed %v, want %s", got, both)
+	}
+	if got := claimed(FileTextLane{Since: start.Add(time.Hour), Backlog: true}); len(got) != 0 {
+		t.Errorf("a later process's backlog lane claimed %v, which the first process's fresh lane claimed within the minute", got)
+	}
+	if got := claimed(FileTextLane{}); len(got) != 0 {
+		t.Errorf("the zero lane claimed %v within the minute of their claims, want none", got)
+	}
 }
 
 // openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where
@@ -280,7 +341,7 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects))
+		claimed, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects), FileTextLane{})
 		done <- batch{claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 1 from the file store", objects.reached)

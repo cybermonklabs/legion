@@ -468,26 +468,31 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 // an insert, a change of text and a deletion of each item, each timed from its commit to the
 // moment a read of the table every 10 ms shows it (followWritesWithinTheLatency). The 95th
 // percentile, nearest rank, is at most 2 s, of every write and of the writes the extractor writes
-// the text of. Then 42 more while the extractor reads a backlog of files stored before, from a file
-// store that takes 50 ms a file, as the first deploy's backfill does.
+// the text of. Then 30 more while the extractor reads a backlog of 2,000 files stored before, from
+// a file store that takes 200 ms a file, as the first deploy's backfill does from a bucket:
+// inserts, changes and deletions of 10 files of the release before, each once the table shows the
+// one before, 20 of them writes whose text the extractor writes, so that their p95 is a percentile
+// of 20 samples. A backlog batch of 16 such reads takes 3.2 s, so a newly owed version that waited
+// for one would miss 2 s.
 //
 // Negative controls: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s; an extractor that claims every 5 s (fileTextExtractorInterval) fails the
-// latency of the writes it writes the text of; an extractor that claims in key order rather than
-// newest owed first fails the latency of the backfill run, its new writes behind the backlog.
+// latency of the writes it writes the text of; and an extractor whose fresh lane takes no row,
+// every owed row going through the backlog lane behind the backfill (store.FileTextLane), fails the
+// latency of the backfill run's writes whose text the extractor writes.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
 	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
 	// test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)
-	objects := slowFileStore{filestest.NewMemory(), 50 * time.Millisecond}
+	objects := slowFileStore{filestest.NewMemory(), 200 * time.Millisecond}
 	startFileTextExtractor(t, database, objects)
-	followWritesWithinTheLatency(t, database, 70)
+	followWritesWithinTheLatency(t, database, 70, "", false)
 	t.Run("while the file text extractor reads a backfill", func(t *testing.T) {
 		// 2,000 files of the release before, their bytes in the file store and owed their text as
-		// the migration owes the files stored before it: at 50 ms a file the extractor takes about
-		// 100 s to read them, far longer than the run.
+		// the migration owes the files stored before it: at 200 ms a file the extractor takes about
+		// 400 s to read them, far longer than the run.
 		const body = "a file stored before"
 		sha := files.SHA256([]byte(body))
 		if err := objects.Put(context.Background(), sha, "text/plain", []byte(body)); err != nil {
@@ -504,11 +509,14 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 				select id, 1, 'text/plain', $2, $3, '[]' from files`, searchItemsAuthorJSON, len(body), sha),
 			searchItemsSQL(`update file_text set owed_at = now() - interval '1 hour' where state = 'pending'`),
 		})
-		followWritesWithinTheLatency(t, database, 14)
-		var owed int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from file_text where state = 'pending'`).Scan(&owed); err != nil {
+		followWritesWithinTheLatency(t, database, 10, "backfill", true)
+		var owed, read int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) filter (where f.state = 'pending'), count(*) filter (where f.state <> 'pending')
+			  from file_text f join artifacts a on a.id = f.artifact_id where a.slug like 'backlog-%'`).Scan(&owed, &read); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("the extractor read %d of the backlog's 2,000 files during the run", read)
 		if owed == 0 {
 			t.Fatal("the backlog was read before the run ended, so the run was not timed beside it")
 		}
@@ -593,12 +601,19 @@ type searchItemsLatencyItem struct {
 }
 
 // searchItemsLatencyItems is n items, the five kinds and an uploaded file in turn; the files
-// alternate between this build's upload and the release before's (insertSearchFileVersion).
-func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
+// alternate between this build's upload and the release before's (insertSearchFileVersion). With
+// previousBuildFiles every item is a file of the release before, whose insert and change reach the
+// table only once the extractor writes their text, and tag keeps its slugs and words apart from
+// another run's.
+func searchItemsLatencyItems(n int, tag string, previousBuildFiles bool) []searchItemsLatencyItem {
 	items := make([]searchItemsLatencyItem, 0, n)
 	for i := range n {
-		item := searchItemsLatencyItem{inserted: fmt.Sprintf("inserted%03d", i), changed: fmt.Sprintf("changed%03d", i)}
-		switch i % 6 {
+		item := searchItemsLatencyItem{inserted: fmt.Sprintf("%sinserted%03d", tag, i), changed: fmt.Sprintf("%schanged%03d", tag, i)}
+		kind := i % 6
+		if previousBuildFiles {
+			kind = 5
+		}
+		switch kind {
 		case 0:
 			number := 100 + i
 			item.key = searchItemKey{"issue", fmt.Sprintf("SRCH-%d", number)}
@@ -628,9 +643,9 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
 		case 5:
 			item.key = searchItemKey{"document", uuid.NewString()}
-			uploaded := i/6%2 == 0
+			uploaded := !previousBuildFiles && i/6%2 == 0
 			item.extracted = !uploaded
-			item.insert = insertSearchFile(item.key.id, fmt.Sprintf("latency-file-%03d.log", i), "A log, "+item.inserted+".", uploaded)
+			item.insert = insertSearchFile(item.key.id, fmt.Sprintf("latency-%sfile-%03d.log", tag, i), "A log, "+item.inserted+".", uploaded)
 			item.change = insertSearchFileVersion(item.key.id, 2, "A log, "+item.changed+".", uploaded)
 			item.deletion = deleteSearchFile(item.key.id)
 		}
@@ -639,18 +654,19 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 	return items
 }
 
-// followWritesWithinTheLatency makes the latency run: every item's insert, then every item's
+// followWritesWithinTheLatency makes the latency run of items items (searchItemsLatencyItems, with
+// tag and previousBuildFiles): every item's insert, then every item's
 // change, then every item's deletion, one write after another with a read of the table every
 // 10 ms between them, so a write of an item comes only once the table shows its write before.
 // Each write is timed from its commit to the first read that shows it. The reads are the
 // measurement, so they keep their own pace, and the loop has no bound of its own: a write the
 // table has not shown once the moment every testwait wait gives up has passed (testwait.GiveUpAt)
 // fails the test, and a write that is only slow is timed as it is.
-func followWritesWithinTheLatency(t *testing.T, database *store.Store, items int) {
+func followWritesWithinTheLatency(t *testing.T, database *store.Store, items int, tag string, previousBuildFiles bool) {
 	t.Helper()
 	const poll = 10 * time.Millisecond
 	giveUpAt, bounded := testwait.GiveUpAt(t)
-	run := searchItemsLatencyItems(items)
+	run := searchItemsLatencyItems(items, tag, previousBuildFiles)
 	ids := make([]string, 0, len(run))
 	for _, item := range run {
 		ids = append(ids, item.key.id)
@@ -678,7 +694,11 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store, items int
 	} {
 		var waiting []pending
 		for next := 0; next < len(run) || len(waiting) > 0; {
-			if next < len(run) {
+			// The backfill run commits one write at a time, each once the table shows the one
+			// before, so that each arrives at a moment of its own in the extractor's work on the
+			// backlog and its 20 timings are 20 samples, not the two moments a stage's writes
+			// arrive at together.
+			if next < len(run) && (!previousBuildFiles || len(waiting) == 0) {
 				item := run[next]
 				next++
 				searchItemsCommit(t, database, fmt.Sprintf("the %s of %s %s", stage.name, item.key.kind, item.key.id), stage.write(item))
@@ -720,8 +740,11 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store, items int
 	if all > 2*time.Second {
 		t.Errorf("the 95th percentile of a write's way to search_items is %v, past the bound of 2 s", all)
 	}
-	if len(extracted) == 0 {
+	switch {
+	case len(extracted) == 0:
 		t.Fatal("no write of the run waited for the extractor, so its latency is not measured")
+	case previousBuildFiles && len(extracted) < 20:
+		t.Fatalf("%d writes of the run waited for the extractor, fewer than the 20 its p95 is read over", len(extracted))
 	}
 	if of := p95(extracted); of > 2*time.Second {
 		t.Errorf("the 95th percentile of the %d writes whose text the extractor writes is %v, past the bound of 2 s", len(extracted), of)

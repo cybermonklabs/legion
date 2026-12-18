@@ -45,30 +45,63 @@ func FileTextColumns(content []byte) (state string, text *string) {
 // own, links none of the S3 and Cloud Storage clients that the file store's package does.
 type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int64, error)
 
-// FileTextBatch is how many owed rows one batch of the extractor claims. The worker runs a batch
-// every second and runs another at once while one comes back full, so the size bounds a batch and
-// not the rate. Each row is a read of its version's bytes, up to 25 MiB (files.MaxObjectSize),
-// from the row or from the file store, one at a time, so 16 rows keep a batch to seconds and well inside the
-// claim's minute (claimFileTextsQuery) even for files near that size.
+// FileTextBatch is how many owed rows one batch of a lane of the extractor claims. Each lane runs a
+// batch every quarter second and runs another at once while one comes back full, so the size
+// bounds a batch and not the rate. Each row is a read of its version's bytes, up to 25 MiB
+// (files.MaxObjectSize), from the row or from the file store, one at a time, so 16 rows keep a
+// batch to seconds and well inside the claim's minute (the claim queries) even for files near that
+// size.
 const FileTextBatch = 16
 
-// claimFileTextsQuery claims up to $1 owed rows, the latest owed first and then in key order, in
-// one statement and so in one short transaction of its own: a row is owed (state pending) and
-// unclaimed, or claimed more than a minute ago, by a process that stopped or whose read failed.
-// Latest owed first, through file_text_pending, so a version owed while the extractor reads the
-// files stored before migration 20261218080735 is claimed by the next batch rather than after them
-// all. `for update skip locked` passes over a row another claim or a version's insert holds, so two
-// processes' batches claim no row in common, and a claim's time keeps every other batch from
-// taking the row for a minute. It answers each row's file and the version it owes.
-const claimFileTextsQuery = `
+// FileTextLane is the owed rows of file_text one lane of the extractor claims, by when each became
+// owed (owed_at, the database's now() of the version's insert): the rows owed at or after Since
+// (the fresh lane), or, with Backlog, the rows owed before it (the backlog lane). api's
+// RunFileTextExtractor runs both lanes at once, Since the moment its extractor started on the
+// database's clock (FileTextLaneStart). So a version owed while it runs - one the release before
+// this one inserted during a roll - is claimed and read by the fresh lane, and never waits behind
+// the backlog lane's batches over the files stored before migration 20261218080735, each a read of
+// the file store. The zero lane claims every owed row.
+type FileTextLane struct {
+	Since   time.Time
+	Backlog bool
+}
+
+// claimFileTextsHead and claimFileTextsTail make a lane's claim of up to $1 owed rows whose owed_at
+// is on its side of $2 (claimFreshFileTextsQuery, claimBacklogFileTextsQuery), the latest owed
+// first and then in key order, in one statement and so in one short transaction of its own: a row
+// is owed (state pending) and unclaimed, or claimed more than a minute ago, by a process that
+// stopped or whose read failed. Latest owed first, through file_text_pending, whose order the
+// range on owed_at keeps. `for update skip locked` passes over a row another claim or a version's
+// insert holds, and the claim's time keeps every claim of every lane and process, whatever its
+// Since, from taking the row for a minute: so no file is read twice within a minute, though a row
+// owed between two processes' starts is on the fresh side of the first's Since and the backlog
+// side of the second's. It answers each row's file and the version it owes.
+const (
+	claimFileTextsHead = `
 	update file_text set claimed_at = now()
 	 where artifact_id in (
 	       select artifact_id from file_text
 	        where state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')
+	          and owed_at `
+	claimFileTextsTail = ` $2
 	        order by owed_at desc, artifact_id
 	        limit $1
 	          for update skip locked)
 	returning artifact_id::text, number`
+	claimFreshFileTextsQuery   = claimFileTextsHead + `>=` + claimFileTextsTail
+	claimBacklogFileTextsQuery = claimFileTextsHead + `<` + claimFileTextsTail
+)
+
+// FileTextLaneStart reads the database's clock, which a lane's Since is measured by: owed_at is the
+// database's now(), so a skew between this process's clock and the database's moves no row from
+// one lane to the other.
+func (s *Store) FileTextLaneStart(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	if err := s.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("read the database's clock for the file text extractor's lanes: %w", err)
+	}
+	return now, nil
+}
 
 // fileVersionBytesQuery reads what serving a version reads of its bytes (api's serveFileVersion):
 // the bytes the row holds, or the hash a file store holds them under and their size.
@@ -76,7 +109,7 @@ const fileVersionBytesQuery = `select content, sha256, size from artifact_versio
 
 // fileTextFailedQuery records a failed read of version $2 of file $1, while the row still owes it:
 // one more failure, and a claim that keeps every batch from reading the row for 2^failures minutes
-// (the failures before this one), at most a day. claimFileTextsQuery takes a claim older than a
+// (the failures before this one), at most a day. A lane's claim takes a claim older than a
 // minute, so the claim is set that wait less a minute ahead. It answers the failures now counted.
 const fileTextFailedQuery = `
 	update file_text
@@ -87,7 +120,7 @@ const fileTextFailedQuery = `
 
 // fileReadTimeout bounds one read of a version's bytes from the file store, its open and its body,
 // so a stalled read gives the row up and the batch goes on. A little under the claim's minute
-// (claimFileTextsQuery), so the batch's first row is given up before another process may claim it;
+// (claimFileTextsHead), so the batch's first row is given up before another process may claim it;
 // a later row of the batch shares the batch's claim time and may be claimed again while the batch
 // still reads it, which costs a second read and no wrong write (WriteFileText's guard).
 const fileReadTimeout = 50 * time.Second
@@ -98,13 +131,13 @@ type fileTextClaim struct {
 	number     int
 }
 
-// ExtractFileTexts runs one batch of the file text extractor: it claims up to FileTextBatch owed
-// rows of file_text (claimFileTextsQuery), and for each one reads its version's bytes as serving
-// the version reads them - from the row where the row holds them, and otherwise from objects by
-// the row's hash - applies the text test (filetext.Text, filetext.ReadText) and writes the result
-// (WriteFileText), which writes nothing where the row has moved to a newer version since the
-// claim. It answers how many rows it claimed, so the loop that calls it runs again at once while
-// a batch comes back full.
+// ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to FileTextBatch
+// owed rows of file_text on lane's side of its Since (FileTextLane), and for each one reads its
+// version's bytes as serving the version reads them - from the row where the row holds them, and
+// otherwise from objects by the row's hash - applies the text test (filetext.Text,
+// filetext.ReadText) and writes the result (WriteFileText), which writes nothing where the row has
+// moved to a newer version since the claim. It answers how many rows it claimed, so the loop that
+// calls it runs again at once while a batch comes back full.
 //
 // No transaction is open, and no connection held, while it reads a file: the claim is a statement
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
@@ -114,8 +147,8 @@ type fileTextClaim struct {
 // batch from reading it again for 2^(n-1) minutes, at most a day (fileTextFailedQuery): its first failure is logged
 // as an error, and each later one as a warning. A failure of the claim or of a write is the
 // batch's, answered as its error.
-func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) (int, error) {
-	claims, err := s.claimFileTexts(ctx)
+func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, lane FileTextLane) (int, error) {
+	claims, err := s.claimFileTexts(ctx, lane)
 	if err != nil {
 		return 0, err
 	}
@@ -148,9 +181,14 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) 
 	return len(claims), nil
 }
 
-// claimFileTexts claims a batch's owed rows (claimFileTextsQuery).
-func (s *Store) claimFileTexts(ctx context.Context) ([]fileTextClaim, error) {
-	rows, err := s.Pool.Query(ctx, claimFileTextsQuery, FileTextBatch)
+// claimFileTexts claims a batch of lane's owed rows (claimFreshFileTextsQuery,
+// claimBacklogFileTextsQuery).
+func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTextClaim, error) {
+	query := claimFreshFileTextsQuery
+	if lane.Backlog {
+		query = claimBacklogFileTextsQuery
+	}
+	rows, err := s.Pool.Query(ctx, query, FileTextBatch, lane.Since)
 	if err != nil {
 		return nil, fmt.Errorf("claim the owed file texts: %w", err)
 	}

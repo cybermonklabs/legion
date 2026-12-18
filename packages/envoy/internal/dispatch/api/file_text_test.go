@@ -206,7 +206,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated))
+		claimed, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated), store.FileTextLane{})
 		done <- batch{claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
