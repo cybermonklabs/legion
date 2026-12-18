@@ -3,8 +3,8 @@
 package main
 
 // Acceptance of INFRA-6722's write-path task w-g (INFRA-7306 R3) at cybermonklabs/legion#10292's
-// head 99d01523, with two builds side by side: the previous release (DISPATCH_PREVIOUS_BUILD,
-// legion-envoy-v40.14.0) and this tree. Three readings:
+// heads 99d01523 and a1ede139, with two builds side by side: the previous release
+// (DISPATCH_PREVIOUS_BUILD, legion-envoy-v40.14.0) and this tree. Four readings:
 //
 //   - Every kind of owner-lock write, one of each build on one owner at once, decides as the same
 //     two writes sent one after the other decide (TestWGAcceptOwnerLockWritesAcrossBuildsDecideAsInSeries).
@@ -19,6 +19,10 @@ package main
 //   - The rollback: the previous release starts and writes on the database this tree migrated and
 //     wrote (TestWGAcceptTheRollbackToThePreviousReleaseStarts). Its control starts a build below
 //     the rollback floor, which must not start.
+//   - The guard's third window (a1ede139): a protocol-0 build that published within the hour and
+//     has not registered holds the migration off, and one beyond the hour does not
+//     (TestWGAcceptTheGateRetirementWaitsOutAProtocolZeroPublish). Its control is this tree with
+//     99d01523's two-window guard.
 
 import (
 	"context"
@@ -42,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -1276,6 +1281,177 @@ func TestWGAcceptTheRollMigratesUnderThePreviousBuild(t *testing.T) {
 	})
 	control("(2c) dashboard_builds locked before server_processes", func(t *testing.T) []string {
 		return wgRollDeregistration(t, wgVariant(t, "dashboard-first", wgDashboardFirst(t)))
+	})
+}
+
+// ───── (F) the guard's third window: a protocol-0 publish not yet registered ─
+
+// wgThirdWindow is the window round 2 of #10292 (9a351e12) added to the gate retirement's guard:
+// a protocol-0 build that published within the hour and has not left since.
+const wgThirdWindow = `    union all
+    select pg_catalog.format('dashboard_builds build %L (last_started_at %s, no departure since): window ends %s',
+        build, last_started_at, last_started_at + interval '1 hour'), last_started_at + interval '1 hour'
+    from public.dashboard_builds
+    where owner_lock_protocol = 0 and last_started_at > pg_catalog.now() - interval '1 hour'
+      and (last_live_at is null or last_live_at < last_started_at)
+`
+
+// wgTwoWindows is the gate retirement with the guard 99d01523 shipped: its first two windows only.
+func wgTwoWindows(t *testing.T) string {
+	sql := wgGateSQL(t)
+	if !strings.Contains(sql, wgThirdWindow) {
+		t.Fatalf("the gate retirement holds no third window as 9a351e12 wrote it:\n%s", wgThirdWindow)
+	}
+	return strings.Replace(sql, wgThirdWindow, "", 1)
+}
+
+// wgRegistryLock is processes.registryLock of the first-rollout build (edb69e0d7588), which its
+// registration takes first (tryRegister).
+const wgRegistryLock int64 = 0x4450524F43524547
+
+// wgPublishWithoutRegistering has the protocol-0 build publish its dashboard on builds' database,
+// which stands at the previous release's schema, and end before it registers: the test holds the
+// registry's lock, which the build's registration waits for, kills the build there and lets the
+// lock go. It answers the build id its publish recorded, which nothing has stamped as departed.
+func wgPublishWithoutRegistering(t *testing.T, builds *twoBuilds, legacy previousBuild) string {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := builds.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, wgRegistryLock); err != nil {
+		t.Fatalf("hold the registry's lock: %v", err)
+	}
+	options := builds.options(nil)
+	options.WebDist = legacy.path("web")
+	p := legacy.executable().start(t, builds.databaseURL(t)+"&application_name=wg-protocol-zero", options)
+	if !wgUntil(120*time.Second, func() bool {
+		select {
+		case <-p.Exited:
+			t.Fatalf("staging (F): the protocol-0 build exited before its registration waited on the registry's lock:\n%s", p.Output.String())
+		default:
+		}
+		var waiting bool
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks where locktype = 'advisory' and not granted
+				and classid::bigint = $1 and objid::bigint = $2 and objsubid = 1
+				and database = (select oid from pg_database where datname = current_database()))`,
+			wgRegistryLock>>32, wgRegistryLock&0xffffffff).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}) {
+		t.Fatalf("staging (F): the protocol-0 build's registration never waited on the registry's lock:\n%s", p.Output.String())
+	}
+	var build string
+	if err := builds.database.Pool.QueryRow(ctx, `select build from dashboard_builds where owner_lock_protocol = 0 and commit = $1`, legacy.commit).Scan(&build); err != nil {
+		t.Fatalf("staging (F): read the protocol-0 build's publish: %v\n%s", err, p.Output.String())
+	}
+	if err := p.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the protocol-0 build to exit once killed", p.Exited)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var registered int
+	var departed, fresh bool
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select (select count(*) from server_processes where owner_lock_protocol = 0),
+			last_live_at is not null, last_started_at > now() - interval '5 minutes'
+		from dashboard_builds where build = $1`, build).Scan(&registered, &departed, &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || departed || !fresh {
+		t.Fatalf("staging (F): the protocol-0 build left %d registered rows, departed %t, published within 5 minutes %t; want 0, false, true", registered, departed, fresh)
+	}
+	t.Logf("staging (F): the protocol-0 build %s published dashboard build %s and was killed before it registered", shortCommit(legacy.commit), build)
+	return build
+}
+
+// wgRefusedNaming answers why current's boot did not refuse to retire the gate naming build in the
+// third window's words: it served, it exited otherwise than 1, its log lacks a line, or the
+// migration applied.
+func wgRefusedNaming(t *testing.T, builds *twoBuilds, current *dispatchProcess, build string) []string {
+	t.Helper()
+	if err := current.healthy(t); err == nil {
+		problems := []string{"this build migrated and served over a protocol-0 build that published within the hour and has not registered"}
+		if wgMigrated(t, builds.database) {
+			problems = append(problems, "the gate retirement is applied")
+		}
+		return problems
+	}
+	var problems []string
+	if code := current.Cmd.ProcessState.ExitCode(); code != 1 {
+		problems = append(problems, fmt.Sprintf("this build exited %d, want 1", code))
+	}
+	output := current.Output.String()
+	for _, want := range []string{
+		"dispatch: migrate database",
+		"cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.",
+		"dashboard_builds build '" + build + "' (last_started_at ",
+		"no departure since): window ends ",
+	} {
+		if !strings.Contains(output, want) {
+			problems = append(problems, fmt.Sprintf("this build's output lacks %q", want))
+		}
+	}
+	if wgMigrated(t, builds.database) {
+		problems = append(problems, "the gate retirement is applied")
+	}
+	if len(problems) > 0 {
+		problems = append(problems, "this build's output:\n"+output)
+	}
+	return problems
+}
+
+// The guard's third window, with the first-rollout build's own publish: a protocol-0 build that
+// published within the hour and has not registered holds the migration off, and this build's boot
+// refuses naming that build; the same publish aged past the hour does not. The control is this tree
+// with 99d01523's guard, which has no third window: it migrates over the fresh publish.
+func TestWGAcceptTheGateRetirementWaitsOutAProtocolZeroPublish(t *testing.T) {
+	t.Parallel()
+	t.Run("a publish within the hour, not registered: the migration refuses and names it", func(t *testing.T) {
+		t.Parallel()
+		builds := newWGRoll(t)
+		build := wgPublishWithoutRegistering(t, builds, openFirstRolloutBuild(t))
+		current := builds.wgStartCurrent(t, builds.executable)
+		if problems := wgRefusedNaming(t, builds, current, build); len(problems) > 0 {
+			t.Errorf("%d problems:\n%s", len(problems), strings.Join(problems, "\n"))
+		}
+	})
+	t.Run("a publish beyond the hour, not registered: the migration applies", func(t *testing.T) {
+		t.Parallel()
+		builds := newWGRoll(t)
+		build := wgPublishWithoutRegistering(t, builds, openFirstRolloutBuild(t))
+		if _, err := builds.database.Pool.Exec(context.Background(), `
+			update dashboard_builds set last_started_at = now() - interval '61 minutes'
+			where build = $1`, build); err != nil {
+			t.Fatalf("age the publish past the hour: %v", err)
+		}
+		current := builds.wgStartCurrent(t, builds.executable)
+		if err := current.healthy(t); err != nil {
+			t.Fatalf("this build did not boot over a protocol-0 publish 61 minutes old: %v", err)
+		}
+		if !wgMigrated(t, builds.database) {
+			t.Errorf("this build serves without the gate retirement applied")
+		}
+		if problems := wgRefusedNaming(t, builds, current, build); len(problems) == 0 {
+			t.Errorf("the refusal check passed a boot that migrated: it cannot tell a refusal from a boot")
+		}
+	})
+	t.Run("control: 99d01523's guard, with two windows, over a publish within the hour", func(t *testing.T) {
+		t.Parallel()
+		builds := newWGRoll(t)
+		build := wgPublishWithoutRegistering(t, builds, openFirstRolloutBuild(t))
+		current := builds.wgStartCurrent(t, wgVariant(t, "two-windows", wgTwoWindows(t)))
+		problems := wgRefusedNaming(t, builds, current, build)
+		t.Logf("the control's problems (%d):\n%s", len(problems), strings.Join(problems, "\n"))
+		if len(problems) == 0 {
+			t.Errorf("99d01523's guard refused the fresh publish: the row cannot see the window round 2 added")
+		}
 	})
 }
 
