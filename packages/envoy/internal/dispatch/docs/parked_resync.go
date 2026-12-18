@@ -35,12 +35,15 @@ import (
 // commit that lands a part either sees the sender owed or is seen by the frame's end.
 //
 // One case is left to the page's next connection: a frame whose apply commits nothing - a resend
-// of a part the room already parked - and whose parked deletion another commit applies between
-// ygo's answer and the frame's end. A frame's end cannot tell that from a deletion applied before
-// ygo answered 1, and resyncing on every commit in that window would resync a page on each
-// keystroke of another. A guarded part lands only in a guarded landing, which the frame's end
-// does see, so that case resyncs at once. The page keeps the row either way, and its next
-// connection's SyncStep2 is answered 1.
+// of a deletion the room already parked - whose parked deletion another commit applies after the
+// resend's apply has decided its 0 and before the room has finished with the frame (endFrame: ygo
+// answers the frame only once Dispatch's hook, onPeerUpdate, has returned and ended it). The
+// frame's end then finds the store holding all the frame reaches, and cannot tell that from a
+// deletion applied before the apply, which ygo answered 1; resyncing on every commit in that window
+// would resync a page on each keystroke of another. The room still resyncs the page in two cases:
+// the commit that applies the deletion is a guarded landing (sawLanding), or the same socket
+// already waits for a resync that the commit completes (noteCommit's owed senders). Otherwise the
+// page keeps the row, and its next connection's SyncStep2 is answered 1.
 
 // resyncReach is, by client, the clock just past the last struct and the last deleted clock of that
 // client a page's frame carries, Skip structs left out (frameReach).
