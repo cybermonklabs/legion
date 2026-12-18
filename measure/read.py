@@ -295,11 +295,13 @@ class Shared:
     """The Job's shared server. An entry is the binary its application_name names (PGAPPNAME, the
     label's last 63 bytes); psql's are the Job's own. An entry under another name (a child process
     a test starts with an environment of its own, or a helper that sets its own application_name)
-    is the binary that alone named the database it ran in, or created it, under its label. Dispatch's
-    storetest names its template hold connection 'storetest template <pid>' (storetest/server_template.go)
-    and opens it in TestMain, before the binary's first test: that connection is the binary whose
-    first labelled statement in a dispatch_ database comes first after the hold's first statement,
-    within ten minutes. Any other is unattributed."""
+    is the binary that alone named the database it ran in, or created it, under its label. Where
+    one binary alone made labelled entries on the server (a Job that ran one external target), every
+    other entry but psql's is that binary's. Dispatch's storetest names its template hold
+    connection 'storetest template <pid>' (storetest/server_template.go) and opens it in TestMain,
+    before the binary's first test: that connection is the binary whose first labelled statement in
+    a dispatch_ database comes first after the hold's first statement, within ten minutes. Any other
+    is unattributed."""
 
     def __init__(self, rows, job):
         self.by_tail = {label[-63:]: row for label, row in rows.items()}
@@ -340,6 +342,8 @@ class Shared:
         owners = self.owners.get(db, set())
         if len(owners) == 1:
             return self.spans[next(iter(owners))][2]
+        if len(self.spans) == 1:
+            return next(iter(self.spans.values()))[2]
         if app.startswith("storetest template ") and app in self.first_other:
             if app not in self.holds:
                 t0 = self.first_other[app]
