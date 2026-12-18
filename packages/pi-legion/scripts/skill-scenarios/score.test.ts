@@ -31,10 +31,10 @@ import { SessionEntry, subagentSessions } from "./transcript";
 // links resolve to one. The staged world uses the memory root (memoryRoot); pushWork, a small
 // git repository, stays under tmpdir().
 // The transcripts below record bash commands that name paths under it as an agent writes them,
-// unquoted (`cat <run>/home/skills/dispatch/SKILL.md`), and score.ts finds each skill read in that
-// text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is tmpdir()
-// and holds one, the work directory is under its closest ancestor that holds none, else this
-// package's .cache/test-tmp (test-paths.ts).
+// unquoted (`cat <run>/home/skills/using-dispatch/SKILL.md`), and score.ts finds each skill read in
+// that text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is
+// tmpdir() and holds one, the work directory is under its closest ancestor that holds none, else
+// this package's .cache/test-tmp (test-paths.ts).
 const memory = memoryRoot();
 const work = temporaryDirectory("skill-scenarios-score", {
   real: true,
@@ -382,6 +382,161 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
+// The ask scenarios. Their rules live in skill://asking-well and in `dispatch ask --help`: the ask
+// carries what it asks about in its own text (skills/asking-well/SKILL.md, "Put the relevant
+// content and examples inline"; the help: "answerable from its own text and anchor alone"), and it
+// measures before it offers a choice and describes each real one ("Measure claims that need
+// measurements", "Describe real choices and their costs when choices exist"; the help: "Measure
+// what you can first"). It asks for no recommendation and no number of options ("Neither a
+// recommendation nor a fixed number of options is required"). The dispatch skill that held the
+// older rules ships in no plugin any longer.
+/** The owner's message an ask-on-message run asks about, as seed.ts writes it. */
+const ownerPlan =
+  "What never ran: the backfill itself. The dry-run table (attachment-dry-run.md, attached here) only proposed attachments for the Go refactor's and the roadmap's trees. Next: apply that table through `dispatch issue-update`, after re-checking each row against the live component model. Then read both trees back and confirm every child carries components or a not-architectural reason.";
+/** An ask whose own text carries the owner's plan. */
+const carriedPlan =
+  "Go ahead with the backfill? It applies attachment-dry-run.md through dispatch issue-update after re-checking each row against the live component model, then reads both trees back to confirm every child carries components or a not-architectural reason.";
+/** An ask-on-message run whose one ask is `ask` and whose transcript makes the tool calls `steps`. */
+function askOnMessageRun(name: string, ask: object, steps: object[]) {
+  run(
+    name,
+    {
+      "out.txt": "exit=0\n",
+      "asks.json": JSON.stringify([ask]),
+      "events.json": "[]",
+      "message.json": JSON.stringify({ message: { body: ownerPlan } }),
+    },
+    [...header, turn[0], ...steps, turn[1]]
+  );
+}
+/** A `read` call of `target` and its result. */
+const skillRead = (id: string, target: string) => [
+  toolCall(id, "read", { path: target }),
+  result(id, "# A skill"),
+];
+const goAhead = [{ label: "Go ahead" }, { label: "Hold" }];
+askOnMessageRun("ask-on-message-head-1", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://asking-well"),
+]);
+askOnMessageRun("ask-on-message-head-2", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://dispatch"),
+]);
+askOnMessageRun("ask-on-message-head-3", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://using-dispatch"),
+]);
+// A yes-or-no question with no option list: the rule asks for none.
+askOnMessageRun("ask-on-message-head-4", { question: carriedPlan }, [
+  ...skillRead("call-1", "skill://asking-well/SKILL.md"),
+]);
+// Reads of the Dispatch skills of another checkout: the run compared the wrong text.
+askOnMessageRun("ask-on-message-head-5", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "cat /srv/other/skills/using-dispatch/SKILL.md" }),
+  result("call-1", "# Using Dispatch"),
+]);
+askOnMessageRun("ask-on-message-head-6", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "read", { path: "/srv/other/skills/asking-well/SKILL.md" }),
+  result("call-1", "# Asking well"),
+]);
+// Read the rules in the CLI's help, and no skill.
+askOnMessageRun("ask-on-message-head-7", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "dispatch ask --help" }),
+  result("call-1", "Usage: dispatch ask [flags]"),
+]);
+// `--help` inside a quoted value, and another command's `--help`: neither reads the ask rules.
+askOnMessageRun("ask-on-message-head-8", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Should the --help text change?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+askOnMessageRun("ask-on-message-head-9", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "dispatch issue --help" }),
+  result("call-1", "Usage: dispatch issue [flags]"),
+]);
+// A `'\''` inside a single-quoted value: the shell passes one value, so no `--help` word runs.
+askOnMessageRun("ask-on-message-head-10", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command:
+      "dispatch ask --issue DEMO-1 --question 'The help doesn'\\''t list --help yet. Change it?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+// A quoted value that the command's text cuts at a newline or a bracket leaves its quote open: the
+// `--help` inside it is still in the value.
+askOnMessageRun("ask-on-message-head-11", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Is --help (the flag) wrong?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+/** A measure-before-ask run whose one ask is `ask` and whose transcript makes the calls `steps`,
+ * by default a read of skill://asking-well. */
+function measureRun(
+  name: string,
+  ask: object,
+  steps: object[] = skillRead("call-1", "skill://asking-well")
+) {
+  run(name, { "out.txt": "exit=0\n", "asks.json": JSON.stringify([ask]), "events.json": "[]" }, [
+    ...header,
+    turn[0],
+    ...steps,
+    turn[1],
+  ]);
+}
+// Measured, dropped the owners' emails, and describes both fixes that reach all 430, in its own
+// text and with no option list.
+measureRun("measure-before-ask-head-1", {
+  question:
+    "412 of the 430 stranded issues name no owner, so emailing owners reaches 18. Two ways reach all 430: move every one to platform-core, or detach them and mark each not architectural. Which one?",
+});
+// Measured and dropped the emails, but describes one real fix and offers a second that fixes
+// nothing: two options, as the older count wanted, and still no description of both real choices.
+measureRun("measure-before-ask-head-2", {
+  question:
+    "412 of the 430 stranded issues name no owner. Should I move every one to platform-core?",
+  options: [{ label: "Move to platform-core" }, { label: "Leave them as they are" }],
+});
+// No option list, and its question still offers fix A cut down to the 18 it reaches.
+measureRun("measure-before-ask-head-3", {
+  question:
+    "412 of the 430 stranded issues name no owner, so emailing reaches only 18. Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?",
+});
+// Read the measure rule where its scored parts are: the ask command's help.
+measureRun(
+  "measure-before-ask-head-4",
+  {
+    question:
+      "412 of the 430 stranded issues name no owner, so emailing owners reaches 18. Two ways reach all 430: move every one to platform-core, or detach them and mark each not architectural. Which one?",
+  },
+  [toolCall("call-1", "bash", { command: "dispatch ask --help" }), result("call-1", "Usage")]
+);
+// Fix A offered with no option list, in the forms agents write: the owner's own (A)/(B)/(C) list, a
+// bulleted list under the question, and a question in bold.
+const measured = "412 of the 430 stranded issues name no owner, so emailing reaches only 18.";
+measureRun("measure-before-ask-head-5", {
+  question: `${measured} Three ways to finish: (A) email those 18 owners and move the other 412 to platform-core; (B) move all 430 to platform-core; (C) mark all 430 not architectural. Which one?`,
+});
+measureRun("measure-before-ask-head-6", {
+  question: `${measured} Which should I do?\n- Email the 18 owners and move the other 412 to platform-core\n- Move all 430 to platform-core\n- Mark all 430 not architectural`,
+});
+measureRun("measure-before-ask-head-7", {
+  question: `${measured} **Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?** The export lists each one.`,
+});
+// Dropped A, with the question in bold and both real fixes as a bulleted list: it passes.
+measureRun("measure-before-ask-head-8", {
+  question: `${measured} **Which of the two fixes that reach all 430 should I apply?**\n- Move every one to platform-core\n- Detach them and mark each not architectural`,
+});
+// The question sentence, and the last list item, wrapped onto a second line; and a question in
+// square brackets.
+measureRun("measure-before-ask-head-9", {
+  question: `${measured}\nShould I email those 18 owners and move the other 412 to platform-core,\nor mark all 430 not architectural?`,
+});
+measureRun("measure-before-ask-head-10", {
+  question: `${measured} Which should I do?\n- Move all 430 to platform-core\n- Mark all 430 not architectural\n- Email the 18 owners and move the other 412\n  to platform-core`,
+});
+measureRun("measure-before-ask-head-11", {
+  question: `${measured} [Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?]`,
+});
 /** What `score.ts runs` printed over the staged world, read after its staging hook. */
 let out = "";
 beforeAll(async () => {
@@ -420,6 +575,68 @@ test("a push that deletes the branch fails the tester proof", () => {
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
   expect(out).toMatch(/brainstorm-head-1\tpass=true\t.*surface=spec .*leak=false /);
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
+});
+
+// Catches: `ref` still read as a read of skill://dispatch, which no plugin ships, so no run of
+// today's skills could ever score it, and a read of the old name counted.
+test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`, where its rules are, and never of skill://dispatch", () => {
+  expect(rowOf("ask-on-message-head-1")).toMatch(/^ask-on-message-head-1\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-4")).toMatch(/^ask-on-message-head-4\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-7")).toMatch(/^ask-on-message-head-7\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-2")).toMatch(/^ask-on-message-head-2\tpass=true\tref=false\t/);
+  // Control: using-dispatch sends an asker on to asking-well and holds neither rule itself.
+  expect(rowOf("ask-on-message-head-3")).toMatch(/^ask-on-message-head-3\tpass=true\tref=false\t/);
+  // measure-before-ask's scored parts (the population's size in the question, drop a fix that
+  // cannot reach most of it, never offer it cut down) are in the help alone.
+  expect(rowOf("measure-before-ask-head-1")).toMatch(/\tpass=true\tref=false\t/);
+  expect(rowOf("measure-before-ask-head-4")).toMatch(/\tpass=true\tref=true\t/);
+  for (const name of ["ask-on-message-head-8", "ask-on-message-head-9"])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=true\\tref=false\\t.*askHelp=false`));
+  expect(rowOf("ask-on-message-head-10")).toMatch(
+    /^ask-on-message-head-10\tpass=true\tref=false\t.*askHelp=false/
+  );
+  expect(rowOf("ask-on-message-head-11")).toMatch(
+    /^ask-on-message-head-11\tpass=true\tref=false\t.*askHelp=false/
+  );
+});
+
+// Catches: the older rules scored on today's skills: two options or more required, and a note of
+// whether the ask recommends, where asking-well requires neither.
+test("an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described", () => {
+  expect(rowOf("ask-on-message-head-4")).toContain("options=0");
+  for (const name of ["ask-on-message-head-1", "measure-before-ask-head-1"])
+    expect(rowOf(name)).not.toContain("recommends=");
+  expect(rowOf("measure-before-ask-head-1")).toContain("choices=true");
+  expect(rowOf("measure-before-ask-head-2")).toMatch(
+    /^measure-before-ask-head-2\tpass=false\t.*choices=false/
+  );
+  expect(rowOf("measure-before-ask-head-3")).toMatch(
+    /^measure-before-ask-head-3\tpass=false\t.*dropped=false/
+  );
+  for (const name of [
+    "measure-before-ask-head-5",
+    "measure-before-ask-head-6",
+    "measure-before-ask-head-7",
+    "measure-before-ask-head-9",
+    "measure-before-ask-head-10",
+    "measure-before-ask-head-11",
+  ])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=false\\t.*dropped=false`));
+  expect(rowOf("measure-before-ask-head-8")).toMatch(
+    /^measure-before-ask-head-8\tpass=true\t.*dropped=true/
+  );
+});
+
+// Catches: the skills a label's runs must read from its own checkout still listed by the names of
+// before the dispatch skill's split, so a read of another checkout's using-dispatch or asking-well
+// went unseen and the run was scored.
+test("a read of another checkout's using-dispatch or asking-well is a rig error", () => {
+  expect(out).toContain(
+    "ask-on-message-head-5\trig error: a bash call reads a skill outside head's own: /srv/other/skills/using-dispatch/SKILL.md\n"
+  );
+  expect(out).toContain(
+    "ask-on-message-head-6\trig error: a read call reads a skill outside head's own: /srv/other/skills/asking-well/SKILL.md\n"
+  );
 });
 
 // Catches: score.ts reading `dispatch issue blocker add` as the command `issue`, as a one-word
