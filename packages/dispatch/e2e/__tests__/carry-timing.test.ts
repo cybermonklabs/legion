@@ -1,15 +1,22 @@
 import { expect, test } from "bun:test";
+import { realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
   BASE_NODE_TYPE,
+  type Baseline,
   C2D_NODE_TYPE,
+  C04D_COMMIT,
   C04D_E2_MEDIANS,
   CASE_NAMES,
   CASES,
+  type CaseTiming,
   caseRecord,
   E2_GATES,
   judge,
@@ -20,20 +27,29 @@ import {
   PLAN_GATE_MS,
   PLAN_RUNS,
   passMedians,
-  RATIO_CAP,
   run,
   SLOWEST_PER_GATE,
 } from "../tools/carry-timing";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Names of an e2-standard-32, an e2-highmem-16, a c2d-highcpu and a c2d-highmem node, in the form
- *  GKE gives a node of a pool it made itself, with a placeholder cluster name. */
-const STANDARD_NODE = "gk3-example-cluster-nap-e2-standard--0a1b2c3d-bdhv";
-const HIGHMEM_NODE = "gk3-example-cluster-nap-e2-highmem-1-4e5f6a7b-vhnr";
-const C2D_NODE = "gk3-example-cluster-nap-c2d-highcpu--8c9d0e1f-wbzj";
-const C2D_HIGHMEM_NODE = "gk3-example-cluster-nap-c2d-highmem--2a3b4c5d-z84v";
+ *  GKE gives a node of a pool it made itself, with placeholders for the cluster name and the
+ *  hash. */
+const STANDARD_NODE = "gk3-example-cluster-nap-e2-standard--nodehash-bdhv";
+const HIGHMEM_NODE = "gk3-example-cluster-nap-e2-highmem-1-nodehash-vhnr";
+const C2D_NODE = "gk3-example-cluster-nap-c2d-highcpu--nodehash-wbzj";
+const C2D_HIGHMEM_NODE = "gk3-example-cluster-nap-c2d-highmem--nodehash-z84v";
+
+/** A page that is nowhere, which a run must refuse as c04d7c22's rather than fail to bundle. */
+const MISSING_PAGE = fileURLToPath(new URL("./no-such-carry-timing-page.ts", import.meta.url));
+
+/** Where c04d7c22's checkout holds the page, written out so that the rows hold the tool to it. */
+const PAGE_IN_CHECKOUT = "packages/proof-editor/tests/carry-timing-page.ts";
+
+const scratch = temporaryDirectories("carry-timing");
 
 /** `count` runs that each take `ms`. */
 function runs(count: number, ms: number): number[] {
@@ -60,8 +76,6 @@ function uniform(gate: number): Record<string, number> {
 function over(gate: number, times: readonly number[]): readonly string[] {
   const [first] = judge({
     baseline: undefined,
-    c04dE2: C04D_E2_MEDIANS,
-    cap: RATIO_CAP,
     e2Gates: uniform(gate),
     head: [pass(() => times)],
   });
@@ -115,11 +129,73 @@ function lineOf(stdout: readonly string[]) {
   return JSON.parse(stdout[0].replace(/^CARRY-TIMING /, ""));
 }
 
+/** A checkout of its own laid out as c04d7c22's is for the tool: the page at its place, a source
+ *  of packages/proof-editor, and a copy of the page outside that package, committed at a commit
+ *  no row can choose, which a row expects as the page's. git runs there in `env`, a home of the
+ *  checkout's own and none of this process's `GIT_*` variables, which a row hands the tool too. */
+function checkout() {
+  const repo = committed(scratch, {
+    [PAGE_IN_CHECKOUT]: "export const page = 1;\n",
+    "packages/proof-editor/src/carry.ts": "export const carry = 1;\n",
+    "tests/carry-timing-page.ts": "export const page = 1;\n",
+  });
+  const env = {
+    PATH: process.env.PATH ?? "",
+    ...versionControlEnvironment(join(dirname(repo), "home")),
+  };
+  const git = (...args: string[]): string => {
+    const identity = [
+      "-c",
+      "user.name=Legion Test",
+      "-c",
+      "user.email=legion-test@example.invalid",
+    ];
+    const ran = Bun.spawnSync(["git", ...identity, ...args], { cwd: repo, env, stderr: "pipe" });
+    if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+    return ran.stdout.toString().trim();
+  };
+  return { commit: git("rev-parse", "HEAD"), env, git, page: join(repo, PAGE_IN_CHECKOUT), repo };
+}
+
+/** The run on c2d-highcpu handed `baseline` as c04d7c22's page, both pages measured at figures
+ *  that pass: what it answered, and how many passes of either page it timed. */
+async function runOn(baseline: Omit<Baseline, "measure">) {
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
+  const { commit, env, page } = baseline;
+  const result = await run(C2D_NODE, {
+    baseline: { commit, env, measure: c04d.measure, page },
+    head: head.measure,
+  });
+  return { ...result, calls: head.calls.count + c04d.calls.count };
+}
+
+/** Requires `runOn` to time `baseline`'s page: both pages in every pass, exit 0, and the line
+ *  naming the page by its real path and the commit expected. */
+async function expectTimed(baseline: Omit<Baseline, "measure">): Promise<void> {
+  const { calls, code, stdout } = await runOn(baseline);
+  expect({ baseline: lineOf(stdout).baseline, calls, code }).toEqual({
+    baseline: { commit: baseline.commit, path: realpathSync(baseline.page) },
+    calls: 2 * PASSES,
+    code: 0,
+  });
+}
+
+/** What `runOn` answers where it refuses `baseline`'s page for `why`: nothing timed, exit 2. */
+function refused({ commit, page }: Omit<Baseline, "measure">, why: string) {
+  return {
+    calls: 0,
+    code: 2 as const,
+    stderr: [`CARRY-TIMING not run: "${page}" is not the page of ${commit}: ${why}`],
+    stdout: [],
+  };
+}
+
 test("a node of a node pool GKE made names its machine family and series, e2-standard and c2d-highcpu the types the tool times on, and any other name names none", () => {
   expect(nodeType(STANDARD_NODE)).toBe(BASE_NODE_TYPE);
   expect(nodeType(C2D_NODE)).toBe(C2D_NODE_TYPE);
   expect(nodeType(HIGHMEM_NODE)).toBe("e2-highmem");
-  expect(nodeType("gke-example-cluster-default-pool-1a2b3c4d-x7k2")).toBeUndefined();
+  expect(nodeType("gke-example-cluster-default-pool-nodehash-x7k2")).toBeUndefined();
   expect(nodeType("")).toBeUndefined();
 });
 
@@ -146,8 +222,6 @@ test("on e2-standard each case is held to Verification's gates unscaled: its med
   const judged = (extra: number) =>
     judge({
       baseline: undefined,
-      c04dE2: C04D_E2_MEDIANS,
-      cap: RATIO_CAP,
       e2Gates: E2_GATES,
       head: [flat((name) => E2_GATES[name] + extra)],
     });
@@ -173,8 +247,6 @@ test("on c2d-highcpu each case's median of its per-pass medians is held to its e
   const judged = (extra: number) =>
     judge({
       baseline,
-      c04dE2: C04D_E2_MEDIANS,
-      cap: RATIO_CAP,
       e2Gates: E2_GATES,
       // The middle pass's median is at the gate; two passes are above it and two below.
       head: [1, 0, -1, 1, -1].map((step) =>
@@ -207,8 +279,6 @@ test("on c2d-highcpu each pass's slowest run is held to the e2 slowest gate time
   const judged = (slowestOf: (name: string, p: number) => number) =>
     judge({
       baseline,
-      c04dE2: C04D_E2_MEDIANS,
-      cap: RATIO_CAP,
       e2Gates: E2_GATES,
       head: loads.map((_, p) =>
         pass((name, gate) => [
@@ -238,8 +308,6 @@ test("every ratio is capped at 1: where c04d7c22 ran slower on the node than on 
   const judged = (extra: number) =>
     judge({
       baseline,
-      c04dE2: C04D_E2_MEDIANS,
-      cap: RATIO_CAP,
       e2Gates: E2_GATES,
       head: baseline.map(() => flat((name) => E2_GATES[name] + extra)),
     });
@@ -259,7 +327,7 @@ test("every ratio is capped at 1: where c04d7c22 ran slower on the node than on 
 test("a pass of either page that misses a case or names one the tool lacks is refused, as are c04d7c22's passes that are not the head's and an even count of passes, so no case goes unjudged", () => {
   const atGate = flat((name) => E2_GATES[name]);
   const judgeHead = (head: Pass[], baseline?: Record<string, number>[]) =>
-    judge({ baseline, c04dE2: C04D_E2_MEDIANS, cap: RATIO_CAP, e2Gates: E2_GATES, head });
+    judge({ baseline, e2Gates: E2_GATES, head });
   const missing = new Map(atGate);
   missing.delete(CASE_NAMES[0]);
   const extra = new Map(atGate).set("a case the tool lacks", { sizes: {}, times: [1] });
@@ -287,7 +355,12 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
     const head = measurer(() => flat((name) => E2_GATES[name] + extra));
     const baseline = measurer(() => flat(() => 1));
     const { code, stderr, stdout } = await run(STANDARD_NODE, {
-      baseline: baseline.measure,
+      baseline: {
+        commit: C04D_COMMIT,
+        env: {},
+        measure: baseline.measure,
+        page: CARRY_TIMING_PAGE,
+      },
       head: head.measure,
     });
     expect({ baseline: baseline.calls.count, head: head.calls.count }).toEqual({
@@ -316,13 +389,14 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
 
 test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five passes each, c04d7c22's first on odd passes, and holds the head to each case's gates scaled by c04d7c22's medians in that run: the figures that pass on e2-standard fail there, and the scaled gates pass", async () => {
   const c04d = (name: string) => C04D_E2_MEDIANS[name] * factor(name);
+  const { commit, env, page } = checkout();
   for (const atC2d of [false, true]) {
     const baseline = measurer(() => flat(c04d));
     const head = measurer(() =>
       flat((name) => (atC2d ? medianGate(name, c04d(name)) : E2_GATES[name]))
     );
     const { code, stderr, stdout } = await run(C2D_NODE, {
-      baseline: baseline.measure,
+      baseline: { commit, env, measure: baseline.measure, page },
       head: head.measure,
     });
     expect({ baseline: baseline.calls.count, head: head.calls.count }).toEqual({
@@ -357,46 +431,54 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
   }
 });
 
-test("the run on c2d-highcpu with no c04d7c22 page to time, on a node of another type, or with no node name, measures nothing and is refused with exit 2", async () => {
-  for (const [name, why, withBaseline] of [
-    [
-      C2D_NODE,
-      "c2d-highcpu, whose gates need c04d7c22's page, and CARRY_TIMING_BASELINE names none",
-      false,
-    ],
-    [HIGHMEM_NODE, "e2-highmem, not e2-standard or c2d-highcpu", true],
-    [C2D_HIGHMEM_NODE, "c2d-highmem, not e2-standard or c2d-highcpu", true],
-    ["", "unknown, not e2-standard or c2d-highcpu", true],
-  ] as const) {
+/** The runs the tool refuses before it times or bundles anything, none of which reaches git: each
+ *  a node's name or none, the page `CARRY_TIMING_BASELINE` names or none, and the reason. */
+const REFUSED: readonly (readonly [string | undefined, string | undefined, string])[] = [
+  [
+    HIGHMEM_NODE,
+    CARRY_TIMING_PAGE,
+    `node "${HIGHMEM_NODE}" is of type e2-highmem, not e2-standard or c2d-highcpu`,
+  ],
+  [
+    C2D_HIGHMEM_NODE,
+    CARRY_TIMING_PAGE,
+    `node "${C2D_HIGHMEM_NODE}" is of type c2d-highmem, not e2-standard or c2d-highcpu`,
+  ],
+  [undefined, CARRY_TIMING_PAGE, `node "" is of type unknown, not e2-standard or c2d-highcpu`],
+  [
+    C2D_NODE,
+    undefined,
+    `the gates on c2d-highcpu node "${C2D_NODE}" need c04d7c22's page, and none was given`,
+  ],
+  [
+    C2D_NODE,
+    MISSING_PAGE,
+    `"${MISSING_PAGE}" is not the page of ${C04D_COMMIT}: no file resolves from it (ENOENT)`,
+  ],
+];
+
+test("the run on a node of another type or with no node name, or on c2d-highcpu with no c04d7c22 page or one that names no file, measures nothing and is refused with exit 2", async () => {
+  for (const [node, page, reason] of REFUSED) {
     const head = measurer(() => flat(() => 1));
     const baseline = measurer(() => flat(() => 1));
-    const result = await run(name, {
-      baseline: withBaseline ? baseline.measure : undefined,
+    const result = await run(node ?? "", {
+      baseline:
+        page === undefined
+          ? undefined
+          : { commit: C04D_COMMIT, env: {}, measure: baseline.measure, page },
       head: head.measure,
     });
     expect({ calls: head.calls.count + baseline.calls.count, result }).toEqual({
       calls: 0,
-      result: {
-        code: 2,
-        stderr: [`CARRY-TIMING not run: node "${name}" is of type ${why}`],
-        stdout: [],
-      },
+      result: { code: 2, stderr: [`CARRY-TIMING not run: ${reason}`], stdout: [] },
     });
   }
 });
 
 test(
-  "on a node of another type, with no node name, or on c2d-highcpu where CARRY_TIMING_BASELINE names no page, the tool times nothing: it says it did not run and exits 2",
+  "on a node of another type, with no node name, or on c2d-highcpu where CARRY_TIMING_BASELINE names no page or no file, the tool times nothing: it says it did not run and exits 2",
   async () => {
-    for (const [node, why] of [
-      [HIGHMEM_NODE, "e2-highmem, not e2-standard or c2d-highcpu"],
-      [C2D_HIGHMEM_NODE, "c2d-highmem, not e2-standard or c2d-highcpu"],
-      [undefined, "unknown, not e2-standard or c2d-highcpu"],
-      [
-        C2D_NODE,
-        "c2d-highcpu, whose gates need c04d7c22's page, and CARRY_TIMING_BASELINE names none",
-      ],
-    ] as const) {
+    for (const [node, page, reason] of REFUSED) {
       const { code, stderr, stdout } = await runBounded({
         argv: ["bun", "e2e/tools/carry-timing.ts"],
         bound: "short",
@@ -405,18 +487,118 @@ test(
           HOME: process.env.HOME ?? "",
           PATH: process.env.PATH ?? "",
           ...(node === undefined ? {} : { CARRY_TIMING_NODE: node }),
+          ...(page === undefined ? {} : { CARRY_TIMING_BASELINE: page }),
         },
         from: import.meta.url,
       });
       expect({ code, stderr, stdout }).toEqual({
         code: 2,
-        stderr: `CARRY-TIMING not run: node "${node ?? ""}" is of type ${why}\n`,
+        stderr: `CARRY-TIMING not run: ${reason}\n`,
         stdout: "",
       });
     }
   },
-  rowLimit("short", "short")
+  rowLimit(...REFUSED.map(() => "short" as const))
 );
+
+test("a baseline that names the head's own page, in the head's tree, is refused as c04d7c22's with exit 2 and nothing timed, where the same checkout at the commit expected is timed", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  writeFileSync(checked.page, "export const page = 2;\n");
+  checked.git("commit", "-qam", "the head");
+  const head = checked.git("rev-parse", "HEAD");
+  expect(await runOn(checked)).toEqual(refused(checked, `its checkout stands at ${head}`));
+});
+
+test("a checkout at another commit is refused, though its page is the same file as at the commit expected", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  checked.git("commit", "-q", "--allow-empty", "-m", "another");
+  const another = checked.git("rev-parse", "HEAD");
+  expect(await runOn(checked)).toEqual(refused(checked, `its checkout stands at ${another}`));
+});
+
+test("a checkout that changes a file of packages/proof-editor, the page's sources, is refused", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  writeFileSync(
+    join(checked.repo, "packages/proof-editor/src/carry.ts"),
+    "export const carry = 2;\n"
+  );
+  expect(await runOn(checked)).toEqual(
+    refused(
+      checked,
+      "its checkout changes packages/proof-editor ( M packages/proof-editor/src/carry.ts)"
+    )
+  );
+});
+
+test("a baseline that names no file is refused with exit 2, where the checkout's page is timed", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  const missing = { ...checked, page: join(checked.repo, "packages/proof-editor/tests/none.ts") };
+  expect(await runOn(missing)).toEqual(refused(missing, "no file resolves from it (ENOENT)"));
+});
+
+test("a file of the checkout other than packages/proof-editor/tests/carry-timing-page.ts is refused, though it holds the same page", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  const other = { ...checked, page: join(checked.repo, "tests/carry-timing-page.ts") };
+  expect(await runOn(other)).toEqual(
+    refused(other, `it is ${realpathSync(other.page)}, not its checkout's ${PAGE_IN_CHECKOUT}`)
+  );
+});
+
+test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass and its passes in the run skewed so that their median, mean and slowest differ, each case's gate is the e2 gate times the median of c04d7c22's per-pass medians over its e2 median, and each pass's slowest gate is from that pass's median; the line records its runs as each pass measured them", async () => {
+  // Over half of each pass's runs at its median and the rest at twice it, and loads across the
+  // passes whose median is 1, mean 1.3 and slowest 2, the middle pass the slowest.
+  const loads = [1, 1.5, 2, 1, 1];
+  const c04d = (name: string) => C04D_E2_MEDIANS[name] * 0.2;
+  const skewed = (name: string, gate: "alignment" | "plan", load: number) => {
+    const count = gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS;
+    return [
+      ...runs((count - 1) / 2, c04d(name) * load * 2),
+      ...runs((count + 1) / 2, c04d(name) * load),
+    ];
+  };
+  const baseline = measurer((call) => pass((name, gate) => skewed(name, gate, loads[call])));
+  const head = measurer(() => flat((name) => medianGate(name, c04d(name))));
+  const { commit, env, page } = checkout();
+  const { code, stderr, stdout } = await run(C2D_NODE, {
+    baseline: { commit, env, measure: baseline.measure, page },
+    head: head.measure,
+  });
+  expect({ code, stderr }).toEqual({ code: 0, stderr: [] });
+  const cases: CaseTiming[] = lineOf(stdout).cases;
+  expect(
+    cases.map(({ c04d_median_ms, gate_ms, passes }) => ({
+      c04d_median_ms,
+      gate_ms,
+      slowest_gates: passes.map(({ slowest_gate_ms }) => slowest_gate_ms),
+    }))
+  ).toEqual(
+    CASE_NAMES.map((name) => ({
+      c04d_median_ms: c04d(name),
+      gate_ms: medianGate(name, c04d(name)),
+      slowest_gates: loads.map((load) => slowestGate(name, c04d(name) * load)),
+    }))
+  );
+  expect(lineOf(stdout).c04d7c22_times_ms).toEqual(
+    Object.fromEntries(
+      CASES.map(({ gate, name }) => [
+        name,
+        loads.map((load) => skewed(name, gate, load).map((time) => Math.round(time * 100) / 100)),
+      ])
+    )
+  );
+  // The gates c04d7c22's mean and its slowest run would give differ from the median's.
+  for (const { gate, name } of CASES) {
+    const all = loads.flatMap((load) => skewed(name, gate, load));
+    const mean = all.reduce((sum, time) => sum + time) / all.length;
+    const figures = [c04d(name), mean, Math.max(...all)];
+    expect(new Set(figures.map((figure) => medianGate(name, figure))).size).toBe(3);
+  }
+});
 
 test("each alignment case and the embedding time 15 runs after one they do not time, and each whole planCarry times each of its 7 runs, Verification v38's counts", async () => {
   const page = (await import(CARRY_TIMING_PAGE)) as {
@@ -464,8 +646,6 @@ test("the median is the middle run of an odd count, whatever order the runs came
     const times = runs(count, gate / 2).map((time, index) => (index % 2 === 1 ? gate * 1.4 : time));
     const [first] = judge({
       baseline: undefined,
-      c04dE2: C04D_E2_MEDIANS,
-      cap: RATIO_CAP,
       e2Gates: uniform(gate),
       head: [pass(() => times)],
     });
@@ -479,8 +659,6 @@ test("the median is the middle run of an odd count, whatever order the runs came
 test("a statistic over its bound keeps its time unrounded, and a case of an even or no count of runs is refused", () => {
   const [first] = judge({
     baseline: undefined,
-    c04dE2: C04D_E2_MEDIANS,
-    cap: RATIO_CAP,
     e2Gates: uniform(50),
     head: [pass(() => [10, 50.004, 60])],
   });

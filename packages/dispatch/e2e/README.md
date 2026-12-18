@@ -375,12 +375,14 @@ A cluster whose node pools have hashed names (`gk3-<cluster>-nap-<hash>-<suffix>
 
 On e2-standard the tool times the page once and holds each case to Verification's gates: 50 ms for the median of each alignment, band and embedding case, 1,000 ms for each whole `planCarry`'s, and 1.5 times that for the slowest run.
 The spot class ranks e2 last of its machine families, so it seldom makes an e2-standard node.
-On a c2d-highcpu node the tool also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names in a checkout of that commit, and with no such file named it times nothing and exits 2.
-It runs `PASSES` passes, each a fresh Chromium timing every case of both pages in turn, c04d7c22's first on odd passes.
+On a c2d-highcpu node the tool also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names.
+Before it times anything there, it checks that the file is that commit's page (`baselineProvenance`): `git rev-parse --show-toplevel HEAD`, run from the file's directory, finds a checkout at c04d7c22 (`C04D_COMMIT`), `git status --porcelain -- packages/proof-editor` prints nothing there, and the file's real path is that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
+With no file named, or one that fails the check, such as the head's own page or a checkout that failed and left the head's tree, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and exits 2.
+It runs `PASSES` passes, each timing every case of c04d7c22's page and of the head's in turn, c04d7c22's first on odd passes, in a fresh Chromium for each page.
 Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
 The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
 So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard.
-It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's runs, the order of the passes, the node's name and type, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name and type, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each gate a case is over, and 0 otherwise; it writes nothing.
 
 To run it on a c2d-highcpu node, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.

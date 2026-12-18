@@ -26,20 +26,25 @@
  *  On e2-standard it times the page once and holds each case to Verification's gates: 50 ms for
  *  the median of each alignment, band and embedding case and 1,000 ms for each whole
  *  `planCarry`'s, and 1.5 times that for the slowest run. The spot class seldom makes that node.
- *  On c2d-highcpu it also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names in that
- *  commit's tree, in `PASSES` passes that each time both pages in turn, and scales each case's
- *  gates by c04d7c22's median there over its median on e2-standard (`judge`): the head passes
- *  where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on
- *  e2-standard. Where that variable names no file it times nothing and exits 2.
+ *  On c2d-highcpu it also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names, in
+ *  `PASSES` passes that each time both pages in turn, and scales each case's gates by c04d7c22's
+ *  median there over its median on e2-standard (`judge`): the head passes where its time, against
+ *  c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard. Before it times
+ *  anything there it checks that the file is c04d7c22's page (`baselineProvenance`): its checkout
+ *  stands at `C04D_COMMIT`, `git status` shows no change under packages/proof-editor, and the
+ *  file's real path is that checkout's packages/proof-editor/tests/carry-timing-page.ts. Where the
+ *  variable names no file, or one that fails that check, it times nothing and exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
- *  its median and its slowest run, in milliseconds; c04d7c22's runs on the node; the order of the
- *  passes; the node's name and type; the browser and its version; `navigator.hardwareConcurrency`;
- *  and the user agent. It exits 1, naming on stderr each gate a case is over, and 0 otherwise. A
- *  page that throws, as it does for a case that did not run as the row needs, fails the run
- *  before the line. It writes nothing.
+ *  its median and its slowest run, in milliseconds; c04d7c22's page, by its real path and its
+ *  checkout's commit, and its runs on the node; the order of the passes; the node's name and type;
+ *  the browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
+ *  naming on stderr each gate a case is over, and 0 otherwise. A page that throws, as it does for
+ *  a case that did not run as the row needs, fails the run before the line. It writes nothing.
  */
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
 
@@ -99,7 +104,7 @@ export const PASSES = 5;
 
 /** The most a c2d-highcpu ratio may be: the budget is e2-standard's, and a ratio above 1 means a
  *  loaded node, where the run counts only if the head passes the unscaled gate. */
-export const RATIO_CAP = 1;
+const RATIO_CAP = 1;
 
 /** `values`, a figure for each case, in the order of `CASE_NAMES`; it throws, naming `what`,
  *  where a case has none, a figure names no case, or a figure is not a positive number, so that
@@ -145,6 +150,14 @@ export const C04D_E2_MEDIANS: Readonly<Record<string, number>> = caseRecord("C04
   fallback: 796.6,
   "fallback with 1000 authored letters": 883.6,
 });
+
+/** The commit whose page a run on c2d-highcpu times beside the head's. */
+export const C04D_COMMIT = "c04d7c2232ac7176772f97e2a588cd6c7dec1a4e";
+
+/** The page's package, whose sources the page bundles, and the page, each from the top of a
+ *  checkout. */
+const PAGE_PACKAGE = "packages/proof-editor";
+const PAGE_IN_CHECKOUT = `${PAGE_PACKAGE}/tests/carry-timing-page.ts`;
 
 /** The machine type a GKE node's name holds, as far as the name keeps it: GKE names a node of a
  *  node pool it made itself `gk3-<cluster>-nap-<machine type>-<hash>-<suffix>`, the machine type
@@ -226,25 +239,27 @@ export interface CaseTiming {
   readonly over: readonly Over[];
 }
 
+/** `time` to a hundredth of a millisecond, as the line records a time. */
+function round(time: number): number {
+  return Math.round(time * 100) / 100;
+}
+
 /**
  * Each case of `CASES` judged on one run. Without a baseline (e2-standard) a case's median and
  * slowest run are held to its gate of `e2Gates` and `SLOWEST_PER_GATE` times it. With one
  * (c2d-highcpu), `baseline[i]` holds c04d7c22's median of each case in the head's pass i: the
  * head's median of its per-pass medians is held to the e2 gate times c04d7c22's median of its
- * per-pass medians over its e2-standard median (`c04dE2`), and each pass's slowest run to the e2
- * slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too,
- * gets its own gate. Every ratio is at most `cap`. It throws where a pass misses a case or names
- * one the tool lacks, where the baseline's passes are not the head's, or where a count of runs or
- * of passes has no middle.
+ * per-pass medians over its e2-standard median (`C04D_E2_MEDIANS`), and each pass's slowest run
+ * to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows
+ * c04d7c22 too, gets its own gate. Every ratio is at most `RATIO_CAP`. It throws where a pass
+ * misses a case or names one the tool lacks, where the baseline's passes are not the head's, or
+ * where a count of runs or of passes has no middle.
  */
 export function judge(input: {
   readonly baseline: readonly Readonly<Record<string, number>>[] | undefined;
-  readonly c04dE2: Readonly<Record<string, number>>;
-  readonly cap: number;
   readonly e2Gates: Readonly<Record<string, number>>;
   readonly head: readonly Pass[];
 }): CaseTiming[] {
-  const c04dE2 = caseRecord("c04dE2", input.c04dE2);
   const e2Gates = caseRecord("e2Gates", input.e2Gates);
   const baseline = input.baseline?.map((medians, at) =>
     caseRecord(`c04d7c22's pass ${at + 1}`, medians)
@@ -255,8 +270,7 @@ export function judge(input: {
     );
   }
   const runs = input.head.map((pass, at) => caseRuns(`the head's pass ${at + 1}`, pass));
-  const round = (time: number) => Math.round(time * 100) / 100;
-  const ratioOf = (c04d: number, name: string) => Math.min(input.cap, c04d / c04dE2[name]);
+  const ratioOf = (c04d: number, name: string) => Math.min(RATIO_CAP, c04d / C04D_E2_MEDIANS[name]);
   return CASES.map(({ name }, at) => {
     const passes = runs.map((pass, p) => {
       const { times } = pass[at];
@@ -292,7 +306,7 @@ export function judge(input: {
       over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest", ...pass });
     }
     return {
-      c04d_e2_median_ms: c04dE2[name],
+      c04d_e2_median_ms: C04D_E2_MEDIANS[name],
       c04d_median_ms: c04dMedian ?? null,
       gate_ms: gate,
       median_ms: round(median),
@@ -321,39 +335,107 @@ export interface Measurement {
   readonly machine: Readonly<Record<string, unknown>>;
 }
 
-/** How a run times a pass of the head's page, and of c04d7c22's where it has its tree. */
+/** The page a run on c2d-highcpu is handed as c04d7c22's: the file, the commit its checkout must
+ *  stand at, the environment git reads that checkout in, and a pass of it. */
+export interface Baseline {
+  readonly page: string;
+  readonly commit: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly measure: () => Promise<Measurement>;
+}
+
+/** How a run times a pass of the head's page, and c04d7c22's page where it is handed one. */
 export interface Measurers {
   readonly head: () => Promise<Measurement>;
-  readonly baseline: (() => Promise<Measurement>) | undefined;
+  readonly baseline: Baseline | undefined;
+}
+
+/** The page a run timed as c04d7c22's, as the line records it: its real path and its checkout's
+ *  commit. */
+export interface Provenance {
+  readonly path: string;
+  readonly commit: string;
+}
+
+/**
+ * `baseline`'s page as the line records it, or why it is not the page of `baseline.commit`: no
+ * file resolves from its path; the file is in no git checkout with a commit; that checkout stands
+ * at another commit; `git status` shows a change under packages/proof-editor, whose sources the
+ * page bundles; or the file is not that checkout's
+ * packages/proof-editor/tests/carry-timing-page.ts. So a path to the head's own page, or into a
+ * checkout that failed and left the head's tree, is refused, and the head is never held to its
+ * own times.
+ */
+export function baselineProvenance({ commit, env, page }: Baseline): Provenance | string {
+  const refusal = (why: string) => `"${page}" is not the page of ${commit}: ${why}`;
+  let path: string;
+  try {
+    path = realpathSync(page);
+  } catch (error) {
+    return refusal(`no file resolves from it (${(error as NodeJS.ErrnoException).code})`);
+  }
+  const git = (dir: string, ...args: string[]) => {
+    const ran = Bun.spawnSync(["git", "-C", dir, ...args], {
+      env,
+      stderr: "pipe",
+      stdin: "ignore",
+      stdout: "pipe",
+    });
+    return {
+      ok: ran.success,
+      stderr: ran.stderr.toString().trim(),
+      stdout: ran.stdout.toString().trimEnd(),
+    };
+  };
+  const checkout = git(dirname(path), "rev-parse", "--show-toplevel", "HEAD");
+  if (!checkout.ok) return refusal(`it is in no git checkout with a commit (${checkout.stderr})`);
+  const [top, head] = checkout.stdout.split("\n");
+  if (head !== commit) return refusal(`its checkout stands at ${head}`);
+  const status = git(top, "status", "--porcelain", "--", PAGE_PACKAGE);
+  if (!status.ok) return refusal(`git status failed in its checkout (${status.stderr})`);
+  if (status.stdout !== "") {
+    return refusal(
+      `its checkout changes ${PAGE_PACKAGE} (${status.stdout.split("\n").join("; ")})`
+    );
+  }
+  if (path !== join(realpathSync(top), PAGE_IN_CHECKOUT)) {
+    return refusal(`it is ${path}, not its checkout's ${PAGE_IN_CHECKOUT}`);
+  }
+  return { commit: head, path };
 }
 
 /**
  * The run on the node named `nodeName`. Where its type has no gates, or it is c2d-highcpu and
- * there is no c04d7c22 page to time, it times nothing and is refused (exit 2). On e2-standard it
- * times the head's page once; on c2d-highcpu `PASSES` times, each pass timing c04d7c22's page and
- * the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`, capped at
- * `RATIO_CAP`) and answers the line, each gate a case is over, and the exit status. The main
- * block is this with Chromium as the measurers, so a row reaches every choice the tool makes.
+ * there is no c04d7c22 page to time or the page fails `baselineProvenance`, it times nothing and
+ * is refused (exit 2). On e2-standard it times the head's page once; on c2d-highcpu `PASSES`
+ * times, each pass timing c04d7c22's page and the head's in turn, c04d7c22's first on odd passes.
+ * It judges the head (`judge`) and answers the line, each gate a case is over, and the exit
+ * status. The main block is this with Chromium as the measurers, so a row reaches every choice
+ * the tool makes.
  */
 export async function run(
   nodeName: string,
   measure: Measurers
 ): Promise<{ readonly code: 0 | 1 | 2; readonly stdout: string[]; readonly stderr: string[] }> {
   const node = { name: nodeName, type: nodeType(nodeName) ?? null };
-  const refuse = (why: string) => ({
+  const refuse = (reason: string) => ({
     code: 2 as const,
-    stderr: [`CARRY-TIMING not run: node "${nodeName}" is of type ${why}`],
+    stderr: [`CARRY-TIMING not run: ${reason}`],
     stdout: [],
   });
   if (node.type !== BASE_NODE_TYPE && node.type !== C2D_NODE_TYPE) {
-    return refuse(`${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`);
-  }
-  const measureBaseline = node.type === C2D_NODE_TYPE ? measure.baseline : undefined;
-  if (node.type === C2D_NODE_TYPE && measureBaseline === undefined) {
     return refuse(
-      `${C2D_NODE_TYPE}, whose gates need c04d7c22's page, and CARRY_TIMING_BASELINE names none`
+      `node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`
     );
   }
+  const given = node.type === C2D_NODE_TYPE ? measure.baseline : undefined;
+  if (node.type === C2D_NODE_TYPE && given === undefined) {
+    return refuse(
+      `the gates on ${C2D_NODE_TYPE} node "${nodeName}" need c04d7c22's page, and none was given`
+    );
+  }
+  const provenance = given === undefined ? undefined : baselineProvenance(given);
+  if (typeof provenance === "string") return refuse(provenance);
   const order: string[] = [];
   const head: Measurement[] = [];
   const baseline: Measurement[] = [];
@@ -361,12 +443,12 @@ export async function run(
     order.push("head");
     head.push(await measure.head());
   };
-  if (measureBaseline === undefined) {
+  if (given === undefined) {
     await timeHead();
   } else {
     const timeBaseline = async () => {
       order.push("c04d7c22");
-      baseline.push(await measureBaseline());
+      baseline.push(await given.measure());
     };
     for (let pass = 1; pass <= PASSES; pass++) {
       for (const time of pass % 2 === 1 ? [timeBaseline, timeHead] : [timeHead, timeBaseline]) {
@@ -375,10 +457,7 @@ export async function run(
     }
   }
   const cases = judge({
-    baseline:
-      measureBaseline === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
-    c04dE2: C04D_E2_MEDIANS,
-    cap: RATIO_CAP,
+    baseline: given === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
   });
@@ -388,20 +467,18 @@ export async function run(
         `CARRY-TIMING ${timing.name} is over its gate: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
-  const round = (time: number) => Math.round(time * 100) / 100;
-  const c04dTimes =
-    baseline.length === 0
+  const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
+  const c04d =
+    provenance === undefined
       ? {}
       : {
+          baseline: provenance,
           c04d7c22_times_ms: Object.fromEntries(
-            CASE_NAMES.map((name) => [
-              name,
-              baseline.map(({ pass }) => (pass.get(name)?.times ?? []).map(round)),
-            ])
+            CASE_NAMES.map((name, at) => [name, c04dRuns.map((runs) => runs[at].times.map(round))])
           ),
         };
   const { browser, machine } = head[0];
-  const line = { browser, ...machine, cases, ...c04dTimes, node, passes: order };
+  const line = { browser, ...machine, cases, ...c04d, node, passes: order };
   return {
     code: over.length > 0 ? 1 : 0,
     stderr: over,
@@ -494,9 +571,11 @@ function inChromium(page: string): () => Promise<Measurement> {
 }
 
 if (import.meta.main) {
-  const baseline = process.env.CARRY_TIMING_BASELINE;
+  const page = process.env.CARRY_TIMING_BASELINE;
   const { code, stderr, stdout } = await run(process.env.CARRY_TIMING_NODE ?? "", {
-    baseline: baseline ? inChromium(baseline) : undefined,
+    baseline: page
+      ? { commit: C04D_COMMIT, env: process.env, measure: inChromium(page), page }
+      : undefined,
     head: inChromium(CARRY_TIMING_PAGE),
   });
   for (const line of stdout) console.log(line);
