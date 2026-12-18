@@ -29,8 +29,6 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
-// isFullSHA is whether s is a whole commit id: 40 lowercase hex digits in a repository whose
-// objects GitHub names in SHA-1, 64 in one it names in SHA-256.
 func isFullSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
