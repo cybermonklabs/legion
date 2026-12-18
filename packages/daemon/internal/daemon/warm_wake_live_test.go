@@ -91,12 +91,25 @@ func TestWarmWakeLive(t *testing.T) {
 			t.Fatalf("LEGION_E2E_WAKES %q is no count of wakes, at least 1", count)
 		}
 	}
+	colds := 0
+	if count := os.Getenv("LEGION_E2E_COLDS"); count != "" {
+		if colds, err = strconv.Atoi(count); err != nil || colds < 0 {
+			t.Fatalf("LEGION_E2E_COLDS %q is no count of cold starts after the cache is Ready, 0 or more", count)
+		}
+	}
+	setupSleep := 0
+	if seconds := os.Getenv("LEGION_E2E_SETUP_SLEEP"); seconds != "" {
+		if setupSleep, err = strconv.Atoi(seconds); err != nil || setupSleep < 0 {
+			t.Fatalf("LEGION_E2E_SETUP_SLEEP %q is no count of seconds, 0 or more", seconds)
+		}
+	}
+	rolesDuringFill := os.Getenv("LEGION_E2E_ROLES_DURING_FILL") == "1"
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ctx, cancel := context.WithTimeout(context.Background(), warmWakeLiveBound(wakes))
+	ctx, cancel := context.WithTimeout(context.Background(), warmWakeLiveBound(wakes+colds))
 	defer cancel()
 
 	path := writeKindLiveConfig(t, filepath.Join(work, "warm-wake"), warmWakeLiveProject, env["LEGION_E2E_STREAM_HOST"],
-		env["LEGION_E2E_IMAGE"], env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"], warmWakeLiveStorageClass, warmWakeLiveBlock)
+		env["LEGION_E2E_IMAGE"], env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"], warmWakeLiveStorageClass, warmWakeLiveBlockFor(rolesDuringFill, setupSleep))
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("load %s: %v", path, err)
@@ -119,6 +132,7 @@ func TestWarmWakeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result strings.Builder
+	var names []string
 	start := func(name string) startReading {
 		started := time.Now()
 		pod := awaitRolesRunning(roots, launchWithin(roots, warmWakeLiveIssue, warmWakeLiveWait), 2*time.Minute)
@@ -127,9 +141,13 @@ func TestWarmWakeLive(t *testing.T) {
 		if liveString(pod.Spec.RuntimeClassName) != "gvisor" {
 			t.Errorf("pod %s runs under %q, want gvisor", pod.Name, liveString(pod.Spec.RuntimeClassName))
 		}
-		reading := readStart(roots, pod, name, work)
+		if sidecar := liveSidecar(pod); sidecar != rolesDuringFill {
+			t.Fatalf("pod %s runs its %s container as a sidecar %t, want %t: roles_during_fill is %t", pod.Name, runtime.IssuePodContainer, sidecar, rolesDuringFill, rolesDuringFill)
+		}
+		reading := readStart(roots, pod, name, work, setupSleep > 0)
 		refuseOutOfMemory(ctx, roots)
 		reading.record(&result, name)
+		names = append(names, name)
 		return reading
 	}
 
@@ -153,6 +171,16 @@ func TestWarmWakeLive(t *testing.T) {
 		fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
 	}
 	release(cold.pod)
+	// The later cold starts find the repository's cache Ready, as a production pod's cold start
+	// does, where the first one's workspace-init waited for the cache that launch made.
+	for n := 2; n <= colds+1; n++ {
+		name := "cold" + strconv.Itoa(n)
+		again := start(name)
+		if again.dataSource != "" {
+			t.Fatalf("the %s's claim %s is made from %s, want an empty volume: no warm snapshot exists yet", name, again.claim, again.dataSource)
+		}
+		release(again.pod)
+	}
 
 	snapshot := makeWarmSnapshot(ctx, roots, dyn, repo, branch, warmWakeLiveSnapshotClass, work, &result)
 
@@ -169,7 +197,7 @@ func TestWarmWakeLive(t *testing.T) {
 			release(wake.pod)
 		}
 	}
-	fmt.Fprintf(&result, "wakes %d\nissue %s\n", wakes, warmWakeLiveIssue)
+	fmt.Fprintf(&result, "wakes %d\ncolds %d\nroles-during-fill %t\nsetup-sleep %d\nstarts %s\nissue %s\n", wakes, colds, rolesDuringFill, setupSleep, strings.Join(names, ","), warmWakeLiveIssue)
 	if err := os.WriteFile(env["LEGION_E2E_RESULT"], []byte(result.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +208,21 @@ func TestWarmWakeLive(t *testing.T) {
 // VolumeSnapshot it names as its data source ("" for none); the run of its workspace-init, its
 // finishedAt less its startedAt; the time from its creation to its roles container's start and to
 // its workspace-init's start; and the time from its claim's creation to its volume's, which on the
-// CSI hostpath driver is the restore of a snapshot's copy.
+// CSI hostpath driver is the restore of a snapshot's copy. lines are the moments its logs stamp
+// (startLines), each read against the pod's creation.
 type startReading struct {
 	pod, claim, volume, dataSource             string
 	run, createToRoles, createToInit, toVolume time.Duration
+	created                                    time.Time
+	lines                                      startLines
+}
+
+// since is the time from the pod's creation to at in milliseconds, -1 for a moment not read.
+func (s startReading) since(at time.Time) int64 {
+	if at.IsZero() {
+		return -1
+	}
+	return at.Sub(s.created).Milliseconds()
 }
 
 func (s startReading) record(result *strings.Builder, name string) {
@@ -193,12 +232,16 @@ func (s startReading) record(result *strings.Builder, name string) {
 	}
 	fmt.Fprintf(result, "%[1]s-pod %[2]s\n%[1]s-claim %[3]s\n%[1]s-volume %[4]s\n%[1]s-data-source %[5]s\n%[1]s-run %[6]d\n%[1]s-create-to-roles %[7]d\n%[1]s-create-to-init %[8]d\n%[1]s-claim-to-volume %[9]d\n",
 		name, s.pod, s.claim, s.volume, dataSource, int64(s.run/time.Second), int64(s.createToRoles/time.Second), int64(s.createToInit/time.Second), int64(s.toVolume/time.Second))
+	fmt.Fprintf(result, "%[1]s-ms-fill-end %[2]d\n%[1]s-ms-connected %[3]d\n%[1]s-ms-spawned %[4]d\n%[1]s-ms-setup-done %[5]d\n",
+		name, s.since(s.lines.fillEnd), s.since(s.lines.connected), s.since(s.lines.spawned), s.since(s.lines.setupDone))
 }
 
 // readStart reads pod, started as name, and writes its workspace-init log to
-// `<dir>/<name>-workspace-init.log`. A workspace-init the kubelet restarted is two provisions,
-// the second on what the first left, so it fails the proof.
-func readStart(roots *liveRoots, pod *corev1.Pod, name, dir string) startReading {
+// `<dir>/<name>-workspace-init.log` and its roles log, with the kubelet's timestamps, to
+// `<dir>/<name>-roles.log`. A workspace-init the kubelet restarted is two provisions, the second on
+// what the first left, so it fails the proof. setup is whether the deployment names a setup
+// command, whose line the read then waits for too (awaitStartLines).
+func readStart(roots *liveRoots, pod *corev1.Pod, name, dir string, setup bool) startReading {
 	t := roots.t
 	t.Helper()
 	claimName, volumeName := issuePodVolume(roots, pod)
@@ -210,7 +253,7 @@ func readStart(roots *liveRoots, pod *corev1.Pod, name, dir string) startReading
 	if err != nil {
 		t.Fatalf("read %s's volume %s: %v", pod.Name, volumeName, err)
 	}
-	reading := startReading{pod: pod.Name, claim: claimName, volume: volumeName,
+	reading := startReading{pod: pod.Name, claim: claimName, volume: volumeName, created: pod.CreationTimestamp.Time,
 		toVolume: volume.CreationTimestamp.Sub(claim.CreationTimestamp.Time)}
 	if source := claim.Spec.DataSourceRef; source != nil {
 		if source.Kind != "VolumeSnapshot" {
@@ -226,7 +269,7 @@ func readStart(roots *liveRoots, pod *corev1.Pod, name, dir string) startReading
 	if provision.RestartCount != 0 {
 		t.Fatalf("pod %s's %s ran %d times; its last run is not one provision's", pod.Name, issuePodStartLiveInit, provision.RestartCount+1)
 	}
-	roles := liveContainerStatus(t, pod, pod.Status.ContainerStatuses, runtime.IssuePodContainer)
+	roles := liveRolesStatus(t, pod)
 	reading.run = ended.FinishedAt.Sub(ended.StartedAt.Time)
 	reading.createToRoles = roles.State.Running.StartedAt.Sub(pod.CreationTimestamp.Time)
 	reading.createToInit = ended.StartedAt.Sub(pod.CreationTimestamp.Time)
@@ -234,11 +277,112 @@ func readStart(roots *liveRoots, pod *corev1.Pod, name, dir string) startReading
 	if err := os.WriteFile(filepath.Join(dir, name+"-workspace-init.log"), log, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	reading.lines = awaitStartLines(roots, pod.Name, filepath.Join(dir, name+"-roles.log"), setup)
 	fmt.Printf("ok %s start: pod %s's claim %s (data source %q) is bound to volume %s %s after the claim; %s ran %s, from %s to %s; created %s, %s started %s after, roles started %s after\n",
 		name, pod.Name, claimName, reading.dataSource, volumeName, reading.toVolume, issuePodStartLiveInit, reading.run,
 		ended.StartedAt.UTC().Format(time.RFC3339), ended.FinishedAt.UTC().Format(time.RFC3339), pod.CreationTimestamp.UTC().Format(time.RFC3339),
 		issuePodStartLiveInit, reading.createToInit, reading.createToRoles)
+	fmt.Printf("ok %s start: from pod %s's creation, ms: %s's last line %d, the architect's launcher connected %d, its shim spawned its agent %d, its setup done %d\n",
+		name, pod.Name, issuePodStartLiveInit, reading.since(reading.lines.fillEnd), reading.since(reading.lines.connected),
+		reading.since(reading.lines.spawned), reading.since(reading.lines.setupDone))
 	return reading
+}
+
+// liveSidecar is whether pod runs its roles container as a sidecar among its init containers, as
+// a pod under roles_during_fill does.
+func liveSidecar(pod *corev1.Pod) bool {
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name == runtime.IssuePodContainer {
+			return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+		}
+	}
+	return false
+}
+
+// liveRolesStatus is the status of pod's roles container: among its main containers', or, in a pod
+// under roles_during_fill, among its init containers'.
+func liveRolesStatus(t *testing.T, pod *corev1.Pod) corev1.ContainerStatus {
+	t.Helper()
+	if liveSidecar(pod) {
+		return liveContainerStatus(t, pod, pod.Status.InitContainerStatuses, runtime.IssuePodContainer)
+	}
+	return liveContainerStatus(t, pod, pod.Status.ContainerStatuses, runtime.IssuePodContainer)
+}
+
+// startLines are the moments, as the kubelet stamps each log line, at which one start reached
+// the steps the proof measures: workspace-init's last line, the architect's launcher connected to
+// the daemon, the architect's shim spawned its agent (`[worker-shim] spawned`, which comes before
+// the setup command runs in the agent's start wrapper), and the setup command printed
+// warmWakeLiveSetupDone. Zero for a line not read.
+type startLines struct{ fillEnd, connected, spawned, setupDone time.Time }
+
+// awaitStartLines reads pod's workspace-init log and its roles log, with the kubelet's timestamps,
+// every two seconds until the roles log holds the architect's spawn line and, where setup is set,
+// the setup's line, within three minutes, writes the last roles log read to rolesLog, and answers
+// the moments it read.
+func awaitStartLines(roots *liveRoots, pod, rolesLog string, setup bool) startLines {
+	t := roots.t
+	t.Helper()
+	stamped := func(container string) []byte {
+		log, err := roots.clients.CoreV1().Pods(roots.namespace).GetLogs(pod, &corev1.PodLogOptions{Container: container, Timestamps: true}).DoRaw(roots.ctx)
+		if err != nil {
+			t.Fatalf("the stamped log of %s in pod %s: %v", container, pod, err)
+		}
+		return log
+	}
+	var lines startLines
+	for _, line := range strings.Split(strings.TrimSpace(string(stamped(issuePodStartLiveInit))), "\n") {
+		if at, _, ok := kubeletStamp(line); ok {
+			lines.fillEnd = at
+		}
+	}
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		log := stamped(runtime.IssuePodContainer)
+		lines.connected, lines.spawned, lines.setupDone = time.Time{}, time.Time{}, time.Time{}
+		for _, line := range strings.Split(string(log), "\n") {
+			at, text, ok := kubeletStamp(line)
+			if !ok || !strings.HasPrefix(text, "architect: ") {
+				continue
+			}
+			switch {
+			case lines.connected.IsZero() && strings.Contains(text, "launcher: connected to the daemon"):
+				lines.connected = at
+			case lines.spawned.IsZero() && strings.Contains(text, "[worker-shim] spawned"):
+				lines.spawned = at
+			case lines.setupDone.IsZero() && strings.Contains(text, warmWakeLiveSetupDone):
+				lines.setupDone = at
+			}
+		}
+		if !lines.spawned.IsZero() && (!setup || !lines.setupDone.IsZero()) {
+			if err := os.WriteFile(rolesLog, log, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return lines
+		}
+		if time.Now().After(deadline) {
+			_ = os.WriteFile(rolesLog, log, 0o600)
+			t.Fatalf("pod %s's roles log holds no architect spawn line%s after three minutes; it is in %s", pod, map[bool]string{true: " and setup line", false: ""}[setup], rolesLog)
+		}
+		select {
+		case <-roots.ctx.Done():
+			t.Fatalf("reading pod %s's roles log: %v", pod, roots.ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// kubeletStamp splits a log line the kubelet stamped into its time and its text.
+func kubeletStamp(line string) (time.Time, string, bool) {
+	stamp, text, found := strings.Cut(line, " ")
+	if !found {
+		return time.Time{}, "", false
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	return at, text, true
 }
 
 // podLog is container's whole log in pod of the proof's namespace.

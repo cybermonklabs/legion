@@ -10,6 +10,9 @@ bash scripts/e2e/warm-wake-kind.sh     # → "warm wake kind e2e: PASS in <n>s",
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<64 hex> bash scripts/e2e/warm-wake-kind.sh     # the pods on a named worker image
 WARM_WAKE_LOCAL_IMAGE=1 bash scripts/e2e/warm-wake-kind.sh     # the pods on an image built here from HEAD's merge base and this checkout's legion
 WARM_WAKE_WAKES=3 bash scripts/e2e/warm-wake-kind.sh     # three wakes in turn on the one snapshot, each but the last released before the next
+WARM_WAKE_COLDS=3 bash scripts/e2e/warm-wake-kind.sh     # three more cold starts after the first, each with the repository's cache Ready
+WARM_WAKE_SETUP_SLEEP=9 WARM_WAKE_ROLES_DURING_FILL=1 bash scripts/e2e/warm-wake-kind.sh     # a setup command that sleeps 9 s, and each pod's roles container started beside workspace-init
+WARM_WAKE_CLUSTER_PREFIX=legion-overlap WARM_WAKE_WORK_PARENT=/mnt/scratch bash scripts/e2e/warm-wake-kind.sh     # a cluster named apart from another run's, its volumes under another directory
 ```
 
 How long a wake takes when the issue's new pod starts from a snapshot of a warm fill rather than from an empty volume, and whether the workspace it ends with is the one a cold start gives.
@@ -38,6 +41,12 @@ It starts issue `WARM-1` three times over:
 2. **fill**: a warm fill of the repository through the runtime's own builder, `sandbox.Runtime.NewWarmFill`:
    a claim of the issue volume's class and size, a pod whose one init container is the issue pod's `workspace-init` run as `provision --issue LEGIONWARM-0`, with the issue pod's image, environment, provisioning Secret and cache, and, once that pod succeeded and is deleted, a VolumeSnapshot of the claim on `csi-hostpath-snapclass`, labelled `legion.dev/warm-repository=rust-lang.crates.io-index`, awaited ready to use, after which the claim is deleted.
 3. **wake**: a launch of the same issue, whose pod's ephemeral claim the runtime makes from the newest ready snapshot of the repository (`dataSourceRef`).
+
+With `WARM_WAKE_COLDS=<n>` the driver starts the issue cold `n` more times after the first, `cold2` on, each released before the next and before the fill, so each finds the repository's cache Ready, as a production pod's cold start does, where the first one's `workspace-init` waits for the cache its launch made.
+With `WARM_WAKE_SETUP_SLEEP=<s>` the `legion.yaml` names a `runtime.kubernetes.setup` command that sleeps `s` seconds and prints `legion-e2e-setup-done`, a stand-in for a deployment's skills setup, and with `WARM_WAKE_ROLES_DURING_FILL=1` it turns `roles_during_fill` on, and the driver holds every pod to running its `roles` container as a sidecar beside `workspace-init`.
+For each start the driver reads the `workspace-init` and `roles` logs with the kubelet's timestamps, and the verdict prints, from the pod's creation (whole seconds, as the API server stamps it), the moment of `workspace-init`'s last line, of the architect's `launcher: connected to the daemon` line, of its `[worker-shim] spawned` line, which comes before the setup command runs in the agent's start wrapper, and of the setup's line:
+`TIMES roles-during-fill=<0|1> setup-sleep=<s> start=<name> create-to-roles-s=<s> fill-end-ms=<ms> connected-ms=<ms> spawned-ms=<ms> setup-done-ms=<ms> workspace-init-s=<s>`, `-1` for a line not read.
+The evidence directory keeps each start's `roles` log too.
 
 |check|what it holds|
 |:---|:---|

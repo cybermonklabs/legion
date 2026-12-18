@@ -223,13 +223,14 @@ func issuePodVolume(roots *liveRoots, pod *corev1.Pod) (string, string) {
 
 // awaitRolesRunning reads pod again until its roles container is running, within limit, and
 // answers it as the API server then holds it: a launch returns once the pod's launcher has
-// connected, and the pod it listed may not show the container's start yet.
+// connected, and the pod it listed may not show the container's start yet. The roles container
+// is a main container, or a sidecar among the init containers of a pod under roles_during_fill.
 func awaitRolesRunning(roots *liveRoots, pod *corev1.Pod, limit time.Duration) *corev1.Pod {
 	t := roots.t
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
-		for _, status := range pod.Status.ContainerStatuses {
+		for _, status := range slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses) {
 			if status.Name == runtime.IssuePodContainer && status.State.Running != nil {
 				return pod
 			}

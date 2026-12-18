@@ -9,7 +9,9 @@
 #   cold  its launch through the runtime's Spawn, which finds no warm snapshot and starts on an
 #         empty volume, and whose launch makes the repository cache;
 #         its release through the runtime's ReleaseIssue, the idle release's path, once the cache
-#         is Ready;
+#         is Ready; then WARM_WAKE_COLDS (default 0) more cold starts of the issue, cold2, cold3
+#         and on, each released before the next, which find the cache Ready as a production
+#         pod's cold start does;
 #   fill  a warm fill of the repository through the runtime's own builder (NewWarmFill): a claim
 #         of the issue volume's class and size, filled by a pod whose init container is the issue
 #         pod's workspace-init run for LEGIONWARM-0, then a VolumeSnapshot of that claim,
@@ -25,6 +27,12 @@
 # it is the log that line check would pass over. Each check prints `== <name>`, what it observed
 # and `ok <name> (<s>s)`;
 # the first that fails ends the run non-zero, naming it.
+# For each start it also prints, from the pod's creation, the moments the logs stamp:
+# workspace-init's last line, the architect's launcher connected to the daemon, its shim spawned
+# its agent, and, with WARM_WAKE_SETUP_SLEEP=<seconds>, the end of a runtime.kubernetes.setup
+# command that sleeps that long, a stand-in for a deployment's skills setup.
+# WARM_WAKE_ROLES_DURING_FILL=1 turns runtime.kubernetes.roles_during_fill on, so each pod starts
+# its roles container beside workspace-init; the driver holds every pod to that shape.
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host, as
 #   bash scripts/e2e/warm-wake-kind.sh
@@ -48,6 +56,9 @@
 # with it. WARM_WAKE_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
 # transcript, the legion.yaml, the driver's result, the wake pod's manifest and the three
 # workspace-init logs.
+# WARM_WAKE_CLUSTER_PREFIX (default legion-warm-wake) names the cluster, <prefix>-<pid>, so runs
+# beside another of this script's are told apart, and WARM_WAKE_WORK_PARENT (default /tmp) is where
+# the run's work directory, and so its volumes, go.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -59,6 +70,21 @@ fi
 wakes=${WARM_WAKE_WAKES:-1}
 if ! [[ $wakes =~ ^[1-9][0-9]*$ ]]; then
   echo "WARM_WAKE_WAKES must be a count of wakes, at least 1; it is $wakes" >&2
+  exit 2
+fi
+colds=${WARM_WAKE_COLDS:-0}
+if ! [[ $colds =~ ^[0-9]+$ ]]; then
+  echo "WARM_WAKE_COLDS must be a count of cold starts after the first, 0 or more; it is $colds" >&2
+  exit 2
+fi
+setup_sleep=${WARM_WAKE_SETUP_SLEEP:-0}
+if ! [[ $setup_sleep =~ ^[0-9]+$ ]]; then
+  echo "WARM_WAKE_SETUP_SLEEP must be a count of seconds, 0 or more; it is $setup_sleep" >&2
+  exit 2
+fi
+roles_during_fill=${WARM_WAKE_ROLES_DURING_FILL:-0}
+if [ "$roles_during_fill" != 0 ] && [ "$roles_during_fill" != 1 ]; then
+  echo "WARM_WAKE_ROLES_DURING_FILL must be 0 or 1; it is $roles_during_fill" >&2
   exit 2
 fi
 evidence=${WARM_WAKE_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-warm-wake-evidence.XXXXXXXX)}
@@ -77,8 +103,8 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
 
-cluster=legion-warm-wake-$$
-work=$(mktemp -d "/tmp/legion-e2e-warm-wake.$$.XXXXXXXX")
+cluster=${WARM_WAKE_CLUSTER_PREFIX:-legion-warm-wake}-$$
+work=$(mktemp -d "${WARM_WAKE_WORK_PARENT:-/tmp}/legion-e2e-warm-wake.$$.XXXXXXXX")
 # The free space the run needs on the volumes' host directory: the repository cache's clone, the
 # clone and checkout of two volumes at once (about 8 GB each for rust-lang/crates.io-index), and
 # the snapshot's tarball, with room.
@@ -271,13 +297,15 @@ begin launch
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_RESULT="$result" \
-  -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_WAKES="$wakes" -- \
+  -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_WAKES="$wakes" \
+  -e LEGION_E2E_COLDS="$colds" -e LEGION_E2E_SETUP_SLEEP="$setup_sleep" -e LEGION_E2E_ROLES_DURING_FILL="$roles_during_fill" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout="$1" -test.v -test.run "^TestWarmWakeLive\$"' \
-  "$work/warm-wake.test" "$((30 * (4 + wakes) + 20))m" ||
+  "$work/warm-wake.test" "$((30 * (4 + wakes + colds) + 20))m" ||
   fail "the launch driver failed"
 cp "$work/warm-wake/legion.yaml" "$evidence/legion.yaml"
 cp "$result" "$evidence/result"
 [ "$(result_value wakes)" = "$wakes" ] || fail "the driver made $(result_value wakes) wakes, want $wakes"
+[ "$(result_value colds)" = "$colds" ] || fail "the driver made $(result_value colds) cold starts after the first, want $colds"
 # Each wake's name in the driver's result: wake<n> for each wake but the last, whose pod the checks
 # below read, and wake for the last.
 wake_names=()
@@ -285,8 +313,12 @@ for ((n = 1; n < wakes; n++)); do
   wake_names+=("wake$n")
 done
 wake_names+=(wake)
-for start in cold fill "${wake_names[@]}"; do
+IFS=, read -r -a start_names <<<"$(result_value starts)"
+for start in fill "${start_names[@]}"; do
   cp "$work/$start-workspace-init.log" "$evidence/$start-workspace-init.log"
+done
+for start in "${start_names[@]}"; do
+  cp "$work/$start-roles.log" "$evidence/$start-roles.log"
 done
 issue=$(result_value issue)
 pod=$(result_value wake-pod)
@@ -396,9 +428,15 @@ note "the warm fill's commit $warm_base is an ancestor of it, and $differ files 
 pass
 
 begin verdict
-for start in cold "${wake_names[@]}"; do
+for start in "${start_names[@]}"; do
   echo "START $start pod=$(result_value "$start-pod") data-source=$(result_value "$start-data-source") create-to-roles=$(result_value "$start-create-to-roles")s create-to-init=$(result_value "$start-create-to-init")s workspace-init=$(result_value "$start-run")s claim-to-volume=$(result_value "$start-claim-to-volume")s"
   steps "$evidence/$start-workspace-init.log"
+done
+# The moments each start's logs stamp, in ms from its pod's creation (whole seconds), -1 for one
+# not read: workspace-init's last line, the architect's launcher connected, its shim spawned its
+# agent, its setup command done.
+for start in "${start_names[@]}"; do
+  echo "TIMES roles-during-fill=$roles_during_fill setup-sleep=$setup_sleep start=$start create-to-roles-s=$(result_value "$start-create-to-roles") fill-end-ms=$(result_value "$start-ms-fill-end") connected-ms=$(result_value "$start-ms-connected") spawned-ms=$(result_value "$start-ms-spawned") setup-done-ms=$(result_value "$start-ms-setup-done") workspace-init-s=$(result_value "$start-run")"
 done
 echo "FILL pod=$(result_value fill-pod) workspace-init=$(result_value fill-run)s snapshot=$snapshot snapshot-ready=$(result_value fill-snapshot-ready)s restore-size=$(result_value fill-restore-size)"
 steps "$evidence/fill-workspace-init.log"
