@@ -8,6 +8,7 @@
  */
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
@@ -114,3 +115,10 @@ test(
   },
   rowLimit("short")
 );
+
+test("the rule's committed baseline is empty, so no spec of this tree is allowed an item", () => {
+  // The census refuses a baseline that grows against its base, and that comparison needs the base
+  // commit, which a sandboxed run cannot fetch. This rule's floor needs no base: its baseline is
+  // empty, so a line added to it fails here. Write the spec's declaration instead of a line.
+  expect(readFileSync(`${dispatchPackage}e2e/census-baselines/spec-choices.txt`, "utf8")).toBe("");
+});
