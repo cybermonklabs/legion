@@ -367,15 +367,19 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 		statesLintJob, rerun.id, m.a.branch, lintBefore.checkRunID, lintBefore.conclusion)
 	want := strconv.FormatInt(rerun.id, 10)
 	deadline := time.Now().Add(statesWait)
+	// The kept row and the driver's own read of the settlement off the bus are two observers of
+	// one settlement, neither ordered after the other, so the row waits for both.
 	for {
 		rows, now := r.keptRuns(head)
+		settled := r.bus.settlementsAt(head, terminal)
 		for _, row := range rows {
-			if row.name == statesLintJob && row.checkRunID == want && row.conclusion == "success" {
-				settled := r.bus.settlementsAt(head, terminal)
-				if row.source != "settlement" || row.pullRequest != strconv.Itoa(m.a.number) || len(settled) == 0 {
-					r.fail("row-moves-to-rerun", "acme-lint's row at H is %s after %d settlements naming H since the delivery, want the rerun %d's success written by a settlement of #%d",
-						row, len(settled), rerun.id, m.a.number)
-				}
+			if row.name != statesLintJob || row.checkRunID != want || row.conclusion != "success" {
+				continue
+			}
+			if row.source != "settlement" || row.pullRequest != strconv.Itoa(m.a.number) {
+				r.fail("row-moves-to-rerun", "acme-lint's row at H is %s, want the rerun %d's success written by a settlement of #%d", row, rerun.id, m.a.number)
+			}
+			if len(settled) > 0 {
 				r.note("read back: the listener settled #%d on %s, naming H, and acme-lint's row at H moved to the rerun %d, written by the settlement:\n%s",
 					m.a.number, settled[0].subject, rerun.id, indent(now))
 				return
@@ -383,10 +387,9 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 		}
 		if time.Now().After(deadline) {
 			record, keys := r.recordRuns(m.a.number, head)
-			r.fail("row-moves-to-rerun", "%s after the rerun's terminal delivery acme-lint's row at H is still run %s %s, not the rerun %d's success; "+
-				"the CI record of #%d at H holds %s under %v, and the listener published %d settlements of #%d since the delivery; psql reads:\n%s",
-				statesWait, lintBefore.checkRunID, lintBefore.conclusion, rerun.id, m.a.number, recordLines(record), keys,
-				len(r.bus.settlementsOf(m.a.number, terminal)), m.a.number, indent(now))
+			r.fail("row-moves-to-rerun", "%s after the rerun's terminal delivery acme-lint's row at H is not both the rerun %d's success and named by a settlement of H (%d settlements naming H since the delivery; the row kept at the merge was run %s %s); "+
+				"the CI record of #%d at H holds %s under %v; psql reads:\n%s",
+				statesWait, rerun.id, len(settled), lintBefore.checkRunID, lintBefore.conclusion, m.a.number, recordLines(record), keys, indent(now))
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
