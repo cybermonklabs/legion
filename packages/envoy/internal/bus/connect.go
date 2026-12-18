@@ -302,7 +302,8 @@ func FinalTryRefused(err error) bool {
 // the first error of an error that wraps several (Unwrap() []error). In the form a start's last
 // error takes when it names an earlier refusal beside the error its last try failed with
 // (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
-// chain. FinalTryRefused reads it for a refusal of the credential, and cmd/listener's
+// chain. It is the one reading of "the connect's last try" the bus makes: FinalTryRefused reads it
+// for a refusal of the credential, LastTryError for the last try's error, and cmd/listener's
 // startCredentialRefused for an edge listener's read of the stream that failed at the last try.
 func FinalTryChain(err error) iter.Seq[error] {
 	return func(yield func(error) bool) {
