@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 // The server writes a session record itself when a request names that record's subject as its

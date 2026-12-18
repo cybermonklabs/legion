@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // The races the awareness relay settles, each driven from a hook the service keeps for them

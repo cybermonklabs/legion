@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 // A write through a bucket handle given its caller's context (bus.KeyValue.CreateWithin,

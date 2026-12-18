@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package agentstream_test
 
 import (

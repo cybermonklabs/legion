@@ -1,4 +1,4 @@
-//go:build !race
+//go:build (!race) && testhooks
 
 // This file holds the settlement that stamps more blocks than ygo's default pending queue of
 // 100,000, which the race build does not compile. The regression is an update of more items than

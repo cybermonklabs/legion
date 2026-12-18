@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // One test drives the awareness relay of two processes through randomized interleavings of what

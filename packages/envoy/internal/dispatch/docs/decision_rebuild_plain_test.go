@@ -1,4 +1,4 @@
-//go:build !race
+//go:build (!race) && testhooks
 
 // The decisions step reaches the upload's rebuild only past maxUpdateItems, the fixed decode cap
 // of 1 << 20 items. This history cannot shrink under the race detector. The full-size proof and
