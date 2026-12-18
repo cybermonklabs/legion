@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -29,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -454,11 +454,6 @@ type plan struct {
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
-	// where every claim owes work and no launch is ranked.
-	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
-	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
 	// cacheRepositories is the repositories the runtime keeps a repository cache of: those of the
 	// project's live issue records and of the launches since their last read
 	// (workflowRuntime.cacheRepositories). A daemon with no workflow keeps none.

@@ -200,8 +200,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  Each queue is ordered by the rank admission reads of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, then its board rank, or the board rank alone where the project's stored rank decision says `board_rank_alone`; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
-  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one.
+  An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
@@ -221,11 +220,12 @@ each issue's pod (every role of it alike) and the image probe's.
     A let-out that wins the race with the suspension or stop spends the position.
 
     The kept place is memory-only and ends at the next let-out or ready agent.
-    A daemon restart instead restores launches in the rank of their issues and, within one rank, in the order of their owed work.
+    A daemon restart instead restores launches in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
-  - A start that waits 10 minutes from when it was first owed (`claims.start_owed_since`) leaves the pacing then, outside the rate, whatever waits ahead of it (`startOwedBound`, `internal/supervise/wake_place.go`), and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate` at warning level with the claim, its `issue` and how long it `waited`.
-    At a boot this lets out at once every restored launch first owed more than 10 minutes before.
+  - The pacing reads no rank.
+    Where shared effective delivery rank orders a queue, the saved sequence orders only launches of equal rank in that queue.
+    A launch of higher effective delivery rank goes first there.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
