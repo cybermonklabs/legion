@@ -235,8 +235,9 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 //
 // While the all-kind index is missing, each body scan reads its kind's own index on either path and
 // supplies that scan's score (bm25_get_current_score), on its own kind's statistics; a title-only
-// candidate is scored from its text on its kind's text index if that index exists, and has no text
-// score otherwise. The list's other keys (written_at, kind, id) order equal scores.
+// candidate, and a kind's condition-first row (searchBM25ConditionFirst), is scored from its text on
+// its kind's text index if that index exists, and has no text score otherwise. The list's other
+// keys (written_at, kind, id) order equal scores.
 //
 // The body list holds the candidates the body scans found, by the score the read gives each
 // (above). The title list holds every candidate whose name holds every word of the query, whichever
@@ -335,8 +336,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	var lists []string
 	if len(scans) > 0 {
 		// A candidate a body scan found carries the score that scan gives it
-		// (searchBM25BodyScan). A title-only candidate is scored from its text on the index over
-		// every kind, or, while that index is missing, on its kind's own index if that exists.
+		// (searchBM25BodyScan). A title-only candidate, and a kind's condition-first row
+		// (searchBM25ConditionFirst), is scored from its text on the index over every kind, or,
+		// while that index is missing, on its kind's own index if that exists.
 		score := "coalesce(c.score, " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
@@ -684,8 +686,9 @@ func searchBM25RescoredScan(scan string, depth int) string {
   limit %[4]d)`, scan, depth, searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
 }
 
-// searchBM25KindScore scores a title-only candidate on its own built kind index when the all-kind
-// index is missing. If its kind's body index is absent, it has no text score, and the title list
+// searchBM25KindScore scores a title-only candidate, and a kind's condition-first row
+// (searchBM25ConditionFirst), on its own built kind index when the all-kind index is missing. If
+// its kind's body index is absent, it has no text score, and the title list
 // orders it after candidates with the same name score and a text score. Each kind's index has its
 // own corpus statistics, so scores across kinds compare less well than on the all-kind index.
 func searchBM25KindScore(scored []string) string {
