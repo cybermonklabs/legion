@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A child carrying the `legion` label whose `todo` the daemon refuses is no longer taken into its
+    parent's tree. With the parent-status rule off for a project, Dispatch judges no status write
+    on a child, so a `todo` that no writer of a child's status made reaches the daemon, which
+    records nothing for it. Admission then put such a labelled child as a root of its own, and its
+    sweep adopted that root into the parent's live tree, whoever set it `todo`. Admission now
+    puts no root for a child of a live tree that the workflow did not record, on the live event
+    and at the boot's listing.
+time: 2026-12-18T19:39:07Z
+custom:
+    Issue: INFRA-3570
