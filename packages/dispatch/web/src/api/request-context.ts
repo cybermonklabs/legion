@@ -67,7 +67,8 @@ export type ReadOrigin = AdmissionOrigin;
  * person's read takes the place of the view's own read while that waits for its start
  * (`features/agent-view/useAgentStream.ts`). So does a background read of a GitHub snippet, which
  * no query makes either: it ends once no drawing waits on it (`readOutsideQueries` in
- * `api/read-purpose.ts`).
+ * `api/read-purpose.ts`), and a drawing that joins it while a scope is open promotes it
+ * (`joinOutsideRead`).
  */
 export interface ReadOwner {
   readonly promoted: AbortSignal;

@@ -97,6 +97,8 @@
  * itself (`promoteFetchOut`). The thread list's Show the next 20 and a failed read's Retry both
  * join a fetch this way. An automatic refetch keeps its background purpose while the failure
  * and Retry stay drawn. Retry is busy only while a person waits on the fetch (`personWaitsOn`).
+ * A GitHub snippet drawn while a scope is open that joins its read still out, which no query
+ * makes, promotes that read the same way (`joinOutsideRead`).
  * A fetch the network paused as it started has no read yet.
  * Its function has not run.
  * A person's read that meets it marks that fetch unless its metadata already names an initial
@@ -395,8 +397,8 @@ const readPurposes = new WeakMap<QueryClient, ReadPurposes>();
  *  (`readOutsideQueries`). */
 let pagePurposes: ReadPurposes | undefined;
 
-/** A signal nothing aborts: a read made outside every query is never promoted, and is targeted
- *  from the start (`readOutsideQueries`). */
+/** A signal nothing aborts: a read made outside every query is targeted from the start
+ *  (`readOutsideQueries`). */
 const NEVER = new AbortController().signal;
 
 /** The queries whose fetch began during the callback of an interval TanStack set, while that
@@ -922,10 +924,13 @@ export function openPageLoadScope(client: QueryClient): void {
  * decide as it starts. Where a scope of the page's client is open, the read takes that scope's
  * purpose, and the scope takes the read until it settles. Otherwise it is a targeted background
  * read: it waits for the browser's budget of background starts, and once `ended` aborts, a wait to
- * send ends without sending. Answers what `send` answers.
+ * send ends without sending. Once `promoted` aborts, a person waits on it (`joinOutsideRead`): a
+ * wait for its start ends at once, and its attempts name `interactive` from then on. Answers what
+ * `send` answers.
  */
 export function readOutsideQueries<T>(
   ended: AbortSignal,
+  promoted: AbortSignal,
   send: (reader: DispatchApiClient) => Promise<T>
 ): Promise<T> {
   const scope = pagePurposes?.scopeNow();
@@ -938,7 +943,7 @@ export function readOutsideQueries<T>(
             query: {
               composing: () => {},
               ended,
-              promoted: NEVER,
+              promoted,
               released: ended,
               targeted: NEVER,
             },
@@ -948,6 +953,18 @@ export function readOutsideQueries<T>(
   );
   scope?.join(read);
   return read;
+}
+
+/** Joins `read`, a read made outside every query (`readOutsideQueries`) that a caller meets again
+ *  while it is out, to the scope of the page's client open now, as a person's read that meets a
+ *  query's background fetch joins that fetch: `promote` aborts the read's `promoted`, so a
+ *  background read still waiting for its start goes at once, and the scope takes the read until it
+ *  settles. With no scope open, the read stays as it is. */
+export function joinOutsideRead(read: Promise<unknown>, promote: () => void): void {
+  const scope = pagePurposes?.scopeNow();
+  if (scope === undefined) return;
+  promote();
+  scope.join(read);
 }
 
 /** Opens a person's scope on `client`, as a press does (`watchReadGestures`): for a component

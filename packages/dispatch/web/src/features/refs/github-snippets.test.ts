@@ -10,7 +10,12 @@ import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
 import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import { DispatchQueryClient } from "../../api/query-client";
-import { openPageLoadScope, READ_SCOPE_QUIET_MS, useReadScopeHold } from "../../api/read-purpose";
+import {
+  openInteractiveScope,
+  openPageLoadScope,
+  READ_SCOPE_QUIET_MS,
+  useReadScopeHold,
+} from "../../api/read-purpose";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,
@@ -391,8 +396,9 @@ function onMain(name: string): GitHubLineLink {
 // the page's first load lasts reads `initial`, which waits for no budget. Once the page-load scope
 // has closed, a link drawn reads in the background: it waits for the browser's budget of
 // background starts, a cancel of its one drawing calls it off before anything of it goes out,
-// and once it has its start it goes as `background`.
-test("a snippet drawn after the page-load scope closes is sent as background, once it has its start", async () => {
+// and once it has its start it goes as `background`. A person's press that draws a link again
+// while its read waits for its start makes that read theirs: it goes at once, as `interactive`.
+test("a snippet drawn after the page-load scope closes is sent as background, once it has its start, and as interactive once a press draws it again", async () => {
   setGitHubSnippetReader("page-load-scope-reader");
   const sent: { readonly blob: string | null; readonly read: string | null }[] = [];
   answerRequests(
@@ -445,6 +451,16 @@ test("a snippet drawn after the page-load scope closes is sent as background, on
       { blob: "main/a.md", read: "initial" },
       { blob: "main/c.md", read: "background" },
     ]);
+
+    const waiting = requestGitHubSnippet(onMain("d.md"), () => {});
+    await until("the read of d.md asks for its start", () => asked.length === 3);
+    openInteractiveScope(queryClient);
+    await drawnFor(onMain("d.md"));
+    waiting();
+    expect({ asked: asked.length, sent: sent.slice(2) }).toEqual({
+      asked: 3,
+      sent: [{ blob: "main/d.md", read: "interactive" }],
+    });
   } finally {
     jest.useRealTimers();
     hold.unmount();

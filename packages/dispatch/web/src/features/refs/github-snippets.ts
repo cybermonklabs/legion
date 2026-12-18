@@ -34,7 +34,7 @@ import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts"
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
-import { readOutsideQueries } from "../../api/read-purpose";
+import { joinOutsideRead, readOutsideQueries } from "../../api/read-purpose";
 import {
   borderDefault,
   linkText,
@@ -344,13 +344,16 @@ const answers = new Map<
     readonly repositoryId: string | null;
   }
 >();
-/** One read of a snippet: the drawings that wait on it, the invalidation serial it began at, and
- *  what ends it once no drawing waits on it (`readOutsideQueries`): a background read that waits
- *  for its start then ends without sending. */
+/** One read of a snippet: the drawings that wait on it, the invalidation serial it began at, what
+ *  ends it once no drawing waits on it (`readOutsideQueries`), so a background read that waits for
+ *  its start then ends without sending, what makes it a person's read once a drawing joins it while
+ *  a scope is open (`joinOutsideRead`), and the read itself. */
 type SnippetRead = {
   readonly waiting: Set<SnippetDraw>;
   readonly serial: number;
   readonly ended: AbortController;
+  readonly promoted: AbortController;
+  readonly read: Promise<unknown>;
 };
 /** The read a drawing of each key joins. */
 const reading = new Map<string, SnippetRead>();
@@ -427,20 +430,23 @@ function startSnippet(drawing: SnippetDraw): void {
   }
   let pending = reading.get(key);
   if (pending === undefined || pending.serial < targetedInvalidatedAt) {
-    pending = { ended: new AbortController(), serial, waiting: new Set() };
-    reading.set(key, pending);
-    inFlight.add(pending);
-    const started = pending;
+    const ended = new AbortController();
+    const promoted = new AbortController();
     const requestStart = Date.now();
     // A snippet is read as its link is drawn: for the page's first load, or for a person's press or
     // navigation, where one of those scopes is open as it starts, and otherwise in the background.
-    readOutsideQueries(started.ended.signal, (reader) =>
+    const read = readOutsideQueries(ended.signal, promoted.signal, (reader) =>
       reader.getGitHubSnippet(link.owner, link.repo, {
         blob: link.blob,
         from: link.from,
         ...(link.to === link.from ? {} : { to: link.to }),
       })
-    ).then(
+    );
+    const started: SnippetRead = { ended, promoted, read, serial, waiting: new Set() };
+    pending = started;
+    reading.set(key, started);
+    inFlight.add(started);
+    read.then(
       (answer) => {
         // A read a newer one replaced still answers its own drawings, and leaves the key's
         // entry and retained answer to the newer read.
@@ -487,6 +493,12 @@ function startSnippet(drawing: SnippetDraw): void {
         }
       }
     );
+  } else {
+    // A drawing that joins a read already out while one of the page's scopes is open (its first
+    // load, or a person's press or navigation) makes a background read theirs, as a person's read
+    // that meets a query's background fetch does: it no longer waits for the budget.
+    const joined = pending;
+    joinOutsideRead(joined.read, () => joined.promoted.abort());
   }
   pending.waiting.add(drawing);
 }
