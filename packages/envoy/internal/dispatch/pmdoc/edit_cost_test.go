@@ -1027,8 +1027,8 @@ func readBackShapes() []verbatimShape {
 	return shapes
 }
 
-// htmlStartRow is a start of a block of HTML that outlives a blank line (kinds 1 to 5,
-// HTMLBlockStartOutlivingABlankLine): its kind, the value that opens it, and the inlines that
+// htmlStartRow is a start of a block of HTML that outlives a blank line (CommonMark's kinds 1 to
+// 5, htmlFlowKind): its kind, the value that opens it, and the inlines that
 // write it closed in the middle of a line of text, where no line opens a block of HTML.
 type htmlStartRow struct {
 	kind   int

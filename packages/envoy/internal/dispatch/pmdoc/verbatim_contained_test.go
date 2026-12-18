@@ -183,7 +183,7 @@ func narrowedLeakingProbes() []narrowedProbe {
 }
 
 // narrowedHTMLBlockStartRows are the rows of a start of a block of HTML that outlives a blank
-// line - kinds 1, 2, 3, 4 and 5, which HTMLBlockStartOutlivingABlankLine names - each start a row
+// line - CommonMark's kinds 1, 2, 3, 4 and 5 (htmlFlowKind) - each start a row
 // of its own. Such a block runs to an end marker of its own and takes every line up to it, blank
 // lines among them, so a block holding one at the start of a line swallows the block after it,
 // which is why a marked block is read together with its follower.

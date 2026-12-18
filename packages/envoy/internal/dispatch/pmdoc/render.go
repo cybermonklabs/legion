@@ -208,9 +208,9 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 
 // renderBlockAlone is the render of a document made to hold one top-level block and nothing the
 // block does not hold - the read-back of that block alone (ReadBackBlock, blockPaddingCounts,
-// readBackBlock) - which is no render of a whole document: it calls neither the count the
-// edit-cost probe keeps (observeWholeRender) nor the hook a process installs (OnWholeRender),
-// both of which renderDocument calls and both of which count whole documents alone.
+// readBackBlock) - which is no render of a whole document: it does not call the count the
+// edit-cost probe keeps (observeWholeRender), which renderDocument calls and which counts whole
+// documents alone.
 func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
 	return renderTree(doc, spanCells, true, false)
 }
@@ -222,7 +222,6 @@ func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
 // ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	observeWholeRender()
-	countWholeRender()
 	return renderTree(doc, spanCells, validate, recordLayout)
 }
 
@@ -440,7 +439,6 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
-	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {

@@ -19,8 +19,8 @@ import (
 // Each per-block value a caller of this package keeps is one more slice below, dense where every
 // block holds a value and sparse, under the block's index, where few do: the cells its tables'
 // spans charged, the elements it holds that this build cannot create, its stored-ask attribute
-// inputs, its canonical ask wording and digests, its check marks, its question blocks and its
-// reader state. A value is written where the layout writes the block (Layout.appendRendered, which
+// inputs, its check marks, its question blocks and its reader state. A value is written where the
+// layout writes the block (Layout.appendRendered, which
 // the whole render and a splice's rendered block share, and Layout.measure), and a splice takes it
 // into the new layout: for a kept block where splicer.keepRun and splicer.carry take the values
 // below, and for a rendered one where splicer.render and splicer.measure record them.

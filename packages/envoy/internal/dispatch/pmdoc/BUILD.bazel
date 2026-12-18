@@ -134,7 +134,6 @@ go_library(
         "version_source.go",
         "walk.go",
         "whole_addresses.go",
-        "whole_render.go",
         "work.go",
     ],
     embedsrcs = [

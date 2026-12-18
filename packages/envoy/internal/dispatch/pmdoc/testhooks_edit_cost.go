@@ -2,12 +2,10 @@ package pmdoc
 
 import (
 	"bytes"
-	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -219,13 +217,6 @@ func (editCostPrimitives) WholeWork(run func()) (int, int) {
 	return count.checks, count.renders
 }
 
-// RenderActivityForTest runs run and answers how many whole renders (renderDocument),
-// renderer.block calls, and whole parses (Parse/ParseRendering) ran on this goroutine.
-func RenderActivityForTest(run func()) (wholeRenders, blockRenders, parses int) {
-	count := measureWholeWork(run)
-	return count.renders, count.blocks, count.parses
-}
-
 func measureWholeWork(run func()) wholeWork {
 	count := &wholeWork{}
 	id := goroutineID()
@@ -245,15 +236,15 @@ func measureWholeWork(run func()) wholeWork {
 }
 
 // wholeWork is the work one measurement call counts on its own goroutine: RefuseMisreadWrite's
-// whole checks, whole documents rendered, renderer.block invocations, and whole parses.
-type wholeWork struct{ checks, renders, blocks, parses int }
+// whole checks and the whole documents rendered.
+type wholeWork struct{ checks, renders int }
 
-// wholeWorkScopes is how many WholeWork or RenderActivityForTest calls are running. While none
+// wholeWorkScopes is how many WholeWork calls are running. While none
 // is - every process but a test that counts, and every goroutine of a test process while it is
 // not counting - the observers below read one atomic counter and return.
 var wholeWorkScopes atomic.Int64
 
-// wholeWorkCounts is the counts of each running WholeWork or RenderActivityForTest call, under
+// wholeWorkCounts is the counts of each running WholeWork call, under
 // the id of the goroutine running it: a test counts the work of its own goroutine alone, so it
 // counts none of what the tests beside it do (every one of them runs in parallel).
 var wholeWorkCounts sync.Map
@@ -263,20 +254,6 @@ var wholeWorkCounts sync.Map
 func observeWholeRender() {
 	if count := countingWholeWork(); count != nil {
 		count.renders++
-	}
-}
-
-// observeBlockRender records every entry to renderer.block.
-func observeBlockRender() {
-	if count := countingWholeWork(); count != nil {
-		count.blocks++
-	}
-}
-
-// observeParse records every entry to Parse or ParseRendering.
-func observeParse() {
-	if count := countingWholeWork(); count != nil {
-		count.parses++
 	}
 }
 
@@ -316,135 +293,4 @@ func goroutineID() uint64 {
 		return 0
 	}
 	return id
-}
-
-// TransactionReaderFlagsForTest lists the flags recorded from the live document's blocks.
-func (l *Layout) TransactionReaderFlagsForTest() []int {
-	if l == nil {
-		return nil
-	}
-	return append([]int(nil), l.readerRefused...)
-}
-
-// AddedBytesForTest reports the storage of the layout's added per-block records. As layoutSize
-// does, it counts slice capacities and retained payloads, not allocator rounding or map slack.
-// Parts that use no resident field (the index streams its rows and pools its permutation)
-// deliberately report zero. Packed flags are charged once, under "reads back". A node subtree a
-// record retains - a narrowed block as written, an ask's wording facts - is charged once, under
-// the first part that holds it, however many records point at it.
-func (l *Layout) AddedBytesForTest() (int, map[string]int) {
-	parts := map[string]int{
-		"span charges": 0, "spanless padding": 0, "padding": 0, "weights": 0,
-		"node counts": 0, "task counts": 0, "reads back": 0, "measurement parse": 0,
-		"uncreatable elements": 0, "footnote labels": 0, "stored ask attributes": 0,
-		"ask wording digests": 0, "marked check": 0, "transaction reader": 0,
-		"pointer counts": 0, "mention candidates": 0, "declared question blocks": 0,
-		"since": 0, "cached sums": 0, "node flags": 0, "parents": 0,
-		"changed versions": 0, "other renderer": 0, "joined": 0, "cache stand": 0,
-		"offset permutation": 0, "innermost holders": 0, "re-read cache": 0,
-		"narrowed nodes": 0,
-	}
-	if l == nil {
-		return 0, parts
-	}
-	records := cap(l.blocks)
-	word := int(unsafe.Sizeof(int32(0)))
-	parts["spanless padding"] = records * word
-	parts["padding"] = records * 2 * word
-	parts["weights"], parts["node counts"] = records*word, records*word
-	parts["task counts"] = records * 2 * word
-	parts["reads back"] = records * int(unsafe.Sizeof(blockRecordFlags(0)))
-	parts["cached sums"] = sliceBytesForTest(l.blocks) - records*(7*word+int(unsafe.Sizeof(blockRecordFlags(0))))
-	parts["since"] = sliceBytesForTest(l.since)
-	parts["span charges"] = sliceBytesForTest(l.charges)
-	parts["transaction reader"] = sliceBytesForTest(l.readerRefused)
-	parts["transaction reader"] += sliceBytesForTest(l.readerErrors)
-	for _, err := range l.readerErrors {
-		if err != nil {
-			parts["transaction reader"] += len(err.Error())
-			if typ := reflect.TypeOf(err); typ.Kind() == reflect.Pointer {
-				parts["transaction reader"] += int(typ.Elem().Size())
-			}
-		}
-	}
-	parts["uncreatable elements"] = sliceBytesForTest(l.uncreatable)
-	for _, block := range l.uncreatable {
-		parts["uncreatable elements"] += sliceBytesForTest(block.elements)
-	}
-	parts["footnote labels"] = sliceBytesForTest(l.labels) + sliceBytesForTest(l.sources)
-	for _, block := range l.labels {
-		parts["footnote labels"] += stringSliceBytesForTest(block.labels)
-	}
-	for _, block := range l.sources {
-		parts["footnote labels"] += stringSliceBytesForTest(block.labels)
-	}
-	seen := map[*Node]bool{}
-	parts["narrowed nodes"] = sliceBytesForTest(l.marked)
-	for _, block := range l.marked {
-		parts["narrowed nodes"] += nodeBytesForTest(block.node, seen)
-	}
-	parts["stored ask attributes"] = sliceBytesForTest(l.askAttributes)
-	parts["marked check"] = sliceBytesForTest(l.checkMarks)
-	for _, block := range l.checkMarks {
-		parts["marked check"] += stringSliceBytesForTest(block.ids)
-	}
-	parts["mention candidates"] = sliceBytesForTest(l.carried)
-	parts["declared question blocks"] = sliceBytesForTest(l.questions)
-	for _, block := range l.questions {
-		parts["declared question blocks"] += len(block.question.ID) + len(block.question.CopiedFrom)
-	}
-	parts["stored readings"] = sliceBytesForTest(l.stored)
-	for _, block := range l.stored {
-		parts["stored readings"] += sliceBytesForTest(block.found) + stringSliceBytesForTest(block.spreads) +
-			sliceBytesForTest(block.read) + sliceBytesForTest(block.writtenSpreads) + sliceBytesForTest(block.readSpreads)
-		for _, spread := range block.readSpreads {
-			parts["stored readings"] += sliceBytesForTest(spread)
-		}
-	}
-	return len(l.ends), parts
-}
-
-// nodeBytesForTest is what the subtree under node holds that seen does not hold already: each
-// node, its text, its marks, its children's slice and its typed attributes. It adds the subtree
-// to seen, so a subtree two records retain is charged once.
-func nodeBytesForTest(node *Node, seen map[*Node]bool) int {
-	if node == nil || seen[node] {
-		return 0
-	}
-	seen[node] = true
-	bytes := int(unsafe.Sizeof(*node)) + len(node.Text) + sliceBytesForTest(node.Marks) +
-		sliceBytesForTest(node.Children) + blockValuesBytesForTest(node.Attrs.Block)
-	for _, child := range node.Children {
-		bytes += nodeBytesForTest(child, seen)
-	}
-	return bytes
-}
-
-// blockValuesBytesForTest is what a typed block's attributes hold: each name, and each value's
-// interface word pair, with a string's bytes and a list's strings.
-func blockValuesBytesForTest(values BlockValues) int {
-	bytes := 0
-	for name, value := range values {
-		bytes += len(name) + int(unsafe.Sizeof(value))
-		switch value := value.(type) {
-		case string:
-			bytes += len(value)
-		case []string:
-			bytes += stringSliceBytesForTest(value)
-		}
-	}
-	return bytes
-}
-
-func sliceBytesForTest[T any](values []T) int {
-	var value T
-	return cap(values) * int(unsafe.Sizeof(value))
-}
-
-func stringSliceBytesForTest(values []string) int {
-	bytes := sliceBytesForTest(values)
-	for _, value := range values {
-		bytes += len(value)
-	}
-	return bytes
 }
