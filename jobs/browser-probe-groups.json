@@ -955,5 +955,10 @@
     "entry": "e2e/live-box-typing.e2e.ts",
     "dist": "dist-main",
     "titles": null
+  },
+  {
+    "label": "v264t-undo-trace",
+    "entry": "e2e/undo-reveal-trace.e2e.ts",
+    "titles": null
   }
 ]
