@@ -83,9 +83,10 @@ const STRIP_COUNT = `text-lg leading-none tabular-nums ${textPrimaryOnCanvas}`;
  *  and 28 px from `md` up elsewhere. */
 const STRIP_BAR = `h-11 rounded-md md:h-7 touch-floor:h-11 ${surfaceMutedBg}`;
 
-/** The legend's line, under the bar: one line of 16 px that never wraps, kept whether or not the
- *  bar draws the names itself. */
-const STRIP_LEGEND = `mt-2 h-4 text-xs leading-4 ${textSecondaryOnCanvas}`;
+/** The legend's lines, under the bar, kept whether or not the bar draws the names itself: below
+ *  `md`, two lines of 16 px, which hold every status's name whole on a phone, where no name has a
+ *  tooltip; from `md` up one line of 16 px that never wraps. */
+const STRIP_LEGEND = `mt-2 h-8 overflow-hidden text-xs leading-4 md:h-4 ${textSecondaryOnCanvas}`;
 
 /** The test id both forms of the strip carry, so a test reads the one box in each. */
 export const STRIP_TEST_ID = "issues-table-status";
@@ -101,9 +102,10 @@ export const STRIP_TEST_ID = "issues-table-status";
  * count or a name still wider than its segment ends in an ellipsis inside it. Every segment keeps
  * its status's name and its count as its tooltip, and as its accessible name where it draws its
  * count alone, so every status stays in sight and named and nothing scrolls sideways. The legend
- * is one line too, whose names end in an ellipsis where the box is narrower than them all, and
- * its line stands under the bar whether or not it is drawn, so the strip is one height whichever
- * the bar draws and whatever it counts.
+ * keeps two lines below `md`, on which the names wrap whole, and one line from `md` up, whose
+ * names end in an ellipsis where the box is narrower than them all; its lines stand under the bar
+ * whether or not it draws them, so the strip is one height whichever the bar draws and whatever
+ * it counts.
  */
 export function IssueTableStatus({
   table,
@@ -215,16 +217,16 @@ export function IssueTableStatus({
         })}
       </fieldset>
       {/* The names the segments no longer draw, in the bar's order, each beside a swatch of its
-          status's colour, on the one line the strip keeps for them. Each segment keeps its name
-          as its accessible name and its tooltip, so the legend is for the eye alone. */}
-      <ul aria-hidden className={`flex gap-x-3 ${STRIP_LEGEND}`}>
+          status's colour, on the lines the strip keeps for them. Each segment keeps its name as
+          its accessible name and its tooltip, so the legend is for the eye alone. */}
+      <ul aria-hidden className={`flex flex-wrap gap-x-3 md:flex-nowrap ${STRIP_LEGEND}`}>
         {namesOverflow
           ? shown.map((status) => (
-              <li className="flex min-w-0 items-center gap-1" key={status}>
+              <li className="flex items-center gap-1 md:min-w-0" key={status}>
                 <span
                   className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
                 />
-                <span className="truncate">{statusLabel(status)}</span>
+                <span className="whitespace-nowrap md:truncate">{statusLabel(status)}</span>
               </li>
             ))
           : null}

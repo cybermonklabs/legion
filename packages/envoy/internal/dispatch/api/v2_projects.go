@@ -716,10 +716,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		// caller that sent `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one
 		// (readPriorityTrees, readPriorityReferences).
 		s.readPriorityTrees(r, answer.Items)
-		if err := s.readPriorityReferences(r, answer.Items); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		s.readPriorityReferences(r, answer.Items)
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject

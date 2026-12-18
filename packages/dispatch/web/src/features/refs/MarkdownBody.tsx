@@ -11,12 +11,7 @@ import { type ReactNode, useCallback, useMemo, useRef } from "react";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
-import {
-  loadedEngine,
-  type MarkdownEngine,
-  markdownClassName,
-  type SoftBreaks,
-} from "./markdown-engine";
+import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -56,7 +51,7 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
@@ -67,7 +62,13 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, be
 /** The body as the documents' editor draws it (`variant="editor"`): each node as the schema writes
  *  it, with no tight list's paragraph unwrapped and no task's box drawn, since the editor's own
  *  DOM keeps both as the schema writes them. */
-const paintAsEditor: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+const paintAsEditor: PaintMarkdown = (
+  element,
+  parsed,
+  { serializer },
+  taskComments,
+  beforeAttach
+) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
@@ -79,21 +80,16 @@ const paintAsEditor: PaintMarkdown = (element, parsed, serializer, taskComments,
  * the same text (`@legion/proof-editor/reference-titles`'s `serializeWithTitles`): the title in
  * place, the stored words hidden beside it. A title is put in after the pass over the fragment
  * (`beforeAttach`), which takes every `dispatch://` link of a body whose references are not
- * linked out and would take the title's link with it. The engine that drew the tree is the one
- * loaded (`loadedEngine`), whose `renderSpec` opens a node that holds a title.
+ * linked out and would take the title's link with it. The engine's `renderSpec` opens a node that
+ * holds a title as its serializer opens it.
  */
 function paintAsEditorWith(titles: ReferenceTitles): PaintMarkdown {
-  return (element, parsed, serializer, taskComments, beforeAttach) => {
-    const engine = loadedEngine();
-    if (engine === undefined) {
-      paintAsEditor(element, parsed, serializer, taskComments, beforeAttach);
-      return;
-    }
+  return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
     const slots: [HTMLElement, ReferenceTarget][] = [];
     const fragment = serializeWithTitles(
       drawnTree(parsed, taskComments),
       serializer,
-      engine.renderSpec,
+      renderSpec,
       titles,
       document,
       (target) => {

@@ -143,9 +143,10 @@ export interface TextblockCandidate extends ReferenceCandidate {
 }
 
 /**
- * The candidates of one text block, in the block's own offsets. The text read is the block's with
- * code and links masked, so it is as long as the block's own text and a candidate's offsets are
- * its positions. A link is read by the rule every reader of a record reads one by
+ * The candidates of one text block, in the block's own offsets and in the order they stand in it.
+ * The text read is the block's with code and links masked, so it is as long as the block's own
+ * text and a candidate's offsets are its positions. A link is read by the rule every reader of a
+ * record reads one by
  * (`@legion/contracts`'s `referenceReading`): one whose text is its own address - the autolink a
  * document stores as `[dispatch://…](dispatch://…)` - is one candidate of that address; one whose
  * words are a mention - they open with the mention sign, with no code among them and no formatting
@@ -154,7 +155,7 @@ export interface TextblockCandidate extends ReferenceCandidate {
  * keeps those words and is never drawn over. A hard break holds no mark, so a link whose words one
  * cuts is a run of text on each side of it with the same link, which is read as the one link it is
  * (`HARD_BREAK_PIECE`). A code block holds no candidate: its caller passes none
- * (`hasReferenceTitles`).
+ * (`readsReferences`).
  */
 export function textblockCandidates(
   block: ProseMirrorNode,
@@ -205,7 +206,7 @@ export function textblockCandidates(
     text += mask === undefined ? childText : mask.repeat(childText.length);
   });
 
-  const found: { start: number; end: number; key: string; mention: boolean }[] = [];
+  const found: Omit<TextblockCandidate, "marks">[] = [];
   let reached = 0;
   for (const candidate of scan(text)) {
     if (
@@ -238,6 +239,10 @@ export function textblockCandidates(
     }
   }
 
+  // The scan's candidates and the links' are read apart, and a link's text is masked from the
+  // scan, so the two never overlap; one order serves both callers, the editor's decoration set and
+  // the drawing that walks the block from its start (`serializeWithTitles`).
+  found.sort((one, other) => one.start - other.start);
   return found.map((candidate) => ({
     ...candidate,
     // A link's marks but the link itself, so the title stands beside its anchor, never inside
@@ -295,12 +300,15 @@ export function drawReferenceTitle(
   return drawn;
 }
 
-/** One text block's candidates `titles` draws as titles, each with its target and where its
- *  title ends (`titleEnd`), in order. */
-function drawnCandidates(
-  block: ProseMirrorNode,
-  titles: ReferenceTitles
-): { candidate: TextblockCandidate; end: number; target: ReferenceTarget }[] {
+/** A candidate `titles` draws as a title, with its target and where its title ends (`titleEnd`). */
+interface DrawnCandidate {
+  readonly candidate: TextblockCandidate;
+  readonly end: number;
+  readonly target: ReferenceTarget;
+}
+
+/** One text block's candidates `titles` draws as titles, in order. */
+function drawnCandidates(block: ProseMirrorNode, titles: ReferenceTitles): DrawnCandidate[] {
   if (!readsReferences(block)) return [];
   const drawn = [];
   for (const candidate of textblockCandidates(block, titles.scan)) {
@@ -332,46 +340,49 @@ export function serializeWithTitles(
   document: Document,
   title: (target: ReferenceTarget) => Node
 ): DocumentFragment {
-  const opened = (node: ProseMirrorNode): { outer: Node; content: HTMLElement | null } => {
-    const toDOM = serializer.nodes[node.type.name];
-    if (toDOM === undefined) return { content: null, outer: serializer.serializeNode(node) };
-    const { contentDOM, dom } = renderSpec(document, toDOM(node), null, node.attrs);
-    let outer: Node = dom;
-    for (let at = node.marks.length - 1; at >= 0; at -= 1) {
-      const mark = node.marks[at];
-      const markToDOM = mark === undefined ? undefined : serializer.marks[mark.type.name];
-      if (mark === undefined || markToDOM === undefined) continue;
-      const wrap = renderSpec(document, markToDOM(mark, node.isInline), null, mark.attrs);
-      (wrap.contentDOM ?? wrap.dom).appendChild(outer);
-      outer = wrap.dom;
-    }
-    return { content: contentDOM ?? null, outer };
-  };
-  const inMarks = (inner: Node, marks: readonly Mark[]): Node => {
+  // `inner` inside each of `marks`, the first outermost, as the serializer wraps a node in its
+  // marks; `inline` is what a mark's own rendering is told of what it wraps.
+  const inMarks = (inner: Node, marks: readonly Mark[], inline: boolean): Node => {
     let outer = inner;
     for (let at = marks.length - 1; at >= 0; at -= 1) {
       const mark = marks[at];
       const markToDOM = mark === undefined ? undefined : serializer.marks[mark.type.name];
       if (mark === undefined || markToDOM === undefined) continue;
-      const wrap = renderSpec(document, markToDOM(mark, true), null, mark.attrs);
+      const wrap = renderSpec(document, markToDOM(mark, inline), null, mark.attrs);
       (wrap.contentDOM ?? wrap.dom).appendChild(outer);
       outer = wrap.dom;
     }
     return outer;
+  };
+  const opened = (node: ProseMirrorNode): { outer: Node; content: HTMLElement | null } => {
+    const toDOM = serializer.nodes[node.type.name];
+    if (toDOM === undefined) return { content: null, outer: serializer.serializeNode(node) };
+    const { contentDOM, dom } = renderSpec(document, toDOM(node), null, node.attrs);
+    return { content: contentDOM ?? null, outer: inMarks(dom, node.marks, node.isInline) };
+  };
+  // Each text block is scanned once, however many of its ancestors ask whether it holds a title.
+  const drawnOf = new Map<ProseMirrorNode, DrawnCandidate[]>();
+  const drawnIn = (block: ProseMirrorNode): DrawnCandidate[] => {
+    let drawn = drawnOf.get(block);
+    if (drawn === undefined) {
+      drawn = drawnCandidates(block, titles);
+      drawnOf.set(block, drawn);
+    }
+    return drawn;
   };
   const holdsTitles = (node: ProseMirrorNode): boolean => {
     let holds = false;
     node.descendants((child) => {
       if (holds) return false;
       if (!child.isTextblock) return true;
-      holds = drawnCandidates(child, titles).length > 0;
+      holds = drawnIn(child).length > 0;
       return false;
     });
     return holds;
   };
   const append = (parent: Node, node: ProseMirrorNode): void => {
     if (node.isTextblock) {
-      const drawn = drawnCandidates(node, titles);
+      const drawn = drawnIn(node);
       const { content, outer } = drawn.length === 0 ? { content: null, outer: null } : opened(node);
       if (outer === null || content === null) {
         parent.appendChild(serializer.serializeNode(node));
@@ -382,7 +393,7 @@ export function serializeWithTitles(
         if (candidate.start > at) {
           content.appendChild(serializer.serializeFragment(node.content.cut(at, candidate.start)));
         }
-        content.appendChild(inMarks(title(target), candidate.marks));
+        content.appendChild(inMarks(title(target), candidate.marks, true));
         const hidden = document.createElement("span");
         hidden.className = REFERENCE_TEXT_CLASS;
         hidden.appendChild(serializer.serializeFragment(node.content.cut(candidate.start, end)));

@@ -146,13 +146,17 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 // description as the title the description's editor draws over it (PriorityDescription), and so
 // draws that title from the read it already makes, with no read of its own. Every row's
 // references are resolved together, the distinct ones once, in one call of the resolver, which
-// costs a statement per kind of target however many rows and references the listing holds (one
-// call per referenceTargetsMax distinct references, which a deployment's priorities do not
-// reach). A caller that sent no such header is given none, and the listing then costs no
-// statement for them. The listing of either version calls it on the rows it answers.
-func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) error {
+// costs a statement per kind of target however many rows and references the listing holds. The
+// call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
+// references the rows cite in the order the listing holds them; a reference past it is left out
+// of its row, and the page reads it as it reads any reference the listing does not name. A
+// failure to read the references costs the listing nothing but them: the rows keep no member, the
+// failure is logged, and the page reads each reference itself. A caller that sent no such header
+// is given none, and the listing then costs no statement for them. The listing of either version
+// calls it on the rows it answers.
+func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) {
 	if !wantsDisplayTrees(r) {
-		return nil
+		return
 	}
 	cited := make([][]string, len(rows))
 	at := make(map[string]int)
@@ -160,42 +164,37 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	for index := range rows {
 		references, err := descriptionReferences(rows[index].Description, s.deps.Origins)
 		if err != nil {
-			return err
+			s.log().Warn("dispatch: the priorities read names no reference of a description it could not read",
+				"priority", rows[index].ID, "error", err)
+			continue
 		}
 		cited[index] = references
 		for _, reference := range references {
-			if _, seen := at[reference]; !seen {
+			if _, seen := at[reference]; !seen && len(distinct) < referenceTargetsMax {
 				at[reference] = len(distinct)
 				distinct = append(distinct, reference)
 			}
 		}
 	}
 	if len(distinct) == 0 {
-		return nil
+		return
 	}
+	var answers []displaymodel.ReferenceTarget
 	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return err
+	if err == nil {
+		answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, nil)
 	}
-	answers := make([]displaymodel.ReferenceTarget, 0, len(distinct))
-	for batch := range slices.Chunk(distinct, referenceTargetsMax) {
-		named, err := s.referenceTargets(r.Context(), actor, actor.Recorded(), batch, nil)
-		if err != nil {
-			return err
-		}
-		answers = append(answers, named...)
+	if err != nil {
+		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
+		return
 	}
 	for index, references := range cited {
-		if len(references) == 0 {
-			continue
+		for _, reference := range references {
+			if place, resolved := at[reference]; resolved {
+				rows[index].DescriptionReferences = append(rows[index].DescriptionReferences, answers[place])
+			}
 		}
-		members := make([]displaymodel.ReferenceTarget, len(references))
-		for place, reference := range references {
-			members[place] = answers[at[reference]]
-		}
-		rows[index].DescriptionReferences = members
 	}
-	return nil
 }
 
 // descriptionReferences is each distinct reference description cites, in the order it first cites
@@ -291,10 +290,7 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
-	if err := s.readPriorityReferences(r, body.Priorities); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	s.readPriorityReferences(r, body.Priorities)
 	WriteJSON(w, http.StatusOK, body)
 }
 

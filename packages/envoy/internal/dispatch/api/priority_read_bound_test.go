@@ -30,11 +30,15 @@ const (
 )
 
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan reads GET /api/v1/priorities and GET
-// /api/v1/priorities?summary=true, with no project as the pages send them, on the corpus of
-// production's counts (seedPrioritiesReadCorpus), under each of the two plans a connection runs a
-// statement with: the generic plan and the plan made for its values, each forced on the one
-// connection of the server's pool (newPrioritiesReadServer), which runs with JIT off as
-// production's Cloud SQL does.
+// /api/v1/priorities?summary=true, with no project and with `Dispatch-Trees: 1` as the pages send
+// them, so every read gives each description its display tree and its references
+// (readPriorityTrees, readPriorityReferences), on the corpus of production's counts
+// (seedPrioritiesReadCorpus), under each of the two plans a connection runs a statement with: the
+// generic plan and the plan made for its values, each forced on the one connection of the server's
+// pool (newPrioritiesReadServer), which runs with JIT off as production's Cloud SQL does. The
+// corpus's descriptions cite no record, so resolving references costs these reads no statement;
+// TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind holds that cost to a
+// statement per kind of target.
 //
 // For each form it first holds the answer to the counts the corpus was built to hold
 // (readCorpusAnswerFaults), because a time of a wrong answer shows nothing. Then it times 200

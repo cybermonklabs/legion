@@ -8,6 +8,8 @@ import type {
 import type { ReferenceTarget } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
+import type { ReferenceName as PlainReferenceName } from "../refs/markdown-engine";
+import type { SeededNames } from "../refs/plain-text";
 import { type CitedPost, citedPostName, citesPost } from "../refs/post-citation";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { NAMES_TEXT } from "../refs/reference-names";
@@ -254,4 +256,38 @@ export function referenceSeed(
       targets: { get: answer },
     },
   };
+}
+
+/**
+ * What a one-line excerpt of a text reads each of its references by where a page's read already
+ * answered them (`PlainText`'s `names`), each member as GET /api/v1/reference-targets answers one
+ * (the priorities read's `description_references`): the name the editor's seed draws for it
+ * (`seededName`), by the member's own reference, which is an address, so a post reads as its
+ * citation; `null` for one the read answered gone, ambiguous or with no name, which reads as the
+ * words its author wrote. A kind the seed leaves to the editor's own reads is left out, and the
+ * line reads it itself. Undefined where the read answered no reference.
+ */
+export function plainReferenceNames(
+  members: readonly ReferenceTarget[] | undefined
+): SeededNames | undefined {
+  if (members === undefined || members.length === 0) return undefined;
+  const names = new Map<string, PlainReferenceName | null>();
+  for (const member of members) {
+    const [read] = readTextReferences(member.ref).references;
+    if (read?.reference === undefined || read.route === undefined) continue;
+    const name = seededName(read.route, true, member);
+    if (name === UNSEEDED) continue;
+    names.set(
+      read.reference,
+      name?.title === undefined
+        ? null
+        : {
+            mention: undefined,
+            name: name.title,
+            pointer: name.pointer,
+            ...(name.status === undefined ? {} : { status: name.status }),
+          }
+    );
+  }
+  return names;
 }

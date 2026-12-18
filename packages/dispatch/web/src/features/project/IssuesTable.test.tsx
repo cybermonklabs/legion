@@ -2636,7 +2636,8 @@ const OWN_LAYOUT = {
 
 // Where the segments with their names are wider than the bar, the bar draws each segment's count
 // alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
-// under the bar, in the bar's order, each beside a swatch of its status's colour, on one line.
+// under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole on
+// the legend's two lines below `md`, where a phone shows no tooltip, and on one line from `md` up.
 // A project's bar and a bar in a layout of the table's own are one design.
 for (const [what, layout] of [
   ["a project's bar", undefined],
@@ -2667,6 +2668,15 @@ for (const [what, layout] of [
       "In progress",
     ]);
     expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
+    expect(legend?.className.split(" ")).toEqual(
+      expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
+    );
+    for (const item of legend?.children ?? []) {
+      const name = item.lastElementChild?.className.split(" ") ?? [];
+      expect(name).toEqual(expect.arrayContaining(["whitespace-nowrap", "md:truncate"]));
+      expect(name).not.toContain("truncate");
+      expect(item.className.split(" ")).not.toContain("min-w-0");
+    }
   });
 
   // Where the names fit, each segment draws its name and its count, and the legend's line under
@@ -2701,7 +2711,7 @@ const stripLines = () =>
 // While the rest of a paged listing's issues loads, the strip draws its box and its three lines
 // at the heights they keep once every issue is in, so the rows under it do not move when the
 // counts land: the Counts line says how many issues are in, the bar's line is its empty track,
-// and the legend's line says what waits. No line of either wraps.
+// and the legend's lines say what waits. No line of either wraps but the legend's names below `md`.
 test("the status strip keeps each of its lines' heights while the rest of the issues loads", async () => {
   const advances = [{ id: "ship-it", inherited: false }];
   const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
@@ -2719,7 +2729,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(waiting).toEqual([
       ["h-7", "leading-7", "mb-2"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
-      ["h-4", "leading-4", "mt-2"],
+      ["h-8", "leading-4", "md:h-4", "mt-2"],
     ]);
     expect(counts.className).toContain("truncate");
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
@@ -2729,7 +2739,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     const bar = await screen.findByRole("group", { name: "Issues by status" });
     expect(stripLines()).toEqual(waiting);
     expect(bar.className).not.toContain("flex-wrap");
-    expect(bar.nextElementSibling?.className).not.toContain("flex-wrap");
+    expect(bar.nextElementSibling?.className.split(" ")).toEqual(
+      expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
+    );
     expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
   } finally {
     await act(async () => later.resolve());

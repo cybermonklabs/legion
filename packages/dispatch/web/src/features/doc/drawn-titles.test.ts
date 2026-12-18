@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { Actor, ReferenceTarget } from "../../api/types";
-import { referenceSeed } from "./drawn-titles";
+import { plainReferenceNames, referenceSeed } from "./drawn-titles";
 
 const alice: Actor = { id: "alice", kind: "user" };
 
@@ -152,4 +152,49 @@ test("the titles a text is drawn with before its editor take the same answers an
   expect(titles.targets.get("CORE-9")).toBeNull();
   expect(titles.mentions.get("dispatch://agent/s1")).toBeUndefined();
   expect(titles.scan("See CORE-2 here.")).toEqual([{ end: 10, key: "CORE-2", start: 4 }]);
+});
+
+// A closed row's one-line excerpt reads each reference the read answered by the name the seed
+// draws for it, by its own address, and reads none of them itself: an issue by its title and
+// status, a post by its citation, a document by its name; one answered gone, and a block of a
+// deleted post, by its words (null). A document's block is left out, for the line to read.
+test("a one-line excerpt reads the references the read answered by the seed's names", () => {
+  expect(plainReferenceNames(undefined)).toBeUndefined();
+  expect(plainReferenceNames([])).toBeUndefined();
+  const names = plainReferenceNames(MEMBERS);
+  expect(names === undefined ? undefined : Object.fromEntries(names)).toEqual({
+    "dispatch://CORE-1/artifact/design": {
+      mention: undefined,
+      name: "design.md",
+      pointer: "design.md",
+    },
+    "dispatch://CORE-1/artifact/old": {
+      mention: undefined,
+      name: "Deleted by alice",
+      pointer: "Deleted by alice",
+    },
+    "dispatch://CORE-1/ask/ask-1": {
+      mention: undefined,
+      name: "CORE-1 · question by alice",
+      pointer: "CORE-1 · question by alice",
+    },
+    "dispatch://CORE-1/comment/c-1": {
+      mention: undefined,
+      name: "CORE-1 · comment by alice · edited",
+      pointer: "CORE-1 · comment by alice · edited",
+    },
+    "dispatch://CORE-1/comment/c-2": {
+      mention: undefined,
+      name: "CORE-1 · comment by alice · Deleted by alice",
+      pointer: "CORE-1 · comment by alice · Deleted by alice",
+    },
+    "dispatch://CORE-1/comment/c-2#b-p1": null,
+    "dispatch://CORE-2": {
+      mention: undefined,
+      name: "Fix the thing",
+      pointer: "Fix the thing",
+      status: "in_progress",
+    },
+    "dispatch://CORE-9": null,
+  });
 });

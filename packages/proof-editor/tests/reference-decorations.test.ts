@@ -890,6 +890,8 @@ test("a text drawn with its titles before its editor is built reads as the edito
     "See **CORE-1 and #q2** here, dispatch://CORE-1/spec and CORE-2.",
     "",
     "[my words](dispatch://CORE-2) then dispatch://person/dana here.",
+    "",
+    "[dispatch://CORE-1/spec](dispatch://CORE-1/spec) then CORE-1 here.",
   ].join("\n");
   const resolved: Record<string, ReferenceTarget | null> = {
     "#q2": Q2,
@@ -918,9 +920,10 @@ test("a text drawn with its titles before its editor is built reads as the edito
     );
 
     const editor = seenText(view.dom);
-    // The heading's issue, the issue and the ask in bold, the document and the person: five
-    // titles, so the comparison below compares titles, and CORE-2 stays its words.
-    expect(editor.filter((part) => part.includes("|title "))).toHaveLength(5);
+    // The heading's issue, the issue and the ask in bold, the document and the person, and the
+    // linked document before the issue written bare in the last paragraph: seven titles, so the
+    // comparison below compares titles, in their order, and CORE-2 stays its words.
+    expect(editor.filter((part) => part.includes("|title "))).toHaveLength(7);
     expect(editor).toContain(
       `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
     );
