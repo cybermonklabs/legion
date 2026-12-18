@@ -30,7 +30,7 @@
 -- either build of a roll inserts, and owes the latest version of each file stored before it. An
 -- upload of this build writes the text of its version in the version's transaction (api's
 -- storeArtifact), since it holds the bytes. The extractor (store.ExtractFileTexts, which every
--- process runs every second) claims the owed rows, reads each version's bytes from its row or
+-- process runs) claims the owed rows, reads each version's bytes from its row or
 -- from the file store, and writes the text only where the row still owes that version, so a late
 -- write never puts back the text of an older version.
 --
