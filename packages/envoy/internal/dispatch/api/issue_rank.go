@@ -155,6 +155,9 @@ func rankBoundary(ctx context.Context, q queryer, project, issueKey, key string)
 		return "", err
 	}
 	if neighborProject != project {
+		if !projectSeen(ctx)(neighborProject) {
+			return "", errorf(apicode.RankInput, "rank neighbor does not exist")
+		}
 		return "", errorf(apicode.RankInput, "rank neighbor must be in the same project")
 	}
 	return neighborRank, nil
