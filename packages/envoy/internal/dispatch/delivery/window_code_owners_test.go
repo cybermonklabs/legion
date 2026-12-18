@@ -442,6 +442,30 @@ func TestWindowRefreshReadsANewApprovalsCodeOwners(t *testing.T) {
 	}
 }
 
+// The refresh's read of an approved pull request's files writes only the files table, which
+// notifies nobody, so it wakes the evaluator itself: a refresh whose writers-only read recorded the
+// approval has already woken it, before the files were read. Here #9's approval is recorded by a
+// complete pass whose read of its files GitHub refused, and the files read alone must notify.
+func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners:   map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:        map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}},
+		filesRefused: map[int]bool{7: true}}
+	r := newCodeOwnersReconcile(t, g)
+	if pulls := codeOwnersPass(t, r); !slices.Contains(pulls[7].Unread, mergewindow.UnreadCodeOwners) {
+		t.Fatalf("with #7's files refused, #7 holds the unread %q, want code owners unread", pulls[7].Unread)
+	}
+	g.mu.Lock()
+	g.filesRefused[7] = false
+	g.mu.Unlock()
+	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}); err != nil {
+		t.Fatalf("the files read failed: %v", err)
+	}
+	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
+}
+
 // manyFiles is n changed files, none of them owned.
 func manyFiles(n int) []any {
 	files := make([]any, n)
