@@ -2216,11 +2216,11 @@ k8_named() { # <label> <output>
 }
 
 # k8_some_answer_lacks answers 0 when one of <answers>, split at each ";" and each line, lacks
-# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads every line
-# before it answers (no -q), so under pipefail no writer before it is cut off mid-list by a reader
-# that left at its first match.
+# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads the answers
+# from a process substitution, not a pipe: grep -q leaves at its first match, and a writer it
+# leaves mid-list then fails outside any pipeline that pipefail reads.
 k8_some_answer_lacks() { # <answers> <text>
-	printf '%s' "$1" | tr ';' '\n' | grep -v -- "$2" >/dev/null
+	grep -qv -- "$2" < <(printf '%s' "$1" | tr ';' '\n')
 }
 
 # k8_untagged writes a store list (k47_secrets_json's form) with the proxy tag taken off each
