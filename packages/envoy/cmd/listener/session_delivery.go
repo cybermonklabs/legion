@@ -1267,8 +1267,16 @@ func (m *sessionDelivery) forgetKept(sessionID string) {
 // no third answer. A caller with no stores (d nil), which only a test is, waits for the create to
 // end, since the landing's repair reads them.
 func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessionID, streamID, epoch string, create *bus.SessionConsumerCreate) (sessionDeliveryOutcome, *deliveryRefusal) {
-	createCtx, cancelCreate := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
-	ends, _ := createCtx.Deadline()
+	// The bound is armed on the delivery's clock at a time this listener reads off that clock, so
+	// ends, and the sends' end runCreate arms from it, are on the clock that ends them; a fake
+	// clock's context reports no deadline of its own to read back.
+	ends := m.clk().Now().Add(m.createBound())
+	bounded, cancelBound := m.clk().WithDeadline(context.Background(), ends)
+	createCtx, cancelShown := clock.WithShownDeadline(bounded)
+	cancelCreate := func() {
+		cancelShown()
+		cancelBound()
+	}
 	creating := &consumerCreate{start: create.Start, ends: ends, done: make(chan struct{})}
 	m.createsMu.Lock()
 	if m.creates == nil {

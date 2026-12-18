@@ -471,12 +471,8 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 	}
 	start := clock.Now()
 	final := start.Add(rig.deps.registrationBudgetOr() + knownRecordWriteBound())
-	type stall struct {
-		attempt  int32
-		deadline time.Time
-	}
 	var attempts atomic.Int32
-	stalled := make(chan stall, 2)
+	stalled := make(chan int32, 2)
 	refuse := make(chan struct{})
 	var refused sync.Once
 	t.Cleanup(func() { refused.Do(func() { close(refuse) }) })
@@ -485,8 +481,7 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 			return nil
 		}
 		attempt := attempts.Add(1)
-		deadline, _ := ctx.Deadline()
-		stalled <- stall{attempt: attempt, deadline: deadline}
+		stalled <- attempt
 		if attempt == 1 {
 			<-ctx.Done()
 			return ctx.Err()
@@ -501,18 +496,17 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", "notifications.team.second")))
 		answers <- recorder
 	}()
-	if got := testwait.Receive(t, "the registration's first record write to stall", stalled); got.attempt != 1 {
-		t.Fatalf("attempt %d stalled first", got.attempt)
+	if attempt := testwait.Receive(t, "the registration's first record write to stall", stalled); attempt != 1 {
+		t.Fatalf("attempt %d stalled first", attempt)
 	}
 	clock.Advance(knownRecordWriteBound())
-	retry := testwait.Receive(t, "the registration's retry to stall", stalled)
-	if retry.attempt != 2 {
-		t.Fatalf("attempt %d stalled second", retry.attempt)
+	if attempt := testwait.Receive(t, "the registration's retry to stall", stalled); attempt != 2 {
+		t.Fatalf("attempt %d stalled second", attempt)
 	}
-	if writeEnds := final.Add(-knownRecordLeaderRead); retry.deadline.IsZero() || retry.deadline.After(writeEnds) {
-		t.Fatalf("the retry's write may run to %v; want it to end by %v, %v before the record's window ends at %v, so the leader read keeps its own time",
-			retry.deadline, writeEnds, knownRecordLeaderRead, final)
-	}
+	// The retry's write is bounded to end knownRecordLeaderRead before the record's window does,
+	// so the leader read after it keeps its own time. A fake clock's context reports no deadline
+	// of its own, so the bound is read where it is armed.
+	clock.AwaitArmedAt(t, "the retry's write bound, knownRecordLeaderRead before the record's window ends", final.Add(-knownRecordLeaderRead))
 	// To just short of the end of the time the retry may write, where the bucket refuses it.
 	clock.Set(final.Add(-knownRecordLeaderRead - time.Millisecond))
 	refused.Do(func() { close(refuse) })
