@@ -190,10 +190,9 @@ export interface Refusal {
  * Every placement of a logged character, the embedding, the order rule, the count rule and the
  * swapped pair, rests on causal delivery: each reads the copy against the page's element as it
  * holds it, and the count rule, which checks no evidence of what the replacer held, decides alone
- * wherever no `members` are built. A send path that does not keep commit order (one process's
- * fan-out, or a browser's relay against a batch the room applied but has not sent) can bring the
- * copy before an update it holds, and any of them can then delete a letter of another writer,
- * the replacer's included: no rule sees a letter the page never received.
+ * wherever no `members` are built. A replacement delivered before an update it was built on
+ * brings the copy without that update, and any of them can then delete a letter of another
+ * writer, the replacer's included: no rule sees a letter the page never received.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -523,9 +522,8 @@ function between(
  * writer's that she is not shown to have held (`held`). Such a member and a copy token of a letter
  * the page never received, a third writer's she saw, would balance the counts and shift every
  * pairing after them. With every equal member one she held and kept, a token of such a letter
- * leaves the copy one over. With updates out of causal order, as a send path that does not keep
- * commit order (one process's fan-out, or a browser's relay against a batch the room applied but
- * has not sent) can bring them, this order rule can delete a letter of another writer, the
+ * leaves the copy one over. With updates out of causal order, as when a replacement arrives
+ * before an update it was built on, this order rule can delete a letter of another writer, the
  * replacer's included, as can every other placement of a logged character: the embedding
  * (`uniqueEmbedding`), the window's count rule and the swapped pair (`swappedBound`).
  */
@@ -591,11 +589,10 @@ function sameLook(
  * never what makes a way the only one: a copy character may pair with none where a wildcard
  * stands after the members its earlier tokens took, since it may copy what the wildcard held, and
  * so may a token no member could pair with, which may copy a letter the page never had. With
- * updates out of causal order, as a send path that does not keep commit order (one process's
- * fan-out, or a browser's relay against a batch the room applied but has not sent) can bring
- * them, the embedding can delete a letter of another writer, the replacer's included, as can
- * every other placement of a logged character: the order rule (`pairsInOrder`), the window's
- * count rule and the swapped pair (`swappedBound`).
+ * updates out of causal order, as when a replacement arrives before an update it was built on,
+ * the embedding can delete a letter of another writer, the replacer's included, as can every
+ * other placement of a logged character: the order rule (`pairsInOrder`), the window's count rule
+ * and the swapped pair (`swappedBound`).
  */
 function uniqueEmbedding(
   target: readonly TargetToken[],

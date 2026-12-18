@@ -28,13 +28,15 @@ const maxMessageBytes = 64 << 20
 // It is 70 MiB, 73,400,320 bytes: the message floor and 6 MiB more. A frame arriving while the
 // budget or more waits closes a socket whatever it is doing, so a budget at or under the largest
 // frame a room can send one socket would close an honest reader holding one such frame for the
-// next, which it could not have avoided. That frame is a SyncStep2 or Update ygo relays from
-// another browser of the room as it arrived (broadcastSync, peer.go), which the floor holds to
-// maxMessageBytes, 67,108,864 bytes, with Hocuspocus's framing of the room's name, a document's
-// UUID, and the two message tags under 64 bytes; an update the server sends a room itself is held
-// to the same 64 MiB (Server.MaxUpdateBytes' default). The 6,291,456 bytes beyond it are what a
-// reader may fall behind past one such frame before it is closed; a reader of a document whose
-// frames are far smaller may fall nearly the whole budget behind.
+// next, which it could not have avoided. That frame is the update ygo relays for another
+// browser's SyncStep2 or Update of the room: under RelayIntegratedOnly, the room's commit of its
+// apply (broadcastUpdate, peer.go), which holds the structs that frame integrated and any the
+// apply drained from the pending queue, so it runs about as long as the frame, which the floor
+// holds to maxMessageBytes, 67,108,864 bytes, with Hocuspocus's framing of the room's name, a
+// document's UUID, and the two message tags under 64 bytes; an update the server sends a room
+// itself is held to the same 64 MiB (Server.MaxUpdateBytes' default). The 6,291,456 bytes beyond
+// it are what a reader may fall behind past one such frame before it is closed; a reader of a
+// document whose frames are far smaller may fall nearly the whole budget behind.
 //
 // ygo logs the close at Warn, "peer queued bytes over budget; closing peer", with the room, the
 // path that offered the frame, the socket's queued bytes, this budget, the refused frame and the
