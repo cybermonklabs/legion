@@ -221,7 +221,8 @@ async function withProvider(
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
   socketClass: typeof OpenSocket = OpenSocket,
-  deleteCount: number | undefined = undefined
+  deleteCount: number | undefined = undefined,
+  readUnreadInput: (() => void) | undefined = undefined
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -254,6 +255,7 @@ async function withProvider(
         synced = true;
       },
       onUpdateRefused: (dropped) => refused.push(dropped),
+      readUnreadInput,
       schemaCreatable: 1,
       schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
@@ -1412,6 +1414,54 @@ test("a refused update stops the connection, which parks the refused row, its pa
     ).toBe(false);
     expect(refused).toEqual([]);
   });
+});
+
+// R2: the editor can hold input it has not read yet when the server refuses an update and closes
+// the socket (#8370). The connection has the host read that input before the pending sync stops
+// recording local edits, so the input is a row the refusal judges - kept, or parked as work the
+// page cannot send - and never an update the page ignores.
+test("a refused update has the host read the editor's unread input first, so that input is a row the refusal judges", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  let reads = 0;
+  let typeUnread: (() => void) | undefined;
+  await withProvider(
+    artifact,
+    async ({ connection, refused, socket }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      typeUnread = () => typeInto(connection.doc, " unread");
+      await settle();
+      expect(
+        (await rowsOf(artifact)).filter(([, client]) => client === connection.doc.clientID),
+        "the page holds no row of its own before the refusal"
+      ).toEqual([]);
+      // The server closes the socket for a refused update with no refusal message: the pending
+      // sync then keeps apart nothing and writes no recovery row, so a row of this page can only
+      // hold the input the host read.
+      first.receive(syncStatusFrame(false, artifact));
+      first.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+      expect(refused).toHaveLength(1);
+      await refused[0];
+      expect(reads, "the host read the editor's unread input once").toBe(1);
+      // The page typed nothing else, so a row of its own client holds the input it read. The
+      // refusal may park that row, since it follows the refused update, but the store keeps it.
+      const clientId = connection.doc.clientID;
+      await waitFor(async () =>
+        expect(
+          (await rowsOf(artifact)).some(([, client]) => client === clientId),
+          "a stored row of this page holds the input read at the refusal"
+        ).toBe(true)
+      );
+    },
+    0,
+    OpenSocket,
+    undefined,
+    () => {
+      reads += 1;
+      typeUnread?.();
+    }
+  );
 });
 
 test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {

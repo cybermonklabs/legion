@@ -1272,6 +1272,11 @@ export function ProofDocument({
             // none of them. A read that finds the document deleted or gone shows the rows the
             // browser kept of it (`admit`).
             onDeletedSinceOpened: () => readAfterRefusal(sync),
+            // The editor takes its unread input before the refusal is judged, so that input is a
+            // row the refusal keeps or parks (R2), not an update the stopped recording ignores.
+            readUnreadInput: () => {
+              if (mounted && document === connection) session.takeUnreadInput();
+            },
             onUpdateRefused: (outcome) => {
               if (!mounted || document !== connection) {
                 return;

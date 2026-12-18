@@ -139,6 +139,14 @@ export interface ConnectionCallbacks {
    */
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
   /**
+   * Fires when the server refuses an update this page sent, just before the pending sync stops
+   * recording local edits (`onUpdateRefused`): the host has its editor take, in this task, the
+   * input it holds that it has not read yet - an open input-method composition included - so
+   * that input is a row the refusal judges, kept or parked as work the page cannot send, and not
+   * an update the page ignores (spec R2). A host with no editor leaves it out.
+   */
+  readUnreadInput?(): void;
+  /**
    * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
    * deleted after this connection's read of it, or the socket joined a room that did not hold the
    * document that read answered. The connection has stopped reconnecting, since the provider would
@@ -358,6 +366,8 @@ export function createDocumentConnection({
         // dropped the refused edits. The host stops its editor before that drop waits on the
         // store.
         provider.disconnect();
+        // The editor's unread input becomes a row before `refused()` stops the recording.
+        callbacks.readUnreadInput?.();
         callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
         return;
       }
