@@ -808,11 +808,11 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 // writes it todo, which runs it again in the live tree at its next generation, waiting for a slot
 // of its own. The parked tree keeps the rest of its records. Before the release the architect's
 // register_plan of it is refused ISSUE_OUTSIDE_TREE, since the record holds it in the parked
-// tree; after it, the same plan is taken. A record beneath it that was at work when the tree was
-// parked stands parked at done in the live tree, still in progress in Dispatch, and the same
-// architect's release of it runs it again there.
+// tree; after it, the same plan is taken. The records beneath it that were at work or in retro
+// when the tree was parked stand parked at done in the live tree, still open in Dispatch, and the
+// same architect's release of each runs it again there.
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
-	const parked, member, beneath, working, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-703"
+	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
 	const memberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	a := newAdoptionHarness(t, 1)
 	lingered := time.Now().Add(-time.Hour)
@@ -824,6 +824,8 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 		Parent: record.ParentOf(member), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B1", LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: working, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: working,
 		Parent: record.ParentOf(member), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: accepted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: accepted,
+		Parent: record.ParentOf(member), Phase: phase.Retro, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B3", LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: sibling,
 		Parent: record.ParentOf(parked), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D", LastDispatchSeq: 1})
 	a.shows(member, "in_progress", adoptionTree, 2, false)
@@ -847,7 +849,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	if want := []statusWrite{{issue: member, status: "todo", seq: 2}}; !reflect.DeepEqual(a.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
 	}
-	for _, key := range []string{beneath, working} {
+	for _, key := range []string{beneath, working, accepted} {
 		if got := a.record(key); got.Tree != adoptionTree || got.Phase != phase.Done || got.Generation != 2 || got.Parent == nil || *got.Parent != member {
 			t.Fatalf("%s = %#v, want it parked at done under %s in the tree of %s at generation 2", key, got, member, adoptionTree)
 		}
@@ -860,13 +862,18 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 		t.Fatalf("register_plan of %s after the release = %d %s, want 200", member, recorder.Code, recorder.Body)
 	}
 
-	a.shows(working, "in_progress", member, 2, false)
-	if recorder := a.release(working); recorder.Code != http.StatusOK {
-		t.Fatalf("release of %s = %d %s, want released", working, recorder.Code, recorder.Body)
+	for i, child := range []struct{ key, status string }{{working, "in_progress"}, {accepted, "retro"}} {
+		a.shows(child.key, child.status, member, 2, false)
+		if recorder := a.release(child.key); recorder.Code != http.StatusOK {
+			t.Fatalf("release of %s, %s in Dispatch = %d %s, want released", child.key, child.status, recorder.Code, recorder.Body)
+		}
+		a.assertJoinedAndWaiting(child.key, 3)
+		if got := a.statuses.writes[1+i]; got != (statusWrite{issue: child.key, status: "todo", seq: 2}) {
+			t.Fatalf("Dispatch write of the release of %s = %#v, want todo at sequence 2", child.key, got)
+		}
 	}
-	a.assertJoinedAndWaiting(working, 3)
-	if want := []statusWrite{{issue: member, status: "todo", seq: 2}, {issue: working, status: "todo", seq: 2}}; !reflect.DeepEqual(a.statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
+	if len(a.statuses.writes) != 3 {
+		t.Fatalf("Dispatch writes = %#v, want the three releases' todo", a.statuses.writes)
 	}
 }
 

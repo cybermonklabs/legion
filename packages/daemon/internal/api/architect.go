@@ -739,12 +739,13 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 // (adoptReleasedChildren); the shipped daemon checks the same membership over its mirrored issue
 // graph. An issue already in the workflow is refused, since writing todo would move an in-progress
 // child back, but for one whose run a park stopped (stoppedRun) that Dispatch shows in progress,
-// testing or under review: a member of a parked tree, which the release adopts into the grant's
-// tree with every record of its old tree beneath it, or a record of the grant's tree parked at
-// done, as such an adoption leaves each record it moves. Nothing runs either where it stands, so
-// the release writes it todo, which runs it again in the grant's tree. Accepted work
-// (record.AcceptedStatus: retro or done) is refused wherever it stands, since a todo would write
-// over its acceptance.
+// testing, under review or in retro: a member of a parked tree, which the release adopts into the
+// grant's tree with every record of its old tree beneath it, or a record of the grant's tree parked
+// at done, as such an adoption leaves each record it moves. Nothing runs either where it stands,
+// and a parent above it waits on it while Dispatch shows it open, so the release writes it todo,
+// which runs it again in the grant's tree, or starts its next change where its work merged
+// (workflow's RouteRequest), as rerun_child does. A child Dispatch shows done is refused wherever
+// it stands.
 //
 // A sub-architect releases only issues under its own, as it runs again only those
 // (childOfTree): the tree root, its own issue, a sibling of it and an issue under a sibling
@@ -790,7 +791,7 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 		write = false
 	default:
 		stopped := false
-		if !record.AcceptedStatus(child.Status) {
+		if child.Status != record.DoneStatus {
 			var err error
 			if stopped, err = s.stoppedRun(r.Context(), key, grant.Tree); err != nil {
 				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the record of %s", key))
