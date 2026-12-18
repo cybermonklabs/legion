@@ -96,8 +96,10 @@
 #
 # It exits 0 when every check passed, 1 when one failed, 2 when it is not on a GitHub-hosted
 # runner, and 3 (UNKNOWN) when the stack never came up or a step a check rests on could not be
-# taken. A cold hosted runner spends about twelve minutes on the builds and about eight on the
-# checks, two of them waits a token's 30 s or a renewal's minute asks for; timeout_minutes is 45.
+# taken; a stack that never came up first leaves every listener on port 443, with its process, in
+# the evidence (listeners-443.txt). A cold hosted runner spends about twelve minutes on the builds
+# and about eight on the checks, two of them waits a token's 30 s or a renewal's minute asks for;
+# timeout_minutes is 45.
 set -euo pipefail
 
 # For the run, every process on the machine that calls GitHub reaches the stand, under an
@@ -190,6 +192,19 @@ unknown() { # <what could not be done>
   exit 3
 }
 
+# stack_failed <what>: the stack did not come up. The last lines of its log, and every listener on
+# port 443 with its process (ss as root, so a process of another user is named too), go to standard
+# error and into the evidence (listeners-443.txt) before the run exits UNKNOWN: a stand that could
+# not bind its address then names what held it.
+stack_failed() {
+  tail -n 60 "$stack_log" >&2
+  {
+    echo "pod-airlock: the listeners on port 443 when the stack failed, at $(date -u +%FT%TZ):"
+    sudo ss -ltnp 'sport = :443' 2>&1 || echo "pod-airlock: ss could not list them (exit $?)"
+  } | tee "$evidence/listeners-443.txt" >&2
+  unknown "$1"
+}
+
 failures=0
 begin() { echo "== $1"; }
 ok() { echo "ok $1"; }
@@ -237,10 +252,10 @@ mkdir -p "$bin"
 build_pid=$!
 for _ in $(seq 1 1500); do
   rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" && break
-  kill -0 "$stack_pid" 2>/dev/null || { tail -n 60 "$stack_log" >&2; unknown "dev-airlock.sh exited before it was ready"; }
+  kill -0 "$stack_pid" 2>/dev/null || stack_failed "dev-airlock.sh exited before it was ready"
   sleep 1
 done
-rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" || { tail -n 60 "$stack_log" >&2; unknown "dev-airlock.sh was not ready within 25 minutes"; }
+rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" || stack_failed "dev-airlock.sh was not ready within 25 minutes"
 rig_banner_export "$stack_log" "${DEV_AIRLOCK_BANNER[@]}"
 [ "${AIRLOCK_GITHUB_PROXIED_ADDRESS:-}" = 127.0.0.7 ] || unknown "the stack serves no proxied GitHub (AIRLOCK_GITHUB_PROXIED_ADDRESS=${AIRLOCK_GITHUB_PROXIED_ADDRESS:-})"
 [ "${AIRLOCK_POD_GITHUB_PROFILE:-}" = POD_GITHUB_WRITE ] || unknown "the stack's pod profile is ${AIRLOCK_POD_GITHUB_PROFILE:-unnamed}, and this proof asks for POD_GITHUB_WRITE"
@@ -973,6 +988,9 @@ drill() {
   done
   unknown "the stack's brokers' drill did not $1 them within three minutes"
 }
+# b's gh files are refreshed, as the daemon's refresh tick refreshes them, so p7's direct read
+# below goes under a lease well inside its 5m30s however long role c's start took.
+render b LEGION-302 "$OWNER/$REPOSITORY $OWNER/other"
 drill stop
 keep c
 p7b_down_kept=$keep_status

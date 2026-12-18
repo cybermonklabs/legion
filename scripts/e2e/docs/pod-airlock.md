@@ -68,7 +68,8 @@ Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL 
 - `p6`: b's `legion gh auth token` and `gh auth status --show-token` print its projection's lease,
   and `gh repo clone acme/widget` clones with no broker line for `github.com`.
 
-- `p7`: with both brokers stopped (the stack's brokers' drill), b's read exits 0 on `direct-fallback` under its lease.
+- `p7`: b's files are re-rendered, as the daemon's refresh tick does, and both brokers are stopped (the stack's brokers' drill).
+  b's read then exits 0 on `direct-fallback` under its fresh lease.
   Once they are started again, b's next read is on the `airlock` route and a broker's line names it.
 
 - `p7b`: role c, enrolled before the brokers stop.
@@ -89,6 +90,7 @@ Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL 
 The script exits 0 when every check passed and 1 when one failed.
 It exits 2, before it changes anything, anywhere but a GitHub-hosted runner.
 It exits 3, UNKNOWN, when the stack never came up or a step every check rests on could not be taken, such as gh's download or `sudo`.
+When the stack never came up, it first writes every listener on port 443, with its process (`sudo ss -ltnp 'sport = :443'`), to `listeners-443.txt` in the evidence and to standard error, so a stand that could not bind its address names what held it.
 
 `c3` fails against a stand whose credential check is removed: the stand then answers the placeholder 200, so gh exits 0.
 
