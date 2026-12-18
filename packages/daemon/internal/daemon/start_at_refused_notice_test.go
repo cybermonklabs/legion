@@ -71,8 +71,7 @@ func TestAStartAtBranchRefusalHookAnswersOnlyADurableNotice(t *testing.T) {
 // the telling again: its own mark (supervise's StartAt.Told) reaches the store only with the
 // delivery's next write, so a machine built again over the stored row, after the store refused
 // that write for good, or a daemon that stopped before that write, calls the hook again for the same
-// claim and task, also once a rewrite of the task's text gave it a new delivery id (supervise's
-// rotateTaskID). Each such call queues no second notice and answers nil, so the machine marks the
+// claim and task. Each such call queues no second notice and answers nil, so the machine marks the
 // task told. A refusal of another task of the claim, of a later phase entry, is a notice of its
 // own.
 func TestAStartAtBranchRefusalIsToldOncePerTask(t *testing.T) {
@@ -83,14 +82,12 @@ func TestAStartAtBranchRefusalIsToldOncePerTask(t *testing.T) {
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U"})
 	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
 
-	rewritten := startAtRefusedTask
-	rewritten.ID = "outbox:7:rewritten"
-	for call, task := range []supervise.Delivery{startAtRefusedTask, startAtRefusedTask, rewritten} {
-		if err := w.startAtRefused(context.Background(), startAtRefusedClaim, task, startAtRefusal); err != nil {
-			t.Fatalf("call %d of startAtRefused (delivery %s): %v", call+1, task.ID, err)
+	for call := range 2 {
+		if err := w.startAtRefused(context.Background(), startAtRefusedClaim, startAtRefusedTask, startAtRefusal); err != nil {
+			t.Fatalf("call %d of startAtRefused (delivery %s): %v", call+1, startAtRefusedTask.ID, err)
 		}
 		if notices := noticesOf(t, pool, "LEGION-208"); notices != 1 {
-			t.Fatalf("%d notices after call %d of startAtRefused for one task (delivery %s), want its one notice", notices, call+1, task.ID)
+			t.Fatalf("%d notices after call %d of startAtRefused for one task (delivery %s), want its one notice", notices, call+1, startAtRefusedTask.ID)
 		}
 	}
 

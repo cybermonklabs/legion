@@ -228,6 +228,9 @@ In tuning mode it uploads only selected answer lines and marks the saved-run hea
 In all-half mode it uploads the original file.
 It does not upload the baseline.
 Judgment uploads retain the complete authoritative history, including judgments outside the selection; only working grades are scoped.
+With `--no-save` it uploads nothing at all: the grades it pays the judge for are kept in `<cache>/judgments/<set issue>/` under the judgments file's own name instead of a new version of that file on the set's issue.
+The next `--no-save` run with the same `--cache` reads them with the grades on the set's issue, so it asks the judge only for what is still ungraded; where both hold a grade for a pair, the issue's grade wins.
+A run that saves, `gate`, `production` and `outcome` never read the kept grades.
 When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
 Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.

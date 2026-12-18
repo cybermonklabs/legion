@@ -835,8 +835,13 @@ class CandidateMeasurementTest(unittest.TestCase):
             self.assertEqual(status, 0, err.getvalue())
             self.assertEqual({call["model"] for call in calls}, {primary, second})
             self.assertEqual(len(calls), len(tuning_ids) * 3)
-            self.assertIn(historical, writes[judge.filename], "authoritative held-out history was erased")
-            self.assertTrue(any(row["item"] == baseline_item for row in writes[judge.filename]))
+            # --no-save uploads no grades (main's KeptJudgments): the new grades and every row read stay
+            # in the cache, held-out history included.
+            self.assertEqual(writes, {}, "a --no-save run uploaded grades")
+            kept_path = directory / "cache" / "judgments" / ISSUE / judge.filename
+            kept = [json.loads(line) for line in kept_path.read_text().splitlines()]
+            self.assertIn(historical, kept, "authoritative held-out history was erased")
+            self.assertTrue(any(row["item"] == baseline_item for row in kept))
             self.assertIn(f"over {len(tuning_ids)} pairs", out.getvalue())
             self.assertNotIn("held-out", out.getvalue())
             self.assertNotIn(" whole:", out.getvalue())
