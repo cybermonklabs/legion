@@ -2284,6 +2284,15 @@ type Machine struct {
 	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
 	// no process.
 	bootRelaunchOwed bool
+	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
+	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
+	// with the place it took for it in the pacing and tries the release again at each orphan
+	// sweep (internal/daemon's launchUnfinished). Until that release stands, the boot alone
+	// launches the claim: a rebuild over its row, which still names a launch no process carries,
+	// arms no relaunch of its own (rebuild), which would launch the claim outside the place the boot
+	// keeps, on a release no restart would find. The release that stands clears it. It is memory
+	// only: a restart restores the claim launching with no process, and the boot takes it up again.
+	bootReleaseRefused bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// an end cancelled one, read once by that end's own row (stoppedAStart). startMu is their own
 	// lock, held only to set, clear or call them, so an end can reach them while the decision
@@ -2993,8 +3002,10 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = restored
+		m.bootReleaseRefused = true
 		return false, err
 	}
+	m.bootReleaseRefused = false
 	m.bootRelaunchOwed = true
 	return true, nil
 }
