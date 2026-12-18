@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -179,5 +180,68 @@ func TestIntegrationDepcruise(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(added, want) {
 		t.Fatalf("new findings %#v, want exactly %#v", added, want)
+	}
+}
+
+// TestIntegrationDepcruiseRenamedCycleMemberIsUnchanged runs the real dependency-cruiser through
+// run.Execute, as the report does, over a change that renames a.ts, a member of the base's cycle,
+// past b.ts: the base's cycle maps through the rename and is unchanged. The control compares the
+// same two sides' findings with no rename, under which the cycle is fixed and a new one appears.
+func TestIntegrationDepcruiseRenamedCycleMemberIsUnchanged(t *testing.T) {
+	requireTools(t, "bun", "git")
+	config, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".dependency-cruiser.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const a = "import { b } from \"./b\";\nexport const a = (): number => (Math.random() > 2 ? b() : 1);\n"
+	repo := prepareJSFixture(t, map[string]string{
+		".dependency-cruiser.json": string(config),
+		"packages/dispatch/tsconfig.json": `{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "include": ["src"]
+}
+`,
+		"packages/dispatch/src/a.ts": a,
+		"packages/dispatch/src/b.ts": "import { a } from \"./a\";\nexport const b = (): number => (Math.random() > 2 ? a() : 1);\n",
+		"scripts/run.ts":             "import { a } from \"../packages/dispatch/src/a\";\nconsole.log(a());\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	testgit.Commit(t, repo, map[string]string{
+		"packages/dispatch/src/z-renamed.ts": a,
+		"packages/dispatch/src/b.ts":         "import { a } from \"./z-renamed\";\nexport const b = (): number => (Math.random() > 2 ? a() : 1);\n",
+		"scripts/run.ts":                     "import { a } from \"../packages/dispatch/src/z-renamed\";\nconsole.log(a());\n",
+	}, []string{"packages/dispatch/src/a.ts"}, "rename a member of the cycle")
+	env := prepareJSEnv(t, repo, base)
+	// Execute selects the change's files by class, as the report's census gives them.
+	env.Classes = classesAs("typescript")
+	ctx := context.Background()
+	changes, err := gitx.Changes(ctx, repo, base, env.Head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := run.Execute(ctx, NewDepcruise(), env, changes)
+	if row.Status != run.StatusRan || len(row.Delta.New) != 0 || len(row.Delta.Fixed) != 0 || len(row.Delta.Unchanged) != 1 {
+		t.Fatalf("row %+v; want the cycle unchanged", row)
+	}
+	if got := row.Delta.Unchanged[0].Anchor; got != "packages/dispatch/src/b.ts -> packages/dispatch/src/z-renamed.ts" {
+		t.Fatalf("unchanged cycle %q, want b.ts -> z-renamed.ts", got)
+	}
+	// The control: the two sides' findings with no rename.
+	tool := NewDepcruise()
+	files := []string{"packages/dispatch/src/b.ts", "packages/dispatch/src/z-renamed.ts"}
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := diag.Compare(before.Findings, after.Findings, nil); len(d.New) != 1 || len(d.Fixed) != 1 {
+		t.Fatalf("delta with no rename %+v; want one new cycle and one fixed", d)
 	}
 }

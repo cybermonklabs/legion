@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "gitx",
-    srcs = ["gitx.go"],
+    srcs = [
+        "gitx.go",
+        "hunks.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/gitx",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/process"],
@@ -13,6 +16,7 @@ go_test(
     srcs = [
         "gitx_linux_test.go",
         "gitx_test.go",
+        "hunks_test.go",
         "testmain_test.go",
     ],
     deadline = 900,  # keep

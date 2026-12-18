@@ -327,11 +327,11 @@ jobs:
   quality:
     if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
-    # Provisional ceiling: 20 minutes of known bounds (history fetch 2, base writer 1, report 14,
-    # post-report margin 3), plus 5 for the checkout and the otherwise unbounded report setup.
-    timeout-minutes: 25
+    # Provisional ceiling, unmeasured: history 2 + base 1 + the pool (report 15 beside integration
+    # tests 18) + margin 3, plus about 6 for checkout and setup.
+    timeout-minutes: 30
     env:
-      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       # The quality report reads its own job's start, which its job limit counts from.
@@ -391,8 +391,12 @@ jobs:
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
           HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --base "$BASE" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
-      # The verdict: the report's exit status, 1 for a new finding or no result. A wait that finds
-      # no report queued, after a failed step, fails too.
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-tools-own-tests
+      - name: Start the quality tools' integration tests beside the report, where the change reaches them
+        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/quality-integration.sh start "$(cat "$RUNNER_TEMP/base.txt")"
+
+      # The verdict: the report's exit status, 1 for a new finding or no result, and the integration
+      # tests' where they ran. A wait that finds nothing queued, after a failed step, fails too.
       - name: Wait for the quality report and judge it
         if: ${{ !cancelled() }}
         run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" exec .github/scripts/harness-pool.sh wait

@@ -24,10 +24,10 @@ type biomeSpot struct {
 //	bun <script> <typescript package directory> <tree root> <places JSON file>
 //
 // where the places file maps each file of the tree to the [line, column] places Biome named in it.
-// It prints, for each file, an object from "<line>:<column>" to the qualified identity of the
-// innermost function there, or "" where no function is. It is written under env.Temp at run time,
-// not kept as a .js file of the repository, which knip, dependency-cruiser and the Biome tree
-// check would read.
+// It prints, for each file, an object from "<line>:<column>" to the innermost function there: its
+// qualified identity ("" where no function is), its detail, whether its identity is shared, and
+// its last line. It is written under env.Temp at run time, not kept as a .js file of the
+// repository, which knip, dependency-cruiser and the Biome tree check would read.
 //
 // A function is a function declaration or expression, an arrow function, a method, a constructor
 // or an accessor, with a body: an overload signature or an abstract method is none. Its identity
@@ -37,12 +37,13 @@ type biomeSpot struct {
 // else the name of what it is bound to: a variable, a property, a class field, an assignment's
 // target, a default export; else, as a call's argument, the name of what the call is bound to
 // (const onSave = useCallback(...) is onSave), else the callee with the call's first argument where
-// that is a string literal (register("/a")); else "(anonymous)". Two functions of a file with
-// one identity, such as two callbacks of items.map in one function, share it: no ordinal tells them
-// apart, since an ordinal moves when a function of that identity is added before them, which would
-// turn a finding the base has into a new one. The comparison counts findings of one key as a
-// multiset, so a further flagged function of that identity is still new; a change that fixes one
-// such function and makes another of the same identity too long or too complex reads as unchanged.
+// that is a string literal (register("/a")); else "(anonymous)". No ordinal numbers two functions
+// of one identity, since an ordinal moves when a function of that identity is added before them.
+// Such an identity is shared, and the comparison tells its functions apart by their detail and
+// follows each through the change's diff (diag.CompareLines). A callback's detail is the text of
+// the call's other arguments, a function among them read as "ƒ" and the callback itself as "…":
+// two useEffect callbacks of one component with dependencies [first] and [second] have details
+// "…, [first]" and "…, [second]".
 const biomeIdentityScript = `"use strict";
 const fs = require("fs");
 const path = require("path");
@@ -144,6 +145,28 @@ function bound(node) {
   return "";
 }
 
+// holdsFunction reports whether node is, or holds, a function, whose text a detail leaves out.
+function holdsFunction(node) {
+  return ts.isFunctionLike(node) || !!ts.forEachChild(node, holdsFunction);
+}
+
+// detail is the text of the other arguments of the call fn is passed to, fn read as "…" and any
+// argument that is or holds a function as "ƒ", so a function's edits leave its siblings' details
+// as they were; "" for a function no unbound call takes.
+function detail(fn) {
+  let child = fn;
+  let parent = fn.parent;
+  while (parent && wrappers.has(parent.kind)) {
+    child = parent;
+    parent = parent.parent;
+  }
+  if (!parent || !(ts.isCallExpression(parent) || ts.isNewExpression(parent)) || !parent.arguments) return "";
+  if (!parent.arguments.includes(child) || bound(parent)) return "";
+  return parent.arguments
+    .map((arg) => (arg === child ? "…" : holdsFunction(arg) ? "ƒ" : flat(arg.getText())))
+    .join(", ");
+}
+
 function isDefault(node) {
   return (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Default) !== 0;
 }
@@ -208,17 +231,27 @@ for (const file of Object.keys(places)) {
   };
   visit(source);
   const names = functions.map(identity);
+  const count = new Map();
+  for (const name of names) count.set(name, (count.get(name) || 0) + 1);
   const answer = {};
   for (const [line, column] of places[file]) {
     const offset = offsetOf(text, line, column);
-    let found = "";
+    let found = -1;
     if (offset >= 0) {
       // Functions are in file order, so the last that holds the offset is the innermost.
       functions.forEach((fn, i) => {
-        if (fn.getStart(source) <= offset && offset < fn.end) found = names[i];
+        if (fn.getStart(source) <= offset && offset < fn.end) found = i;
       });
     }
-    answer[line + ":" + column] = found;
+    answer[line + ":" + column] =
+      found < 0
+        ? { name: "" }
+        : {
+            name: names[found],
+            detail: detail(functions[found]),
+            shared: count.get(names[found]) > 1,
+            end: source.getLineAndCharacterOfPosition(functions[found].end).line + 1,
+          };
   }
   answers[file] = answer;
 }
@@ -227,10 +260,11 @@ process.stdout.write(JSON.stringify(answers));
 
 // biomeIdentities sets the anchor of each finding of a function rule, findings[spot.Index], to the
 // qualified identity of the function Biome placed it in (biomeIdentityScript), read with the
-// TypeScript package at typescript over root, the isolated tree, once for the side. A function's
-// first line changes with its signature, and its name alone is shared by two classes' methods, so
-// neither anchors it. Nothing runs where no finding is a function rule's. A place where no function
-// is, or a script that fails, is *run.Unreadable naming the findings' paths and lines.
+// TypeScript package at typescript over root, the isolated tree, once for the side, and its Shared,
+// Detail and End for diag.CompareLines. A function's first line changes with its signature, and
+// its name alone is shared by two classes' methods, so neither anchors it. Nothing runs where no
+// finding is a function rule's. A place where no function is, or a script that fails, is
+// *run.Unreadable naming the findings' paths and lines.
 func biomeIdentities(ctx context.Context, env run.Env, side, root, typescript string, findings []diag.Finding, spots []biomeSpot) error {
 	if len(spots) == 0 {
 		return nil
@@ -266,17 +300,21 @@ func biomeIdentities(ctx context.Context, env run.Env, side, root, typescript st
 	if out.Exit != 0 {
 		return &run.Unreadable{Reason: fmt.Sprintf("the functions of the biome findings at %s: bun %s exited %d: %s", biomeWhere(findings, spots), filepath.Base(script), out.Exit, lastLines(out.Stderr, 20))}
 	}
-	var identities map[string]map[string]string
-	if err := json.Unmarshal(out.Stdout, &identities); err != nil {
+	var answers map[string]map[string]struct {
+		Name, Detail string
+		Shared       bool
+		End          int
+	}
+	if err := json.Unmarshal(out.Stdout, &answers); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("the functions of the biome findings at %s: %v", biomeWhere(findings, spots), err)}
 	}
 	for _, s := range spots {
 		f := &findings[s.Index]
-		identity := identities[f.Path][fmt.Sprintf("%d:%d", f.Line, s.Column)]
-		if identity == "" {
+		p := answers[f.Path][fmt.Sprintf("%d:%d", f.Line, s.Column)]
+		if p.Name == "" {
 			return &run.Unreadable{Reason: fmt.Sprintf("biome: no function at %s:%d, column %d, where it placed a %s finding", f.Path, f.Line, s.Column, f.Rule)}
 		}
-		f.Anchor = identity
+		f.Anchor, f.Detail, f.Shared, f.End = p.Name, p.Detail, p.Shared, p.End
 	}
 	return nil
 }

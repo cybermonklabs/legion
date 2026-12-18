@@ -1,13 +1,16 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 // golangciIssue is one issue of a golangci-lint JSON report: its linter, its file relative to the
@@ -177,5 +180,96 @@ func serve1(n, m int) (int, error) { return n + m, nil }
 		if got := [3]int{len(d.New), len(d.Fixed), len(d.Unchanged)}; got != c.want {
 			t.Errorf("%s: new, fixed, unchanged = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// golangciMethodsSource is a module's server.go whose A.Handle and (*B).Handle bodies are long or
+// short as given: a long body is 14 statements, past funlen's 10 lines of golangciMethodsConfig.
+func golangciMethodsSource(aLong, bLong bool) string {
+	body := func(long bool) string {
+		if !long {
+			return "\treturn n\n"
+		}
+		return strings.Repeat("\tn++\n", 14) + "\treturn n\n"
+	}
+	return "package server\n\ntype A struct{}\ntype B struct{}\n\n" +
+		"func (a A) Handle(n int) int {\n" + body(aLong) + "}\n\n" +
+		"func (b *B) Handle(n int) int {\n" + body(bLong) + "}\n"
+}
+
+// golangciMethodsConfig enables funlen alone, at 10 lines.
+const golangciMethodsConfig = `version: "2"
+run:
+  relative-path-mode: wd
+linters:
+  default: none
+  enable: [funlen]
+  settings:
+    funlen:
+      lines: 10
+      statements: -1
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+`
+
+// TestIntegrationGolangciMethodsOfOneNameOnTwoTypes runs the pinned golangci-lint, installed and
+// run as the report runs it, over a module whose A.Handle is too long at the base and whose head
+// fixes A.Handle and makes (*B).Handle too long: one fixed finding and one new one, never one
+// unchanged. The control anchors the same findings by the method name alone, under which the
+// change reads as unchanged.
+func TestIntegrationGolangciMethodsOfOneNameOnTwoTypes(t *testing.T) {
+	requireTools(t, "go")
+	// golangci-lint takes a lock, golangci-lint.lock in the temporary directory, and refuses to
+	// start while another run holds it. The quality job runs this test beside the report's own
+	// golangci-lint, so the test's runs take their lock in a directory of their own and never stop
+	// the report's, or theirs.
+	t.Setenv("TMPDIR", t.TempDir())
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	env := run.Env{HeadRoot: repoRoot, Cache: integrationCache(t), Temp: t.TempDir()}
+	bin, err := golangciInstall(ctx, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(t.TempDir(), ".golangci.yml")
+	if err := os.WriteFile(config, []byte(golangciMethodsConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	side := func(source string) []diag.Finding {
+		t.Helper()
+		root := t.TempDir()
+		for name, content := range map[string]string{"go.mod": "module example.com/server\n\ngo 1.22\n", "server.go": source} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		findings, err := golangciRunCall(ctx, env, bin, config, root, golangciCall{Module: ".", Patterns: []string{"./..."}, GoWork: "off"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	before, after := side(golangciMethodsSource(true, false)), side(golangciMethodsSource(false, true))
+	if len(before) != 1 || before[0].Anchor != "(A).Handle" || len(after) != 1 || after[0].Anchor != "(*B).Handle" {
+		t.Fatalf("findings %+v and %+v; want one funlen finding anchored (A).Handle, then one anchored (*B).Handle", before, after)
+	}
+	if d := diag.Compare(before, after, nil); len(d.New) != 1 || len(d.Fixed) != 1 || len(d.Unchanged) != 0 {
+		t.Fatalf("delta %+v; want one new finding and one fixed", d)
+	}
+	// The control: anchored by the method name alone, the two are one finding.
+	byName := func(fs []diag.Finding) []diag.Finding {
+		out := make([]diag.Finding, len(fs))
+		for i, f := range fs {
+			f.Anchor = f.Anchor[strings.LastIndex(f.Anchor, ".")+1:]
+			out[i] = f
+		}
+		return out
+	}
+	if d := diag.Compare(byName(before), byName(after), nil); len(d.Unchanged) != 1 {
+		t.Fatalf("delta anchored by name alone %+v; want the finding unchanged", d)
 	}
 }

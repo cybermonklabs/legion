@@ -2,14 +2,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "diag",
-    srcs = ["diag.go"],
+    srcs = [
+        "diag.go",
+        "track.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/diag",
     visibility = ["//tools/quality:__subpackages__"],
 )
 
 go_test(
     name = "diag_test",
-    srcs = ["diag_test.go"],
+    srcs = [
+        "diag_test.go",
+        "track_test.go",
+    ],
     deadline = 900,  # keep
     deps = [
         ":diag",

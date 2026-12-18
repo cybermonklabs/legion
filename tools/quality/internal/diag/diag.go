@@ -26,6 +26,17 @@ type Finding struct {
 	Measured bool `json:",omitempty"`
 	// Cycle says Anchor is a cycle of paths (CycleFinding), which Compare maps through renames.
 	Cycle bool `json:",omitempty"`
+	// Shared says the anchor names more than one thing of the file on its side, such as two
+	// callbacks of useEffect in one component. CompareLines then tells the findings of that
+	// anchor apart by Detail, and follows each through the change's diff (track) rather than
+	// counting them.
+	Shared bool `json:",omitempty"`
+	// Detail is what tells apart the things one Shared anchor names, where the tool knows it: the
+	// other arguments of the call a callback is passed to, such as a hook's dependency array.
+	Detail string `json:",omitempty"`
+	// End is the last line of what the finding is about, where the tool names it (a function's
+	// last line); CompareLines follows a Shared finding's lines Line to End.
+	End int `json:",omitempty"`
 }
 
 // Delta is what a change did to one tool's findings. New and Unchanged carry head values;
@@ -106,44 +117,10 @@ func renamed(f Finding, renames map[string]string) Finding {
 	return mapped
 }
 
-// Compare matches base and head findings as multisets of Key, after mapping each base finding's
-// paths through renames (old path to new path; renamed). Of b equal findings at the base and h at
-// the head, min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each
-// list is in path and line order, and within one key the findings earliest in the file are the
-// matched ones.
+// Compare is CompareLines with no line map: each base line is the same line at the head, as when
+// a change left the file's lines where they were.
 func Compare(base, head []Finding, renames map[string]string) Delta {
-	base, head = sorted(base), sorted(head)
-	baseKeys := make([]string, len(base))
-	unmatched := make(map[string]int, len(base))
-	for i, f := range base {
-		baseKeys[i] = renamed(f, renames).Key()
-		unmatched[baseKeys[i]]++
-	}
-	var d Delta
-	for _, f := range head {
-		k := f.Key()
-		if unmatched[k] > 0 {
-			unmatched[k]--
-			d.Unchanged = append(d.Unchanged, f)
-		} else {
-			d.New = append(d.New, f)
-		}
-	}
-	// What is left of each key's count is the base findings no head finding matched: the last
-	// ones of the key in file order.
-	seen := make(map[string]int, len(unmatched))
-	total := make(map[string]int, len(unmatched))
-	for _, k := range baseKeys {
-		total[k]++
-	}
-	for i, f := range base {
-		k := baseKeys[i]
-		seen[k]++
-		if seen[k] > total[k]-unmatched[k] {
-			d.Fixed = append(d.Fixed, f)
-		}
-	}
-	return d
+	return CompareLines(base, head, renames, nil)
 }
 
 func sorted(findings []Finding) []Finding {

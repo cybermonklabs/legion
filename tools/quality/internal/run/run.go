@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -249,8 +250,50 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status = StatusPartial
 		row.Unread = slices.Compact(slices.Sorted(slices.Values(unread)))
 	}
-	row.Delta = diag.Compare(found[0], found[1], renames(changes))
+	lines, err := lineMap(ctx, env, changes, found)
+	if err != nil {
+		return failed("line map: " + cause(err).Error())
+	}
+	row.Delta = diag.CompareLines(found[0], found[1], renames(changes), lines)
 	return row
+}
+
+// lineMap is where the change puts each base line of the files of the Shared findings, which
+// diag.CompareLines follows through the change (git diff's hunks, gitx.Hunks): nil, which reads
+// each line as unmoved, where no finding is Shared, so no diff runs for a tool whose anchors each
+// name one thing.
+func lineMap(ctx context.Context, env Env, changes []gitx.Change, found [2][]diag.Finding) (diag.LineMap, error) {
+	oldOf := map[string]string{}
+	for _, c := range changes {
+		if c.Status == 'R' {
+			oldOf[c.Path] = c.OldPath
+		}
+	}
+	head := renames(changes)
+	paths := map[string]bool{}
+	for i, side := range found {
+		for _, f := range side {
+			if !f.Shared {
+				continue
+			}
+			p := f.Path
+			if to, ok := head[p]; ok && i == 0 {
+				p = to
+			}
+			paths[p] = true
+			if old, ok := oldOf[p]; ok {
+				paths[old] = true
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	hunks, err := gitx.Hunks(ctx, env.Repo, env.Base, env.Head, slices.Sorted(maps.Keys(paths)))
+	if err != nil {
+		return nil, err
+	}
+	return func(path string, line int) (int, bool) { return gitx.MapLine(hunks[path], line) }, nil
 }
 
 // within runs call under a deadline of its own. The error of a call that the deadline or the

@@ -77,9 +77,14 @@ On every event but a pull request the job is skipped by its own `if:`, which `ci
 A finding is the same finding on both sides when its tool, rule, path, message and anchor match (`tools/quality/internal/diag`).
 The anchor is the flagged line's text, so a line moved by the change keeps its finding and a line it edits makes the finding new.
 A size or complexity finding states its measure in its message, so its tool marks it Measured and the comparison reads each run of digits in that message as one mark: "Function 'serve' is too long (85 > 60)" stays the finding it was when the change makes it 97 lines long.
-Its anchor names what it is about, never the measure, so a digit that tells two names apart is never folded: golangci-lint's funlen, gocognit and cyclop findings are anchored by the function the declaration at their line names, `serve1`, or `(*B).Handle` for a method, which funlen's and cyclop's messages do not hold; Biome's cognitive-complexity and function-length findings by the function's qualified name, read with the head's TypeScript compiler (`K.run`, `obj.prop`, `register("/a")` for a callback).
+Its anchor names what it is about, never the measure, so a digit that tells two names apart is never folded: golangci-lint's funlen, gocognit and cyclop findings are anchored by the function the declaration at their line names, `serve1`, or `(*B).Handle` for a method, which funlen's and cyclop's messages do not hold; Biome's cognitive-complexity and function-length findings by the function's qualified name, read with the head's TypeScript compiler (`K.run`, `obj.prop`, `register("/a")` for a callback, `onSave` for a callback of `const onSave = useCallback(...)`).
 A change of a function's parameters or results therefore keeps its finding, and so does its growth; a function of another name, or another class's method of the same name, is another finding.
-Two functions of a file with one qualified name, such as two callbacks of `items.map` in one function, share their anchor, with no ordinal that a sibling added before them would move: the comparison counts their findings as a multiset, so a further flagged one is new, and a change that fixes one and breaks another of the same name in one go reads as unchanged.
+Two functions of a file with one qualified name, such as two callbacks of `useEffect` in one component, share their anchor, with no ordinal that a sibling added before them would move.
+Such a finding is Shared, and the comparison (`diag.CompareLines`) tells its functions apart in two ways.
+First by their detail, the text of the call's other arguments: callbacks of `useEffect` with dependencies `[first]` and `[second]` are two parts, so a change that fixes the first and breaks the second has two fixed findings and two new ones; a change to a callback's dependency array, while another callback of its name is in the file, likewise makes its findings new.
+Then, within one part, by the change's diff: `git diff --unified=0 --histogram` gives the base lines the change kept and where they went (`gitx.Hunks`), each kept line of a base finding's function votes for the head finding whose function holds it, and the pairs with the most votes match.
+So a function keeps its findings when a sibling of its name is added before it or after it, an opener of the same text included, since the diff follows it by the lines it alone holds, and a further flagged sibling is new.
+A base finding none of whose function's lines the change kept, such as a function it reformatted whole, has no place, and is matched by count with the head findings no kept line reaches, so such a rewrite fails nothing.
 nestif's finding keeps the flagged `if` line as its anchor, and a file-length finding names no line.
 A dependency-cruiser cycle is anchored by its members, starting at the least, and the comparison maps each member of a base cycle through the change's renames, so renaming a member file keeps its cycle.
 A PARTIAL row, a tool that read some of the change but not all of it, with no new finding in what it read, is neutral and passes; its summary names each file the tool did not read, such as a test file behind a build tag.
@@ -119,15 +124,15 @@ tsc is not changed: in the sample its rows took up to 767 s, with 10 to 24 progr
 ### The job
 
 The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
-It restores go-quality, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool, whose wait is the job's verdict.
+It restores go-quality, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool, whose wait is the job's verdict; where the change reaches the quality tools' own paths, the integration tests ([below](#the-quality-tools-own-tests)) run in the same pool beside it.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 No step carries `continue-on-error`: a failed setup step fails the job and skips the report, whose wait then finds nothing queued and fails too, and the provenance and upload steps run after any failure, so the publisher posts it.
 The pool keeps its 15-minute bound and the report its 14-minute deadline.
 
-The job has a provisional 25-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
-The known bounds total 20 minutes: the history fetch's 2, the base writer's 1, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
-The other 5 minutes allow for the checkout and the report setup, whose individual steps have no existing bounds.
+The job has a provisional 30-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
+The known bounds: the history fetch's 2 minutes, the base writer's 1, the pool's entries side by side (the report's 15, the integration tests' 18) and the 3 minutes the report leaves for the steps after it.
+The rest allows for the checkout and the report setup, whose individual steps have no existing bounds.
 This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
 Setup that takes longer can still narrow the report's deadline, which the report records.
 
@@ -160,6 +165,13 @@ A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
 The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.
 
+### The quality tools' own tests
+
+The report's tests that need the real tools run on CI in two places, and a missing tool fails them there rather than skipping them, under `QUALITY_REQUIRE_TOOLS=1`.
+The Biome and TypeScript identity tests, named `TestBiomeReal…`, run in Bazel's `//tools/quality/internal/tools:tools_biome_test` over the workspace's install; Bazel reruns them when one of their inputs changes.
+The 25 `TestIntegration…` tests, which install the tools' fixtures from their registries, run Docker images and build golangci-lint, run in the quality job, in its pool beside the report, where `.github/scripts/quality-integration.sh` finds with `git diff` that the change reaches `tools/quality`, `.biome-quality.json`, `.golangci.yml`, `bun.lock` or `tools/pinned/golangci-lint`: the TypeScript compiler's cases in one entry and the rest in another, each under an 18-minute bound and `go test -timeout 17m`, since the whole set ran past go test's default 10 minutes one after another on a development machine.
+Among them, `TestIntegrationGolangciMethodsOfOneNameOnTwoTypes` runs the pinned golangci-lint over `(A).Handle` fixed and `(*B).Handle` made too long, one fixed finding and one new, and `TestIntegrationDepcruiseRenamedCycleMemberIsUnchanged` runs dependency-cruiser through the report's own comparison over a renamed member of a cycle, which stays unchanged.
+
 ### The size and complexity limits
 
 The report's golangci-lint reads `.golangci.yml` and its Biome reads `.biome-quality.json`, each from the base.
@@ -183,4 +195,4 @@ The 1,000-line file limit, which test files are held to as well, has no tool def
 
 Biome is the report's ninth tool: it reads the changed TypeScript and JavaScript files, copied into a tree of their own so no `biome.json` of the source tree is read, with the head's Biome, the one the root bun.lock pins.
 Its rules are only those above: the root biome.json's rules hold every file at zero findings in the Biome tree check.
-Its tests that run the real Biome and TypeScript, named `TestBiomeReal…`, run in Bazel's `//tools/quality/internal/tools:tools_biome_test` over the workspace's install, and fail there when bun, Biome or TypeScript is missing; a change to the adapter, the policy or the install's Biome or TypeScript reruns them.
+Its tests that run the real Biome and TypeScript are among [the quality tools' own tests](#the-quality-tools-own-tests).

@@ -680,6 +680,8 @@ def quality_kind(job, step):
         return "title"
     if "quality/quality report" in command:
         return "producer"
+    if "quality-integration.sh start" in command:
+        return "integration"
     if "harness-pool/quality" in command and re.search(r"harness-pool\.sh wait\b", command):
         return "wait"
     if "provenance.json" in command:
@@ -736,7 +738,7 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
 
 class QualityReport(unittest.TestCase):
     REPORT = ["history", "base", "setup-go", "restore", "setup-bun", "dependencies",
-              "producer", "wait", "provenance", "upload"]
+              "producer", "integration", "wait", "provenance", "upload"]
     # The steps that run after a failed one: the wait, whose exit status is the verdict and which
     # fails over no report queued, and the provenance and upload, so the publisher posts the failure.
     AFTER_FAILURE = ["wait", "provenance", "upload"]
@@ -752,8 +754,9 @@ class QualityReport(unittest.TestCase):
             self.assertEqual(kinds, {"quality": self.REPORT, "pr-title": ["history", "title"]}.get(name, []), name)
         # The text check runs on every event but a dispatch, a schedule and a draft, and not on a
         # merge group's re-run attempt, which pr-title refuses first; only a merge group's reads
-        # history. The report runs on every pull request, a draft's too. A run of another label's
-        # event runs neither.
+        # history. The report runs on every pull request, a draft's too, and the step that starts
+        # the integration tests beside it, whose script decides from the change whether they run.
+        # A run of another label's event runs neither.
         title = case.event not in {"workflow_dispatch", "schedule"} and not case.draft and \
             not (case.event == "merge_group" and case.attempt != "1") and not case.other_label
         history = ["history"] if case.event == "merge_group" else []
@@ -800,6 +803,59 @@ class QualityReport(unittest.TestCase):
                 self.assertEqual([k for _, k, _ in active if k in self.AFTER_FAILURE], self.AFTER_FAILURE)
                 if self.REPORT.index(kind) < self.REPORT.index("producer"):
                     self.assertNotIn("producer", [k for _, k, _ in active])
+
+    def test_integration_tests_run_beside_the_report_on_the_quality_tools_own_paths(self):
+        steps = load(CI_TEXT)["jobs"]["quality"]["steps"]
+        integration = next(step for step in steps if quality_kind("quality", step) == "integration")
+        # In the report's pool, whose wait judges them, against the base the report reads.
+        self.assertEqual(integration["run"], 'HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" '
+                         '.github/scripts/quality-integration.sh start "$(cat "$RUNNER_TEMP/base.txt")"')
+        # The script itself, with a stand-in harness-pool.sh that records each entry it is given:
+        # a change that reaches none of the quality tools' own paths queues nothing, and one that
+        # reaches one queues both entries, every TestIntegration case in one of them, each under a go
+        # test timeout inside its bound and with a missing tool failing.
+        with tempfile.TemporaryDirectory(prefix="ci-route-integration-") as directory:
+            scripts = Path(directory) / "scripts"
+            scripts.mkdir()
+            shutil.copy(SCRIPTS / "quality-integration.sh", scripts)
+            record = Path(directory) / "entries"
+            (scripts / "harness-pool.sh").write_text(
+                '#!/usr/bin/env bash\nprintf "%s|QUALITY_REQUIRE_TOOLS=%s\\n" "$*" "${QUALITY_REQUIRE_TOOLS:-}" >> "$RECORD"\n')
+            (scripts / "harness-pool.sh").chmod(0o755)
+            repo = Path(directory) / "repo"
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            git("config", "user.email", "t@example.invalid")
+            git("config", "user.name", "t")
+            (repo / "README.md").write_text("a\n")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            entries = [
+                "start --minutes 18 quality-integration-tsc go -C tools/quality test ./internal/tools/ "
+                "-run ^TestIntegrationTsc -count=1 -timeout 17m -v|QUALITY_REQUIRE_TOOLS=1",
+                "start --minutes 18 quality-integration go -C tools/quality test ./internal/tools/ "
+                "-run ^TestIntegration -skip ^TestIntegrationTsc -count=1 -timeout 17m -v|QUALITY_REQUIRE_TOOLS=1",
+            ]
+            for name, path, want in (("elsewhere", "docs/x.md", []), ("tools", "tools/quality/x.go", entries),
+                                     ("policy", ".biome-quality.json", entries), ("install", "bun.lock", entries),
+                                     ("pin", "tools/pinned/golangci-lint/go.mod", entries)):
+                with self.subTest(change=name):
+                    git("reset", "-q", "--hard", base)
+                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / path).write_text("b\n")
+                    git("add", "-A")
+                    git("commit", "-qm", name)
+                    record.write_text("")
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RECORD": str(record)}
+                    ran = subprocess.run([str(scripts / "quality-integration.sh"), "start", base], cwd=repo, env=env,
+                                         capture_output=True, text=True)
+                    self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                    self.assertEqual(record.read_text().splitlines(), want)
 
     def test_no_step_of_the_quality_job_spares_a_failure(self):
         # A continue-on-error, a true or an expression, on any step would let a report that gave no

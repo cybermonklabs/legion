@@ -76,6 +76,7 @@ go_test(
         "//packages/envoy/testexec",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
         "//tools/quality/internal/testgit",
     ] + select({

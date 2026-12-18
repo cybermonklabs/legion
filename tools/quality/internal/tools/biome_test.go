@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -154,11 +155,15 @@ var biomeFindings = []diag.Finding{
 var biomeSpots = []biomeSpot{{Index: 1, Column: 8}, {Index: 3, Column: 17}, {Index: 4, Column: 63}, {Index: 5, Column: 3}, {Index: 6, Column: 3}}
 
 // biomeAnchored are biomeFindings with each function rule's finding anchored by the qualified
-// identity of its function, as biomeLint returns them.
+// identity of its function, and given the function's last line, as biomeLint returns them. No
+// identity is shared, so none is Shared and none has a detail.
 var biomeAnchored = func() []diag.Finding {
 	out := slices.Clone(biomeFindings)
-	for i, anchor := range map[int]string{1: "long", 3: "tangled", 4: "arrow", 5: "Walker.#walk", 6: "Walker.[Symbol.iterator]"} {
-		out[i].Anchor = anchor
+	for i, fn := range map[int]struct {
+		anchor string
+		end    int
+	}{1: {"long", 64}, 3: {"tangled", 19}, 4: {"arrow", 38}, 5: {"Walker.#walk", 58}, 6: {"Walker.[Symbol.iterator]", 77}} {
+		out[i].Anchor, out[i].End = fn.anchor, fn.end
 	}
 	return out
 }()
@@ -519,11 +524,34 @@ func biomeRun(t *testing.T, r biomeReal, side string, files map[string]string) r
 }
 
 // biomeCompare runs the real tools over base and head, and compares their findings as the report
-// does.
+// does: through the change's diff, the hunks git reads from a repository of a base commit and a
+// head commit of the files.
 func biomeCompare(t *testing.T, r biomeReal, base, head map[string]string) (delta diag.Delta, before, after []diag.Finding) {
 	t.Helper()
 	before, after = biomeRun(t, r, "base", base).Findings, biomeRun(t, r, "head", head).Findings
-	return diag.Compare(before, after, nil), before, after
+	return diag.CompareLines(before, after, nil, biomeLineMap(t, base, head)), before, after
+}
+
+// biomeLineMap is the line map of the change from base to head, as the report reads it
+// (gitx.Hunks, gitx.MapLine).
+func biomeLineMap(t *testing.T, base, head map[string]string) diag.LineMap {
+	t.Helper()
+	repo := testgit.Init(t, base)
+	baseRev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	var gone []string
+	paths := maps.Clone(head)
+	for p := range base {
+		if _, ok := head[p]; !ok {
+			gone = append(gone, p)
+		}
+		paths[p] = ""
+	}
+	headRev := testgit.Commit(t, repo, head, gone, "head")
+	hunks, err := gitx.Hunks(context.Background(), repo, baseRev, headRev, slices.Sorted(maps.Keys(paths)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(path string, line int) (int, bool) { return gitx.MapLine(hunks[path], line) }
 }
 
 // biomeRekeyed is findings with each anchor changed by anchor, for a control that keys them as a
@@ -744,12 +772,13 @@ func TestBiomeRealFunctionsWhoseNamesDifferInADigitDoNotMerge(t *testing.T) {
 	}
 }
 
-// TestBiomeRealCallbacksOfOneIdentityCountAsAMultiset: callbacks of items.map in one function share
-// an identity. Adding a clean callback of that identity before or after the flagged one keeps the
-// base's findings, and adding a second flagged one is new, once for each rule. The control keys
-// the same findings by the callback's place among its siblings, as an ordinal would, under which
-// the clean callback added before it makes the base's findings new and fixed.
-func TestBiomeRealCallbacksOfOneIdentityCountAsAMultiset(t *testing.T) {
+// TestBiomeRealCallbacksOfOneIdentityFollowTheirLines: callbacks of items.map in one function share
+// an identity, so the comparison follows each through the change's diff. Adding a clean callback of
+// that identity before or after the flagged one keeps the base's findings, and adding a second
+// flagged one is new, once for each rule. The control keys the same findings by the callback's
+// place among its siblings, as an ordinal would, under which the clean callback added before it
+// makes the base's findings new and fixed.
+func TestBiomeRealCallbacksOfOneIdentityFollowTheirLines(t *testing.T) {
 	r := biomeInstalled(t)
 	heavy := biomeHeavy("  ", "items.map((): number =>", ");", false)
 	process := func(body string) map[string]string {
@@ -832,6 +861,68 @@ func TestBiomeRealOneLineHookAddedAboveALongOneIsNoNewFinding(t *testing.T) {
 	for _, f := range after {
 		if (f.Rule == biomeCognitiveComplexity || f.Rule == biomeLinesPerFunction) && strings.Contains(f.Anchor, "useEffect") && f.Anchor != "Panel.useEffect" {
 			t.Fatalf("anchor %q, want Panel.useEffect", f.Anchor)
+		}
+	}
+}
+
+// biomeEffects is a component of useEffect calls, each a heavy callback or a clean one-line one,
+// as useEffect's dependency arrays give them.
+func biomeEffects(effects ...string) map[string]string {
+	return map[string]string{"src/a.ts": "declare function useEffect(f: () => unknown, deps?: unknown[]): void;\n" +
+		"export function Panel(items: number[], flag: boolean): void {\n" + strings.Join(effects, "") + "}\n"}
+}
+
+// TestBiomeRealSiblingWithTheSameOpenerAddedBeforeOrAfterIsNoNewFinding: a multi-line useEffect
+// callback whose opener is the same text as the long one's, added above it or below it, leaves
+// the long one's findings unchanged: the diff follows the long one by the lines only it holds,
+// whichever opener the diff pairs with its own.
+func TestBiomeRealSiblingWithTheSameOpenerAddedBeforeOrAfterIsNoNewFinding(t *testing.T) {
+	r := biomeInstalled(t)
+	long := biomeHeavy("  ", "useEffect((): number =>", ");", false)
+	short := "  useEffect((): number => {\n    return 0;\n  });\n"
+	for name, head := range map[string]map[string]string{"before": biomeEffects(short, long), "after": biomeEffects(long, short)} {
+		delta, _, after := biomeCompare(t, r, biomeEffects(long), head)
+		if got := biomeCounts(delta); got[0] != 0 || got[1] != 0 || got[2] == 0 {
+			t.Errorf("a sibling with the same opener %s: new, fixed, unchanged = %v, want only unchanged findings: %+v", name, got, delta)
+		}
+		shared := 0
+		for _, f := range after {
+			if f.Shared {
+				shared++
+			}
+		}
+		if shared == 0 {
+			t.Errorf("a sibling with the same opener %s: no finding is Shared, so the change was never followed by line: %+v", name, after)
+		}
+	}
+}
+
+// TestBiomeRealFixingOneEffectAndBreakingAnotherIsNewAndFixed: two useEffect callbacks of one
+// component, with dependencies [first] and [second]. A change that fixes the first and makes the
+// second too long and too complex is two fixed findings and two new ones, one for each rule, and
+// the component's own finding stays unchanged. The controls: the unchanged file is all unchanged,
+// and a second heavy callback added is two new findings.
+func TestBiomeRealFixingOneEffectAndBreakingAnotherIsNewAndFixed(t *testing.T) {
+	r := biomeInstalled(t)
+	effect := func(dependency string, heavy bool) string {
+		if heavy {
+			return biomeHeavy("  ", "useEffect((): number =>", ", ["+dependency+"]);", false)
+		}
+		return "  useEffect(() => 0, [" + dependency + "]);\n"
+	}
+	base := biomeEffects(effect("first", true), effect("second", false))
+	for _, c := range []struct {
+		name string
+		head map[string]string
+		want [3]int
+	}{
+		{"unchanged", base, [3]int{0, 0, 3}},
+		{"a second heavy callback", biomeEffects(effect("first", true), effect("second", true)), [3]int{2, 0, 3}},
+		{"the first fixed and the second broken", biomeEffects(effect("first", false), effect("second", true)), [3]int{2, 2, 1}},
+	} {
+		delta, before, after := biomeCompare(t, r, base, c.head)
+		if got := biomeCounts(delta); got != c.want {
+			t.Errorf("%s: new, fixed, unchanged = %v, want %v; before %+v; after %+v", c.name, got, c.want, before, after)
 		}
 	}
 }
@@ -932,7 +1023,8 @@ func TestIntegrationBiome(t *testing.T) {
 		"src/tangled.ts": "export function tangled(items: number[]): number {\n  return items.length;\n}\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	testgit.Commit(t, repo, map[string]string{"src/tangled.ts": biomeComplex("", "export function tangled(items: number[], flag: boolean): number", "")}, nil, "make tangled too complex")
+	tangled := biomeComplex("", "export function tangled(items: number[], flag: boolean): number", "")
+	testgit.Commit(t, repo, map[string]string{"src/tangled.ts": tangled}, nil, "make tangled too complex")
 	env := prepareJSEnv(t, repo, base)
 	files := []string{"src/tangled.ts"}
 	tool := NewBiome()
@@ -951,7 +1043,9 @@ func TestIntegrationBiome(t *testing.T) {
 	if plan.Pin != "2.5.15" || before.Version != plan.Pin || after.Version != plan.Pin || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 {
 		t.Fatalf("plan %+v; base %+v; head %+v; want the pin 2.5.15 on both sides, one input each and no base finding", plan, before, after)
 	}
-	want := []diag.Finding{{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Anchor: "tangled", Measured: true}}
+	// The function is the whole file, so its last line is the file's.
+	end := strings.Count(strings.TrimRight(tangled, "\n"), "\n") + 1
+	want := []diag.Finding{{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Anchor: "tangled", Measured: true, End: end}}
 	if !reflect.DeepEqual(after.Findings, want) {
 		t.Fatalf("head findings %+v, want %+v", after.Findings, want)
 	}
