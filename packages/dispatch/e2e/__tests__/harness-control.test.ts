@@ -186,7 +186,6 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
   return [
     {
       argv: ["bun", proxyScript],
-      bootMs: 30_000,
       deployed: false,
       env: { DISPATCH_E2E_PROCESSES: "2" },
       id: "round-robin-proxy",
@@ -196,7 +195,6 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
     },
     {
       argv: ["bash", launcherPath],
-      bootMs: 30_000,
       deployed: false,
       env: { STANDIN_NAME: "a", ...extra.a },
       health: "/healthz",
@@ -208,7 +206,6 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
     },
     {
       argv: ["bash", launcherPath],
-      bootMs: 30_000,
       deployed: false,
       env: { STANDIN_NAME: "b", DISPATCH_E2E_SERVER_WEB_DIST: "/initial/web-dist-b", ...extra.b },
       health: "/healthz",

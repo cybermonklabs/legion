@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
+  announceWait,
   Interrupted,
   Supervisor,
   startCheck,
@@ -50,9 +51,6 @@ const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 /** Where a run with no `busBinDirVariable` builds natsd, under the module's ignored `out/`. */
 const builtDir = join(envoyDir, "out", "dispatch-e2e-bus");
-
-/** How long natsd may take to start JetStream and provision the stream on its empty store. */
-const readyMs = 30_000;
 
 /** natsd logs this only after the notification stream exists. */
 const readyLine = "natsd: provisioned ENVOY_NOTIFICATIONS";
@@ -126,8 +124,6 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
 export function stackBus(options: {
   readonly dir: string;
   readonly env?: NodeJS.ProcessEnv;
-  /** Overrides the startup bound for a test; a stack normally gives natsd 30 s. */
-  readonly readyMs?: number;
 }): StackBusProvider {
   const env = options.env ?? process.env;
   const given = (env[busBinDirVariable] ?? "").trim();
@@ -167,14 +163,26 @@ export function stackBus(options: {
         await supervisor.stop();
         await output.drained;
       };
+      // The wait has no bound of its own, as the harness's waits for its listeners have none
+      // (`serving` in e2e/harness-start.ts says why): a JetStream start that a loaded machine
+      // holds past a fixed bound is only slow. It ends on natsd's readiness, its exit or its
+      // failure to start at all, or the pool's stop, whose Interrupted names this bus
+      // (`startCheck`), and it writes when it begins and ends (`announceWait`).
       try {
-        const check = startCheck(output, supervisor, options.readyMs ?? readyMs, (reason) =>
+        const check = startCheck(output, supervisor, what, (reason) =>
           startRefusal(output, `${what} ${reason}`)
         );
         let address = reported();
-        while (address === undefined) {
-          await check(`before it could say "${readyLine}"`, `say "${readyLine}"`);
-          address = reported();
+        if (address === undefined) {
+          const waited = announceWait("e2e/harness-bus.ts", `${what} says "${readyLine}"`);
+          try {
+            while (address === undefined) {
+              await check(`said "${readyLine}"`);
+              address = reported();
+            }
+          } finally {
+            waited();
+          }
         }
         return { stop, url: `nats://${address}` };
       } catch (error) {

@@ -128,7 +128,6 @@ export async function startIapPair(
   };
   const pairServer = {
     argv: ["bash", script("run-server.sh")],
-    bootMs: 600_000,
     deployed: false,
     health: "/healthz",
     heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_SERVER_PORT" },
@@ -137,7 +136,6 @@ export async function startIapPair(
   const listeners: HarnessListener[] = [
     {
       argv: ["bun", script("iap-fixture-proxy.ts")],
-      bootMs: 30_000,
       deployed: false,
       env: { IAP_E2E_AUDIENCE: iapAudience },
       id: "iap-fixture-proxy",
