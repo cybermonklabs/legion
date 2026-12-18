@@ -144,3 +144,17 @@ test("a query typed faster than the pause embeds once however many letters it ha
     await context.close();
   }
 });
+
+// Scratch (INFRA-8856 c-external): cases the case comparison must report as differences.
+test.describe("scratch planted", () => {
+  test.describe.configure({ retries: 1 });
+  test("fails on its first try and passes on its retry", async ({}, testInfo) => {
+    expect(testInfo.retry).toBeGreaterThan(0);
+  });
+  test("is skipped on the side that runs from nothing", async () => {
+    const fresh = [process.env.TEST_SRCDIR, process.env.TEST_TMPDIR, process.cwd()].some((path) =>
+      (path ?? "").includes("bazel-from-nothing")
+    );
+    test.skip(fresh, "the run from nothing");
+  });
+});
