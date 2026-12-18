@@ -34,6 +34,9 @@ shared server (shared-server/*), an entry is the binary its application_name nam
 target's label (its last 63 bytes); psql's entries are the Job's own (the image's start, the
 runner's read-back, this branch's log copy); any other name is unattributed.
 
+A statement that fails logs its error and no duration, so it is in no bucket; each server's count
+of ERROR entries is listed beside it.
+
 A checkpoint whose logged cause holds neither time, wal, shutdown nor end-of-recovery is requested.
 It is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution window, its log
 time less its duration with 1 ms of slack each side, covers the checkpoint's start; a checkpoint
@@ -149,6 +152,7 @@ class Row:
         self.tests = None
         self.clones_line = None
         self.clones = collections.Counter()
+        self.clone_seconds = collections.Counter()
 
     def add(self, start, end, bucket, phase, ms):
         b = self.buckets[bucket]
@@ -164,7 +168,7 @@ class Row:
             "servers": self.servers,
             "tests": self.tests,
             "storetest_clones_line": self.clones_line,
-            "clones": dict(self.clones),
+            "clones": {k: {"count": n, "seconds": round(self.clone_seconds[k], 3)} for k, n in self.clones.items()},
             "buckets": {k: {"entries": v[0], "statements": v[1], "seconds": round(v[2], 3)} for k, v in sorted(self.buckets.items())},
             "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
                             "other_binaries_same_server": self.others, "by_cause": dict(self.by_cause),
@@ -210,8 +214,10 @@ def read_log(path, row_of, shapes, shape_all):
         if bucket == "clone" and phase in STATEMENT_PHASES:
             m = CLONE_NAMES.match(text)
             into, source = (m.group(1), m.group(2)) if m else ("?", "?")
-            row.clones[("into template" if TEMPLATE_DB.match(into) else "into test database")
-                       + (" from " + source if source in ("template0", "template1") else " from a template")] += 1
+            kind = (("into template" if TEMPLATE_DB.match(into) else "into test database")
+                    + (" from " + source if source in ("template0", "template1") else " from a template"))
+            row.clones[kind] += 1
+            row.clone_seconds[kind] += ms / 1000
         if phase in STATEMENT_PHASES and (shape_all or bucket != "test"):
             shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
         if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
