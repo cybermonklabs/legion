@@ -20,8 +20,7 @@ type RefFile struct {
 }
 
 // FileAtRef is the file one candidate of FileAtRefs names: which candidate it is (Candidate, its
-// index), the commit the candidate's ref names (a whole commit id: 40 lower-case hexadecimal
-// digits, or 64 for a SHA-256 repository), and the file's
+// index), the commit the candidate's ref names (a whole commit id, commitid.Valid), and the file's
 // text in that commit, as GitHub's answer holds it, so no copy of it is made. Repository is what
 // the same answer said of the repository, its numeric id and its visibility.
 type FileAtRef struct {

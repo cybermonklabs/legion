@@ -43,9 +43,6 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-// commitIDWords is how a refusal names the form of a commit a route takes (commitid.Valid).
-const commitIDWords = "40 lowercase hex characters, or 64 for a SHA-256 repository"
-
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
 const (
@@ -767,7 +764,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	at := r.URL.Query().Get("at")
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of "+commitIDWords)
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -888,7 +885,7 @@ func (input checkResultInput) refusal() error {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitIDWords)
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string

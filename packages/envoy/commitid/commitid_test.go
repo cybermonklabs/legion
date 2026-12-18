@@ -1,18 +1,15 @@
 package commitid
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
 
 // TestValidTakesBothObjectFormsAndNothingElse: a SHA-1 repository's 40 digits and a SHA-256
 // repository's 64 are whole commit ids; every other length, an upper-case digit, a letter past f
-// and a trailing newline are not. Pattern, the rule as SQL and JavaScript spell it, agrees on
-// every one.
+// and a trailing newline are not.
 func TestValidTakesBothObjectFormsAndNothingElse(t *testing.T) {
 	t.Parallel()
-	pattern := regexp.MustCompile(Pattern)
 	for id, want := range map[string]bool{
 		strings.Repeat("a", 40):                    true,
 		strings.Repeat("0", 64):                    true,
@@ -33,9 +30,6 @@ func TestValidTakesBothObjectFormsAndNothingElse(t *testing.T) {
 	} {
 		if got := Valid(id); got != want {
 			t.Errorf("Valid(%q) = %v, want %v", id, got, want)
-		}
-		if got := pattern.MatchString(id); got != want {
-			t.Errorf("Pattern matches %q: %v, want %v", id, got, want)
 		}
 	}
 }

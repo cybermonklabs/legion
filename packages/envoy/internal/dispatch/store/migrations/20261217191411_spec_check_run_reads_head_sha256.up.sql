@@ -2,7 +2,7 @@
 --
 -- spec_check_run_reads.head_sha, the head of a read of a CI-results run, admits a SHA-256
 -- repository's commit, 64 lowercase hex digits, beside a SHA-1 repository's 40
--- (commitid.Pattern), as 20261217191408 widens check_results.commit_sha, and for the same reason.
+-- (commitid.Valid), as 20261217191408 widens check_results.commit_sha, and for the same reason.
 --
 -- A widening the release before this one rolls beside; one statement, the add not valid, so it
 -- scans no stored row. One table to a migration, as 20261217191408 says why.

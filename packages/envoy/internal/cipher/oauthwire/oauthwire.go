@@ -533,10 +533,9 @@ type Run struct {
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
 // and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
 // repository; the commit and the commit of the job's workflow file each a whole commit id
-// (commitid.Valid: 40 lowercase hex digits, or 64 for a SHA-256 repository);
-// and the run, the attempt and the check run each a positive decimal number that a signed 64-bit
-// integer holds, written as GitHub writes them: no sign and no leading zero, so one number has one
-// spelling.
+// (commitid.Valid); and the run, the attempt and the check run each a positive decimal number
+// that a signed 64-bit integer holds, written as GitHub writes them: no sign and no leading zero,
+// so one number has one spelling.
 func ParseCIRun(run CIRun) (Run, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", run.Repository}, {"ref", run.Ref}, {"event_name", run.EventName},
@@ -552,7 +551,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
 		if !commitid.Valid(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not a whole commit id: 40 lowercase hex digits, or 64 for a SHA-256 repository", field.claim)
+			return Run{}, fmt.Errorf("%s claim is not a whole commit id: %s", field.claim, commitid.Words)
 		}
 	}
 	read := Run{

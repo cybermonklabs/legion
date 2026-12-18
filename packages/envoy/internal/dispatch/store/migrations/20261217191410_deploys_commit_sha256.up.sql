@@ -1,7 +1,7 @@
 -- 20261217191410_deploys_commit_sha256.up.sql
 --
 -- deploys.commit_sha, the commit a deploy built, admits a SHA-256 repository's commit, 64
--- lowercase hex digits, beside a SHA-1 repository's 40 (commitid.Pattern), as 20261217191408
+-- lowercase hex digits, beside a SHA-1 repository's 40 (commitid.Valid), as 20261217191408
 -- widens check_results.commit_sha, and for the same reason.
 --
 -- A widening the release before this one rolls beside; one statement, the add not valid, so it

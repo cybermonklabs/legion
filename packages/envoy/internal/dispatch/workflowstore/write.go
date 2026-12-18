@@ -42,7 +42,7 @@ var (
 const (
 	taskRule   = contracts.StepTaskRule
 	roleRule   = "a lowercase letter, then lowercase letters, digits and hyphens, at most 32"
-	commitRule = "40 lowercase hexadecimal digits, or 64 for a SHA-256 repository"
+	commitRule = commitid.Words
 )
 
 var (

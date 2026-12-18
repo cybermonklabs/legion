@@ -1108,7 +1108,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[issueChecksV2Query](r)
 	if query.At != noCommitNamed && !commitid.Valid(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitIDWords)
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

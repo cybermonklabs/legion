@@ -1,7 +1,7 @@
 -- 20261217191408_check_results_commit_sha256.up.sql
 --
 -- check_results.commit_sha, the commit a check's result ran at, admits a SHA-256 repository's
--- commit, 64 lowercase hex digits, beside a SHA-1 repository's 40 (commitid.Pattern): GitHub, git
+-- commit, 64 lowercase hex digits, beside a SHA-1 repository's 40 (commitid.Valid): GitHub, git
 -- and a CI job name a SHA-256 repository's commits in 64 digits, so a 40-digit check refuses every
 -- result recorded in such a repository.
 --

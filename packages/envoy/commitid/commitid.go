@@ -2,14 +2,15 @@
 // of a SHA-1 repository, or 64, a commit of a SHA-256 one, as GitHub and git write each. A
 // repository has one object format, and GitHub names its commits, trees and merge bases in it, so
 // every reader that takes a commit from GitHub, git or a caller takes either length and no other.
-// The SQL checks on the columns that store a commit spell the same rule (Pattern).
+// The SQL checks on the columns that store a commit are held to Valid by the store's
+// check-constraint registry.
 package commitid
 
 import "strings"
 
-// Pattern is Valid as a regular expression, the form a Postgres check, a JavaScript test and a Go
-// regexp each read alike.
-const Pattern = `^([0-9a-f]{40}|[0-9a-f]{64})$`
+// Words is Valid as a person reads it, the one spelling of the rule every refusal and route
+// description names.
+const Words = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 
 const lowerHex = "0123456789abcdef"
 

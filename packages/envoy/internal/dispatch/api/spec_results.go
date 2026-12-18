@@ -32,8 +32,8 @@ import (
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
 type specCheckResultInput struct {
-	// Commit is the commit the job tested, 40 lowercase hex characters, or 64 for a SHA-256
-	// repository; it must be the run's.
+	// Commit is the commit the job tested, a whole commit id (commitid.Valid); it must be the
+	// run's.
 	Commit string `json:"commit" required:"true"`
 	// Check is the id of a check of the spec files at that commit.
 	Check string `json:"check" required:"true"`
@@ -192,7 +192,7 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 			strings.Join(undeclared, ", "))
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitIDWords)
+		return errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitid.Words)
 	}
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(apicode.ResultInput, "check names a check of the spec files at the commit")
@@ -253,7 +253,7 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
 	if !commitid.Valid(commit) {
-		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitIDWords)
+		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)

@@ -843,9 +843,7 @@ describe("dispatchToolSpecs", () => {
       expect(
         schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message),
         commit
-      ).toEqual([
-        "commit must be 40 lowercase hexadecimal characters, or 64 for a SHA-256 repository",
-      ]);
+      ).toEqual(["commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"]);
     }
   });
 

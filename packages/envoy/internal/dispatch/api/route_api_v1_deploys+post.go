@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -18,7 +19,7 @@ var _ = declareRoute(routeDecl{
 		"optional, and a value that breaks its rule is 400 DEPLOY_INPUT.\n\n" +
 		"Use owner/repo for repo. Dispatch converts it to lowercase.\n\n" +
 		fmt.Sprintf("program must match %s. commit must have %s.\n\n",
-			deployProgram.String(), commitIDWords) +
+			deployProgram.String(), commitid.Words) +
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +
