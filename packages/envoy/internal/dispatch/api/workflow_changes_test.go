@@ -148,3 +148,94 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }
+
+// TestWorkflowChangesAnswersEachWriteOnce writes a plan and runs of its implementer and acceptance
+// steps through the plan and step handlers (api/plans.go, api/steps.go), at Dispatch's own clock,
+// and requires the read to answer each write of the plan and of the acceptance run once, with its
+// node, kind, issue and the time the handler stamped. A write appends a tuple for each attribute
+// it sets, all at that one time, so a read that answered tuples, not writes, answers the plan
+// several times and fails here.
+func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice")
+	issue := createTestIssue(t, handler, "WO", "A planned issue")
+	plan := uuid.NewString()
+	putPlanRecordOK(t, handler, issue, plan, map[string]any{
+		"actor": daemonSessionOf("WO"), "generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
+	})
+	implementer := startRun(t, handler, "WO", issue, "a", "implementer", 1, 1, at(0))
+	acceptance := startRun(t, handler, "WO", issue, "a", "acceptance", 2, 1, at(10))
+	putStepOK(t, handler, issue, acceptance, map[string]any{
+		"actor": daemonSessionOf("WO"), "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": at(15),
+	})
+
+	// The writes as the tuples hold them: each distinct time of a node is one write.
+	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from workflow_tuples
+		where (from_kind = 'plan' and from_id = $1) or (from_kind = 'step' and from_id = $2)
+		group by 1, 2, 3 order by 3, 1, 2`, plan, acceptance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writes []workflowChangeRead
+	tuples := map[string]int{}
+	days := map[string]bool{}
+	for rows.Next() {
+		var kind, node string
+		var stamped time.Time
+		var count int
+		if err := rows.Scan(&kind, &node, &stamped, &count); err != nil {
+			t.Fatal(err)
+		}
+		if kind == "step" {
+			kind = "acceptance"
+		}
+		writes = append(writes, workflowChangeRead{Node: node, Kind: kind, Issue: issue, ChangedAt: stamped.UTC()})
+		tuples[node] += count
+		days[stamped.UTC().Format(time.DateOnly)] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var planWrites, acceptanceWrites int
+	for _, write := range writes {
+		if write.Node == plan {
+			planWrites++
+		} else {
+			acceptanceWrites++
+		}
+	}
+	if planWrites != 1 || acceptanceWrites != 2 || tuples[plan] < 2 {
+		t.Fatalf("the handlers wrote the plan %d times in %d tuples and the acceptance run %d times; this test needs one plan write of several tuples and the run's start and end",
+			planWrites, tuples[plan], acceptanceWrites)
+	}
+
+	var answered []workflowChangeRead
+	for _, day := range slices.Sorted(maps.Keys(days)) {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?day="+day, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read of %s = %d %s", day, response.Code, response.Body.String())
+		}
+		var body struct {
+			Changes []workflowChangeRead `json:"changes"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", response.Body.String(), err)
+		}
+		for _, change := range body.Changes {
+			if change.Node == implementer {
+				t.Errorf("the implementer run %s was answered: %+v", implementer, change)
+			}
+			if change.Node == plan || change.Node == acceptance {
+				answered = append(answered, change)
+			}
+		}
+	}
+	if !slices.EqualFunc(answered, writes, func(a, b workflowChangeRead) bool {
+		return a.Node == b.Node && a.Kind == b.Kind && a.Issue == b.Issue && a.ChangedAt.Equal(b.ChangedAt)
+	}) {
+		t.Fatalf("the read answered %+v; want each write once, oldest first, as the tuples hold it: %+v", answered, writes)
+	}
+}

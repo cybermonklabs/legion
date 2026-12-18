@@ -245,6 +245,24 @@
     {
       "number": 12,
       "head": "h12b",
+      "kind": "result",
+      "source": "dispatch",
+      "source_id": "0193b2c4-0000-7000-8000-00000000b012",
+      "event_at": "2026-12-07T16:45:00.507Z",
+      "decided_at": "2026-12-07T16:45:02Z",
+      "verdict": "held",
+      "changed": false,
+      "mergeable": "MERGEABLE",
+      "holders": [
+        {
+          "number": 7,
+          "head": "h7"
+        }
+      ]
+    },
+    {
+      "number": 12,
+      "head": "h12b",
       "kind": "group_started",
       "source": "dispatch",
       "source_id": "0193a6f0-0000-7000-8000-000000000001",
@@ -591,6 +609,12 @@
       "kind": "acceptance",
       "issue": "ACME-12",
       "changed_at": "2026-12-07T15:30:00.25Z"
+    },
+    {
+      "node": "0193b2c4-0000-7000-8000-00000000b012",
+      "kind": "plan",
+      "issue": "ACME-12",
+      "changed_at": "2026-12-07T16:45:00.5Z"
     }
   ]
 }
