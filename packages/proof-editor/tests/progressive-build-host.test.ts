@@ -878,7 +878,7 @@ function withAPage(row: (window: HappyWindow) => Promise<void>): Promise<void> {
 
 // Every write the build makes to the editor's view - each batch, another person's change, the
 // binding's adoption, the peer cursors' install - is made over what the reader did on the page
-// that ProseMirror has not read yet (`readThePage` in `src/progressive-build.ts`). Each but
+// that ProseMirror has not read yet (`readThePage` in `src/page-read.ts`). Each but
 // another person's change also waits while the reader composes (`afterTheComposition`); theirs
 // goes into the editor in the task it arrives in, composition or not. The row above is a batch
 // over a caret move. These are the other eight of the three writes that wait and the three acts
@@ -1310,8 +1310,7 @@ describe("a focus of the editable while the build runs", () => {
 // the binding restores where ProseMirror has not read the page's yet. Right after the editable
 // takes the focus a browser may put the caret at the document's start, and ProseMirror, reading
 // that caret, writes its own selection back over it (`DOMObserver.flush`): there the plugin leaves
-// the binding's selection as it is (`pageSelectionProseMirrorWouldTake` in
-// `src/progressive-build.ts`).
+// the binding's selection as it is (`pageSelectionProseMirrorWouldTake` in `src/page-read.ts`).
 describe("another person's change right after a focus of the built editor", () => {
   test("keeps the editor's caret where it was when the browser put the page's at the document's start for the focus", async () => {
     const update = await theDocumentAsAnUpdate();

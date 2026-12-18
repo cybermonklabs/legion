@@ -7,7 +7,7 @@ import {
 import { yCursorPlugin, yCursorPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import { foldAnchor } from "./fold-anchor";
-import { canReadTheCaret, readThePage } from "./progressive-build";
+import { canReadTheCaret, readThePage } from "./page-read";
 
 /** The class `lib.css` hangs a peer's caret label with back from the caret, toward the line's
  *  start. */

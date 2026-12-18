@@ -23,7 +23,8 @@ import { AllSelection, type Selection, TextSelection } from "@milkdown/kit/prose
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
-import { domObserverOf, endOfTask } from "../src/progressive-build";
+import { domObserverOf } from "../src/page-read";
+import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";

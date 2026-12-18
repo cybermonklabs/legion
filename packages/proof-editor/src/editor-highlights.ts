@@ -10,7 +10,7 @@ import {
   blockMarkDrawings,
 } from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { canReadTheCaret, readThePage } from "./progressive-build";
+import { canReadTheCaret, readThePage } from "./page-read";
 
 type HighlightTarget = "mark" | "block";
 

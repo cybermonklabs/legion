@@ -1,6 +1,6 @@
 import { Plugin } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 
 /** Has a read-only view read the page's selection before ProseMirror serializes a copy of it. The
  * browser reports a selection change a task later, and a read-only view runs no keydown flush, so

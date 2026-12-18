@@ -172,12 +172,12 @@ import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
 import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
+import { readThePage } from "./page-read";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
   endOfTask,
   type ProsemirrorMapping,
-  readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";

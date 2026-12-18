@@ -17,7 +17,7 @@
 // characters typed key by key, and End, Home and the arrow keys moving the caret between them.
 // Each key moves the caret or puts a character in on the page before ProseMirror has read it, and
 // a write of the build made over the editor's older reading of the page would put the caret back
-// where the key found it (`readThePage` in progressive-build.ts). The row holds the build to
+// where the key found it (`readThePage` in proof-editor's page-read.ts). The row holds the build to
 // leaving the stored text and the caret where the same keys leave them with no build running.
 //
 // The key rows read the text from the markdown the server holds: the store is what the reader

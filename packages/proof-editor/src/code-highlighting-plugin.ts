@@ -3,7 +3,7 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { CodeHighlighter, CodeToken } from "./code-highlighting";
-import { canReadTheCaret, readThePage } from "./progressive-build";
+import { canReadTheCaret, readThePage } from "./page-read";
 
 const key = new PluginKey<DecorationSet>("code-highlighting");
 

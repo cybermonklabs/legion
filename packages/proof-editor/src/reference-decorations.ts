@@ -11,7 +11,7 @@ import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { fragmentDiff } from "./fragment-diff";
-import { canReadTheCaret, readThePage } from "./progressive-build";
+import { canReadTheCaret, readThePage } from "./page-read";
 
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by

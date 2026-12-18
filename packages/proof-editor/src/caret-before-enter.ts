@@ -1,6 +1,6 @@
 import { Plugin } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
-import { readThePage, readTheUnreadCaret } from "./progressive-build";
+import { readThePage, readTheUnreadCaret } from "./page-read";
 
 /** The key code a browser gives a key an input method takes. */
 const INPUT_METHOD_KEY_CODE = 229;
@@ -12,7 +12,7 @@ const INPUT_METHOD_KEY_CODE = 229;
  *
  * Why Enter. A key the browser moves the caret with - End, Home, an arrow - moves the page's
  * selection at once, and ProseMirror reads the move only when the browser reports it, a task
- * later (`readThePage` in `./progressive-build.ts` says when). Before a key's handlers run,
+ * later (`readThePage` in `./page-read.ts` says when). Before a key's handlers run,
  * prosemirror-view's `editHandlers.keydown` reads such a move itself (`DOMObserver.forceFlush`,
  * `patches/prosemirror-view@1.42.3.patch`). On iOS, iPadOS and Android Chrome, Enter is handled
  * before that read, at `view.state.selection`, the caret from before the moves:

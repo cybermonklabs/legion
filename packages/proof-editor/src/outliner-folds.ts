@@ -22,7 +22,8 @@ import {
   type SiblingView,
   sectionEnd,
 } from "./outliner-structure";
-import { BUILD_BATCH_META, domObserverOf } from "./progressive-build";
+import { domObserverOf } from "./page-read";
+import { BUILD_BATCH_META } from "./progressive-build";
 
 interface FoldRange {
   from: number;
@@ -546,7 +547,7 @@ export function foldAtSelection(state: EditorState): number | undefined {
  * first and the last textblocks it does not. The selection in the state stays the `AllSelection`,
  * and the page's selection holds the same words. The DOM observer takes the new range as the one
  * the view drew, so neither it nor a plugin that reads the page through
- * `pageSelectionProseMirrorWouldTake` (`./progressive-build`) reads a change from it.
+ * `pageSelectionProseMirrorWouldTake` (`./page-read`) reads a change from it.
  */
 function drawWholeSelectionAtText(view: EditorView): void {
   const { doc, selection } = view.state;

@@ -3,7 +3,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { getRelativeSelection, type ProsemirrorBinding, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
-import { readTheUnreadCaret } from "./progressive-build";
+import { readTheUnreadCaret } from "./page-read";
 
 /** The members of y-prosemirror's sync plugin state that `holdThePagesSelection` reads: the
  *  binding, and the snapshots it draws in place of the document, if any. y-prosemirror types
@@ -20,7 +20,7 @@ interface SyncState {
  *
  * What the binding restores. A key the browser moves the caret with - an arrow, End, Home - moves
  * the page's selection before ProseMirror reads the move (`readThePage` in
- * `./progressive-build.ts` says when), and until it does `view.state.selection` is the caret from
+ * `./page-read.ts` says when), and until it does `view.state.selection` is the caret from
  * before the key. y-prosemirror 1.3.7's binding (`ProsemirrorBinding`,
  * `src/plugins/sync-plugin.js`) takes the editor's selection, as Yjs relative positions, as each
  * Yjs transaction starts: its `beforeAllTransactions` listener reads it from `view.state`. Where

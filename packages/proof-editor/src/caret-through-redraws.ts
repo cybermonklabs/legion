@@ -1,7 +1,7 @@
 import { type EditorState, Plugin, type Selection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { readTheUnreadCaret, selectionBetween } from "./progressive-build";
+import { readTheUnreadCaret, selectionBetween } from "./page-read";
 
 /** A caret's two ends, as positions of `state`'s document. */
 interface Caret {
@@ -18,7 +18,7 @@ const PLUGIN = "caretThroughRedrawsPlugin";
  *
  * What ProseMirror writes over. A click puts the browser's caret where the reader pressed, and the
  * browser reports it later, in a `selectionchange`, which is when ProseMirror reads it
- * (`readThePage` in `./progressive-build.ts` says when). An update in between that redraws any
+ * (`readThePage` in `./page-read.ts` says when). An update in between that redraws any
  * part of the document, such as one whose decorations changed, makes prosemirror-view write
  * `view.state.selection`, the caret from before the click, over the page's (`updateStateInner`
  * calls `selectionToDOM`, also while the click's button is still down: it holds back only for a

@@ -28,7 +28,7 @@ import {
   type OutlineNode,
   outlineMoveKey,
 } from "./outliner-structure";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
