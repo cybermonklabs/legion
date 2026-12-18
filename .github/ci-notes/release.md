@@ -211,8 +211,9 @@ and nothing else:
   first-parent line at refs/remotes/origin/main, which the fetch sets to the run's commit, where
   actions/checkout of a run on main leaves it too (its fetch is `+<sha>:refs/remotes/origin/main`).
   The fetch step is the one step besides the test of main that check-legion-release-paths.sh
-  admits before legion_build's version step: it runs release-push.sh alone, which writes neither
-  $GITHUB_ENV nor $GITHUB_PATH, so the version step reads LEGION_VERSION_ARGS as the check does.
+  admits before legion_build's version step: it runs release-push.sh, which runs fetch-history.sh,
+  and neither writes $GITHUB_ENV or $GITHUB_PATH (the check reads both scripts for them), so the
+  version step reads LEGION_VERSION_ARGS as the check does.
 - publish's plugin-pair reads the newest pi-envoy-v* and pi-legion-v* tags, each package's
   `release-push.sh tag` fetches every tag itself (`refs/tags/*` alone) before it tags, and each
   hand-over puts the checkout back on the run's commit.
