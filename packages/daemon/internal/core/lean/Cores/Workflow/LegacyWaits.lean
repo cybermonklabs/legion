@@ -16,14 +16,15 @@ application into a database migration that writes the converted rows once at the
 boot event; it states what the loader gives after that migration (`Migrated`), and the theorems the event established
 are facts of every loaded state under it.
 
-`Migrated` is the contract on migrated rows. Each running task that waits for its agent stands at a step of its line,
-and holds a start of exactly the shape the boot's adoption produced (`MigratedHold`, the waiter `holdForAgent`'s
-`waitAgent` wrote at 272041d9: Go note `local/legacy-waits-for-go.md` there; the migration that writes it is cited once
-CompleteOnceFinish names it): the state's generation, the task's id and place, the role and claim of its step there
+`Migrated` is the contract on migrated rows, which migration `20261218200127_legacy_agent_waits` writes
+(`store/migrations/20261218200127_legacy_agent_waits.up.sql` at `a56b9307`, LW-MIG). Each running task that waits for
+its agent stands at a step of its line and holds a start of exactly the shape the boot's adoption produced at
+272041d9 (`MigratedHold`): the state's generation, the task's id and place, the role and claim of its step there
 (`claimOf`), the agents of that step (`agentOfStep`), an episode above 0 that the state has minted (at most
 `lastEffect`, the subject's `core_subjects.minted`), and a start naming that task, place, role, claim and phase. A wait
-the release before #10082 wrote at no step of its line (a retro the loader reads at place 0,
-`corerun/workflowcore/line.go:76-90`) is cleared by the migration, so the task stands unstarted.
+the release before #10082 wrote at no step of its line (a retro, a merge, or a position past its plan's steps) is
+cleared by the migration (`up.sql:124-129`), so the task waits for nothing; `LegacyWaitsTable.retro_cleared_stuck` is
+what the copy then does with a retro its line holds (nothing, while the task keeps its agent).
 
 The theorems, each a fact of the loaded state under the contract, in place of the boot event's:
 
@@ -111,8 +112,15 @@ theorem stale_empty_iff (s : State) (w : AgentWaiter) :
 /-! ## The contract on migrated rows -/
 
 /-- The held start the migration writes for a legacy wait of `t`, field by field: the shape the boot's adoption produced
-(`holdForAgent`'s `waitAgent` at 272041d9). Its since, its start's move back, reason, report and failed input, and
-whether the issue's children hold it, are the row's, which the loader reads (`settle_inputs.go:127-135`). -/
+(`holdForAgent`'s `waitAgent` at 272041d9). The migration writes the row's mark and the open start obligation the
+loader matches it against (`up.sql:113-123`: the rows read, a `running_kind` 'step' row with a plan step at its
+position; `:174-178`: the episode `e`, the subject's minted + 1, minted raised to `e + 1`; `:199-222`: the entry
+`{start, <issue>/<task>/<position>/<role>/agent-wait, e}` of the project's obligation table; `:224-232`: its three
+points; `:234-235`: its live projection at the issue's generation; `:236-237`: `agent_wait_effect = e`), and the
+loader builds the waiter from them and the row (`corerun/workflowcore/settle_inputs.go:127-147`): every field here
+but the episode is the loader's, the episode the migration's. Its since (the row's `step_wait_since`, which the
+migration keeps), its start's move back, reason, report and failed input, and whether the issue's children hold it,
+are the row's. -/
 def MigratedHold (s : State) (t : Task) (w : AgentWaiter) : Prop :=
   w.generation = s.generation ∧ w.task = t.id ∧ w.place = t.«at» ∧ w.role = (stepAt t t.«at»).1.role ∧
     w.claim = claimOf s t t.«at» ∧ w.agent = (agentOfStep (stepAt t t.«at»).1 (claimOf s t t.«at»)).planned ∧

@@ -5441,6 +5441,16 @@
       "name": "Workflow.Faults.LegacyWaitUnconverted.facts",
       "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
       "test": "TestLean_Faults_LegacyWaitUnconverted_facts"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.retro_cleared_stuck",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_retro_cleared_stuck"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.retro_held_released",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_retro_held_released"
     }
   ],
   "faults": [

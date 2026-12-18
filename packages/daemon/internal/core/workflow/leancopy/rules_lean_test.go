@@ -1926,7 +1926,9 @@ var legacyWaitsTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Legacy
 	"Workflow.LegacyWaitsTable.busy_case",
 	"Workflow.LegacyWaitsTable.two_case",
 	"Workflow.LegacyWaitsTable.kept_case",
-	"Workflow.LegacyWaitsTable.retro_case")
+	"Workflow.LegacyWaitsTable.retro_case",
+	"Workflow.LegacyWaitsTable.retro_cleared_stuck",
+	"Workflow.LegacyWaitsTable.retro_held_released")
 
 func TestLean_LegacyWaitsTable_free_case(t *testing.T) {
 	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.free_case")
@@ -1946,6 +1948,14 @@ func TestLean_LegacyWaitsTable_kept_case(t *testing.T) {
 
 func TestLean_LegacyWaitsTable_retro_case(t *testing.T) {
 	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.retro_case")
+}
+
+func TestLean_LegacyWaitsTable_retro_cleared_stuck(t *testing.T) {
+	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.retro_cleared_stuck")
+}
+
+func TestLean_LegacyWaitsTable_retro_held_released(t *testing.T) {
+	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.retro_held_released")
 }
 
 var faultsLegacyWaitUnconverted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyWaitUnconverted",
