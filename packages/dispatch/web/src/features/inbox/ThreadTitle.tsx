@@ -134,7 +134,7 @@ export function ThreadTitle({
         source={threadSubjectSource(thread)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
-        wholeText
+        wholeText={!thread.subject_piece}
       />
     ) : (
       <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>
