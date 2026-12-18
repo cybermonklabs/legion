@@ -5,7 +5,9 @@ import Cores.Workflow.Progress
 
 `fact_keeps_progress_of` puts the parts of `Progress.lean` together for any step function: every event keeps the
 invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), and the close leaves a next
-move for each open task (`CloseProgress`). `run_keeps_progress_of` carries it over a run of facts.
+move for each open task (`CloseProgress`). The close (`closeFact`, `Fact.lean`) is the `Settle`, the engine's acts at
+the end of its apply, then `AgentAvailable`; its acts meet the same contract as a fact's. `run_keeps_progress_of`
+carries it over a run of facts.
 -/
 
 namespace Workflow
@@ -19,11 +21,10 @@ def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
 /-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
 invariant to one that keeps it. -/
 def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time), Inv s → Inv (closeFact stepFn s «at») →
-    IdsPositive (stepFn s (NewSettle «at»)).2 →
-    IdsPositive (stepFn (stepFn s (NewSettle «at»)).1 (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at») t n → reaches n) →
-    Progressing reaches (closeFact stepFn s «at»)
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
+    Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) →
+    Progressing reaches (closeFact stepFn s «at» mid)
 
 theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
 
@@ -41,49 +42,47 @@ theorem pendAfter_settle («at» : Core.Time) : pendAfter [] (NewSettle «at») 
 theorem pendAfter_agentAvailable («at» : Core.Time) (g : Int64) : pendAfter [] (NewAgentAvailable «at» g) = [] := by
   simp [pendAfter, NewAgentAvailable, EventAgentAvailable, EventAwaitAgent, EventSettleStart]
 
-/-- The close keeps the invariant: its `Settle` and its `AgentAvailable` are two events. -/
-theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (s : State)
-    («at» : Core.Time) (h : Inv s) (h1 : IdsPositive (stepFn s (NewSettle «at»)).2)
-    (h2 : IdsPositive (stepFn (stepFn s (NewSettle «at»)).1
-      (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2) :
-    Inv (closeFact stepFn s «at») := by
+/-- Acts that meet the contract on acts keep the invariant, and end with no start owed and `final` of their result. -/
+theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    {guard : State → Act → Prop} {final : State → Prop} :
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → ActsOK stepFn guard final s P acts →
+      Inv (runActs stepFn s acts) ∧ final (runActs stepFn s acts)
+  | [], s, P, h, hF => by
+    obtain ⟨hP, hf⟩ := hF
+    subst hP
+    exact ⟨h, hf⟩
+  | .event e :: acts, s, P, h, hF => by
+    obtain ⟨-, hok, hid, hF⟩ := hF
+    exact acts_keep hE hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
+  | .write s' :: acts, s, P, h, hF => by
+    obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
+    exact acts_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
+
+/-- The close keeps the invariant: its `Settle`, the engine's acts inside it, and its `AgentAvailable`. -/
+theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid s) :
+    Inv (closeFact stepFn s «at» mid) := by
+  obtain ⟨h1, hM⟩ := hC
   have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
   rw [pendAfter_settle] at a1
-  have a2 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a1
+  obtain ⟨a2, h2⟩ := acts_keep hE hW mid _ [] a1 hM
+  have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a2
     (eventOK_agentAvailable _ _ _) h2
-  rw [pendAfter_agentAvailable] at a2
-  exact a2
-
-/-- A fact's acts keep the invariant within it, and end with no start owed. -/
-theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
-    («at» : Core.Time) : ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s →
-      FactActs stepFn «at» s P acts →
-      Inv (runActs stepFn s acts) ∧ IdsPositive (stepFn (runActs stepFn s acts) (NewSettle «at»)).2 ∧
-        IdsPositive (stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1
-          (NewAgentAvailable «at» (stepFn (runActs stepFn s acts) (NewSettle «at»)).1.generation)).2
-  | [], s, P, h, hF => by
-    obtain ⟨hP, h1, h2⟩ := hF
-    subst hP
-    exact ⟨h, h1, h2⟩
-  | .event e :: acts, s, P, h, hF => by
-    obtain ⟨hok, hid, hF⟩ := hF
-    exact acts_keep hE hW «at» acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
-  | .write s' :: acts, s, P, h, hF => by
-    obtain ⟨Q, R, hw, hc, hn, ho, hF⟩ := hF
-    exact acts_keep hE hW «at» acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
+  rw [pendAfter_agentAvailable] at a3
+  exact a3
 
 /-- **Progress over a fact**, from its three parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
     (hW : WriteKeeps) (hC : CloseProgress stepFn) : FactKeepsProgress stepFn := by
-  intro reaches s acts «at» h hF hR
-  obtain ⟨h', h1, h2⟩ := acts_keep hE hW «at» acts s [] h hF
-  have hI := close_inv hE (runActs stepFn s acts) «at» h' h1 h2
-  exact ⟨hI, hC reaches (runActs stepFn s acts) «at» h' hI h1 h2 hR⟩
+  intro reaches s acts «at» mid h hF hR
+  obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
+  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
+  exact ⟨hI, hC reaches (runActs stepFn s acts) «at» mid h' hI hc hR⟩
 
 /-- **Progress over a run**, from progress over a fact. -/
 theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
     RunKeepsProgress stepFn := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time)) (s : State), Inv s →
+  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
       FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts stepFn s (facts.take k)) ∧
           (0 < k → (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
@@ -97,19 +96,19 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
       exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
     | cons f facts ih =>
       intro s h hok k hk
-      obtain ⟨acts, «at»⟩ := f
+      obtain ⟨acts, «at», mid⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       cases k with
       | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hk
-        have step1 : Inv (factOf stepFn s acts «at») :=
-          (hF (fun _ => True) s acts «at» h hF1 (fun _ _ _ => trivial)).1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at») step1 hrest k hk'
+        have step1 : Inv (factOf stepFn s acts «at» mid) :=
+          (hF (fun _ => True) s acts «at» mid h hF1 (fun _ _ _ => trivial)).1
+        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) step1 hrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hR => ?_⟩
         cases k with
         | zero =>
-          have := (hF reaches s acts «at» h hF1 (by simpa [runFacts] using hR)).2
+          have := (hF reaches s acts «at» mid h hF1 (by simpa [runFacts] using hR)).2
           simpa [runFacts] using this
         | succ k =>
           simpa [runFacts] using hP (Nat.succ_pos k) (by simpa [runFacts] using hR)
@@ -148,3 +147,10 @@ theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps s
 
 end Progress
 end Workflow
+
+/-- info: 'Workflow.Progress.fact_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of
+/-- info: 'Workflow.Progress.run_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_of
+/-- info: 'Workflow.Progress.allEventsKeep_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.allEventsKeep_step
