@@ -46,13 +46,15 @@
  * hidden page, no request while it is hidden and one read of A's spec once it shows; and for the
  * entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
  *
- * The separate compatibility row keeps real clocks running for eight future-type events at a
- * 7.5-second cadence. It counts every GET in each event's refresh window, synchronizing with the
- * app's own credential-poll interval so independent polling stays between those windows. It
- * prints the real event ids and each window's reads before checking their exact scope.
+ * The separate compatibility row writes eight future-type events at a 7.5-second cadence on the
+ * page's clock, which carries every page timer between them. Each event's window counts every GET
+ * from the write until its refresh has landed: the write and its frame with the clock held still,
+ * then `SETTLE_MS` run on it. The app's credential poll is the one read no event starts, and
+ * TanStack restarts its interval at every update of its query, so the row has one poll answered
+ * at a page time it chose and places every window between the ticks that follow. It prints the
+ * real event ids and each window's reads before checking their exact scope.
  */
 
-import { setTimeout as delay } from "node:timers/promises";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
@@ -71,7 +73,9 @@ import {
   putIssueState,
   rotateLiveSockets,
 } from "./api";
+import { expectTimeout } from "./expect-timeout";
 import { issueReferenceName } from "./reference-surfaces";
+import { setHidden } from "./shell";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -326,20 +330,6 @@ async function writeVersion(artifact: string, words: string): Promise<void> {
     { ops: [{ after: "end", markdown: `${words}\n`, op: "insert" }] },
     BOB
   );
-}
-
-/** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,
- *  and tells the page as the browser does: `visibilitychange` on `document`, which bubbles to
- *  `window`, where TanStack's `focusManager` listens. */
-async function setHidden(page: Page, hidden: boolean): Promise<void> {
-  await page.evaluate((hide) => {
-    if (hide) {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    } else {
-      Reflect.deleteProperty(document, "visibilityState");
-    }
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-  }, hidden);
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
@@ -652,21 +642,20 @@ test("question-map requests for each event, by event class, and the entry chunk 
   }
 });
 
-// SLOW(>=2s): seeds the selected issue shape and measures real server writes spaced 7.5 seconds
-// apart. Timers define the workload and observation windows, not waits for UI readiness.
+// SLOW(>=2s): seeds the selected issue shape (24 comments at `ci`), loads it, and makes nine real
+// server writes, each waiting for its `/ws/live` frame and the page's refresh; the 7.5-second
+// cadence between them and the credential poll run on the page's clock.
 test("unknown event types refresh only their issue over eight events per minute", async ({
   browser,
 }) => {
-  // Eight events 7.5 s apart take a minute on their own, more than the suite's 60 s.
-  const { shape, shapeName } = selectedShape(120_000);
+  const { shape, shapeName } = selectedShape();
   const cadenceMs = 7_500;
-  const pollPhaseMs = cadenceMs / 2;
   expect(
     CREDENTIAL_POLL_INTERVAL_MS >= cadenceMs &&
       CREDENTIAL_POLL_INTERVAL_MS % cadenceMs === 0 &&
-      pollPhaseMs > SETTLE_MS,
+      cadenceMs > SETTLE_MS,
     `Credential polling (${CREDENTIAL_POLL_INTERVAL_MS} ms) must be a positive multiple of ` +
-      `the event cadence (${cadenceMs} ms), with half that cadence longer than the ` +
+      `the event cadence (${cadenceMs} ms), with that cadence longer than the ` +
       `${SETTLE_MS} ms refresh window; rephase this row if either interval changes.`
   ).toBe(true);
   await createProject({ key: "CORE", name: "Core" });
@@ -706,6 +695,8 @@ test("unknown event types refresh only their issue over eight events per minute"
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // Before the first load, so every timer the page arms runs on the clock the row moves.
+    await page.clock.install();
     const { gets, quietFor } = watchTraffic(page);
     const rewritten: string[] = [];
     const resumes: string[] = [];
@@ -773,8 +764,10 @@ test("unknown event types refresh only their issue over eight events per minute"
     await expect
       .poll(() => gets.includes(`/api/v1/issues/${shown.key}/events?limit=1&order=desc`))
       .toBe(true);
-    // Observe the normal refresh window before counting events, so reader-startup work cannot enter a measured event row.
-    await delay(SETTLE_MS);
+    // The page's clock runs past the normal refresh window and then stands still, so
+    // reader-startup work cannot enter a measured event row.
+    const loadedAt = (await page.evaluate(() => Date.now())) + SETTLE_MS;
+    await page.clock.pauseAt(loadedAt);
     await expect.poll(() => quietFor(0)).toBe(true);
     const loaded = [...gets];
     for (const path of [
@@ -790,49 +783,90 @@ test("unknown event types refresh only their issue over eight events per minute"
       referenceReads.length,
       "the control must load an unrelated reference list"
     ).toBeGreaterThan(0);
-    // Synchronize with the real independent broker poll, not a guessed delay from navigation.
-    const credentialPoll = await page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/credential-requests" &&
-        new URL(response.url()).searchParams.get("approver") === "me"
-    );
-    expect(credentialPoll.ok(), "the independent credential poll must complete normally").toBe(
+    // The broker poll is the page's one read no event starts. TanStack restarts its interval at
+    // every update of the query (`refetchInterval`, `features/credentials/pending.ts`), so with
+    // the clock held still since the load, its next tick is due within one interval: the jump
+    // to `polledAt` fires it there, and it is answered with the clock still there. Every later
+    // tick then falls a whole interval after the one before.
+    const credentialPoll = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === "/api/v1/credential-requests" &&
+          new URL(response.url()).searchParams.get("approver") === "me",
+        { timeout: expectTimeout }
+      );
+    const polledAt = loadedAt + CREDENTIAL_POLL_INTERVAL_MS;
+    const synced = credentialPoll();
+    await page.clock.pauseAt(polledAt);
+    expect((await synced).ok(), "the independent credential poll must complete normally").toBe(
       true
     );
-    // Place each event midway between real polling ticks while every client timer keeps running.
-    await delay(pollPhaseMs);
     await expect.poll(() => quietFor(0)).toBe(true);
     gets.length = 0;
-    const started = performance.now();
     // A real workspace-level priority event carries no issue, document or project id.
     await createPriority(
       { id: "compatibility-unscoped", title: "Compatibility unscoped event" },
       BOB
     );
     await expect.poll(() => unscoped.length).toBe(1);
+    // A whole refresh window runs on the page's clock for forbidden reads before it flows again;
+    // an empty synchronous queue alone cannot prove the event starts none.
+    await page.clock.runFor(SETTLE_MS);
+    await page.clock.resume();
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
-    // Watch a whole refresh window for forbidden reads; an empty synchronous queue alone cannot prove the event starts none.
-    await delay(SETTLE_MS);
+    await expect.poll(() => quietFor(0)).toBe(true);
     expect(gets, "an unknown event with no identifiers starts no reads").toEqual([]);
+    const summary = `/api/v1/issues/${changed.key}/summary`;
     const rows: { event: number; at: number; reads: string[] }[] = [];
     for (let index = 0; index < 8; index += 1) {
-      // Schedule real server writes seven and a half seconds apart; the client refresh timers must keep running between them.
-      await delay(Math.max(0, started + (index + 1) * cadenceMs - performance.now()));
+      // Each write lands seven and a half seconds after the one before on the page's clock,
+      // which jumps there and fires every page timer due by then, once; the window before it
+      // must have closed inside the cadence.
+      const due = polledAt + (index + 1) * cadenceMs;
+      expect(
+        await page.evaluate(() => Date.now()),
+        `the window before event ${index} closed inside the cadence`
+      ).toBeLessThan(due);
+      // Every second write falls on the next credential tick, which the jump fires and which is
+      // answered before the window opens. A tick that is not due there says a read updated the
+      // credential query since the last one, which no event may start.
+      const poll =
+        (due - polledAt) % CREDENTIAL_POLL_INTERVAL_MS === 0
+          ? credentialPoll().catch((cause: unknown) => {
+              throw new Error(
+                `no credential poll fell due at event ${index}'s write; reads so far: ${JSON.stringify(gets)}`,
+                { cause }
+              );
+            })
+          : null;
+      await page.clock.pauseAt(due);
+      if (poll !== null) {
+        expect((await poll).ok(), `the credential poll at event ${index}`).toBe(true);
+      }
+      await expect.poll(() => quietFor(0)).toBe(true);
       const start = gets.length;
-      const at = performance.now();
+      const at = await page.evaluate(() => Date.now());
       await patchIssue(changed.key, { title: `Changed reference ${index}` }, BOB);
       await expect.poll(() => rewritten.length).toBe(index + 1);
-      // Observe the entire refresh window, including delayed family reads, rather than ending when the first reference text changes.
-      await delay(SETTLE_MS);
+      // The entire refresh window on the page's clock, including delayed family reads, rather
+      // than ending when the first reference text changes; then the clock flows for the page
+      // to draw what the reads brought.
+      await page.clock.runFor(SETTLE_MS);
+      await page.clock.resume();
       await expect(changedReference(`Changed reference ${index}`)).toBeVisible();
       await expect.poll(() => quietFor(0)).toBe(true);
-      rows.push({ event: index, at, reads: gets.slice(start) });
+      const row = { event: index, at, reads: gets.slice(start) };
+      rows.push(row);
+      // Printed before it is checked, so a build that reads more prints what it read.
+      console.log(JSON.stringify({ compatibility: shapeName, id: rewritten[index], ...row }));
+      expect(row.reads, `event ${index}'s window reads ${summary} and nothing else`).toEqual([
+        summary,
+      ]);
     }
-    console.log(JSON.stringify({ compatibility: shapeName, events: rewritten, rows }));
+    // The page's own clock, which its refresh timers read, saw the writes at the cadence.
     for (let index = 1; index < rows.length; index += 1) {
-      expect(rows[index].at - rows[index - 1].at).toBeGreaterThanOrEqual(cadenceMs - 500);
-      expect(rows[index].at - rows[index - 1].at).toBeLessThan(cadenceMs + 1_500);
+      expect(rows[index].at - rows[index - 1].at).toBe(cadenceMs);
     }
     const unrelatedReads = gets.filter(
       (path) => path.includes(unrelated.key) || path.includes(ask.id) || path.includes(comment.id)
@@ -847,8 +881,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       unrelatedReads,
       "unknown events must not traverse unrelated summaries, asks or comments"
     ).toEqual([]);
-    expect(gets.filter((path) => path === `/api/v1/issues/${changed.key}/summary`)).toHaveLength(8);
-    for (const row of rows) expect(row.reads).toEqual([`/api/v1/issues/${changed.key}/summary`]);
+    expect(gets.filter((path) => path === summary)).toHaveLength(8);
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("unknown-event-reload.png") });
     // A rotation resumes from the unchanged real server id. A subsequent known event still lands.
@@ -857,8 +890,6 @@ test("unknown event types refresh only their issue over eight events per minute"
     await rotateLiveSockets();
     await expect.poll(() => resumes).toContain(lastId);
     await patchIssue(changed.key, { title: "Known correction after resume" }, BOB);
-    // Keep the refresh timers running for their full window to prove a known correction still reaches the reopened reader.
-    await delay(SETTLE_MS);
     await expect(changedReference("Known correction after resume")).toBeVisible();
   } finally {
     await alice.close();

@@ -8,7 +8,9 @@ import {
   NODE_STATE_WORDS,
   RESULT_STANDS_WORDS,
   RESULT_VERDICT_WORDS,
+  STATE_LINES,
 } from "./page-words";
+import { speaksForTheCheckNow } from "./statement-rules";
 
 /**
  * What a check and a recorded result hold that their rows have no line for, as the facts their
@@ -30,8 +32,9 @@ import {
  * a picture through the bytes route the page already serves.
  *
  * These facts read the new page's word list (`page-words.ts`), so they live apart from
- * `check-facts.ts`, which today's Verification tab imports: that file holds `resultRoleWords`
- * alone, so the word list stays out of the chunks today's page loads.
+ * `check-facts.ts`, which today's Verification tab imports: that file holds `resultRoleWords` and
+ * the words both pages share, and reads no word list, so the word list stays out of the chunks
+ * today's page loads.
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves
@@ -48,6 +51,13 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     { draw: "text", name: "surface", value: check.surface },
     { draw: "command", name: "run", value: check.run },
   ];
+  if (check.branches?.length) {
+    facts.push({ draw: "text", name: "branches", value: check.branches.join(", ") });
+  }
+  const reason = check.compared_nothing;
+  if (reason === "not_yet_due" || reason === "no_pull_request_on_branches") {
+    facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
+  }
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
@@ -64,17 +74,16 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
  *  is the node's text and is no fact of its own. The role is drawn always, in words where the
  *  recording session held none (`resultRoleWords`). */
 export function resultFacts(result: CheckResult): NodeFact[] {
-  // "Up to date" means both halves: at the commit the work stands at, and against the words the
-  // result proved. A check reworded since the result ran keeps the first and loses the second,
-  // so the result is out of date whatever its commit is (`check_words_moved`, which
-  // `statement-rules.ts`'s `checkState` reads for the same reason), and that is read before where
-  // its commit stands. The server reads both per result (`results_comparison.go`).
-  const stands =
-    result.check_words_moved === true
-      ? NODE_STATE_WORDS.check.older
-      : result.commit_stands === undefined
-        ? undefined
-        : RESULT_STANDS_WORDS[result.commit_stands.answer];
+  // "Up to date" means two things: the result speaks for its check now, against the words it
+  // proved and counted by the server (`statement-rules.ts`'s `speaksForTheCheckNow`), and it is
+  // at the commit the work stands at. One that no longer speaks for its check is out of date
+  // whatever its commit is, so that is read before where its commit stands. The server reads
+  // each per result (`results_comparison.go`, `results_deploys.go`).
+  const stands = !speaksForTheCheckNow(result)
+    ? NODE_STATE_WORDS.check.older
+    : result.commit_stands === undefined
+      ? undefined
+      : RESULT_STANDS_WORDS[result.commit_stands.answer];
   const verdicts: Readonly<Record<string, string>> = RESULT_VERDICT_WORDS;
   const facts: NodeFact[] = [
     { draw: "word", name: "verdict", value: verdicts[result.verdict] ?? result.verdict },

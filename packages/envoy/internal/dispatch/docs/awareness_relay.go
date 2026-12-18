@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // Awareness - each reader's cursor and presence - crosses processes through Postgres, as every
@@ -80,31 +81,17 @@ const (
 	// on its home process too; the y-protocols client then sees its own state removed and
 	// announces itself again, which is how it comes back everywhere.
 	awarenessExpiry = 30 * time.Second
-	// maxAwarenessClientsPerRoom is the last-resort cap on the client entries a room of this
-	// process holds - the ones present and the tombstones of the ones that left - which ygo
-	// enforces on every room's awareness (Server.MaxAwarenessClientsPerRoom in docs/service.go,
-	// which it forwards to awareness.Awareness.SetMaxClients): past it a client id the room has
-	// not seen before is refused, whether it arrives in a browser's frame or in another
-	// process's notification (awareness/awareness.go:707-726). A refused client is a reader
-	// nobody sees - neither the room's own readers nor, since the relay sends what the room
-	// took, the readers of any other process - so the bound has to stand above every client
-	// real readers can put in a room, and it is derived from the two caps that bound them:
-	// this process's sockets, every one it admits (maxRoomConnections) holding the clients a
-	// socket may hold (maxAwarenessClientsPerSocket, awareness_limit.go), and the clients
-	// another process relays, which that process's own sockets are held to in the same way
-	// before they cross (received). They share this bound: four thousand entries is every
-	// connection this process admits, all of them on one document, each holding the four clients
-	// a socket may hold, of which only one is a client of that tab's own (awareness_limit.go),
-	// and a process refuses the socket after that whatever its rooms hold
-	// (Service.canAddConnection). Relayed clients reach it no sooner:
-	// a document would have to hold four thousand tabs at once - every socket of four
-	// processes at their connection caps - against the handful any document of this service
-	// has. What stops one tab from spending the room's bound on invented ids is the socket's
-	// own bound, applied before ygo reads its frame; this one is what is left if any other
-	// path ever reaches a room's awareness. A client that leaves gives its entry back at once
-	// rather than two expiries later (reclaimAwarenessSlots), so it counts the clients a room
-	// holds now, and it is what bounds a room's entries where the byte bound does not - a
-	// client id costs an entry whether its state is cursor-sized or null.
+	// maxAwarenessClientsPerRoom bounds a room's entry count where the byte bound does not:
+	// a client id costs an entry whether its state is cursor-sized or null. Local clients,
+	// relayed clients and tombstones share this fixed 4,000-entry budget, derived from the
+	// default socket cap and per-socket client limit. It does not grow with
+	// Deps.MaxDocConnections or the number of processes. When full, it can refuse new client
+	// ids even for legitimate readers (Server.MaxAwarenessClientsPerRoom,
+	// awareness.Awareness.SetMaxClients).
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four; it does not replace the room's retained-entry cap.
+	// Reclaiming departed clients' entries (reclaimAwarenessSlots) avoids retaining their
+	// tombstones for two expiries.
 	maxAwarenessClientsPerRoom = maxRoomConnections * maxAwarenessClientsPerSocket
 	// awarenessTombstoneAge is the age reclaimAwarenessSlots frees a room's tombstones from. ygo
 	// takes an age and refuses a non-positive one (awareness/awareness.go:1071-1074), so the
@@ -314,10 +301,10 @@ type awarenessRelay struct {
 	// state is what the other processes are to hold, and the list is what the client's next
 	// departure builds its removal from (resolve, touched).
 	local map[string]map[uint64]uint64
-	// closed refuses every later send; Close sets it.
-	closed bool
 	// sends counts the batches and queries on their way to the sender, which Close waits for.
-	sends sync.WaitGroup
+	// Close stops it under mu: no record changes a pending batch after that (record reads
+	// Stopped), and no batch or query is armed or started.
+	sends duty.Work
 	// oversized counts the client states dropped for being too large for a notification.
 	oversized atomic.Uint64
 }
@@ -378,14 +365,14 @@ func (r *awarenessRelay) RoomDeactivated(room string) {
 
 // Close sends every batch still pending and waits for every send under way, then refuses any
 // more. Service.Shutdown calls it after ygo's server has shut down, and before it closes the
-// sender these sends go through.
+// sender these sends go through. A Close after the first returns at once.
 func (r *awarenessRelay) Close() error {
 	r.mu.Lock()
-	if r.closed {
+	if r.sends.Stopped() {
 		r.mu.Unlock()
 		return nil
 	}
-	r.closed = true
+	r.sends.Stop()
 	rooms := slices.Collect(maps.Keys(r.pending))
 	r.mu.Unlock()
 	for _, room := range rooms {
@@ -476,7 +463,7 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.sends.Stopped() {
 		return
 	}
 	batch, armed := r.pending[room]
@@ -518,11 +505,10 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	if len(clients) == 0 {
 		delete(r.local, room)
 	}
-	if len(batch) == 0 || armed {
+	if len(batch) == 0 || armed || !r.sends.Begin(1) {
 		return
 	}
 	r.pending[room] = batch
-	r.sends.Add(1)
 	r.host.coalesceAwareness(func() {
 		defer r.sends.Done()
 		r.flush(room)
@@ -813,27 +799,21 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 }
 
 // query asks every other process holding room for its local clients' awareness states, on a
-// goroutine of its own: its callers run inside ygo's room load and a socket's admission.
+// goroutine of its own: its callers run inside ygo's room load and a socket's admission. Once
+// Close has stopped the relay it starts none (sends).
 func (r *awarenessRelay) query(room string) {
 	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return
-	}
-	r.sends.Add(1)
-	go func() {
-		defer r.sends.Done()
+	r.sends.Go(func() {
 		ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 		defer cancel()
 		if err := r.host.notifyAwareness(ctx, string(payload)); err != nil {
 			r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 		}
-	}()
+	})
 }
 
 // localClients is which of room's local clients aw, the room's awareness, holds a state of now,

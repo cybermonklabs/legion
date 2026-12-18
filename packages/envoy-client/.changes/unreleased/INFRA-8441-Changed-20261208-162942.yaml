@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `@legion/envoy-client/test/envoy-stack` now returns `natsUrl`, `natsHostPort` and `monitorUrl`
+  with natsd's own claimed loopback address on Linux, rather than 127.0.0.1.
+  Other platforms keep 127.0.0.1.
+  The exported `natsdAddresses` helper reads the client and monitor addresses from natsd's log.
+time: 2026-12-08T16:29:42Z
+custom:
+  Issue: INFRA-8441

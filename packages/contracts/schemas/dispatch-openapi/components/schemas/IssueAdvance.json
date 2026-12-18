@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "inherited": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "inherited"
+  ],
+  "type": "object"
+}

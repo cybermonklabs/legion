@@ -1,20 +1,22 @@
 /**
  * What the reader does to the page, and whether their own scroll is still moving it.
  *
- * Two watches keep a reader's place while a document is drawn around them: the keepers
+ * Three watches keep a reader's place while a document is drawn around them: the keepers
  * (`keepTheReadersPlace`, `readers-place.ts`), which answer a growth above the reader in the task
- * it is seen in, and the landing correction (`refocusWhenSettled`, `refocus-when-settled.ts`),
- * which puts the reader back on a target in the frame after the drawing around it moved. Both
- * must let go of the reader the moment the reader moves on, and only then: an input means the
- * reader has moved on when it moves their place or their focus, and not otherwise. This module
- * is the one answer to that, and it reads and writes no scroll.
+ * it is seen in; the landing correction (`refocusWhenSettled`, `refocus-when-settled.ts`), which
+ * puts the reader back on a target in the frame after the drawing around it moved; and the Inbox's
+ * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`), which holds an open
+ * question's answer form still while its thread changes above it. Each must let go of the reader
+ * the moment the reader moves on, and only then: an input means the reader has moved on when it
+ * moves their place or their focus, and not otherwise. This module is the one answer to that, and
+ * it reads and writes no scroll.
  *
  * The answer is a table (`THE_READERS_INPUTS`) rather than a rule per watch, because a rule
  * written for one kind of input at a time missed the next kind: the page's own
  * letter shortcuts, which move the focus or switch a tab, read as letters typed; a tap, which
  * moves nothing, read as a drag. Every input that reaches the page is an entry, with one of
- * three effects, and both watches listen for exactly the events the table names and read
- * nothing else.
+ * three effects, and each watch tells whether the reader has moved on through exactly the events
+ * the table names.
  */
 
 import { appKeymap, isEditableTarget, type ShortcutEffect } from "../shell/keymap";

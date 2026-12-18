@@ -18,7 +18,7 @@ for attempt in 1 2; do
   out="$work/$attempt.out"
   err="$work/$attempt.err"
   status=0
-  LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" bun install --frozen-lockfile \
+  LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" bun install --frozen-lockfile --ignore-scripts \
     > "$out" 2> "$err" || status=$?
   cat -- "$out"
   cat -- "$err" >&2

@@ -39,7 +39,7 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  *
  * The addresses are the ones this issue would answer with: a statement and an agent's decision
  * are blocks of the spec, and an ask is its own id, so a tie resolves through the page's own rule
- * for addressing a node (`tree-drafts.ts`'s `treeContext`) rather than through a rule written
+ * for addressing a node (`target-naming.ts`'s `treeContext`) rather than through a rule written
  * here.
  */
 

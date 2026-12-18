@@ -122,6 +122,39 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	})
 }
 
+// A pre-mortem whose markdown starts with a byte order mark is read as the markdown without it, as
+// the browser's reader drops the mark: the verdict's heading on the line behind the mark opens the
+// verdict, and a fence there opens a code block whose heading is the code's own text, so both
+// documents read as they do without the mark. A second mark is that line's first character, so
+// the heading behind two marks is none and the document holds no verdict.
+func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
+	t.Parallel()
+	capture := readPremortemCapture(t)
+	_, fromVerdict, found := strings.Cut(capture.Document.Markdown, "\n## Verdict")
+	if !found {
+		t.Fatal("the captured pre-mortem holds no line opening with \"## Verdict\"")
+	}
+	opensWithVerdict := "## Verdict" + fromVerdict
+	for _, markdown := range []string{
+		opensWithVerdict,
+		"```\n## Risk 11, a heading in code\n```\n\n" + opensWithVerdict,
+	} {
+		want, err := parsePremortem(markdown)
+		if err != nil || len(want.risks) != 11 {
+			t.Fatalf("the document opening with %.40q reads %d risks (%v), want eleven", markdown, len(want.risks), err)
+		}
+		got, err := parsePremortem("\ufeff" + markdown)
+		if err != nil || got.verdict != want.verdict || got.worldClass != want.worldClass ||
+			got.firstSlice != want.firstSlice || !slices.Equal(got.risks, want.risks) {
+			t.Errorf("the document opening with %.40q behind a byte order mark reads %d risks (%v), want it read as without the mark",
+				markdown, len(got.risks), err)
+		}
+	}
+	if _, err := parsePremortem("\ufeff\ufeff" + opensWithVerdict); err == nil || !graphstoretest.NamesAsAWord(err.Error(), "## Verdict") {
+		t.Errorf("the document behind two byte order marks is refused %v, want it naming %q", err, "## Verdict")
+	}
+}
+
 // premortemRig is the reasoning routes' issue (reasoningRig), its requirement r1 and its
 // Verification document's checks k1 and k2, with a second issue of its project holding a
 // Verification document of its own, and a pre-mortem document holding the capture's markdown on

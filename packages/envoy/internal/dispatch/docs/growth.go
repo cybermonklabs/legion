@@ -139,11 +139,17 @@ func weigh(before, after rendering) error {
 // cold reads at once to 1,223 MiB, past the production task's 1,024 MiB.
 const maxMarginBytes = pmdoc.MaxDocumentBytes
 
+// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
+func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
+
 // maxMarginRecordBytes is the most text one margin record may hold: a comment's body and its
 // replies, or a suggestion's and the replacement it proposes. A record is written whole every time
 // it changes - a reply, an edit, a resolve, an accept - so it also bounds what each of those writes
 // adds to the document's stored history.
 const maxMarginRecordBytes = 256 << 10
+
+// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
+func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 // marginWatch is the margin records one write changes on its transaction's fork, each as it was
 // before the write. A comment's or suggestion's projection (ProjectMark) is the only server write
@@ -200,6 +206,9 @@ func (w *marginWatch) refusal() error {
 // asks anchored by a session whose id was 200 KB left a 210-byte rendering over six megabytes of
 // live document. It is as much as the margin may hold.
 const maxAnchorBytes = maxMarginBytes
+
+// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
+func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
 
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks

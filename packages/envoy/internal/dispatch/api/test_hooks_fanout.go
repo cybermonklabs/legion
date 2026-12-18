@@ -49,9 +49,8 @@ const (
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
-	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
+	// (lockProjectIssueDependencies) and the deployment's own issue dependencies'
+	// (lockDeploymentIssueDependencies). The second key is the listening connection's
 	// backend pid, which no other live connection has, so two processes' keys never meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
@@ -494,7 +493,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		}
 		// Every browser reset waits for this hook before clearing the test database.
 		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
-			memory.ResetHistory()
+			memory.ResetAnswers()
 		}
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)

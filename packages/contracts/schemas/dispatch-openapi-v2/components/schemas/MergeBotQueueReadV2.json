@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "groups": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotQueueGroupV2"
+      },
+      "type": "array"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "read_at",
+    "groups"
+  ],
+  "type": "object"
+}
