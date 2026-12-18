@@ -12,9 +12,43 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+`TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
+It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE` where set, else the change base `LEGION_BASE_SHA` that CI's test legs pass and hold in their checkout, `.github/scripts/with-legion-base.sh`) and the head (`DISPATCH_MIGRATION_HEAD` where set, else the checkout's `HEAD`), logs both commits, and pairs each migration the head adds with each migration of the base above it.
+Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
+A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
+Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
+Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
+The order reads the catalog alone and does not know which table a trigger fills.
+A table with no INSERT trigger that an INSERT trigger fills, and that no tier-0 table needs, is in tier 2, so it holds the trigger's rows when the seed reaches it.
+A table that an INSERT trigger fills but that has an INSERT trigger of its own, or that a tier-0 table needs, can be reached before the trigger's table.
+An entry whose literal reads another table through a subquery, as `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left it.
+That table is written first where it, and each table it needs through those keys at any depth, is either a table the entry's table needs or in a lower tier than the entry's table, or in its tier and before it by name; elsewhere the entry can read it empty.
+`artifacts`, which has an INSERT trigger, is written before each table whose entry reads it.
+`comments` needs it through `asks`, and `definitions` through its artifact foreign key.
+`question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
+The seed skips tables that already hold rows and logs their row counts.
+Such tables need no seed entry.
+It writes each remaining table in one transaction, with a savepoint for each row.
+After one row succeeds, it drops a later row refused by the table's own unique or check constraint.
+The error must name a constraint and match the table's schema and relation name.
+The seed logs each dropped row.
+Any other refusal rolls back the table's transaction and is logged.
+A deferred constraint trigger fires at commit, after the row savepoints, so its refusal rolls back the table rather than one row.
+A table left with one row is compared on that row alone, with no null row for its nullable columns.
+The seed judges empty tables after all tables are processed, because a later trigger can still fill a table.
+`TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
+A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
+The entry identifies the constraint, trigger or unsupported column type it handles.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 It runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
+At apply time the runner reads the statement with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process.
+For a build the scanner reads its head, index name and table; a drop runs as written and needs no name fields.
+`pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and tests hold the two readings equal on every marked migration of the set and on crafted builds and drops.
 An unmarked migration waits at most five seconds for each lock (`pgmigrate.LockTimeout`), and a marked one at most five minutes (`pgmigrate.IndexBuildLockTimeout`); both modes share the lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 For a build, the concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
@@ -42,11 +76,21 @@ A version with no file is left as it is.
 Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
+The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, and its `-- pgmigrate:` directive lines, byte for byte on the same lines, never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
+So the replaces line a refusal names is for an edit of a comment or of the space between tokens alone that leaves every directive line as it is, on the same line; a change of behaviour is a new migration.
+
+Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
+`TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
+
+**A cold migration of the whole set stays under 20 s.**
+Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 12 s, and the store's tests build their templates from such a migration in that same unit.
+Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named, in the shape `20261102233630_embeddings_window_owner.up.sql` uses.
 `20261116172615_graph_nodes_proposed_index` builds a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds a partial index of the interaction nodes of source `going_requests` that are not gone, which the sweep reads for runs past the hour whose row is gone.
+`20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build the indexes of the one board order, `(rank, created_at, key collate "C")` and the same after `project_key`, which a page of `order=rank` or `sort=rank` reads in order instead of sorting every issue.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
 The loader refuses a UNIQUE build in the concurrent mode.
 
@@ -334,6 +378,43 @@ The local database script refuses a server with `pg_textsearch.compress_segments
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
+
+## Repacking search_items after a bm25 index build
+
+pg_textsearch 1.5.1, the version Cloud SQL offers, has a defect, written up for the pg_textsearch project as "Multi-term scores leave out a term after a merge when the index was built over HOT-updated rows".
+A build of a bm25 index reads the heap and records each HOT-updated row under its chain's root.
+Where a root's line pointer comes after the row's live version on its page, the index's documents are out of CTID order.
+A later segment merge assumes that order and writes some posting lists out of document order, and the multi-word scorer then leaves a query word out of those rows' scores.
+Single-word scores stay right, and so do the scores a search computes from text.
+An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
+A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
+
+So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+
+Before it:
+
+- No other build on `search_items` runs, nor any other large rewrite of the database, and no deploy that changes `search_items` runs until the repack ends: pg_repack 1.5.2 holds only `ACCESS SHARE` between its two locks, so DDL can run beside it.
+- Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
+- The login is a member of `cloudsqlsuperuser` and of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`).
+- No index on `search_items` is `INVALID`: pg_repack refuses such a table. Let `api.RunSearchIndexBuild` finish its build, or drop the leftover.
+- The client is the extension's version: pg_repack refuses a client and a library that differ.
+
+The command, from a host that reaches the instance, after `create extension if not exists pg_repack` as that login:
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0 -c idle_in_transaction_session_timeout=0' \
+pg_repack --host=<instance> --username=<login> --dbname=<database> --no-superuser-check \
+  --table=public.search_items --wait-timeout=10 --no-kill-backend --echo
+```
+
+`max_parallel_maintenance_workers=0` keeps the builds serial: pg_textsearch 1.5.1's parallel build has defects of its own with HOT chains and with partial indexes.
+pg_repack holds `ACCESS EXCLUSIVE` on `search_items` twice, briefly, to add its log trigger and to swap the tables, and `ACCESS SHARE` in between, so searches and writes go on; it replays the writes made meanwhile before the swap.
+`--no-kill-backend` has it give up, having changed nothing, where it cannot take that lock within 10 s, rather than cancel the queries that hold it.
+It takes about as long as building every search index (above) plus the copy.
+Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
+`drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
+After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
 
 ## Meaning vectors
 

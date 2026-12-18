@@ -644,6 +644,12 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
+The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of the provider in the x86_64 legs, which compiles the module's Pulumi SDKs.
+`ci-caches.yaml`'s envoy-infra fill builds that vet on arm64 and the module's test binaries on x86_64.
+Without the entry a host-go build of the same provider (`plugin_schema`'s, which Bazel builds now) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
+The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes first.
+Only a leg whose part holds one of those two tests restores it (`ci-leg.sh restores`).
+
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
 own. Unlike the other families, its key also carries the hash of the workspace and module files
@@ -696,10 +702,10 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 ## The two Dispatch builds
 
 The release-comparison targets in the `test-x86_64` legs of ci.yaml use earlier Dispatch builds
-beside this tree. The fill resolves `previous`, `first-rollout`, `base` and `retry-rollback` through
-`packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
-main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE_COMMIT` and `RETRY_ROLLBACK_COMMIT` lines of
-`dispatch-build-pins.txt`.
+beside this tree. The fill resolves `previous`, `first-rollout`, `base`, `retry-rollback` and
+`rank-first` through `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest
+legion-envoy-v* release in main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE_COMMIT`,
+`RETRY_ROLLBACK_COMMIT` and `RANK_FIRST_COMMIT` lines of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
 pull request and merge group reads.
@@ -719,7 +725,7 @@ It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 The keyed-write rollback build (`retry-rollback`) uses the previous-build cache family and path, because the cache version includes the path, so the `test-x86_64` legs restore it with the previous-build key of its commit and move it aside, as the fill does after a miss saves it, so the previous build's own restore and build start from an empty path.
 Where the previous release is that commit, the previous build's entry serves both.
 One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
-At most four builds miss in one run.
+At most five builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 

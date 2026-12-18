@@ -270,7 +270,9 @@ reaches with the floor that consumer stood at, deletes nothing it was not handed
 nothing when the list is refused. A clustered nats-server v2.15.1 reports each position of a list
 page in `consumers`, `missing` or `offline`, and a consumer all of whose peers are offline as a
 record with an empty name beside its name in `missing`; a read that counts only the answered
-records stops at a page of missing names and asks the next page too early after a mixed one.
+records stops at a page of missing names and asks the next page too early after a mixed one. The
+listener asks each page after the first at the last position of the page before it, and the two
+pages must share exactly one name, so a read whose count of the positions is wrong never adds up.
 
 ```bash
 packages/envoy/scripts/check-session-consumer-list.sh --listener <listener binary> --work <new dir> \
@@ -300,13 +302,14 @@ the floor a delete records, and each session's resume record), checks that layou
 snapshots again and judges (`refillrig listjudge`):
 
 - `missing-only`: positions 256 to 511 reported missing (the stream must hold 513 consumers). The
-  listener's reads ask offsets 0, 256 and 512, each read whole; the stale consumer at 512, the only
+  listener's reads ask offsets 0, 255 and 510, each read whole; the stale consumer at 512, the only
   one it is handed, is deleted and its session's resume record holds that consumer's floor and the
   stream's identity; no missing consumer is deleted or given a resume record; every live consumer
   and the durable stand.
 - `boundary`: the live consumer at position 100 replaced by a stand-in and reported missing, every
-  position after 256 reported missing. The next offset is still 256 and the stale consumer there is
-  deleted with its floor recorded; a read that counts the stand-in's empty name asks 257 and skips it.
+  position after 256 reported missing. The next offset is still 255 and the stale consumer at 256 is
+  deleted with its floor recorded; a read that counts the stand-in's empty name asks 256, whose page
+  shares no name with the first page, so none of its reads adds up and it deletes nothing.
 - `refusal`: the list's first page refused. The sweep logs that it could not list the session
   consumers, naming the refusal, deletes nothing and records nothing, and the grant probe's page
   (offset 2147483647, past the list's end) passes unchanged. The probe comes with the kept-role
@@ -2002,20 +2005,21 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
+`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
+(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
-`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
-each entry by the commit the targets look for.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
+targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then

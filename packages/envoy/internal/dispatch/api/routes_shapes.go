@@ -270,6 +270,9 @@ type deliveryPipelineQuery struct {
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
+	// Order is status, each route's default (the lifecycle status, then rank, creation time and
+	// key), or rank, the one board order across every project (issuelist.SortRank).
+	Order string `query:"order" enum:"status,rank"`
 	// Pinned, `true`, lists the caller's pinned issues; it needs the person scope, the pins
 	// being one person's.
 	Pinned bool `query:"pinned"`
