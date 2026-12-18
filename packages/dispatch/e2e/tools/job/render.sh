@@ -3,7 +3,8 @@
 # filled from the environment and pod.sh in its args. browser-job.sh sets every variable below;
 # each value is held to the shape the manifest takes, so no value can end a YAML scalar early.
 #   BJ_IMAGE, BJ_OPTIONS        ci.yaml's &browser-image and &browser-options at the commit
-#   BJ_NAMESPACE, BJ_LABEL_DOMAIN, BJ_CLASS, BJ_RUNTIME_CLASS, BJ_BUCKET   the catalog's values
+#   BJ_NAMESPACE, BJ_LABEL_DOMAIN, BJ_CLASS, BJ_RUNTIME_CLASS, BJ_BUCKET   the catalog's values;
+#                               an empty BJ_RUNTIME_CLASS leaves runtimeClassName out (no sandbox)
 #   BJ_OWNER, BJ_PROJECT, BJ_SESSION, BJ_TITLE   the Job's owner, project, session and its title
 #   BJ_DEADLINE, BJ_CPU, BJ_MEM, BJ_DISK          seconds, cores, and memory and claim in Gi
 #   BJ_COMMIT, BJ_TARGETS, BJ_BUILD, BJ_LANE      the run (pod.sh says what each does)
@@ -23,7 +24,7 @@ check BJ_OPTIONS '[A-Za-z0-9 =:/._,-]*'
 check BJ_NAMESPACE '[a-z0-9-]+'
 check BJ_LABEL_DOMAIN '[a-z0-9.-]+'
 check BJ_CLASS '[a-z0-9-]+'
-check BJ_RUNTIME_CLASS '[a-z0-9-]+'
+check BJ_RUNTIME_CLASS '[a-z0-9-]*'
 check BJ_BUCKET '[a-z0-9._-]*'
 check BJ_OWNER '[a-z0-9-]+'
 check BJ_PROJECT '[a-z0-9-]+'
@@ -57,6 +58,7 @@ awk -v pod="$here/pod.sh" '
     next
   }
   {
+    if (index($0, "runtimeClassName: @RUNTIME_CLASS@") > 0 && ENVIRON["BJ_RUNTIME_CLASS"] == "") next
     n = split("IMAGE OPTIONS NAMESPACE LABEL_DOMAIN CLASS RUNTIME_CLASS BUCKET OWNER PROJECT SESSION TITLE DEADLINE CPU MEM DISK COMMIT TARGETS BUILD LANE PATCH SELECT CACHE_SAVE CACHE CACHE_OBJECT PATCH_OBJECT OUT_OBJECT", names, " ")
     for (k = 1; k <= n; k++) $0 = swap($0, "@" names[k] "@", ENVIRON["BJ_" names[k]])
     print

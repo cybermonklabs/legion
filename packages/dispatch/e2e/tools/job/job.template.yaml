@@ -54,7 +54,10 @@ spec:
         fsGroup: 1001
       volumes:
       # The checkout, Bazel's output base, its disk and repository caches, the outputs and their
-      # archives: all on the claim, never on the container's own ephemeral storage.
+      # archives: all on the claim, never on the container's own ephemeral storage. The claim is
+      # /tmp as well: a real-stack target's suite starts its file store under /tmp when no
+      # RUNNER_TEMP reaches it (the case under Bazel), and SeaweedFS grows no volume on the
+      # container's small root, so the store never gets ready.
       - name: work
         ephemeral:
           volumeClaimTemplate:
@@ -95,6 +98,7 @@ spec:
         - https://github.com/cybermonklabs/legion
         volumeMounts:
         - {name: work, mountPath: /work}
+        - {name: work, mountPath: /tmp}
         - {name: shm, mountPath: /dev/shm}
         resources:
           requests: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}
