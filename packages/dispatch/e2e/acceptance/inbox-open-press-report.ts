@@ -1261,10 +1261,9 @@ function figureCoverage(
   if (problems.length > 0) return problems.map((problem) => ({ list, problem, unit }));
   if (figure?.label === "unknown" || figure?.value === undefined) return [];
   const target = figure.value;
-  if (typeof measured !== "number" || !Number.isFinite(measured)) {
-    return [{ list, size: null, target, unit }];
-  }
-  return measured < target ? [{ list, size: measured, target, unit }] : [];
+  return (measured as number) < target
+    ? [{ list, size: measured as number, target, unit }]
+    : [];
 }
 
 /** The replies the seed recorded of a thread figure's row: its members past its root (a
