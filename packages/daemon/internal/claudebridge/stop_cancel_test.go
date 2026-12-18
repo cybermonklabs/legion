@@ -932,25 +932,41 @@ func TestAStopCancelsEachSendClaudeCodeHasNotStarted(t *testing.T) {
 }
 
 // A person's Send whose cancel Claude Code answers false, having taken it off its queue for a turn,
-// stays the Stop's until its own evidence decides it, and a prompt_check result that names it
-// alone, the Stop's interrupt having cut that turn, is the Stop's drop: the Send is withdrawn,
-// never answered not taken, which would tell its person to send again a Send they stopped. Claude
-// Code, frozen since F was handed over, reports nothing of F or G: F is undecided at its bound, its
-// person told that whether it arrived cannot be told, and G goes past it. The Stop cancels both.
-// Claude Code, thawed, answers F's cancel false and G's true, which withdraws G and ends the step no
-// turn ran on, and the Stop waits for what Claude Code does with F. Where the result comes within
-// that wait, the Stop is answered stopped naming F and G; where it comes once the wait has passed,
-// the Stop is answered naming G alone, and F is withdrawn late, unnamed. Either way the client of
-// each gets one refused line that says the Stop withdrew it. A bridge that answers F not taken at
-// that result fails both rows, and so does one whose Stop stops waiting at the false answer.
+// stays the Stop's until a decision of it, and a prompt_check result that names it with no turn,
+// the Stop's interrupt having cut that turn, is the Stop's drop: the Send is withdrawn, never
+// answered not taken, which would tell its person to send again a Send they stopped. Claude Code,
+// frozen since F was handed over, reports nothing of F or G: F is undecided at its bound, its person
+// told that whether it arrived cannot be told, and G goes past it. The Stop cancels both. Claude
+// Code, thawed, writes F's started state, as Claude Code 2.1.310 and 2.1.311 do for a line they take
+// off their queue for a turn, answers F's cancel false and G's true, which withdraws G and ends the
+// step no turn ran on, and the Stop waits for what Claude Code does with F. Then Claude Code starts
+// a turn of its own and writes F's result and F's cancelled state, in either order. Where the
+// result comes within that wait, the Stop is answered stopped naming F and G, and it gives no answer
+// at a cancelled state that comes first; where the result comes once the wait has passed, the Stop
+// is answered naming G alone, and F is withdrawn late, unnamed. Either way the client of each gets
+// one refused line that says the Stop withdrew it. A bridge that answers F not taken at that result
+// fails every row, and so does one whose Stop stops waiting at the false answer, one that hands F
+// back to its own evidence at its started state, and, where the cancelled state comes first, one
+// that does so at that final state.
 func TestASendWhoseCancelIsAnsweredFalseAndCutAtItsPromptCheckIsWithdrawn(t *testing.T) {
-	for _, late := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the result within the Stop's wait", true: "the result after the Stop's wait"}[late], func(t *testing.T) {
+	for _, row := range []struct {
+		name                 string
+		late, cancelledFirst bool
+	}{
+		{name: "the result within the Stop's wait, F's cancelled state after it"},
+		{name: "the result within the Stop's wait, F's cancelled state before it", cancelledFirst: true},
+		{name: "the result after the Stop's wait", late: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			clock := &advanceClock{}
 			r := lifecycleShownWith(t, clock, nil)
+			end := "init,result:self:0:pcstop,cancelled"
+			if row.cancelledFirst {
+				end = "init,cancelled,line:F-cancelled,gate:f-check,result:self:0:pcstop"
+			}
 			f := r.dialInbox()
-			f.writeLine(marked("f", cancelF, fmt.Sprintf("cancelscript gate:thaw,readline:%s,cancels:%s=false+%s=true,waitinterrupt,gate:f-result,result:self:0:pcstop",
-				cancelG, cancelF, cancelG)))
+			f.writeLine(marked("f", cancelF, fmt.Sprintf("cancelscript gate:thaw,readline:%s,started,cancels:%s=false+%s=true,waitinterrupt,gate:f-result,%s",
+				cancelG, cancelF, cancelG, end)))
 			r.waitFor("Claude Code to read F", func() bool { return r.writes(cancelF) == 1 })
 			g := r.dialInbox()
 			g.writeLine(marked("g", cancelG, "say must not run"))
@@ -973,11 +989,18 @@ func TestASendWhoseCancelIsAnsweredFalseAndCutAtItsPromptCheckIsWithdrawn(t *tes
 			loggedWithin(t, r, "of "+cancelF+": success, cancelled false")
 			within(t, r, "G's withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, cancelG) != nil })
 			stop.noAnswer()
-			if late {
+			switch {
+			case row.late:
 				clock.advance(cancelAnswerBound)
 				stop.stopAnswerNaming("stop", "stopped", "dispatch-g")
 				r.release("f-result")
-			} else {
+			case row.cancelledFirst:
+				r.release("f-result")
+				r.logged(notJSONLogged("F-cancelled"))
+				stop.noAnswer()
+				r.release("f-check")
+				stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
+			default:
 				r.release("f-result")
 				stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
 			}

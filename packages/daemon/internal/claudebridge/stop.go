@@ -528,8 +528,10 @@ type cancelRequest struct {
 // each a restart left owed, its read having failed (owedSends); p makes those records durable
 // before its cancels (recordAndPress). An agent's message, which a stop never withdraws (sendOf),
 // names none and gets no cancel, and its own evidence decides it. A cancelled frame stays p's until
-// Claude Code drops it unrun, which withdraws it (withdrawCancelled), or reports it started or ended
-// otherwise (frameLifecycle); p waits only for each cancel's answer (cancelAnswered).
+// a decision of it: Claude Code drops it unrun, which withdraws it (withdrawCancelled), or evidence
+// decides it otherwise; its started and final states decide nothing (frameLifecycle). p waits for
+// each cancel's answer, and for the decision of a frame whose cancel Claude Code answered false
+// (awaitsTarget).
 func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 	if b.claudeExited || b.toClaude.closed {
 		return nil, nil
@@ -740,12 +742,12 @@ func (b *bridge) awaitsTarget(p *turnStop) bool {
 }
 
 // awaitsEvidence is whether a frame p cancelled, which Claude Code answered false, still waits on
-// its own evidence: no cancelled state, start, final state, take or refusal of it has come. Claude
-// Code answers false for a line it has taken off its queue for a turn, and p's interrupt may then
-// cut that turn at its prompt check, which withdraws the frame as p's drop (resultEvidence). So
-// that p names such a withdrawal, p waits for that evidence as long as it waits for its cancels'
-// answers (cancelAnswerBound), which keeps its answer within the 2 s Legion promises; a drop that
-// comes later still withdraws the frame, unnamed (withdrawCancelled).
+// its own evidence: no drop, take or refusal of it has come. Claude Code answers false for a line
+// it has taken off its queue for a turn, and p's interrupt may then cut that turn at its prompt
+// check, which withdraws the frame as p's drop (resultEvidence). So that p names such a withdrawal,
+// p waits for that evidence as long as it waits for its cancels' answers (cancelAnswerBound), which
+// keeps its answer within the 2 s Legion promises; a drop that comes later still withdraws the
+// frame, unnamed (withdrawCancelled).
 func (b *bridge) awaitsEvidence(p *turnStop) bool {
 	for _, h := range b.handed {
 		if h.stop == p && h.cancel == "" {

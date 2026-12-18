@@ -150,7 +150,12 @@ func (b *bridge) handOver(d delivery) {
 }
 
 // frameLifecycle reads a command_lifecycle state of a frame the bridge wrote. A cancelled state
-// before any started one is Claude Code's drop of the line from its queue, unrun (leftQueue).
+// before any started one is Claude Code's drop of the line from its queue, unrun (leftQueue). Any
+// other state of a frame a stop cancelled leaves it that stop's until a decision: Claude Code
+// answers the cancel false for a line it has taken off its queue for a turn and writes the frame's
+// started state, and where the stop's interrupt cuts that turn at its prompt check, the turn's
+// result is the stop's drop (resultEvidence), which Claude Code follows with the frame's cancelled
+// state; that state, were it to come first, would decide nothing either.
 func (b *bridge) frameLifecycle(uuid, state string) {
 	h := b.handed[uuid]
 	if h == nil || state == "" {
@@ -159,20 +164,13 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 	b.lifecycleSeen = true
 	if state == "cancelled" && !h.started {
 		b.leftQueue(cmp.Or(h.row, uuid), dropCancelledState)
-	}
-	if p := h.stop; p != nil {
-		switch state {
-		case "cancelled":
+		if p := h.stop; p != nil {
 			// Claude Code drops a frame it never started with this state at a stop's cancel, or,
 			// where that cancel came before it queued the line and was answered false, at the
 			// line's dispatch, which the cancel's pending mark stops: positive evidence that the
 			// frame never ran.
 			b.withdrawCancelled(p, uuid)
 			return
-		case "queued":
-		default:
-			h.stop = nil
-			defer b.resumeStop(p)
 		}
 	}
 	if !h.stepEnded && h.state != state {
@@ -234,9 +232,10 @@ func (b *bridge) resultEvidence(in resultInputs) {
 			delete(b.handed, uuid)
 		case named && in.promptCheck && h.stop != nil:
 			// The interrupt of the stop that cancelled it cut its turn at the prompt check, after
-			// Claude Code answered that cancel false: the stop's drop, as its cancelled state is
-			// (frameLifecycle). Answered not taken, its person would be told to send again a Send
-			// they stopped.
+			// Claude Code answered that cancel false, having taken it off its queue for that turn:
+			// the stop's drop, whatever states of it came, its started state and a cancelled state
+			// before this result among them (frameLifecycle). Answered not taken, its person would
+			// be told to send again a Send they stopped.
 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 			b.withdrawCancelled(h.stop, uuid)
 		case named && in.promptCheck:

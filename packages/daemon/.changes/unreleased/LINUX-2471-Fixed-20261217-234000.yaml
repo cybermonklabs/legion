@@ -14,13 +14,14 @@ body: |-
     the line the bridge held and once as the copy its owed mark keeps. That gave two withdrawal
     records, and a Send saved behind undecided input before it went undecided also got two refused
     lines. A Send whose cancel Claude Code answers false, having taken it off its queue for a turn,
-    stays the Stop's: when the Stop's interrupt cuts that turn at its prompt check, the Send is
-    withdrawn, and the Stop waits up to 1 s from its press for that result so that its answer names
-    the Send. Before, the Stop could answer first, and the Send was then answered not taken, which
-    tells its person to send again a Send they stopped. A restart after a crash that came once a
-    Stop's provisional withdrawal was durable, and before its confirmation was, now records the
-    Send's refusal. Before, it confirmed the withdrawal with no refusal, so the Send's plugin got no
-    refused line.
+    stays the Stop's until a decision of it: when the Stop's interrupt cuts that turn at its prompt
+    check, the Send is withdrawn, and the Stop waits up to 1 s from its press for that result so
+    that its answer names the Send. The Send's started state, which Claude Code writes before the
+    prompt check, and its cancelled state no longer hand it back to its own evidence. Before, the
+    Stop answered first, and the Send was then answered not taken, which tells its person to send
+    again a Send they stopped. A restart after a crash that came once a Stop's provisional
+    withdrawal was durable, and before its confirmation was, now records the Send's refusal.
+    Before, it confirmed the withdrawal with no refusal, so the Send's plugin got no refused line.
 time: 2026-12-17T23:40:00Z
 custom:
     Issue: LINUX-2471
