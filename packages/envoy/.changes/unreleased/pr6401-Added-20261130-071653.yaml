@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch reads a change request from the blocks of an issue: each `requirement`, `check` and
+  `component` block becomes the node of The Spec with the same id, written as its YAML document of
+  The Spec's files and read back through the files' own reader, so a block is held to the same
+  schema the files are. Nothing reads an issue's spec or Verification document into those blocks
+  yet, and nothing calls the reader.
+time: 2026-11-30T07:16:53Z
+custom:
+    Issue: pr6401
