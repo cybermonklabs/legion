@@ -202,11 +202,11 @@ test("a path out of the package, a package the file's kind may not name, or a co
 
 test("no consumer file names packages/dispatch, or anything but the package, React, its own files and its tools", () => {
   const read = files(ROOT);
-  expect(new Set(read.map((path) => kindOf(path)))).toEqual(
-    new Set<Kind | undefined>(["page", "tool", "css", "html"])
-  );
   const refused = read.flatMap((path) =>
     refusedIn(path).map((name) => `${relative(ROOT, path)}: ${name}`)
   );
   expect(refused).toEqual([]);
+  expect(new Set(read.map((path) => kindOf(path)))).toEqual(
+    new Set<Kind | undefined>(["page", "tool", "css", "html"])
+  );
 });
