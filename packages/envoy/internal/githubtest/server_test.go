@@ -207,3 +207,26 @@ func TestAFakesOwnURLsLeadBackToIt(t *testing.T) {
 		t.Fatalf("the fake saw %q, want %q", seen, want)
 	}
 }
+
+// A transport between a client and a fake reads the request before the fake takes its own part
+// off; Path answers what the fake's handler sees, for the paths of each serving fake, and any
+// other path as it is.
+func TestPathIsWhatTheFakeSees(t *testing.T) {
+	base := Server(t, Spec{Handle: func(http.ResponseWriter, *http.Request) {}})
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ path, want string }{
+		{parsed.Path, "/"},
+		{parsed.Path + "/", "/"},
+		{parsed.Path + "/graphql", "/graphql"},
+		{parsed.Path + "/repos/acme/web/contents/a%2Fb", "/repos/acme/web/contents/a%2Fb"},
+		{"/graphql", "/graphql"},
+		{"/repos/acme/web", "/repos/acme/web"},
+	} {
+		if got := Path(row.path); got != row.want {
+			t.Errorf("Path(%q) = %q, want %q", row.path, got, row.want)
+		}
+	}
+}

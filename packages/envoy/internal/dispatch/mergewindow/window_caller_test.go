@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // windowCaller is the caller kind the rate reading's lines name the window's calls by: the value
@@ -32,7 +33,7 @@ func (r rateHeaders) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.next.RoundTrip(request)
 	if response != nil {
 		resource := githubrate.Core
-		if request.URL.Path == "/graphql" {
+		if githubtest.Path(request.URL.Path) == "/graphql" {
 			resource = githubrate.GraphQL
 		}
 		response.Header.Set("X-RateLimit-Resource", resource)

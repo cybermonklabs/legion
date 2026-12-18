@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -48,6 +50,8 @@ func Server(t *testing.T, spec Spec) string {
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
 	own := "/" + rand.Text()
+	owns.Store(own, struct{}{})
+	t.Cleanup(func() { owns.Delete(own) })
 	server := httptest.NewServer(http.StripPrefix(own, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ownPath{}, own))
 		if r.URL.Path == "" { // the fake's base itself, which GitHub names as its root
@@ -70,6 +74,22 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 
 // ownPath is the context key under which Serve hands its handler the fake's own path.
 type ownPath struct{}
+
+// owns holds the own path of each fake still serving, for Path.
+var owns sync.Map
+
+// Path is path, a request's URL path as the client sends it (URL.Path, or URL.EscapedPath), as
+// the fake that answers it sees it: without the fake's own part, the base itself as the root "/".
+// It is for a transport a test puts between a client and a fake, which reads the request before
+// the fake takes its own part off; a path that begins with no fake's own part is answered as it
+// is.
+func Path(path string) string {
+	first, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	if _, serving := owns.Load("/" + first); !serving {
+		return path
+	}
+	return "/" + rest
+}
 
 // URL is the address of path on the fake that answers r, its own path included, for a handler
 // that writes one of the fake's URLs into an answer: a redirect's Location, a page's link. A
