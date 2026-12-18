@@ -4,7 +4,7 @@ package api
 // on the document socket: it hands the document service whether a broker-issued token's socket
 // writes as its person (docs.SocketCaller.PersonScoped), read as the edits route reads it of the
 // same token (personScoped), and the room refuses an update from a socket that does not when it
-// takes an answered ask's block out (internal/dispatch/docs, kept_answers.go).
+// takes an answered ask's block out (internal/dispatch/docs, kept_asks.go).
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func withoutTopLevelBlockID(id string) func(*pmdoc.Node) error {
 // transportAsk to the spec of the public project TEST and answers it. A token an operator's entry
 // scoped to project BRK, whose socket the edits route's project rule opens read-write and whose
 // credential holds no person scope, sends an update that removes the ask's block: the room closes
-// its socket with DocumentTooLargeCloseCode and DocumentAnsweredAskKeptCloseReason, and the stored
+// its socket with DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason, and the stored
 // document still holds the ask. Then a token of its person, whose credential holds the person
 // scope, sends the same removal, and the store takes it.
 //
@@ -100,8 +100,8 @@ func TestADocumentSocketKeepsAnAnsweredAskFromATokenWithoutThePersonScope(t *tes
 		testwait.Receive(t, "the room to close the socket whose update took the answered ask's block out", connection.Ended)
 		_, readErr := connection.DroppedWithoutCloseFrame()
 		var closed *gws.CloseError
-		if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAnsweredAskKeptCloseReason {
-			t.Fatalf("the socket ended with %v, want the close %d %q", readErr, contracts.DocumentTooLargeCloseCode, contracts.DocumentAnsweredAskKeptCloseReason)
+		if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAskBlockKeptCloseReason {
+			t.Fatalf("the socket ended with %v, want the close %d %q", readErr, contracts.DocumentTooLargeCloseCode, contracts.DocumentAskBlockKeptCloseReason)
 		}
 		if stored := storedDocumentText(t, rig.database, rig.artifactID); !strings.Contains(stored, question) {
 			t.Fatalf("the stored document lost the answered ask a token without the person scope removed: %q", stored)
