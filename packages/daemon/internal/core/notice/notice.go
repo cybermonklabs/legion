@@ -245,7 +245,6 @@ type Effect struct {
 }
 
 // Limits is the core's one allowance: Envoy's keep, how long a published message waits for a
-// session of its target.
+// session of its target. The runner reads it from Envoy's own window (roleholder.KeptRoleWindow),
+// so the core and the listener keep one clock.
 type Limits struct{ Keep core.Time }
-
-func DefaultLimits() Limits { return Limits{Keep: 3_600_000} }

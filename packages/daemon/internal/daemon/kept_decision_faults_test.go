@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -457,13 +458,13 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 	return ok
 }
 
-// reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
-// executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no wake of
-// that architect is to be made or awaited, and no earlier notice of that architect fences it. A
-// fenced row answers the fencing row, which a seek runs first (clearFence).
+// reachesItsPublish is whether a run of the catch-up now would publish it to its architect, read as
+// the notice executor reads it (deliverNotice) and the notice core decides it: the row still stands
+// under the lease it holds, a newer catch-up does not supersede it, and the architect's holder
+// takes a notice (a running or startable claim of an eligible issue, roleHolder). No earlier notice
+// fences it any more, so the second answer is always 0.
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
-	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
+	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice, false)
 	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {
 		return false, 0
 	}
@@ -475,20 +476,18 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, 0
 	}
 	held := r.runner.supervisedClaim(architect)
-	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
+	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) {
 		return false, 0
 	}
-	wake, err := r.runner.claimWakeOf(r.ctx, architect)
-	if err != nil {
-		r.fatalf("read the wake of %s for a seek: %v", architect, err)
+	var holder notice.Holder
+	if err := store.TransactWith(r.ctx, r.runner.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		holder, err = r.runner.roleHolder(ctx, tx, architect, false)
+		return err
+	}); err != nil {
+		r.fatalf("read the holder of %s for a seek: %v", architect, err)
 	}
-	if wake.resume || wake.parked {
-		return false, 0
-	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
-		return false, earlier
-	}
-	return true, 0
+	return holder.Eligible && (holder.State == notice.Running || holder.State == notice.Startable), 0
 }
 
 // keptPlanRows is the rows a lane could claim now (claimable) as one seek's plan reads them: read

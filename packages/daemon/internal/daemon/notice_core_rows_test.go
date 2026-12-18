@@ -83,9 +83,9 @@ func (l *coreListener) Publish(_ context.Context, topic, message string, payload
 	return holder, err
 }
 
-func (l *coreListener) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	_, kept, err := l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}, 0)
-	return kept, err
+func (l *coreListener) PublishKept(_ context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
+	holder, kept, err := l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}, keepFor)
+	return notify.Delivery{Holder: holder, Kept: kept}, err
 }
 
 // to is every publish to topic, in order.
@@ -463,7 +463,9 @@ func runOnce(t *testing.T, runner *outbox) {
 	}
 }
 
-func controllerTopic() string { return notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) }
+func controllerTopic() string {
+	return notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))
+}
 
 func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 	t.Parallel()

@@ -1,0 +1,782 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/notice"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// noticeCoreName is the core column of the project's row of core_obligation_tables that holds the
+// notice core's state (internal/core/notice), beside the composed workflow core's row. The notice
+// core holds no obligation of the daemon's: the table is where each core keeps its project state.
+const noticeCoreName = "notice"
+
+// noticeKeep is Envoy's keep, the one constant the listener keeps a role's message by
+// (roleholder.KeptRoleWindow): how long the listener keeps a published message for a session of
+// its role, which every publish of the notice core asks for (keep_for), and how long the core
+// waits on that target before it moves the message on (noticeLimits).
+const noticeKeep = roleholder.KeptRoleWindow
+
+// noticeLimits is the notice core's limits: Envoy's keep, in the core's milliseconds.
+func noticeLimits() notice.Limits { return notice.Limits{Keep: core.Time(noticeKeep.Milliseconds())} }
+
+// noticeRun is what the runner keeps of the project's notice core between rows: the core's state;
+// the effects the core asked for that no row has carried out yet, in the order it asked for them;
+// the ids raised whose rows the outbox still holds, so a row that runs again is not raised twice;
+// and how each notice the core no longer holds left it, for its row's ending.
+type noticeRun struct {
+	State  notice.State      `json:"state"`
+	Owed   []notice.Effect   `json:"owed,omitempty"`
+	Raised []string          `json:"raised,omitempty"`
+	Ends   map[string]string `json:"ends,omitempty"`
+}
+
+// How a notice left the core, as noticeRun.Ends records it.
+const (
+	// noticeReached is a session of its recipient that took it.
+	noticeReached = "reached"
+	// noticeController is a session of the controller that took it.
+	noticeController = "controller"
+	// noticeToIssue is an upgrade notice written on its issue with one alert.
+	noticeToIssue = "issue"
+	// noticeToOutage is a notice written into the project's outage item.
+	noticeToOutage = "outage"
+)
+
+// noticeID is the core's id of the notice an outbox row carries.
+func noticeID(row int64) string { return "outbox/" + strconv.FormatInt(row, 10) }
+
+// outboxRowOfNotice is the outbox row of a notice id, and whether id names one.
+func outboxRowOfNotice(id string) (int64, bool) {
+	text, ok := strings.CutPrefix(id, "outbox/")
+	if !ok {
+		return 0, false
+	}
+	row, err := strconv.ParseInt(text, 10, 64)
+	return row, err == nil
+}
+
+// noticeOutageEffect is the key of a notice's write into the outage item (dispatch.OutageJoin's
+// Effect): its row above 2^40, a range no effect the composed core mints reaches, so the route
+// never takes a notice's write for a replay of an obligation's.
+func noticeOutageEffect(row int64) int64 { return 1<<40 + row }
+
+// noticeJob is what one message row's executor hands the notice core: whom the message is for at
+// its raise, its kind, and how each effect the core asks for it is carried out. What a publish
+// reads of the record (a catch-up's tree, an owner-step's text in force) and what a delivery
+// records (a told owner-step, a delivered conflict notice) is the executor's, inside deliver and
+// ended; whether and where the message goes is the core's alone.
+type noticeJob struct {
+	target notice.Target
+	kind   notice.Kind
+	// what names the message in log lines.
+	what string
+	// deliver publishes the message to role's topic, asking Envoy to keep it for noticeKeep, and
+	// answers the listener's answer. Its error is a failure before any publish, which the row
+	// retries with the publish still owed.
+	deliver func(ctx context.Context, role string) (deliveryAnswer, error)
+	// taken records a publish to role that a session took or Envoy kept, before the core is told:
+	// a failure retries the row with the publish still owed, and the listener answers its repeat
+	// under the same key from the forward it stored. nil records nothing.
+	taken func(ctx context.Context, role string, delivery notify.Delivery) error
+	// escalation is the notice the project's controller is told when the message goes to it.
+	escalation record.Notice
+	// ended records how the message left the core, once (noticeReached and the others); nil
+	// records nothing.
+	ended func(ctx context.Context, how string) error
+	// wakeMark is the pause the row was held by, which a start of its role wakes it under
+	// (wakeForDelivery).
+	wakeMark int64
+	// startHold is what holds the core's start of the target at an attempt, a released role's
+	// design gate among them: a wait error leaves the start owed for the row's next attempt. nil
+	// holds nothing.
+	startHold func(ctx context.Context) error
+}
+
+// deliveryAnswer is what the listener answered one publish of a notice core's deliver: what it
+// took, and the publish's error, which the core reads as its outcome (noticeOutcome).
+type deliveryAnswer struct {
+	delivery  notify.Delivery
+	published error
+}
+
+// runNotice runs one attempt of a message row through the notice core. The first attempt raises
+// the message to job.target. Every attempt first tells the core the controller's holder, then the
+// holder of the role the message waits at, as the runner reads them now (controllerHolder,
+// roleHolder; the controller first, so one project pause never publishes to the paused controller),
+// then the clock, and carries out the effects the core asked for this message, in order: a publish
+// to the recipient or to the controller, whose answer goes back to the core; a start of the
+// target; a message on the issue; an alert; a write into the outage item. A publish the listener
+// did not take is published again at the row's next attempt, on its backoff, and the row runs
+// again no later than the end of Envoy's keep at its target, when the core moves it on. The row
+// ends once the core holds the message no more and every effect it asked for it is carried out.
+func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job noticeJob) error {
+	if r.notices == nil {
+		return fmt.Errorf("%s: the notice core has no Envoy publisher", job.what)
+	}
+	id := noticeID(row.ID)
+	controller, err := r.controllerHolder(ctx)
+	if err != nil {
+		return err
+	}
+	paused, err := r.projectPaused(ctx)
+	if err != nil {
+		return err
+	}
+	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
+		raise := !slices.Contains(run.Raised, id)
+		target := job.target
+		if x, held := heldNotice(run.State, id); held {
+			target = x.Target()
+		}
+		var events []notice.Event
+		if controller != holderOf(run.State, notice.ControllerTarget) {
+			events = append(events, notice.HolderEvent(notice.ControllerTarget, controller, at))
+		}
+		if !target.Controller() && (raise || coreHolds(run.State, id)) {
+			h, err := r.roleHolder(ctx, tx, claim.Token(target.Role()), paused)
+			if err != nil {
+				return nil, err
+			}
+			if h != holderOf(run.State, target) {
+				events = append(events, notice.HolderEvent(target, h, at))
+			}
+		}
+		if raise {
+			run.Raised = append(run.Raised, id)
+			return append(events, notice.RaiseEvent(id, job.target, job.kind, at)), nil
+		}
+		return append(events, notice.TickEvent(at)), nil
+	})
+	if err != nil {
+		return err
+	}
+	// failed says a publish of this attempt was not taken: every later publish waits for the row's
+	// next attempt, on its backoff. held is the first hold of this attempt, a publish or a start the
+	// job held, or a failure of an effect: the row is retried after the other owed effects ran, with
+	// what it held still owed, and skipped is each effect so held.
+	failed := false
+	var held error
+	skipped := map[notice.Effect]bool{}
+	hold := func(f notice.Effect, err error) {
+		if held == nil {
+			held = err
+		}
+		skipped[f] = true
+	}
+	for {
+		f, ok := firstOwed(run, id, failed, skipped)
+		if !ok {
+			break
+		}
+		var outcome *notice.Outcome
+		switch f.Kind {
+		case notice.Deliver:
+			if job.deliver == nil {
+				return fmt.Errorf("%s: the notice core asked a publish to %s, and the row has no recipient's publish", job.what, f.Role)
+			}
+			answer, err := job.deliver(ctx, f.Role)
+			if err != nil {
+				hold(f, err)
+				continue
+			}
+			o := noticeOutcome(answer.delivery, answer.published)
+			if (o.Kind == notice.Reached || o.Kind == notice.Held) && job.taken != nil {
+				if err := job.taken(ctx, f.Role, answer.delivery); err != nil {
+					return err
+				}
+			}
+			outcome = &o
+		case notice.Escalate:
+			o := r.escalate(ctx, row, job.escalation)
+			outcome = &o
+		case notice.Start:
+			if job.startHold != nil {
+				if err := job.startHold(ctx); err != nil {
+					hold(f, err)
+					continue
+				}
+			}
+			if err := r.startTarget(ctx, f.Target, job); err != nil {
+				hold(f, err)
+				continue
+			}
+		case notice.Issue:
+			if err := r.noticeOnIssue(ctx, row, job); err != nil {
+				return err
+			}
+		case notice.Alert:
+			if err := r.noticeAlert(ctx, row, job); err != nil {
+				return err
+			}
+		case notice.Outage:
+			if err := r.noticeOutage(ctx, row, id); err != nil {
+				return err
+			}
+		}
+		if outcome != nil && outcome.Kind == notice.Failed {
+			failed = true
+		}
+		if run, err = r.settleOwed(ctx, id, f, outcome); err != nil {
+			return err
+		}
+	}
+	if held != nil {
+		return held
+	}
+	if x, coreHeld := heldNotice(run.State, id); coreHeld {
+		due := r.now().UTC().Add(fault.Backoff(row.Attempts))
+		if keepEnd := time.UnixMilli(int64(x.Sent + noticeLimits().Keep)).UTC(); keepEnd.Before(due) {
+			due = keepEnd
+		}
+		return routineWaiting{err: wait.Until(due, fmt.Sprintf("%s waits for a session of %s to take it, or for the end of Envoy's keep there",
+			job.what, targetName(x.Target())))}
+	}
+	if job.ended != nil {
+		if err := job.ended(ctx, run.Ends[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// targetName names t in a log line.
+func targetName(t notice.Target) string {
+	if t.Controller() {
+		return "the controller"
+	}
+	return t.Role()
+}
+
+func heldNotice(s notice.State, id string) (notice.Notice, bool) {
+	for _, x := range s.Notices {
+		if x.ID == id {
+			return x, true
+		}
+	}
+	return notice.Notice{}, false
+}
+
+func coreHolds(s notice.State, id string) bool {
+	_, held := heldNotice(s, id)
+	return held
+}
+
+// holderOf is what the core was last told of t's holder (the core's holderOf).
+func holderOf(s notice.State, t notice.Target) notice.Holder {
+	if t.Controller() {
+		return s.Controller
+	}
+	for _, p := range s.Holders {
+		if p.Role == t.Role() {
+			return p.Holder
+		}
+	}
+	return notice.Holder{}
+}
+
+// current is whether f, a publish, is the current publish of its notice: the core holds the notice
+// and has published it no more times since.
+func current(s notice.State, f notice.Effect) bool {
+	x, held := heldNotice(s, f.ID)
+	return held && x.Attempts == f.Attempt
+}
+
+// firstOwed is the first effect the core asked for id that is still to carry out and not skipped,
+// held at this attempt. A publish that is no longer the notice's current one is passed over
+// (saveNoticeRun drops it), and so is every publish once one this attempt made was not taken: the
+// core asked it again at once, and it goes at the row's next attempt, on its backoff.
+func firstOwed(run noticeRun, id string, failed bool, skipped map[notice.Effect]bool) (notice.Effect, bool) {
+	for _, f := range run.Owed {
+		if f.ID != id || skipped[f] {
+			continue
+		}
+		if f.Kind == notice.Deliver || f.Kind == notice.Escalate {
+			if failed || !current(run.State, f) {
+				continue
+			}
+		}
+		return f, true
+	}
+	return notice.Effect{}, false
+}
+
+// noticeOutcome is what the core reads from a publish's answer: a session took it; the listener
+// kept it for the role's next session (Envoy's keep); the holder's delivery mode, the listener's
+// grant or the listener itself refused it; or it failed, which is every other answer, a role with
+// no live holder and nothing kept, a holder the listener calls unresponsive and a forward the
+// holder did not confirm among them.
+func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
+	var refused notify.ErrRefusedByHolder
+	var denied notify.ErrPublishDenied
+	var message notify.ErrMessageRefused
+	switch {
+	case err == nil && delivery.Kept:
+		return notice.Outcome{Kind: notice.Held}
+	case err == nil:
+		return notice.Outcome{Kind: notice.Reached}
+	case errors.As(err, &refused):
+		return notice.Outcome{Kind: notice.Refused, Why: notice.RefusedMode}
+	case errors.As(err, &denied):
+		return notice.Outcome{Kind: notice.Refused, Why: notice.RefusedDenied}
+	case errors.As(err, &message):
+		return notice.Outcome{Kind: notice.Refused, Why: notice.RefusedMessage}
+	}
+	return notice.Outcome{Kind: notice.Failed}
+}
+
+// stepNotice locks the project's notice core, gives it the events events builds from the state it
+// holds, at the runner's time (never before the core's clock), and saves what the core answers.
+// Each row whose notice the core asked an effect of is made due at once, so its own attempt
+// carries the effect out.
+func (r *outbox) stepNotice(ctx context.Context, events func(context.Context, pgx.Tx, *noticeRun, core.Time) ([]notice.Event, error)) (noticeRun, error) {
+	var run noticeRun
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if run, err = lockNoticeRun(ctx, tx, r.dispatchProject); err != nil {
+			return err
+		}
+		at := max(core.Time(r.now().UnixMilli()), run.State.Now)
+		evs, err := events(ctx, tx, &run, at)
+		if err != nil {
+			return err
+		}
+		owed := len(run.Owed)
+		for _, e := range evs {
+			applyNotice(&run, e)
+		}
+		return r.saveNoticeRun(ctx, tx, &run, slices.Clone(run.Owed[owed:]))
+	})
+	return run, err
+}
+
+// applyNotice is one step of the core under its default limits, its effects owed and each notice
+// it no longer holds recorded with how it left: the last place an effect sent it, or, where it left
+// on a session's answer, the recipient's session or the controller's.
+func applyNotice(run *noticeRun, e notice.Event) {
+	before := run.State
+	next, effects := notice.Step(noticeLimits(), run.State, e)
+	run.State = next
+	run.Owed = append(run.Owed, effects...)
+	left := func(id string, escalated bool) {
+		how := noticeReached
+		if escalated {
+			how = noticeController
+		}
+		for _, f := range effects {
+			if f.ID != id {
+				continue
+			}
+			switch f.Kind {
+			case notice.Issue:
+				how = noticeToIssue
+			case notice.Outage:
+				how = noticeToOutage
+			}
+		}
+		if run.Ends == nil {
+			run.Ends = map[string]string{}
+		}
+		run.Ends[id] = how
+	}
+	for _, x := range before.Notices {
+		if !coreHolds(next, x.ID) {
+			left(x.ID, x.Escalated)
+		}
+	}
+	if e.Kind == notice.EventRaise && !coreHolds(before, e.ID) && !coreHolds(next, e.ID) {
+		left(e.ID, false)
+	}
+}
+
+// settleOwed records that f was carried out: it leaves the owed effects, and outcome, a publish's
+// answer, goes to the core as its result.
+func (r *outbox) settleOwed(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome) (noticeRun, error) {
+	return r.stepNotice(ctx, func(_ context.Context, _ pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
+		if i := slices.Index(run.Owed, f); i >= 0 {
+			run.Owed = slices.Delete(run.Owed, i, i+1)
+		}
+		if outcome == nil {
+			return nil, nil
+		}
+		return []notice.Event{notice.ResultEvent(id, f.Attempt, *outcome, at)}, nil
+	})
+}
+
+// lockNoticeRun reads project's notice core under its row lock, making the row where the project
+// has none yet. A drop of outbox rows takes the same lock first (record.LockNoticeRaises), so a row
+// the core raised is never deleted under it.
+func lockNoticeRun(ctx context.Context, tx pgx.Tx, project string) (noticeRun, error) {
+	if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
+		values ($1, $2, '{}'::jsonb) on conflict (core, project) do nothing`, noticeCoreName, project); err != nil {
+		return noticeRun{}, fmt.Errorf("create the project's notice core: %w", err)
+	}
+	var body []byte
+	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2 for update`,
+		noticeCoreName, project).Scan(&body); err != nil {
+		return noticeRun{}, fmt.Errorf("lock the project's notice core: %w", err)
+	}
+	var run noticeRun
+	if err := json.Unmarshal(body, &run); err != nil {
+		return noticeRun{}, fmt.Errorf("decode the project's notice core: %w", err)
+	}
+	return run, nil
+}
+
+// noticeRaised says whether the notice core has raised row's notice: its rows' staleness checks run
+// before the raise alone, since the core withdraws no notice it holds.
+func (r *outbox) noticeRaised(ctx context.Context, row int64) (bool, error) {
+	var raised bool
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select coalesce(state->'raised' @> jsonb_build_array($3::text), false)
+			from core_obligation_tables where core = $1 and project = $2`, noticeCoreName, r.dispatchProject, noticeID(row)).Scan(&raised)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the notice core raised the notice of row %d: %w", row, err)
+	}
+	return raised, nil
+}
+
+// saveNoticeRun writes run back, keeping of Raised and Ends only the ids whose rows the outbox still
+// holds and of the owed effects only what a row can still carry out, and makes due at once each row
+// of a notice fresh names an effect of.
+func (r *outbox) saveNoticeRun(ctx context.Context, tx pgx.Tx, run *noticeRun, fresh []notice.Effect) error {
+	var rows []int64
+	for _, id := range run.Raised {
+		if row, ok := outboxRowOfNotice(id); ok {
+			rows = append(rows, row)
+		}
+	}
+	held := map[int64]record.OutboxRow{}
+	if len(rows) > 0 {
+		found, err := tx.Query(ctx, `select id, kind, issue, next_at from outbox where id = any($1)`, rows)
+		if err != nil {
+			return fmt.Errorf("read the rows of the notices the core holds: %w", err)
+		}
+		listed, err := pgx.CollectRows(found, func(scanned pgx.CollectableRow) (record.OutboxRow, error) {
+			var row record.OutboxRow
+			err := scanned.Scan(&row.ID, &row.Kind, &row.Issue, &row.NextAt)
+			return row, err
+		})
+		if err != nil {
+			return fmt.Errorf("read the rows of the notices the core holds: %w", err)
+		}
+		for _, row := range listed {
+			held[row.ID] = row
+		}
+	}
+	gone := func(id string) bool {
+		row, ok := outboxRowOfNotice(id)
+		_, kept := held[row]
+		return !ok || !kept
+	}
+	run.Raised = slices.DeleteFunc(run.Raised, gone)
+	for id := range run.Ends {
+		if gone(id) {
+			delete(run.Ends, id)
+		}
+	}
+	run.Owed = slices.DeleteFunc(run.Owed, func(f notice.Effect) bool {
+		return gone(f.ID) || (f.Kind == notice.Deliver || f.Kind == notice.Escalate) && !current(run.State, f)
+	})
+	body, err := json.Marshal(run)
+	if err != nil {
+		return fmt.Errorf("encode the project's notice core: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update core_obligation_tables set state = $3, now = $4 where core = $1 and project = $2`,
+		noticeCoreName, r.dispatchProject, body, int64(run.State.Now)); err != nil {
+		return fmt.Errorf("save the project's notice core: %w", err)
+	}
+	now := r.now().UTC()
+	for _, f := range fresh {
+		row, ok := outboxRowOfNotice(f.ID)
+		if !ok {
+			continue
+		}
+		if leased, kept := held[row]; kept && leased.NextAt.After(now) {
+			if _, err := r.records.ExpediteOutbox(ctx, tx, leased, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// projectPaused says whether an open pause names the daemon's project (store's project_pauses, the
+// pause the outbox's own rules read): no holder of the project is eligible while it stands, the
+// controller included.
+func (r *outbox) projectPaused(ctx context.Context) (bool, error) {
+	var paused bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select exists (select 1 from project_pauses where project = $1 and ended_at is null)`,
+			r.dispatchProject).Scan(&paused)
+	}); err != nil {
+		return false, fmt.Errorf("read the project's pause for the notice core: %w", err)
+	}
+	return paused, nil
+}
+
+// roleHolder is what the core is told of token's holder: its state as this daemon supervises the
+// claim, and whether its issue is eligible. A claim that runs a session is running; a released
+// claim, a claim whose launch is under way, and an ended or absent claim whose start that brings
+// it work is queued are startable; a suspended claim, or one a decision in flight is stopping, is
+// suspended; a failed or retired claim with no such start queued cannot be started; and a token
+// with no claim and no start queued has no holder. An issue is eligible while it is recorded and
+// in the workflow, its tree does not linger, and its project is not paused.
+func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, paused bool) (notice.Holder, error) {
+	key, ok := token.IssueKey()
+	if !ok {
+		return notice.Holder{}, nil
+	}
+	issue, err := r.records.Issue(ctx, tx, strings.ToUpper(key))
+	if err != nil {
+		return notice.Holder{}, fmt.Errorf("read the issue of %s: %w", token, err)
+	}
+	if issue == nil {
+		return notice.Holder{}, nil
+	}
+	eligible := !paused && record.InWorkflow(*issue)
+	if eligible {
+		root := issue
+		if issue.Tree != "" && issue.Tree != issue.Key {
+			if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil {
+				return notice.Holder{}, fmt.Errorf("read the tree of %s: %w", token, err)
+			}
+		}
+		eligible = root != nil && !root.Lingers()
+	}
+	var state notice.HolderState
+	held := r.supervisedClaim(token)
+	switch {
+	case held.State == "" || supervise.FailedOrRetired(held.State):
+		coming, err := r.startQueued(ctx, tx, token, *issue)
+		if err != nil {
+			return notice.Holder{}, err
+		}
+		switch {
+		case coming:
+			state = notice.Startable
+		case held.State == "":
+			state = notice.HolderNone
+		default:
+			state = notice.NotStartable
+		}
+	case held.Released():
+		state = notice.Startable
+	case held.Stopping, held.State == supervise.StateSuspended:
+		state = notice.Suspended
+	case held.State == supervise.StateReady, held.State == supervise.StateWorking, held.State == supervise.StateIdle:
+		state = notice.Running
+	default:
+		state = notice.Startable
+	}
+	return notice.Holder{State: state, Eligible: eligible}, nil
+}
+
+// startQueued says whether a start of token's role that brings it work is queued, read with no
+// claim (workflow.ArchitectStartPending, the question the sweep asks: is the role coming).
+func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue) (bool, error) {
+	_, agent, ok := token.Cut()
+	if !ok {
+		return false, nil
+	}
+	run, err := r.records.RoleRun(ctx, tx, token, issue, claim.Role(agent))
+	if err != nil {
+		return false, fmt.Errorf("read the starts of %s: %w", token, err)
+	}
+	run.Claim = nil
+	_, coming := workflow.ArchitectStartPending(issue, 0, run)
+	return coming, nil
+}
+
+// controllerHolder is what the core is told of the project's controller: no holder while no
+// controller is registered, and running while one is. No executor starts the controller, so the
+// core is never told it is startable: a registered controller whose session does not hold its role
+// live is published to again on the row's backoff (escalate answers failed), and Envoy's keep
+// bounds how long a notice waits for it before it goes into the outage item. The controller is
+// eligible while its project is not paused: a person stops the controller by pausing its project.
+func (r *outbox) controllerHolder(ctx context.Context) (notice.Holder, error) {
+	session, err := r.registeredController(ctx)
+	if err != nil {
+		return notice.Holder{}, err
+	}
+	paused, err := r.projectPaused(ctx)
+	if err != nil {
+		return notice.Holder{}, err
+	}
+	if session == "" {
+		return notice.Holder{Eligible: !paused}, nil
+	}
+	return notice.Holder{State: notice.Running, Eligible: !paused}, nil
+}
+
+// registeredController is the session that holds the project's controller registration, "" for
+// none.
+func (r *outbox) registeredController(ctx context.Context) (string, error) {
+	if r.pool == nil || r.records == nil {
+		return "", errors.New("the notice core has no store to read the registered controller from")
+	}
+	var session string
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("read the project's registered controller: %w", err)
+	}
+	return session, nil
+}
+
+// escalate publishes notice n of row to the project's controller, on its role topic, under row's
+// key, with the daemon's mark (markedNotice), once the session that holds the project's controller
+// registration holds that role live: a publish to any other session reaches no controller, so it is
+// answered as failed and goes again at the row's next attempt. It asks Envoy to keep the notice for
+// noticeKeep. The notice is recorded for the controller's read before the publish
+// (store.RetainControllerNotice).
+func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice) notice.Outcome {
+	role := claim.ControllerToken(r.project)
+	session, err := r.registeredController(ctx)
+	if err != nil {
+		r.log.Warn("outbox notice to the controller not published: its registration could not be read", "row", row.ID, "issue", row.Issue, "error", err)
+		return notice.Outcome{Kind: notice.Failed}
+	}
+	holder, state, err := r.notices.RoleHolder(ctx, string(role))
+	if err != nil || session == "" || holder != session || state != notify.StateLive {
+		r.log.Info("outbox notice to the controller not published: the registered controller session does not hold its role live",
+			"row", row.ID, "kind", n.Kind, "issue", row.Issue, "registered", session, "holder", holderNamed(holder, state), "error", err)
+		return notice.Outcome{Kind: notice.Failed}
+	}
+	class, ok := record.ControllerNoticeClass(n.Kind)
+	if !ok {
+		class = record.ClassEscalation
+	}
+	key := record.OutboxKey(row.ID)
+	marked := markedNotice{Notice: n, Origin: noticeOrigin, Class: class, Key: key}
+	encoded, err := json.Marshal(marked)
+	if err != nil {
+		r.log.Error("outbox notice to the controller not published: it does not encode", "row", row.ID, "issue", row.Issue, "error", err)
+		return notice.Outcome{Kind: notice.Failed}
+	}
+	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
+		r.log.Warn("outbox notice to the controller not published: its record for the controller's read failed", "row", row.ID, "issue", row.Issue, "error", err)
+		return notice.Outcome{Kind: notice.Failed}
+	}
+	outcome := noticeOutcome(r.publishKept(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key))
+	switch outcome.Kind {
+	case notice.Reached, notice.Held:
+		r.log.Info("outbox notice published to the controller", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "kept", outcome.Kind == notice.Held)
+	default:
+		r.log.Info("outbox notice to the controller not taken", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "outcome", outcome.Kind, "why", outcome.Why)
+	}
+	return outcome
+}
+
+// startTarget carries out the core's start of t: a released claim of a role, or of a controller
+// this daemon launches, is woken (wakeForDelivery). A start that cannot be taken now, a release of
+// the issue still standing among them, fails the attempt, and the start is carried out at the row's
+// next one.
+func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob) error {
+	token := claim.ControllerToken(r.project)
+	if !t.Controller() {
+		token = claim.Token(t.Role())
+	}
+	_, _, err := r.wakeForDelivery(ctx, token, job.what, job.wakeMark)
+	return err
+}
+
+// noticeOnIssue writes row's message on its issue as a Dispatch message, which an outbox row of its
+// own posts (record.MessagePost).
+func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job noticeJob) error {
+	post, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.escalation)}, r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("%s: the message on its issue is a row the outbox refuses: %w", job.what, err)
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Enqueue(ctx, tx, post)
+	}); err != nil {
+		return fmt.Errorf("%s: write it on its issue: %w", job.what, err)
+	}
+	r.log.Info("outbox notice written on its issue: its recipient cannot take it, and the controller gets no copy of an upgrade notice",
+		"row", row.ID, "kind", job.escalation.Kind, "issue", row.Issue)
+	return nil
+}
+
+// noticeOnIssueText is the Dispatch message an upgrade notice its recipient cannot take is written
+// on its issue as: what it is about, and its words.
+func noticeOnIssueText(issue string, n record.Notice) string {
+	return fmt.Sprintf("Legion could not give this notice to the %s of %s, so it is written here.\n\n%s: %s",
+		cmp.Or(string(n.Role), "agent"), issue, n.Kind, alertText(n))
+}
+
+// noticeAlert gives the deployment's alert route one alert of row's message, keyed by its row; a
+// route with no topic writes the alert line, which is the daemon's word where no topic is set.
+func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noticeJob) error {
+	if r.alerts == nil {
+		return fmt.Errorf("%s: the notice core has no alert route", job.what)
+	}
+	err := r.alerts.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
+		Role: string(job.escalation.Role), Key: noticeID(row.ID), Text: alertText(job.escalation)})
+	if errors.Is(err, alertline.ErrNoTopic) {
+		return nil
+	}
+	return err
+}
+
+// noticeOutage writes row's notice id into the project's outage item through Dispatch's outage
+// route: into the item the composed core holds open, or, where none is open, into the item after
+// its last.
+func (r *outbox) noticeOutage(ctx context.Context, row record.OutboxRow, id string) error {
+	writer, ok := r.dispatch.(dispatch.OutageWriter)
+	if !ok {
+		return wait.Errorf("the outage write of %s waits for a Dispatch client that writes outages", id)
+	}
+	var open, last int64
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select coalesce((state->'Table'->>'Outage')::bigint, 0), coalesce((state->'Table'->>'LastOutage')::bigint, 0)
+			from core_obligation_tables where core = 'workflow' and project = $1`, r.dispatchProject).Scan(&open, &last)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the project's outage item for %s: %w", id, err)
+	}
+	item := open
+	if item == 0 {
+		item = last + 1
+	}
+	issue, err := writer.OutageJoin(ctx, dispatch.OutageJoin{Project: r.dispatchProject, Item: item, Effect: noticeOutageEffect(row.ID),
+		Kind: "notice", Subject: id, Episode: row.ID, LastError: "no session of its recipient and no controller took the notice of " + row.Issue})
+	if err != nil {
+		return fmt.Errorf("write %s into the project's outage item %d: %w", id, item, err)
+	}
+	r.log.Warn("outbox notice written into the project's outage item: neither its recipient nor the controller can take it",
+		"row", row.ID, "issue", row.Issue, "item", item, "outage_issue", issue)
+	return nil
+}

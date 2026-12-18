@@ -1049,8 +1049,8 @@ func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *tes
 
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
 		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
-	if err := runner.execute(r.ctx, notice); !errors.Is(err, errNoticeWaits) {
-		t.Fatalf("the notice that met the held wake = %v, want it waiting for the architect it woke", err)
+	if err := runner.execute(r.ctx, notice); err != nil {
+		t.Fatalf("the notice that met the held wake = %v, want it published and its architect started (startTarget)", err)
 	}
 
 	if lines := loggedLines(t, logs.String(), stuck); len(lines) != 0 {
