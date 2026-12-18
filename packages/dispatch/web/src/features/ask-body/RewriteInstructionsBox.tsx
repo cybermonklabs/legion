@@ -10,6 +10,7 @@ import {
 
 import { Chip } from "../../components/Chip";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
   pageFailedText,
@@ -74,14 +75,17 @@ export function RewriteInstructionsBox({
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
-  // The box takes the focus where it opens: the person opened it to type.
+  // The box takes the focus where it opens: the person opened it to type. It mounts afresh at each
+  // opening, so this runs once, with the selection it opened with: the host's `selectAll` turns
+  // false at the first change, and a caret the person moved then stays where they put it.
+  const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
     if (node === null) return;
     node.focus();
-    if (selectAll) node.select();
+    if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);
-  }, [selectAll]);
+  }, []);
   const length = [...text.trim()].length;
   const send = (instructions: string) => {
     const words = instructions.trim();
@@ -89,9 +93,10 @@ export function RewriteInstructionsBox({
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
     else onSend(words);
   };
-  // Escape and Enter are the box's alone: neither reaches the card, the drawer or the page.
+  // Escape and Enter are the box's alone: neither reaches the card, the drawer or the page. An
+  // input method's Enter or Escape (`inputMethodKey`) is the input method's.
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (inputMethodKey(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -104,12 +109,18 @@ export function RewriteInstructionsBox({
   };
   const muted = tooltips ? textMutedOnSurface : ON_PAGE.muted;
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the focus leaving the box closes it; its controls are its field and its choices
+    // biome-ignore lint/a11y/noStaticElementInteractions: the focus leaving the box closes it, and a press inside it keeps the focus in its field; its controls are its field and its choices
     <div
       className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2.5 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
       data-rewrite-instructions=""
       onBlur={(event) => {
         if (!box.current?.contains(event.relatedTarget as Node | null)) onClose();
+      }}
+      // A press inside the box, but for one on its field, keeps the focus in the field. Safari
+      // focuses no button a press lands on (`IssueActionsMenu.tsx`): a press on a choice would move
+      // the focus out of the box, which closes it before the choice's click lands.
+      onMouseDown={(event) => {
+        if (event.target !== field.current) event.preventDefault();
       }}
       ref={box}
     >
