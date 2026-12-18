@@ -77,9 +77,21 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 
 - A child that holds a command's output pipes past its exit until the test releases it takes `packages/envoy/testexec`'s `PipeHolder`, shared across both modules.
-  It writes `PipeHolderMark(dir)` (`dir/holding`) and holds the pipes until `ReleasePipeHolder(dir)` writes an empty `dir/release` file with mode `0600`, or `dir` is removed.
-  It does not choose the child's process group or replace a bare short-lived background sleep whose test checks no release handshake: the caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
-  Register `t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })` before starting the command so an early failure still releases the child, and ignore the cleanup error (`_ =`) so cleanup never fails if the directory is already gone or the child already exited.
+  `NewPipeLifeline` creates a lifeline pipe, and `Attach` passes only its read end as the command's first `ExtraFiles` entry, fd 3.
+  `PipeHolder` checks fd 3, writes `PipeHolderMark(dir)` (`dir/holding`), and waits in `read -r hold <&3`.
+  `Release` closes the write end, so the holder exits on EOF without polling.
+  Test-process death also closes that write end and releases the holder.
+  The caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
+
+  Keep the lifeline referenced until `Release`, so garbage collection cannot close its writer early.
+  Register `t.Cleanup(func() { _ = hold.Release() })` before starting the command.
+  Register it after `t.TempDir()` so it releases the child before directory removal.
+  Ignore the cleanup error (`_ =`) so an earlier release or child exit cannot fail cleanup.
+  Check the error from a release that is part of the test.
+
+  It does not replace a bare background sleep whose test checks no release handshake.
+  A holder with multiple marks or a lifetime tied to its own parent keeps its own body.
+  `codegraph_test.go`'s `newBoundRow` holder uses `gone` and `left` and follows its own parent.
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.

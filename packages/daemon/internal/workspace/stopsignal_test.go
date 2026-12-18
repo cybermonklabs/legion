@@ -25,24 +25,20 @@ func inFlight[T any](f func() T) <-chan T {
 	return answered
 }
 
-// commandAnswer is what RunCommand answered, and runAnswer what a Runner's Run answered, for a row
-// that waits for the answer on a channel (inFlight).
-type commandAnswer struct {
-	out string
-	err error
-}
-
-type runAnswer struct {
-	result Result
-	err    error
+// answer is what a call answered (RunCommand's output, or a Runner's Result) and its error, for
+// a row that waits for the answer on a channel (inFlight).
+type answer[T any] struct {
+	value T
+	err   error
 }
 
 // fakeBudget is a budget of span on a clock the row moves itself (clocktest.Fake): its context
 // ends once the row advances the clock by span, and never by the wall clock, so a command that a
 // loaded machine is slow to start is never cut off before it runs. It is cancelled when the row
-// ends. The row also hands the fake to the stop's grace (procgroup.ConfigureOn), and does not move
-// it after the budget's end but to end the grace of a command that ignores SIGTERM, so a command a
-// loaded machine is slow to run the SIGTERM handler of is never SIGKILLed for it either.
+// ends. A row whose budget's end stops the command also hands the fake to the stop's grace
+// (procgroup.ConfigureOn), and does not move it after the budget's end but to end the grace of a
+// command that ignores SIGTERM, so a command a loaded machine is slow to run the SIGTERM handler
+// of is never SIGKILLed for it either.
 func fakeBudget(t *testing.T, span time.Duration) (*clocktest.Fake, context.Context) {
 	fake := clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC))
 	ctx, cancel := fake.WithTimeout(context.Background(), span)
@@ -51,22 +47,28 @@ func fakeBudget(t *testing.T, span time.Duration) (*clocktest.Fake, context.Cont
 }
 
 // awaitRunning waits until running reports that the command under test runs, which the command
-// shows once it has started (a file it writes, a lock it takes), and fails the row when the run
-// answered first: a command that never ran proves nothing about the stop its budget's end sends.
-// A row ends its budget (fakeBudget) only after this, so however long the machine takes to start
-// the command, the budget cannot end before the command runs.
+// shows once it has started (a file it writes, a lock it takes, the mark of a child it leaves
+// holding its pipes), and fails the row when the run answered first: a command that never ran
+// proves nothing about what its budget's end does. A row ends its budget (fakeBudget) only after
+// this, so however long the machine takes to start the command, the budget cannot end before the
+// command runs.
 func awaitRunning[T any](t *testing.T, what string, running func() bool, answered <-chan T) {
 	t.Helper()
 	testwait.Eventually(t, what+", or the run's answer", func() bool { return running() || len(answered) > 0 })
 	if !running() {
-		t.Fatalf("the run answered %+v before %s, so this run proves nothing about its stop", <-answered, what)
+		t.Fatalf("the run answered %+v before %s, so this run proves nothing", <-answered, what)
 	}
 }
 
-// fileExists is awaitRunning's running for a command that writes path once it runs.
-func fileExists(path string) func() bool {
+// fileExists is awaitRunning's running for a command that writes path once it runs. A stat error
+// other than the file's absence fails the row at once: read as "not yet", it would hold the wait
+// to the test's deadline and hide its cause.
+func fileExists(t *testing.T, path string) func() bool {
 	return func() bool {
 		_, err := os.Stat(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read %s: %v", path, err)
+		}
 		return err == nil
 	}
 }
@@ -114,11 +116,11 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		// at the end is one the command's own SIGTERM handler removed.
 		script := `: >"$1"; trap 'rm -f "$1"; exit 0' TERM; : >"$2"; ` + commandLives
 
-		answered := inFlight(func() commandAnswer {
+		answered := inFlight(func() answer[string] {
 			out, err := runCommandOn(ctx, procgroup.NoReaper, fake.Now, budget, time.Now(), environment, dir, nil, []string{"sh", "-c", script, "sh", lock, ready})
-			return commandAnswer{out, err}
+			return answer[string]{out, err}
 		})
-		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
+		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(t, ready), answered)
 		fake.Advance(budget)
 		// The grace reads fake, which stands still from here on, so only the group's departure can
 		// end it: a run that answers is one whose grace ended as the command left on its SIGTERM,
@@ -175,11 +177,11 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 			return now
 		}
 		started := time.Now()
-		answered := inFlight(func() commandAnswer {
+		answered := inFlight(func() answer[string] {
 			out, err := runCommandOn(ctx, procgroup.NoReaper, graceNow, budget, started, environment, dir, nil, []string{"sh", "-c", script, "sh", ready, helper, marker, trapped})
-			return commandAnswer{out, err}
+			return answer[string]{out, err}
 		})
-		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
+		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(t, ready), answered)
 		fake.Advance(budget)
 		testwait.Receive(t, "the stop's grace to begin once the budget ended", began)
 		fake.Advance(procgroup.StopGrace)
@@ -214,14 +216,14 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		run.graceNow = fake.Now
 
 		started := time.Now()
-		answered := inFlight(func() runAnswer {
+		answered := inFlight(func() answer[Result] {
 			result, err := run.Run(ctx, Command{Dir: dir, Argv: []string{"git"}, Timeout: timeout})
-			return runAnswer{result, err}
+			return answer[Result]{result, err}
 		})
-		awaitRunning(t, "the git's report that it runs ("+ready+")", fileExists(ready), answered)
+		awaitRunning(t, "the git's report that it runs ("+ready+")", fileExists(t, ready), answered)
 		fake.Advance(budget)
 		ran := testwait.Receive(t, "the git's run once its budget ended", answered)
-		result, err := ran.result, ran.err
+		result, err := ran.value, ran.err
 		elapsed := time.Since(started)
 
 		// exec reports a command whose Cancel succeeded and which then exited cleanly as the
