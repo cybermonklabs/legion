@@ -1665,9 +1665,7 @@ type Store interface {
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	// FoldCloseReads deletes, while row's lease holds it, every other read of row's issue's checks
 	// that no live lease holds, raises row's failed attempts to the greatest among them, and answers
-	// the rows it deleted; a lease no longer row's is ErrOutboxLeaseLost and folds nothing. A read
-	// whose read failed calls it in the transaction of its retry (the daemon's retryCloseRead), so a
-	// failing issue keeps one read.
+	// the rows it deleted; a lease no longer row's is ErrOutboxLeaseLost and folds nothing.
 	FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, error)
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest

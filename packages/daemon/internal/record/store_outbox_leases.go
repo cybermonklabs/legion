@@ -231,7 +231,7 @@ type FoldedRead struct {
 // FoldCloseReads folds into row, a read of its issue's checks (OutboxKindCloseRead) whose read
 // failed, every other read of the issue that no live lease holds: one an ask queued while row ran,
 // since the read in flight may have read Dispatch before the ask's event, or one a crashed process
-// left whose lease has lapsed. It runs only while leaseToken, row's, still holds row (heldUnder),
+// left whose lease has lapsed. It runs only while row.LeaseToken still holds row (heldUnder),
 // and locks row so first: where the lease no longer holds it, another runner took the row or it is
 // gone, and it folds nothing and answers ErrOutboxLeaseLost. It deletes the rows it folds in one
 // statement that leaves row's own id out, so a row whose own lease lapsed on the database's clock

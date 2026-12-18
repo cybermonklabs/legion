@@ -52,12 +52,9 @@ import (
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
 // which doubles from a second to an hour (retryDelay, workflow.ReadAgainMost): an event that
-// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). An event
-// that comes while the row runs queues a second row, since this read may predate it; the failed
-// read's row keeps the issue's one read, folding that row into itself, due no later than that row
-// was and climbing on from the greater failed attempts (retryCloseRead). A read that failed after
-// Dispatch's results answered carries the Verification document they named, by which a version or
-// an approval of that document is such an event while the reads fail.
+// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). A read
+// that failed after Dispatch's results answered carries the Verification document they named, by
+// which a version or an approval of that document is such an event while the reads fail.
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
