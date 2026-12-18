@@ -5485,6 +5485,16 @@
       "test": "TestLean_Witnesses_StepOwnWorker_own_worker_passes"
     },
     {
+      "name": "Workflow.Witnesses.StepOwnWorker.no_step_refused",
+      "module": "Cores.Workflow.Witnesses.StepOwnWorker",
+      "test": "TestLean_Witnesses_StepOwnWorker_no_step_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.StepOwnWorker.no_plan_issue_refused",
+      "module": "Cores.Workflow.Witnesses.StepOwnWorker",
+      "test": "TestLean_Witnesses_StepOwnWorker_no_plan_issue_refused"
+    },
+    {
       "name": "Workflow.Faults.ForeignRolePasses.fires",
       "module": "Cores.Workflow.Faults.ForeignRolePasses",
       "test": "TestLean_Faults_ForeignRolePasses_fires"

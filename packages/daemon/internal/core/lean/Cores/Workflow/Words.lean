@@ -35,8 +35,14 @@ def passedWords (task issue : String) : String :=
 def notTheStepsWorkerWords (claim role issue worker : String) : String :=
   s!"{claim} is a claim of the {role} of {issue}, and {worker} works its step: only that claim's completion reports the step; this completion changed nothing"
 
-def notTheTasksStepWords (claim role issue task : String) (place : Int64) (stepRole : String) : String :=
-  s!"{claim} is a claim of the {role} of {issue}, and task {task} stands at its step {place}, the {stepRole}'s: only that step's worker's completion passes it; this completion changed nothing"
+/-- Rule 7's first clause: `step` is the step of task `task`'s line at its place `place`, and whether the line has one
+there. The one task of an issue with no plan rows (ID "") is the issue. -/
+def notTheTasksStepWords (claim role issue task : String) (place : Int64) (step : LineStep × Bool) : String :=
+  let who := if task == "" then "the issue" else s!"task {task}"
+  if step.2 then
+    s!"{claim} is a claim of the {role} of {issue}, and {who} stands at its step {place}, the {step.1.role}'s: only that step's worker's completion passes it; this completion changed nothing"
+  else
+    s!"{claim} is a claim of the {role} of {issue}, and {who} stands at no step of its line: no completion passes a step there; this completion changed nothing"
 
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"

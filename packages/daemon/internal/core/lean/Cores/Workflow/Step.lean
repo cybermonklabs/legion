@@ -570,7 +570,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- moving completion is read from the task's own step (`rolePlace t r.role` is `t.at`).
   if foreignStep s t r stands then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER"
-      (notTheTasksStepWords r.claim r.role s.issue t.id t.«at» (stepAt t t.«at»).1.role)
+      (notTheTasksStepWords r.claim r.role s.issue t.id t.«at» (stepAt t t.«at»))
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role

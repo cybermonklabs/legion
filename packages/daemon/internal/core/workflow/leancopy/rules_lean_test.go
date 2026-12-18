@@ -1944,7 +1944,9 @@ func TestLean_StepOwnWorker_taken_moving_own_worker(t *testing.T) {
 
 var witnessesStepOwnWorker = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.StepOwnWorker",
 	"Workflow.Witnesses.StepOwnWorker.foreign_role_refused",
-	"Workflow.Witnesses.StepOwnWorker.own_worker_passes")
+	"Workflow.Witnesses.StepOwnWorker.own_worker_passes",
+	"Workflow.Witnesses.StepOwnWorker.no_step_refused",
+	"Workflow.Witnesses.StepOwnWorker.no_plan_issue_refused")
 
 func TestLean_Witnesses_StepOwnWorker_foreign_role_refused(t *testing.T) {
 	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.foreign_role_refused")
@@ -1952,6 +1954,14 @@ func TestLean_Witnesses_StepOwnWorker_foreign_role_refused(t *testing.T) {
 
 func TestLean_Witnesses_StepOwnWorker_own_worker_passes(t *testing.T) {
 	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.own_worker_passes")
+}
+
+func TestLean_Witnesses_StepOwnWorker_no_step_refused(t *testing.T) {
+	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.no_step_refused")
+}
+
+func TestLean_Witnesses_StepOwnWorker_no_plan_issue_refused(t *testing.T) {
+	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.no_plan_issue_refused")
 }
 
 var faultsForeignRolePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ForeignRolePasses",

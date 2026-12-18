@@ -13,6 +13,12 @@ step 1 of role `y`, both of phase `step`, each with its worker's open run (claim
   `passedHead` "" (`Faults/ForeignRolePasses.lean`).
 - `own_worker_passes`, the control: `t`'s own `x` worker completes with a pass at `hx`: `t` passes with `passedHead`
   `hx`, the key spent, and the read of `hx` asked.
+- `no_step_refused`: `t` runs at place 0, where its line has no step, and `y`'s worker, with no run, completes naming
+  `t`: the completion is current (no run says another phase), and a role with no step there is refused, its words
+  saying `t` stands at no step of its line.
+- `no_plan_issue_refused`: an issue with no plan rows, its one task "" at its implementing place 2; a tester's
+  completion with no run is current there, and the tester works no step the issue stands at: refused, its words naming
+  the issue.
 -/
 
 namespace Workflow.Witnesses.StepOwnWorker
@@ -67,9 +73,58 @@ theorem own_worker_passes :
     ownOut.2.map (·.kind) = [EffectNotice, EffectEndStep, EffectReadInputs] := by
   decide +kernel
 
+/-- `t` runs at place 0, where its line has no step, and no run is of `y`'s worker. -/
+def noStep : State :=
+  { (default : State) with
+    issue := "LEG-1", generation := 1, tasks := [{ tTask with «at» := 0 }] }
+
+def noStepOut : State × List Effect := step noStep (NewReport 100 yPass)
+
+theorem no_step_refused :
+    noStepOut.1 = { noStep with lastEffect := 1 } ∧ noStepOut.2.map (·.kind) = [EffectRefuse] ∧
+    (noStepOut.2.getD 0 default).refuse =
+      { status := 409, code := "HANDOFF_NOT_THE_STEPS_WORKER",
+        words := "LEG-1/y is a claim of the y of LEG-1, and task t stands at no step of its line: no completion " ++
+          "passes a step there; this completion changed nothing" } := by
+  decide +kernel
+
+def plannerStep : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "LEG-1/planner" }
+def implementerStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "LEG-1/implementer", implements := true }
+def testerStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-1/tester" }
+
+/-- An issue with no plan rows: its one task "" at its implementing place 2, no run. -/
+def noPlan : State :=
+  { (default : State) with
+    issue := "LEG-1", generation := 1,
+    tasks := [{ (default : Task) with
+      id := "", line := [plannerStep, implementerStep, testerStep], «at» := 2, state := TaskRunning }] }
+
+/-- The tester's pass, of no run. -/
+def testerPass : Report :=
+  { (default : Report) with
+    key := "tester-pass", claim := "LEG-1/tester", role := Tester, generation := 1, serving := 1, entry := 1,
+    commit := "h1", verdict := VerdictPass }
+
+def noPlanOut : State × List Effect := step noPlan (NewReport 100 testerPass)
+
+theorem no_plan_issue_refused :
+    noPlanOut.1 = { noPlan with lastEffect := 1 } ∧ noPlanOut.2.map (·.kind) = [EffectRefuse] ∧
+    (noPlanOut.2.getD 0 default).refuse =
+      { status := 409, code := "HANDOFF_NOT_THE_STEPS_WORKER",
+        words := "LEG-1/tester is a claim of the tester of LEG-1, and the issue stands at its step 2, the " ++
+          "implementer's: only that step's worker's completion passes it; this completion changed nothing" } := by
+  decide +kernel
+
 /-- info: 'Workflow.Witnesses.StepOwnWorker.foreign_role_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms foreign_role_refused
 /-- info: 'Workflow.Witnesses.StepOwnWorker.own_worker_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms own_worker_passes
+/-- info: 'Workflow.Witnesses.StepOwnWorker.no_step_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms no_step_refused
+/--
+info: 'Workflow.Witnesses.StepOwnWorker.no_plan_issue_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms no_plan_issue_refused
 
 end Workflow.Witnesses.StepOwnWorker
