@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancopy_test
 
 import (

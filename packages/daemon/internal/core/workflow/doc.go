@@ -299,6 +299,12 @@
 //     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
+//   - round: asks for the obligation of a review round that answered nothing, sending nothing at
+//     once: Owe names the reviewer's Claim, Role reviewer, the Task, its Place, Phase reviewing and
+//     the reviewer run's Entry; Message.Body is what the obligation's work point tells the reviewer
+//     later. The composed route opens the obligation (kind round, subject issue/task/role/round,
+//     episode the effect's id) and closes it on the next report of that task by that role it takes;
+//     the architect is told at its deadline where nothing closed it.
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
 //     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
 //     which an input of its work passed or failed its attestation.
@@ -807,6 +813,11 @@
 // else is dropped first, with the decision where it held no State and no Refused; else notice
 // (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
 // Open moves nothing.
+// Every settle of the round that moves nothing (a rejection that returns nothing, an approval its
+// attestation does not let move, a stuck round whether told or not, an open round) then asks for the
+// round's obligation (round) where T runs, its step waits for nothing and Owed holds no task of T,
+// with the words "task T's review round at place P has answered nothing: …" (LEGION 2026-12-17
+// 23:07Z). A move on or a return asks for none.
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for

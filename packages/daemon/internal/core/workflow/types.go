@@ -451,6 +451,14 @@ const (
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
 
+// EffectRound asks for the obligation of a review round the reviewer's completion left moving
+// nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
+// entry, and Message.Body is what the obligation's work point tells the reviewer later. It sends
+// nothing at once: the composed route opens the obligation on it (kind round), and the architect is
+// told at its deadline only where no taken report of that task by that role, nor a join, owe or wait
+// of the task, closed it first.
+const EffectRound EffectKind = "round"
+
 const EffectReadMergeState EffectKind = "read_merge_state"
 
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the

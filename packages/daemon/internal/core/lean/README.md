@@ -25,7 +25,7 @@ Lean proves the core's theorems over the copy.
 - Its Lean module `Cores.<Core>.Link` exports three functions over bytes: `cores_<core>_load` (a state, as `Option State`), `cores_<core>_step` (a state and an event, as `Option (State × ByteArray)`, the bytes being the next state and the effects), and `cores_<core>_roundtrip` (a value of a type number, decoded, marked and encoded again).
 - Its Go package `internal/core/<core>/leancopy` names those symbols for `internal/core/leanlink` in `link.go` (tags `leancopy && cgo`), and `stub.go` names none.
   Its encoders, readers and marks of the core's types are in the same package, untagged.
-- Its comparison `TestStepAgreesWithLean` and its round trip are in the core's package; both skip when `leanlink.Available` is false.
+- Its comparison `TestStepAgreesWithLean` and its round trip are in the core's package, in files with the tag `leancopy`, so an untagged binary holds no comparison and reports none. Where the run expects a copy (`leanlink.Expected`: the tag `leancopy`, or `LEGION_LEAN_EXPECTED=1`, which `entry-test.sh` sets for each binary it runs) and `leanlink.Available` is false (a build without cgo or without the entry's archive), each fails instead of skipping.
 - Each theorem has a Go test `TestLean_<theorem>` in `leancopy` (tags `leancopy && cgo`), which requires `#print axioms` to name only `propext`, `Classical.choice` and `Quot.sound`.
   Declare each module's theorems with `leanlink.NewTheorems(project, module, names...)`: every module so declared in the test binary is built by one `lake build` and printed by one Lean process.
 - Each module of theorems also ends with `#guard_msgs in #print axioms` of each theorem, so `lake build` fails on any other axiom.

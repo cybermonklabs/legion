@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancodec
 
 import (
@@ -28,10 +30,18 @@ const (
 	kindMoot
 )
 
+// linked stops a test that runs the Lean copy where no copy is linked. This file builds only with
+// the tag leancopy, so an untagged binary holds no such test; where the run expects the copy
+// (leanlink.Expected) and none is linked, the test fails rather than report a run it never made.
 func linked(t *testing.T) {
-	if !leanlink.Available {
-		t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	t.Helper()
+	if leanlink.Available {
+		return
 	}
+	if leanlink.Expected() {
+		t.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
 var words = []string{"", "a", "step", "T1", "é", "日本", "#1", strings.Repeat("x", 300)}

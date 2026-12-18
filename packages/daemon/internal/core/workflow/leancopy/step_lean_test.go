@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancopy_test
 
 import (
@@ -28,11 +30,20 @@ const (
 	stepSeedCount        = 1024
 )
 
+// requireLean stops a test that compares with the Lean copy where no copy is linked. This file
+// builds only with the tag leancopy, so an untagged binary holds no such test and reports none;
+// where the run expects the copy (leanlink.Expected: the tag, or entry-test.sh's
+// LEGION_LEAN_EXPECTED) and none is linked, the binary was built without cgo or without its entry's
+// archive, and the test fails rather than report a comparison it never ran.
 func requireLean(tb testing.TB) {
 	tb.Helper()
-	if !leanlink.Available {
-		tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	if leanlink.Available {
+		return
 	}
+	if leanlink.Expected() {
+		tb.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
 // goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
@@ -3132,10 +3143,11 @@ func stepCases() []stepCase {
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectReadMergeState)
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
+					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
 				}
 			},
 		},

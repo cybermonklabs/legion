@@ -1503,10 +1503,10 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow(DecisionApproved, "h1")
 					s.MovedAt = 200
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
 		{
@@ -1518,10 +1518,10 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow("", "")
 					s.MovedAt = 200
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     undecidedPrefix + "h2" + undecidedSuffix,
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
 		{

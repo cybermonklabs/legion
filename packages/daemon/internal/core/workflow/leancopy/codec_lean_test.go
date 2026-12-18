@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancopy_test
 
 import (
@@ -9,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
@@ -330,9 +331,7 @@ func codecRoundTrip[T any](kind uint32, some func(*codecGen) T, put func(*leanco
 
 func TestCodecAgreesWithLean(t *testing.T) {
 	t.Parallel()
-	if !leanlink.Available {
-		t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
-	}
+	requireLean(t)
 	for _, c := range []struct {
 		name  string
 		check func() error
@@ -449,9 +448,7 @@ func TestCodecAgreesWithLean(t *testing.T) {
 // marks tell them from the copy, and the round trip names the first value.
 func TestCodecAgreesWithLean_PlantedFault(t *testing.T) {
 	t.Parallel()
-	if !leanlink.Available {
-		t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
-	}
+	requireLean(t)
 	put := func(w *leancodec.Writer, s workflow.State) {
 		s.Issue, s.Tree = s.Tree, s.Issue
 		leancopy.PutState(w, s)

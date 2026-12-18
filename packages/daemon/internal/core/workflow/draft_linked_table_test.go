@@ -34,8 +34,11 @@ func TestLinkedDraftTable(t *testing.T) {
 			name:    "ready_linked_stuck",
 			control: "the round passes over a linked pull request that is no draft",
 			start:   ready,
-			steps: []step{{NewReport(200, reviewerReport()), with(completed(ready, "reviewer", 200), func(s *State) { s.LastEffect = 1 }),
-				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic)}}},
+			// The round answers nothing, so the reviewer is asked for the round's obligation after the
+			// review-stuck notice (site (ii), the copy at infra-6532/row7-row8-fix 0c7a203b).
+			steps: []step{{NewReport(200, reviewerReport()), with(completed(ready, "reviewer", 200), func(s *State) { s.LastEffect = 2 }),
+				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
+					roundAsked(2, "a", 4)}}},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
