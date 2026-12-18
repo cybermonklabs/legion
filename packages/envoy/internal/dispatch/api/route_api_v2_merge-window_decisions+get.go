@@ -13,11 +13,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"push (opened or synchronize; source_id the new head sha; event_at pull_request.updated_at); " +
 			"closed, reopened, convert_to_draft and ready_for_review (event_at pull_request.updated_at); " +
 			"approved (a review submitted approved; source_id the review id; event_at its submitted_at); " +
-			"review_dismissed (source_id the review id); " +
-			"added_to_merge_queue and removed_from_merge_queue (event_at the timeline event's created_at, else pull_request.updated_at); " +
+			"review_dismissed (source_id the review id; event_at the time Dispatch recorded it, since the payload carries no time of the dismissal); " +
+			"added_to_merge_queue and removed_from_merge_queue (event_at the created_at of the pull request's newest timeline event of that move, read as the event arrives; a move whose read fails is not journalled); " +
 			"base_ref_changed (a change of base branch); " +
-			"main_push (a push to the default branch; head and source_id the pushed sha; event_at repository.pushed_at); " +
-			"check_run (a completed run of a required check at an open pull request's head; source_id the check run id; event_at its completed_at); " +
+			"main_push (a push to the default branch; head and source_id the pushed sha; event_at repository.pushed_at, or the time Dispatch recorded it where the listener forwarded none); " +
+			"check_run (a completed run of a required check at an open pull request's head; source_id the check run id; event_at its completed_at, or the time Dispatch recorded it where its CI record of the head could not be read); " +
 			"labeled and unlabeled (event_at pull_request.updated_at). " +
 			"Every other github kind has an empty source_id. " +
 			"Source dispatch is a change Dispatch made, at Dispatch's time: rank, issue_link, result, design_gate, group_started and group_ended, " +
