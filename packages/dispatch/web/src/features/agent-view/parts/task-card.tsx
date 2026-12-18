@@ -121,9 +121,9 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
           {recentCalls.map((call, index) => (
             <li className={`flex items-center gap-2 text-xs ${textMutedOnCanvas}`} key={index}>
               <KindIcon kind={call.kind} />
-              <span className="min-w-0 flex-1">
-                <TruncatedText>{call.title ?? call.toolName}</TruncatedText>
-              </span>
+              <TruncatedText className="min-w-0 flex-1">
+                {call.title ?? call.toolName}
+              </TruncatedText>
               {call.status === undefined ? null : (
                 <>
                   {" "}
