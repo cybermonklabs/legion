@@ -892,7 +892,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       const dists = async (env: Record<string, string>) => {
         const { code, stderr, stdout } = await run(
           [
-            "bun",
+            process.execPath,
             "-e",
             `const { webDistOf } = await import(${JSON.stringify(harnessProcessesModule)});` +
               'console.log(JSON.stringify({ a: webDistOf("a"), b: webDistOf("b") }));',
