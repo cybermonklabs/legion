@@ -436,10 +436,16 @@ type Service struct {
 	// the first retry wait, bounds other than the server's, and hooks that park a batch or watch
 	// its transactions (taskProgressTest). Nil outside tests.
 	taskProgressTest *taskProgressTest
-	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
-	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
-	// tests; tests use it to find the room ahead of the store's head in that window.
+	// beforeSettleCommit runs once a settlement has recorded the versions it appended in flight on
+	// its room's cursor and before the settlement's transaction commits (commitSettlement). Nil
+	// outside tests; tests use it to hold that window.
 	beforeSettleCommit func(room string)
+	// afterSettleCommitFailed runs when a settlement's commit has failed, once the versions it had
+	// in flight are dropped and before the settlement learns of the failure (commitSettlement). Nil
+	// outside tests; a test holds the settlement there while a writer queued on the document's
+	// lock, which the failed transaction let go, reads the room
+	// (TestARoomBatchWhoseCommitFailsFailsItsRoom).
+	afterSettleCommitFailed func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
 	// delivering its own update and every other committed before it that no drainer has reached
@@ -2341,12 +2347,15 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // updates and its repairs, in version order - is recorded in flight on the instance it stored
 // them of, as a live write's commit records its own (Ledger.takeRoomCursors): a writer queued on
 // that lock takes it the instant the commit drops it, waits there for these versions
-// (roomCursor.resolved) and then reads the cursor at the head. The commit lands them, and a
-// commit that fails drops them, so nothing is left holding a version the store may never have
-// taken. advanced reports whether it recorded any, for a caller whose commit fails to fail the
-// room, which cannot tell then whether it holds what its cursor says (Ledger.fail). Once the
-// commit has released the room's state, the last version it appended is noted to the compaction
-// queue (noteStoredUpdates).
+// (roomCursor.resolved) and then reads the cursor at the head. The commit lands them. A commit
+// that fails drops them, so nothing is left holding a version the store may never have taken, and
+// when it recorded any it fails the room before the drop, as a room batch's failed commit does
+// (appendRoomTx): the commit may have gone through, so the room cannot tell whether it holds what
+// its cursor says, and a writer that waited for those versions meets the failed room rather than
+// a cursor back at the stored head, from which it would store what the room took after the
+// settlement's repairs without them. advanced reports whether it recorded any. Once the commit has
+// released the room's state, the last version it appended is noted to the compaction queue
+// (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
@@ -2364,7 +2373,13 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+		if advanced {
+			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
+		}
 		resolveInFlightRuns(inFlight, false)
+		if s.afterSettleCommitFailed != nil {
+			s.afterSettleCommitFailed(room)
+		}
 		return advanced, err
 	}
 	resolveInFlightRuns(inFlight, true)
@@ -2958,6 +2973,19 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	defer tx.Rollback(storeCtx)
 	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
+	}
+	// The lock passes on at the previous holder's commit, so the room is read once that commit's
+	// in-flight versions have landed or dropped (storeRepair waits for them too), and its failure
+	// is read right then: a writer whose commit failed fails the room before it drops them
+	// (commitSettlement, appendRoomTx), and such a room can hold a repair the store never got,
+	// which the updates storeRepair would store were made after. A room that fails later, while
+	// this transaction holds the lock, failed for a cause of its own, and the stamp still commits
+	// for the room that reloads after it.
+	if err := cursor.resolved(storeCtx); err != nil {
+		return abandon(fmt.Errorf("wait for the room's versions in flight: %w", err))
+	}
+	if err := s.roomFailure(artifactID); err != nil {
+		return abandon(err)
 	}
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))

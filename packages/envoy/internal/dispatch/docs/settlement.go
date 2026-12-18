@@ -541,12 +541,12 @@ func (st *settlement) roomRefusedUpdate() bool {
 	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
 }
 
-// commitFailed ends a settlement whose commit returned an error. Its outcome is unknown, and the
-// room's cursor took in the versions it appended (commitSettlement), so a room it stored any
-// update of fails too, and reloads the durable document whichever way the commit went.
+// commitFailed ends a settlement whose commit returned an error. Its outcome is unknown, so a
+// commit that stored any update of the room failed the room before it dropped the versions it had
+// in flight (commitSettlement), and the room reloads the durable document whichever way the
+// commit went; a settlement that wrote into the room discards its slots with it (abandon).
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
-		st.service.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.abandon(err)
