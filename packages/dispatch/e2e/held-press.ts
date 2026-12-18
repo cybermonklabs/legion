@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { ElementHandle } from "@playwright/test";
 
 import { expect, type Locator, type Page, type Request, type Route } from "./test";
@@ -24,6 +26,7 @@ export async function holdRequests(
     await route.fallback();
   };
   await page.route(url, handler);
+  await untilRoutesSeeRequests(page);
   return {
     count: () => sent,
     release: async () => {
@@ -31,6 +34,38 @@ export async function holdRequests(
       await page.unroute(url, handler);
     },
   };
+}
+
+/**
+ * Resolves once a request of `page` reaches its routes. Chromium starts pausing a page's requests
+ * for interception a moment after the page's first route is added, or the first after its last
+ * was removed, and Playwright reports no request Chromium did not pause, neither to a route nor as
+ * a `request` event: a press made within that moment sends its request past every route unseen.
+ * A request of the page's own that a route answers shows the moment has passed.
+ */
+export async function untilRoutesSeeRequests(page: Page): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (let probes = 1; ; probes += 1) {
+    const path = `/__e2e-route-probe/${randomUUID()}`;
+    const probe = (url: URL) => url.pathname === path;
+    let reached = false;
+    const answer = async (route: Route) => {
+      reached = true;
+      await route.fulfill({ status: 204 });
+    };
+    await page.route(probe, answer);
+    try {
+      await page.evaluate(async (probePath) => {
+        await fetch(probePath).catch(() => undefined);
+      }, path);
+    } finally {
+      await page.unroute(probe, answer);
+    }
+    if (reached) return;
+    if (Date.now() > deadline) {
+      throw new Error(`no request of the page reached its routes after ${probes} probes`);
+    }
+  }
 }
 
 /** Read the same element before and after the press, even if its accessible name changes. */
