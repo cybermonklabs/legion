@@ -149,3 +149,15 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+      # Scratch copy of c-pr-title-edits (INFRA-8778 tester, not for merge): one wait step after the
+      # check and its receipt, released by the tester's push of the branch scratch/i8778-t-te-s4-release.
+      - name: Wait for the tester's release
+        run: |
+          for i in $(seq 1 100); do
+            if git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/scratch/i8778-t-te-s4-release > /dev/null; then
+              echo "released at $(date -u +%FT%TZ)"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::no release"; exit 1
