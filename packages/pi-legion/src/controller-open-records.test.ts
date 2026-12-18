@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { userTextMessage } from "@legion/pi-shared/context-request";
 import {
+  EVENT_PAGE,
   FIRST_READ_LOOKBACK_MS,
   REQUEST_LABEL,
   REREAD_ENTRY,
@@ -31,7 +32,17 @@ interface FakeAsk {
   readonly resolution?: { readonly kind: string; readonly reason: string; readonly at: string };
 }
 
-/** An issue of the project, with the session that filed it, its asks and its messages. */
+/** An event of an issue, as `GET /api/v1/issues/{key}/events` lists it. */
+interface FakeEvent {
+  readonly seq: number;
+  readonly type: string;
+  readonly created_at: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+/** An issue of the project, with the session that filed it, its asks, its messages and its events.
+ *  A read at a cut sees the issue as its newest event at the cut that carries its labels left it,
+ *  and sees no issue that has no such event. */
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -41,6 +52,7 @@ interface FakeIssue {
   readonly created_by: string;
   readonly asks: FakeAsk[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
+  readonly events: FakeEvent[];
 }
 
 function issue(key: string, title: string, createdBy: string, labels = [REQUEST_LABEL]): FakeIssue {
@@ -53,6 +65,30 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     created_by: createdBy,
     asks: [],
     messages: [],
+    events: [],
+  };
+}
+
+/** Appends an event to `each`'s log, at the next sequence. */
+function event(each: FakeIssue, type: string, at: number, payload: Record<string, unknown>) {
+  each.events.push({ seq: each.events.length + 1, type, created_at: iso(at), payload });
+}
+
+/** The row of `each` as a list at `cut` gives it, or undefined where it held no labels then. */
+function rowAt(each: FakeIssue, cut: number) {
+  const before = each.events.filter((one) => Date.parse(one.created_at) <= cut);
+  const state = before.findLast(
+    (one) => one.type.startsWith("issue.") && Array.isArray(one.payload.labels)
+  );
+  if (state === undefined) return undefined;
+  return {
+    key: each.key,
+    title: each.title,
+    status: String(state.payload.status ?? "todo"),
+    labels: state.payload.labels as string[],
+    closed_at: (state.payload.closed_at as string | null | undefined) ?? null,
+    created_by: each.created_by,
+    last_seq: before.at(-1)?.seq ?? 0,
   };
 }
 
@@ -62,6 +98,7 @@ function fakeDispatch(issues: FakeIssue[]) {
   const calls: string[] = [];
   let failWith: Error | undefined;
   let failAsksOf: string | undefined;
+  let failEventsOf: string | undefined;
   let hang = false;
   const client: RecordsClient = {
     async readRoute(path) {
@@ -70,26 +107,53 @@ function fakeDispatch(issues: FakeIssue[]) {
       if (failWith !== undefined) throw failWith;
       const url = new URL(path, "http://dispatch.test");
       if (url.pathname === "/api/v1/issues") {
+        const project = url.searchParams.get("project");
+        const label = url.searchParams.get("label") ?? "";
+        const asOf = url.searchParams.get("as_of");
+        if (asOf !== null) {
+          const rows = issues
+            .filter((each) => each.key.startsWith(`${project}-`))
+            .map((each) => rowAt(each, Date.parse(asOf)))
+            .filter(
+              (row) =>
+                row?.labels.includes(label) &&
+                (url.searchParams.get("open") !== "true" || row.closed_at === null)
+            );
+          return { payload: rows };
+        }
         const since = url.searchParams.get("closed_since");
         const rows = issues.filter(
           (each) =>
-            each.key.startsWith(`${url.searchParams.get("project")}-`) &&
-            each.labels.includes(url.searchParams.get("label") ?? "") &&
+            each.key.startsWith(`${project}-`) &&
+            each.labels.includes(label) &&
             (url.searchParams.get("open") === "true"
               ? each.closed_at === null
               : since !== null &&
                 each.closed_at !== null &&
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
-        return { payload: rows.map(({ asks: _a, messages: _m, ...row }) => row) };
+        return {
+          payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
+            ...row,
+            last_seq: events.at(-1)?.seq ?? 0,
+          })),
+        };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
         if (failAsksOf === key) throw new Error("the asks read timed out");
         return { payload: found.asks };
+      }
+      if (part === "events") {
+        if (failEventsOf === key) throw new Error("the events read timed out");
+        const after = Number(url.searchParams.get("after") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "200");
+        return {
+          payload: found.events.filter((one) => one.seq > after).slice(0, limit),
+        };
       }
       return {
         payload: found.messages.map((message, index) => ({
@@ -107,6 +171,9 @@ function fakeDispatch(issues: FakeIssue[]) {
     },
     failAsksOf: (key: string | undefined) => {
       failAsksOf = key;
+    },
+    failEventsOf: (key: string | undefined) => {
+      failEventsOf = key;
     },
     hang: () => {
       hang = true;
@@ -202,6 +269,7 @@ describe("a read of the open records", () => {
     expect(dispatch.calls.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
       `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&open=true`,
       `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&closed_since=${encodeURIComponent(iso(START - HOUR))}`,
+      `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&open=true&as_of=${encodeURIComponent(iso(START - HOUR))}`,
     ]);
   });
 
@@ -299,6 +367,108 @@ describe("a read of the open records", () => {
     expect(text).toContain("dispatch://ACME-3/ask/a-2");
     expect(text).not.toContain("ACME-2");
     expect(text).not.toContain("a-3");
+  });
+
+  test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const labels = ["legion", REQUEST_LABEL];
+    // An existing issue a person asked about: labelled before the last read, its outcome posted
+    // and the label taken off after it, and a comment after that, which is no outcome.
+    const resumed = issue("ACME-5", "Speed up the CI cache", "ses_architect", ["legion"]);
+    event(resumed, "issue.created", START - 30 * HOUR, { labels: ["legion"], status: "todo" });
+    event(resumed, "issue.updated", START - 2 * HOUR, { labels, status: "in_progress" });
+    event(resumed, "comment.created", minutes(50), { body: "A person asks to resume it." });
+    event(resumed, "issue.updated", minutes(40), { labels, status: "todo" });
+    event(resumed, "message.created", minutes(20), {
+      body: "done: its team is back,\nand ACME-5 runs again.",
+    });
+    event(resumed, "issue.updated", minutes(15), { labels: ["legion"], status: "in_progress" });
+    event(resumed, "comment.created", minutes(5), { body: "A later review comment." });
+    // Still labelled: an open record, not a closed one.
+    const held = issue("ACME-6", "Pause the nightly run", "ses_old");
+    event(held, "issue.updated", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    // Closed with the label on it: the closed-issue list names it, once.
+    const filed = issue("ACME-7", "Raise ACME-9 to P1", "ses_old");
+    event(filed, "issue.created", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(filed, "issue.closed", minutes(10), {
+      labels: [REQUEST_LABEL],
+      status: "done",
+      closed_at: iso(minutes(10)),
+    });
+    filed.status = "done";
+    filed.closed_at = iso(minutes(10));
+    // Labelled only after the last read: no read at that time holds it.
+    const later = issue("ACME-8", "Answer the person on the board", "ses_old", []);
+    event(later, "issue.updated", minutes(30), { labels: [REQUEST_LABEL], status: "todo" });
+    event(later, "issue.updated", minutes(25), { labels: [], status: "todo" });
+    const dispatch = fakeDispatch([resumed, held, filed, later]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open.map((record) => record.key)).toEqual(["ACME-6"]);
+    expect(read.closed).toEqual([
+      {
+        kind: "issue",
+        key: "ACME-7",
+        title: "Raise ACME-9 to P1",
+        closedAt: iso(minutes(10)),
+        outcome: undefined,
+      },
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(15)),
+        outcome: "done: its team is back, and ACME-5 runs again.",
+      },
+    ]);
+    // The issue's events are read from its newest event at the last read's time.
+    expect(dispatch.calls).toContain(`/api/v1/issues/ACME-5/events?after=2&limit=${EVENT_PAGE}`);
+    expect(rereadText(PROJECT, read)).toContain(
+      `- dispatch://ACME-5 · Speed up the CI cache: the label \`${REQUEST_LABEL}\` came off at ${iso(minutes(15))}. Outcome: done: its team is back, and ACME-5 runs again.`
+    );
+  });
+
+  test("reads an unlabelled issue's events page by page, and names one whose events could not be read", async () => {
+    const long = issue("ACME-5", "Speed up the CI cache", "ses_old", []);
+    event(long, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    for (let index = 0; index < EVENT_PAGE + 10; index += 1) {
+      event(long, "comment.created", START - HOUR + index * 1_000, { body: `note ${index}` });
+    }
+    event(long, "issue.updated", START - 10 * 60 * 1_000, { labels: [], status: "todo" });
+    const broken = issue("ACME-6", "Pause the nightly run", "ses_old", []);
+    event(broken, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(broken, "issue.updated", START - 20 * 60 * 1_000, { labels: [], status: "todo" });
+    const dispatch = fakeDispatch([long, broken]);
+    dispatch.failEventsOf("ACME-6");
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - 90 * 60 * 1_000));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(START - 10 * 60 * 1_000),
+        outcome: `note ${EVENT_PAGE + 9}`,
+      },
+      {
+        kind: "label",
+        key: "ACME-6",
+        title: "Pause the nightly run",
+        at: undefined,
+        outcome: { failed: "the events read timed out" },
+      },
+    ]);
+    expect(
+      dispatch.calls.filter((path) => path.startsWith("/api/v1/issues/ACME-5/events"))
+    ).toEqual([
+      `/api/v1/issues/ACME-5/events?after=1&limit=${EVENT_PAGE}`,
+      `/api/v1/issues/ACME-5/events?after=${EVENT_PAGE + 1}&limit=${EVENT_PAGE}`,
+    ]);
+    expect(rereadText(PROJECT, read)).toContain(
+      `- dispatch://ACME-6 · Pause the nightly run: the label \`${REQUEST_LABEL}\` came off. Its outcome could not be read: the events read timed out. Read it with \`dispatch read --issue ACME-6\`.`
+    );
   });
 
   test("names one issue's asks that could not be read on that issue, and reads the rest", async () => {

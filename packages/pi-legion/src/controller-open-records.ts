@@ -17,10 +17,12 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * the controller's main loop carries its job and its open records, read from Dispatch again.
  *
  * Each request of a person becomes an open Dispatch record before the controller starts work on
- * it: an issue, a task in an issue's plan, or an ask (the controller's role text, "Workflow" step
- * 2). The controller puts the label `REQUEST_LABEL` on the issue that holds the record. Those
- * records are the list that outlives each session: this module keeps no list of its own, writes
- * nothing to Dispatch, and reads the records afresh at each re-read.
+ * it, on one issue of the controller's project: an issue filed for new work, or the existing issue
+ * the request is about (the controller's role text, "Workflow" step 2). The controller puts the
+ * label `REQUEST_LABEL` on that issue, and closes the record by closing an issue filed for it or
+ * by taking the label off an existing issue. Those records are the list that outlives each
+ * session: this module keeps no list of its own, writes nothing to Dispatch, and reads the records
+ * afresh at each re-read.
  *
  * How it finds them, and why. Dispatch's issue list filters by project and label on the server
  * (`GET /api/v1/issues?project=&label=&open=true`, and `&closed_since=` for the issues closed since
@@ -32,7 +34,13 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * issue's own asks (`GET /api/v1/issues/{key}/asks`) give its open asks and the asks answered or
  * resolved since the last read, and a closed issue's messages (`GET /api/v1/issues/{key}/messages`)
  * give its outcome: `dispatch issue-update --status done --reason` posts the reason as the issue's
- * last message before it closes. A task in a labelled issue's plan is the controller's to read in
+ * last message before it closes. The same list read at the last read's time (`&as_of=`) gives the
+ * issues that held the label then: one of them that is open and labelled now, or closed with the
+ * label since, is in the other two lists, and each other one had the label taken off. Its events
+ * after its `last_seq` at that time (`GET /api/v1/issues/{key}/events?after=`) give when, the
+ * first event of the issue whose labels lack `REQUEST_LABEL`, and the outcome, the last comment or
+ * message written before it. A label put on and taken off between two reads is in no list, so
+ * no re-read names that record. A task in a labelled issue's plan is the controller's to read in
  * that plan. Each of these reads exists, so the re-read needs no change to Dispatch.
  *
  * The message is placed the way pi-envoy places people's answers (`withSessionAnswers`): it goes
@@ -65,6 +73,10 @@ export const FIRST_READ_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
  *  rest. */
 export const SUMMARY_LIMIT = 500;
 
+/** How many of an issue's events one read of them asks for: the most Dispatch answers in one page
+ *  of an issue's events. */
+export const EVENT_PAGE = 200;
+
 /** What the re-read needs of a Dispatch client: one read of a route, which the host's
  *  `DispatchClient` serves and a test drives with a plain object. */
 export interface RecordsClient {
@@ -85,7 +97,8 @@ export interface OpenRecord {
   readonly asks: readonly OpenAsk[] | { readonly failed: string };
 }
 
-/** A record closed since the last read: a labelled issue, or an ask on an open labelled issue. */
+/** A record closed since the last read: a labelled issue closed, an issue taken off the label, or
+ *  an ask on an open labelled issue. */
 export type ClosedRecord =
   | {
       readonly kind: "issue";
@@ -93,6 +106,17 @@ export type ClosedRecord =
       readonly title: string;
       readonly closedAt: string;
       /** The issue's last message before its close, none, or why it could not be read. */
+      readonly outcome: string | undefined | { readonly failed: string };
+    }
+  | {
+      readonly kind: "label";
+      readonly key: string;
+      readonly title: string;
+      /** When the label came off, as the issue's first event since the last read whose labels
+       *  lack it gives it; undefined where no such event was read. */
+      readonly at: string | undefined;
+      /** The last comment or message written on the issue after the last read and before the
+       *  label came off, none, or why the issue's events could not be read. */
       readonly outcome: string | undefined | { readonly failed: string };
     }
   | {
@@ -154,12 +178,14 @@ function rowsOf(answer: unknown, path: string): Row[] {
   });
 }
 
-/** An issue with the label, as Dispatch lists it: `closedAt` is "" while it is open. */
+/** An issue with the label, as Dispatch lists it: `closedAt` is "" while it is open, and `lastSeq`
+ *  the sequence of its newest event as the list read it, undefined where the row names none. */
 interface LabelledIssue {
   readonly key: string;
   readonly title: string;
   readonly status: string;
   readonly closedAt: string;
+  readonly lastSeq: number | undefined;
 }
 
 /** The labelled issues of `project` that `filter` keeps, as Dispatch lists them. */
@@ -178,6 +204,7 @@ async function labelledIssues(
       title: text(issue.title),
       status: text(issue.status),
       closedAt: text(issue.closed_at),
+      lastSeq: Number.isSafeInteger(issue.last_seq) ? (issue.last_seq as number) : undefined,
     };
   });
 }
@@ -247,6 +274,43 @@ async function closingMessage(
   return last === undefined ? undefined : summary(last.body);
 }
 
+/** When the label came off issue `key` and what was written before it: its events after `after`,
+ *  read page by page, up to the first issue event whose labels lack `REQUEST_LABEL`, and the
+ *  last comment or message among the events before that one. `at` is undefined where no event
+ *  read takes the label off. */
+async function labelTakenOff(
+  client: RecordsClient,
+  key: string,
+  after: number
+): Promise<{ readonly at: string | undefined; readonly outcome: string | undefined }> {
+  let outcome: string | undefined;
+  for (let from = after; ; ) {
+    const path = `/api/v1/issues/${encodeURIComponent(key)}/events?after=${from}&limit=${EVENT_PAGE}`;
+    const events = rowsOf(await readJSON(client, path), path);
+    for (const event of events) {
+      const type = text(event.type);
+      const payload = row(event.payload);
+      if (type === "comment.created" || type === "message.created") {
+        const body = text(payload?.body);
+        if (body.trim() !== "") outcome = body;
+        continue;
+      }
+      const labels = payload?.labels;
+      if (type.startsWith("issue.") && Array.isArray(labels) && !labels.includes(REQUEST_LABEL)) {
+        return {
+          at: text(event.created_at),
+          outcome: outcome === undefined ? undefined : summary(outcome),
+        };
+      }
+    }
+    const last = events.at(-1)?.seq;
+    if (events.length < EVENT_PAGE || !Number.isSafeInteger(last)) {
+      return { at: undefined, outcome: undefined };
+    }
+    from = last as number;
+  }
+}
+
 /** `work`'s value, or why it failed. */
 async function settled<T>(work: Promise<T>): Promise<T | { readonly failed: string }> {
   try {
@@ -260,20 +324,23 @@ function failedRead(value: unknown): value is { readonly failed: string } {
   return typeof value === "object" && value !== null && "failed" in value;
 }
 
-/** The open and the closed records, read in two rounds: the two lists of labelled issues, then
- *  each issue's asks or outcome. A list that cannot be read fails the read; one issue's asks or
- *  outcome that cannot be read is named as such on that issue. */
+/** The open and the closed records, read in two rounds: the three lists of labelled issues (open
+ *  now, closed since `since`, and open at `since`), then each issue's asks or outcome. A list that
+ *  cannot be read fails the read; one issue's asks or outcome that cannot be read is named as such
+ *  on that issue. */
 async function readRecords(
   client: RecordsClient,
   project: string,
   since: string
 ): Promise<{ readonly open: OpenRecord[]; readonly closed: ClosedRecord[] }> {
-  const [openIssues, closedIssues] = await Promise.all([
+  const [openIssues, closedIssues, openThen] = await Promise.all([
     labelledIssues(client, project, "open=true"),
     labelledIssues(client, project, `closed_since=${encodeURIComponent(since)}`),
+    labelledIssues(client, project, `open=true&as_of=${encodeURIComponent(since)}`),
   ]);
+  const listed = new Set([...openIssues, ...closedIssues].map(({ key }) => key));
   const from = Date.parse(since);
-  const [opened, closedIssueRecords] = await Promise.all([
+  const [opened, closedIssueRecords, unlabelled] = await Promise.all([
     Promise.all(
       openIssues.map(async ({ key, title, status }) => ({
         record: { key, title, status },
@@ -291,9 +358,25 @@ async function readRecords(
         })
       )
     ),
+    Promise.all(
+      openThen
+        .filter(({ key }) => !listed.has(key))
+        .map(async ({ key, title, lastSeq }): Promise<ClosedRecord> => {
+          const removal = await settled(
+            lastSeq === undefined
+              ? Promise.reject(
+                  new Error(`Dispatch's list at ${since} named no last_seq for ${key}`)
+                )
+              : labelTakenOff(client, key, lastSeq)
+          );
+          return failedRead(removal)
+            ? { kind: "label", key, title, at: undefined, outcome: removal }
+            : { kind: "label", key, title, ...removal };
+        })
+    ),
   ]);
   const open: OpenRecord[] = [];
-  const closed: ClosedRecord[] = [...closedIssueRecords];
+  const closed: ClosedRecord[] = [...closedIssueRecords, ...unlabelled];
   for (const { record, asks } of opened) {
     if (failedRead(asks)) {
       open.push({ ...record, asks });
@@ -358,11 +441,25 @@ function closedLine(record: ClosedRecord): string {
   if (record.kind === "ask") {
     return `- dispatch://${record.issue}/ask/${record.id} · ${record.question}: ${record.state} at ${record.at}. Outcome: ${record.outcome || "no words"}.`;
   }
+  const read = `Read it with \`dispatch read --issue ${record.key}\`.`;
+  if (record.kind === "label") {
+    const taken = `- dispatch://${record.key} · ${record.title}: the label \`${REQUEST_LABEL}\` came off`;
+    if (failedRead(record.outcome)) {
+      return `${taken}. Its outcome could not be read: ${record.outcome.failed}. ${read}`;
+    }
+    if (record.at === undefined) {
+      return `${taken}, and no event of the issue since the last read shows when. ${read}`;
+    }
+    if (record.outcome === undefined) {
+      return `${taken} at ${record.at}. The issue holds no comment or message from after the last read and before then.`;
+    }
+    return `${taken} at ${record.at}. Outcome: ${record.outcome}`;
+  }
   const head = `- dispatch://${record.key} · ${record.title}: closed at ${record.closedAt}.`;
   if (record.outcome === undefined)
     return `${head} The issue holds no message from before its close.`;
   if (failedRead(record.outcome)) {
-    return `${head} Its outcome could not be read: ${record.outcome.failed}. Read it with \`dispatch read --issue ${record.key}\`.`;
+    return `${head} Its outcome could not be read: ${record.outcome.failed}. ${read}`;
   }
   return `${head} Outcome: ${record.outcome}`;
 }
