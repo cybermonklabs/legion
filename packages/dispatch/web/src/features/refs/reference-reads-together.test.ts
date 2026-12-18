@@ -8,6 +8,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
+import { unknownEventTargets } from "../../api/event-refresh";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
 import {
   hearRefresh,
@@ -109,24 +110,25 @@ function holdingEach(): HeldReads {
   };
 }
 
-function gatheredAskReads(reads: StubReads = answeringEach()) {
+/** An ask's read and its thread's, gathered under one read path; `id` keys both. */
+function gatheredAskReads(reads: StubReads = answeringEach(), id = "shared") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const together = new ReadsTogether(reads.readSeveral);
-  const path = "/api/v1/asks/shared";
+  const path = `/api/v1/asks/${id}`;
   together.open();
   return {
     client,
     path,
     reads,
     target: readTogetherOptions(
-      { meta: { referenceRead: path }, queryFn: replacedRead, queryKey: ["ask", "shared"] },
+      { meta: { referenceRead: path }, queryFn: replacedRead, queryKey: ["ask", id] },
       together
     ),
     thread: readTogetherOptions(
       {
         meta: { referenceRead: path, referenceReadAnswersSiblings: true },
         queryFn: replacedRead,
-        queryKey: ["ask-thread", "shared"],
+        queryKey: ["ask-thread", id],
       },
       together
     ),
@@ -246,6 +248,35 @@ test("a first read does not take a sibling's answer that an event the feed has h
     await afterTheLoadersTurn();
     held.release();
     expect<AskBody>(await answer).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    settleHeardRefreshes(client);
+    client.clear();
+  }
+});
+
+// An event this build cannot read reaches a read only through a test of its key or data, so its
+// arrival owes nothing the sibling rule reads, and an ask in the cache but not yet read - one a
+// component has just mounted - takes the thread's answer from before the event. The batch's
+// refresh must still mark the ask stale. The keys name the event's issue, as
+// `unknownEventTargets`' first target tests.
+test("an ask that took its thread's answer while the feed held an event this build cannot read is marked stale by the batch's refresh", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held, "CORE-1");
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
+    client.getQueryCache().build(client, target);
+    const targets = unknownEventTargets({ issue_key: "CORE-1", type: "dispatch.unread_kind" });
+    hearRefresh(client, targets);
+    expect<AskBody>(await client.fetchQuery(target)).toEqual(beforeTheEvent);
+    refreshQueries(client, targets, { heard: true });
+    expect(client.getQueryState(target.queryKey)?.isInvalidated).toBe(true);
   } finally {
     unsubscribe();
     held.release();
