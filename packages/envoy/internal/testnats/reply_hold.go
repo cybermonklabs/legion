@@ -139,8 +139,9 @@ func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 // WatchReply holds nothing: it reports, by closing the channel it returns, when the hold has
 // forwarded to the client the first reply to a request the client sends from now on whose subject
 // starts with prefix. A reply forwarded is written to the client's connection before anything the
-// server sends after it, so the PONG of a flush the client sends once the channel is closed reaches
-// the client behind that reply. Release, Drop and Cut end the watch.
+// server sends after it on that connection, so the PONG of a flush the client sends on that
+// connection once the channel is closed reaches the client behind that reply. Release, Drop and
+// Cut end the watch.
 func (h *ReplyHold) WatchReply(prefix string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -380,7 +381,7 @@ func (h *ReplyHold) relay(client net.Conn) {
 }
 
 // down relays what the server sends to client, leaving out each held reply and each PONG a flush
-// hold keeps (keepPong), counts the PONGs it forwards (HeldReplies.Flushed), and reports each
+// hold keeps (keepPong), counts the PONGs it forwards (HeldReplies.Flushed), and reports the first
 // watched reply it forwards (WatchReply).
 func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	defer func() {

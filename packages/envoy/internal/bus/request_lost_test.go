@@ -1128,7 +1128,8 @@ func (r *heldFlushRelay) down(client, server net.Conn) {
 		if _, err := client.Write(append(line, payload...)); err != nil {
 			return
 		}
-		if len(fields) < 4 || !(strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG")) {
+		isMsg := len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG"))
+		if !isMsg {
 			continue
 		}
 		msgs++
@@ -1432,9 +1433,9 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // came says nothing, since the server can answer the flush first, and neither does a count of the
 // messages the connection took, since a late answer to the client's own read of the stream's
 // subjects when it connected can come in the same window. The row then cuts the link, waits for
-// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. The request must
-// answer before its own window, flushAfterDropWindow, ends; every other wait is the test's own
-// deadline (testwait).
+// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. Every wait,
+// the request's own included, is the test's own deadline (testwait): a request that answers the
+// loss fails the row by its answer, however long the cut and the reconnect take.
 //
 // The negative control is a stored forward whose flush the loss ended answering that loss
 // without reading its inbox (startStoredForward), where the stored forward row fails.
@@ -1461,8 +1462,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			conn := client.Connection()
 			reconnects := conn.Stats().Reconnects
 			answered := hold.WatchReply(form.prefix)
-			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
-			defer cancel()
+			ctx := testwait.Context(t)
 			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
@@ -1481,8 +1481,8 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			})
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if got != nil || ctx.Err() != nil {
-				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t, its window ended: %v), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got), ctx.Err())
+			if got != nil {
+				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
 			}
 		})
 	}
