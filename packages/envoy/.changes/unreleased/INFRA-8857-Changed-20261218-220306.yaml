@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The deploy script's test target, `//packages/envoy/deploy/scripts:autodeploy_test`, inherits
+  `LEGION_ID_USER`, the digest of the uids and gids CI's tests run as, since `autodeploy.sh` finds
+  the files of the user it runs as. A cached result of it is no longer served to a job that runs as
+  another account.
+time: 2026-12-18T22:03:06Z
+custom:
+    Issue: INFRA-8857

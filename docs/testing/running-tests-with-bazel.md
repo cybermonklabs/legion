@@ -96,18 +96,47 @@ The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker l
 The test starts each image by its tag, which its target passes in `env` from `IMAGE_TAGS` (`LEGION_TEST_PG_IMAGE` for `packages/envoy/internal/testpg`, `LEGION_TEST_NATS_IMAGE` for `packages/envoy-client/test/nats-server.ts`, which `packages/envoy-client` and `packages/claude-envoy` start, and `LEGION_TEST_TESTNATS_IMAGE`, `LEGION_TEST_TESTNATS_HUB_IMAGE` and `LEGION_TEST_TESTNATS_LEGACY_IMAGE` for `packages/envoy/internal/testnats`'s `Image`, `HubImage` and `LegacyImage`), never by its digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
 Testcontainers' reaper is off (`TESTCONTAINERS_RYUK_DISABLED=true`), since its own image would be one more pull.
 A file the test gives a container goes in by `docker cp` (Testcontainers' copy to a container), not by a bind mount: the daemon reads a mount's source on its own host, where the sandbox's `/tmp` is not.
-`requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a service owner (`services`) takes no images, since its network namespace reaches no Docker; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
+`requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a service owner (`services`) takes no images, since its network namespace reaches no Docker; each of `images` is a loader of `bazel/images/tags.bzl` or one `built_image_loader` makes (below); and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
 `docker_refusal` in `bazel/sh/defs.bzl` gives each refusal, and `bazel/go/testdata/wrapped/contract.bzl` holds the macros to them.
+
+A test that starts an image this repository builds names that image's loader, which `built_image_loader(name, image)` of `bazel/images/defs.bzl` makes in the image's own package's BUILD file: `<name>_built_load`, the `oci_load` of `image`, a single-platform `oci_image` of the target platform.
+It loads the image under the tag `legion-built/<package>:<name>`, which `built_image_tag` in `bazel/sh/defs.bzl` derives from the loader's own label, so no table holds the tag and no two loaders share one.
+The test's target passes that tag in `env`, as it passes a pulled image's; `docker_refusal` refuses an `env` value of the `legion-built/` form that no loader of the test's `images` derives.
+The graph-input audit (`.github/scripts/graph_inputs.py`) refuses an `oci_load` outside `//bazel/images` that `built_image_loader` did not make, a call of it inside another macro included.
 
 In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).
 That Docker cannot pull; its containers reach no address outside its own networks, the runner included, also when one runs on the runner's own network (`NetworkMode: host`), since every container is in a cgroup the rules close as they close the test's; and the test, which joins a cgroup of that script's, reaches that Docker's networks, where every container of the job's requires-docker tests is, and, on loopback, TCP ports of the local port range alone: the range Docker publishes from, and also where any other loopback listener of that range answers (another requires-docker test's containers, a container the job's own Docker published on a port it picked, the Bazel server's command port, the rules_itest services of tests running at the same time).
 A container may bind-mount a path of the runner, but to the test Docker the job Docker's socket is `/dev/null` and `/run/containerd` an empty directory, so such a mount gives no socket of the job's Docker or containerd; any other mounted file is in no key.
 The job's servers on fixed loopback ports (its Postgres on 5432, NATS on 4222, the remote cache on 9092 and 9093) and the resolver are closed to it: a requires-docker test that runs a server of its own on loopback binds port 0.
 A requires-docker test in a CI job without that Docker fails.
+It also inherits `LEGION_TEST_DOCKER_SERVER` (`DOCKER_ENV`), the digest of that Docker's engine, API, containerd and runc versions, storage driver, cgroup driver and image store, which `test-docker.sh start` reads through the Docker's own socket, so the test's key moves with the engine it runs on.
 On a developer machine the test reaches the machine's own Docker (`DOCKER_HOST` where set), which nothing closes, so a pass there proves less than CI's.
 rules_oci fetches the images with the credentials in `~/.docker/config.json`: a stale ghcr.io credential there fails the fetch with HTTP 403, and `DOCKER_CONFIG=$(mktemp -d) bazel test ...` fetches them anonymously, as the copies are public.
 `//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, an undeclared one cannot, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
 Its subject is the runner, not the tree, so CI runs it as the step right after the test Docker starts, in each leg whose selection holds a requires-docker test (`.github/workflows/ci.yaml`, "Check the test Docker's contract"): it is tagged `external`, so no cache serves it, `ci-step`, so no leg's selection holds it, and `manual`, so no wildcard runs it on a machine without CI's test Docker.
+
+## The host a test reads
+
+`setup-bazel` writes three digests of the host to the job's environment, each the SHA-256 of its sorted `name=value` lines, which `.github/scripts/platform-identity.sh --host` measures in the account the tests run as, after the sandbox step sets the AppArmor setting the tests then see:
+
+- `LEGION_ID_KERNEL`: the kernel's release and machine, `CLK_TCK`, `kernel.pid_max` and `kernel.yama.ptrace_scope`;
+
+- `LEGION_ID_USER`: the real and effective uid and gid, and the groups;
+
+- `LEGION_ID_NAMESPACES`: the exit status of `sudo -n true`, and `kernel.apparmor_restrict_unprivileged_userns`.
+
+A setting the host does not have, or a command it lacks (`sudo` in the browser container), is the value `absent`.
+No rc file passes them, so they key no test by default: a test that reads what one of them holds names it in its own `env_inherit`, such as a test that branches on its uid, which inherits `LEGION_ID_USER`, or one that makes user namespaces, which inherits `LEGION_ID_NAMESPACES`.
+A local run sets none of them, so such a test inherits nothing there.
+
+## A test outside the sandbox with its network closed
+
+A `no-sandbox` test that drops `external` with `cacheable` carries the tag `closed-egress`, so it reaches no address outside its declared inputs.
+`with-tools.sh` joins the cgroup whose egress the test Docker's setup closes (`LEGION_TEST_NET_CGROUP`), as it does for a requires-docker test, before it runs the test, so the test and every process it starts reach the test Docker's networks and, on loopback, TCP ports of the local port range alone.
+`with_tools_test`, `tool_harness_test` and `bun_test` take the tag, with no tools and no images if need be, and add `LEGION_TEST_NET_CGROUP` to the test's `env_inherit`, so the cgroup is in its key; a shell harness that needs it is a `tool_harness_test`, not a `harness_test`.
+Every other macro refuses the tag, and so does each of these for a test without `no-sandbox` or without `cacheable` (`closed_egress_refusal` in `bazel/sh/defs.bzl`, which `bazel/go/testdata/wrapped/contract.bzl` holds the macros to).
+`.github/scripts/ci-targets/targets.py` gives a leg that holds such a test the test Docker, whose setup makes the cgroup, and refuses the tag in the browser class, whose legs start no test Docker.
+Under `CI=true` a closed-egress test that finds no `LEGION_TEST_NET_CGROUP` fails before it runs; a local run goes on, with its network open.
 
 ## Declared tools and service inputs
 
@@ -198,7 +227,7 @@ Both ordinary and fresh test invocations read that file's `test:ci --test_env=NA
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
+The Go macros, shell `harness_test` and `step_test`, `with_tools_test` and `bun_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 The full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
 An opt-out requires declared inputs and target-owned services where the test uses services.
 The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` or `bun_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.

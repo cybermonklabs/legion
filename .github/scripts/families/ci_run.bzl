@@ -219,8 +219,11 @@ def ci_run_targets():
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
     # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
     # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
-    # (LEGION_PLATFORM), and no network, so its result is cached (cacheable).
-    harness_test(
+    # (LEGION_PLATFORM), so its result is cached (cacheable). The kernel's readings it takes are
+    # the kernel and the namespace permission it runs under, which its key holds as LEGION_ID_KERNEL
+    # and LEGION_ID_NAMESPACES; with-tools.sh runs it in the cgroup whose egress CI closes
+    # (closed-egress), so it reaches no address outside its inputs.
+    tool_harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
         data = [
@@ -228,7 +231,12 @@ def ci_run_targets():
             "test-lib.sh",
         ],
         cacheable = True,
+        env_inherit = [
+            "LEGION_ID_KERNEL",
+            "LEGION_ID_NAMESPACES",
+        ],
         tags = [
+            "closed-egress",
             "no-sandbox",
             "requires-userns",
         ],
@@ -268,14 +276,23 @@ def ci_run_targets():
     # (platform-identity.sh), over the runner's own Debian package database, whose programs that
     # identity keys. It runs the script about thirteen times, each over the runner's packages and
     # gcc's search directories: 135.6 s for about seven runs (run 50343972360), so the long timeout.
+    # Its --host cases read the host fixtures of each runner (testdata/host-ids).
     harness_test(
         name = "platform_identity_test",
         src = "platform-identity.test.sh",
-        data = [
+        data = native.glob(["testdata/host-ids/**"]) + [
             "platform-identity.sh",
             "test-lib.sh",
         ],
         timeout = "long",
+    )
+
+    # The test Docker's reads of each runner's daemon, which test_docker_test's stand-in docker
+    # answers with.
+    native.filegroup(
+        name = "host_id_docker_fixtures",
+        srcs = native.glob(["testdata/host-ids/*/docker-*.json"]),
+        visibility = ["//.github/actions/setup-bazel:__pkg__"],
     )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git

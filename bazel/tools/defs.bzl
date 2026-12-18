@@ -13,7 +13,9 @@ resolved-library manifest keys the host libraries its clients load.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there) under with-tools.sh, for a harness that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
-with-tools.sh loads into the test's Docker before it runs the test.
+with-tools.sh loads into the test's Docker before it runs the test, and the tag closed-egress of a
+no-sandbox, cacheable test, which with-tools.sh joins to the closed cgroup before it runs the test:
+each is a reason to run under with-tools.sh beside tools.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -37,7 +39,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "CLOSED_EGRESS_ENV", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -299,21 +301,31 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
     setting), as nothing outlives a test target but what it started, and the reaper's own image
     would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key."""
+    and the daemon's settings are in its key.
+
+    A test tagged closed-egress (bazel/sh/defs.bzl) needs no tools and no images: with-tools.sh
+    joins it to the closed cgroup, which it inherits (LEGION_TEST_NET_CGROUP), so the cgroup is in
+    its key."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
-    if not tools and not images:
-        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
+    closed = CLOSED_EGRESS in (tags or [])
+    if not tools and not images and not closed:
+        fail("with_tools_test %s: no tools, no images and no %s; make the test %s the target" % (name, CLOSED_EGRESS, test))
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    inherited = list(kwargs.pop("env_inherit", None) or [])
     if images:
         test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
-        inherited = list(kwargs.pop("env_inherit", None) or [])
-        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
+        inherited = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
         # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
         tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
+    if closed:
+        test_env[CLOSED_EGRESS_ENV] = "true"
+        inherited = inherited + [variable for variable in ["LEGION_TEST_NET_CGROUP"] if variable not in inherited]
+    if inherited:
+        kwargs["env_inherit"] = inherited
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
@@ -355,7 +367,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + args,
         data = runner_data + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable, joins = True)),
         tags = tags,
         cacheable = cacheable,
         **kwargs

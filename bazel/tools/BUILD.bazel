@@ -559,3 +559,16 @@ tool_harness_test(
     data = ["bun-checkout.sh"],
     tools = ["tar"],
 )
+
+# Job test-arm64: with-tools.sh's join of the closed cgroup (LEGION_TEST_NET_CGROUP), over a
+# runfiles tree and a root for /sys/fs/cgroup of the harness's own: a closed-egress test and a
+# requires-docker test join it, an unset cgroup is refused under CI=true alone, one it cannot join is
+# refused, and any other test joins nothing.
+harness_test(
+    name = "with_tools_sh_test",
+    src = "with-tools.test.sh",
+    data = [
+        "with-tools.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)

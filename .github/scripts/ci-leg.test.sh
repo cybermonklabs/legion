@@ -43,6 +43,12 @@
 #     executed.jsonl before Bazel starts, then bep.json and go-targets.txt, which lists a go_test
 #     and a Go service_test and never a shell service_test; none for a leg that runs no bazel test,
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
+#   - the ordinary run and the daily pair's run from nothing each write a compact execution log
+#     beside their BEP, in the leg's directory the job uploads, and Bazel's client sees the same
+#     host and Docker server identities (LEGION_ID_*, LEGION_TEST_DOCKER_SERVER) in both; beside
+#     each, runner-identity.txt holds the runner image (ImageOS, ImageVersion), LEGION_PLATFORM and
+#     the LEGION_ID_* lines and nothing else, and in a container leg, where the runner image is
+#     unset, the digest of BROWSER_IMAGE in its place;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
@@ -147,7 +153,9 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
 # on one line, its two image variables on the next, LEGION_TEST_OMP on a third, the registry
-# variables on a fourth and DISPATCH_MODULES_MODE on a fifth, and answers:
+# variables on a fourth, DISPATCH_MODULES_MODE on a fifth and the host and Docker server identities
+# (LEGION_ID_KERNEL, LEGION_ID_USER, LEGION_ID_NAMESPACES, LEGION_TEST_DOCKER_SERVER) on a sixth,
+# writes a compact execution log where --execution_log_compact_file names one, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -254,6 +262,12 @@ case "$command" in
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
     printf 'dispatch DISPATCH_MODULES_MODE=%s\n' "${DISPATCH_MODULES_MODE-unset}" >> "$STUB_LOG"
+    printf 'ids LEGION_ID_KERNEL=%s LEGION_ID_USER=%s LEGION_ID_NAMESPACES=%s LEGION_TEST_DOCKER_SERVER=%s\n' \
+      "${LEGION_ID_KERNEL-unset}" "${LEGION_ID_USER-unset}" "${LEGION_ID_NAMESPACES-unset}" \
+      "${LEGION_TEST_DOCKER_SERVER-unset}" >> "$STUB_LOG"
+    for argument in "$@"; do
+      case "$argument" in --execution_log_compact_file=*) printf 'compact log\n' > "${argument#*=}" ;; esac
+    done
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -488,7 +502,8 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DISPATCH_MODE STUB_DMESG STUB_DMESG_EXIT \
-    STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
+    LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES LEGION_TEST_DOCKER_SERVER LEGION_PLATFORM ImageOS ImageVersion
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -635,7 +650,7 @@ export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "runs bazel test over attempt 1's part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 leg verdict test-arm64 1
@@ -1076,6 +1091,15 @@ check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
 check "passes the image and the options as the container service's inputs" \
   "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {\"container\":\"$browser_image\"} --settings-json {\"container\":{\"options\":\"$browser_options\"}} --bazelrc $temp/runtime.bazelrc")"
+# The container sets no ImageOS or ImageVersion, so the image's digest stands in their place.
+printf -v LEGION_PLATFORM '%064d' 15
+printf -v LEGION_ID_KERNEL '%064d' 11
+export LEGION_PLATFORM LEGION_ID_KERNEL STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-browser 1
+check "the ordinary run's runner-identity.txt holds the container image's digest in place of the runner image, and the identity lines" \
+  "$(is "$(cat "$temp/leg/ordinary/runner-identity.txt" 2> /dev/null)" \
+    "$(printf '%s\n' "BROWSER_IMAGE_DIGEST=sha256:$(printf '%064d' 9)" "LEGION_PLATFORM=$LEGION_PLATFORM" \
+      "LEGION_ID_KERNEL=$LEGION_ID_KERNEL" LEGION_ID_USER= LEGION_ID_NAMESPACES=)")"
 
 new_case "a browser leg without its container's image fails by name"
 select_leg test-browser 1 '["//:pass_test"]'
@@ -1162,7 +1186,7 @@ leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
@@ -1540,8 +1564,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
@@ -1608,13 +1632,35 @@ ready() {
 }
 
 new_case "the daily pair: one run from nothing and one comparator call over the whole set"
+# The identities setup-bazel writes to the job's environment, which both runs' clients take from
+# the step's environment.
+printf -v LEGION_ID_KERNEL '%064d' 11
+printf -v LEGION_ID_USER '%064d' 12
+printf -v LEGION_ID_NAMESPACES '%064d' 13
+printf -v LEGION_TEST_DOCKER_SERVER '%064d' 14
+printf -v LEGION_PLATFORM '%064d' 15
+export LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES LEGION_TEST_DOCKER_SERVER LEGION_PLATFORM
+# The runner image a hosted runner names in its environment.
+export ImageOS=ubuntu24 ImageVersion=20261213.212.1
 ready test-arm64 1 '["//:pass_test", "//:reports_test"]' '["//:pass_test", "//:reports_test"]'
 leg daily test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes the set" "$(is "$(cat "$temp/leg/daily/set.txt")" "//:pass_test
 //:reports_test")"
-check "the run from nothing has its own output base, reads the frozen file, no cache and no cached result, makes no symlink, and writes its own BEP" \
-  "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc test --config=ci --remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
+check "the run from nothing has its own output base, reads the frozen file, no cache and no cached result, makes no symlink, and writes its own BEP and compact execution log" \
+  "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc test --config=ci --remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/fresh/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
+check "the ordinary run and the run from nothing each write a compact execution log beside their BEP, in the leg's directory the job uploads" \
+  "$(is "$(cat "$temp/leg/ordinary/execution-log.binpb.zst" "$temp/leg/fresh/execution-log.binpb.zst" 2> /dev/null)" "compact log
+compact log")"
+check "Bazel's client sees the same host and Docker server identities in the ordinary run and the run from nothing" \
+  "$(is "$(count "$calls" "ids LEGION_ID_KERNEL=$LEGION_ID_KERNEL LEGION_ID_USER=$LEGION_ID_USER LEGION_ID_NAMESPACES=$LEGION_ID_NAMESPACES LEGION_TEST_DOCKER_SERVER=$LEGION_TEST_DOCKER_SERVER")/$(count "$calls" "ids ")" 2/2)"
+check "beside each run's BEP, runner-identity.txt holds the runner image and every identity line setup-bazel wrote, and none of the job's other variables" \
+  "$(is "$(cat "$temp/leg/ordinary/runner-identity.txt" 2> /dev/null; echo ---; cat "$temp/leg/fresh/runner-identity.txt" 2> /dev/null)" \
+    "$(for run in ordinary fresh; do
+      printf '%s\n' ImageOS=ubuntu24 ImageVersion=20261213.212.1 "LEGION_PLATFORM=$LEGION_PLATFORM" \
+        "LEGION_ID_KERNEL=$LEGION_ID_KERNEL" "LEGION_ID_USER=$LEGION_ID_USER" "LEGION_ID_NAMESPACES=$LEGION_ID_NAMESPACES"
+      [ "$run" = fresh ] || echo ---
+    done)")"
 check "one run from nothing" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
 check "the ordinary run's output base is not that one" "$(is "$(count "$calls" "--output_base=")" 2)"
 check "its server is stopped after it" "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc shutdown")"
@@ -2135,7 +2181,7 @@ rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
 new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

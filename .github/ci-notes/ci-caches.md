@@ -609,7 +609,7 @@ It runs in the sandbox with no network and its result is cached: the fixture's o
 
 The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to `requires-network` and, by default, `no-sandbox` or `local` targets.
-The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `local`; the Bun macros cannot.
+The Go and shell macros, `with_tools_test` and `bun_test` can opt out for `no-sandbox` or `local`.
 This also covers the network-only image-package check, both moves-tool suites and the sessions Bun suite, whose remote dependencies are not represented by the sandbox.
 Runtime inputs come from the declared producers, not a hash of the caller workflow.
 Under `--config=ci` a test's `PATH` is one constant (`bazel/rc/ci-test-env.bazelrc`): `/opt/legion-undeclared-tools`, then the runner image's system directories. So `PATH` is in no key of its own, and a leg that installs other tools off those directories changes no key.
@@ -649,8 +649,20 @@ Source/data/tool edges and the public target's arguments, environment, constrain
 deadline options are Bazel inputs. A caller comment or unrelated job edit changes none of these
 unless the target declares that file as data. Browser run identity is not a test action input.
 Linked NATS server code and its version are Go dependencies, not job containers.
-No key holds host Docker/kernel state, the host image's programs listed above, or every
-generated payload. Native browser/Postgres/SeaweedFS payloads, test-owned judge and other
+The host's own state a test reads reaches its key only through the test's own `env_inherit`, as a digest that `setup-bazel` writes to the job's environment and to no rc file, so a test that names none keys on none of them:
+
+- `LEGION_ID_KERNEL`, the SHA-256 of the kernel's release and machine, `CLK_TCK`, `kernel.pid_max` and `kernel.yama.ptrace_scope`, which `//.github/scripts:disk_watch_test` inherits;
+
+- `LEGION_ID_USER`, of the real and effective uid and gid and the groups, which `//packages/claude-envoy:bun_test` and `//packages/envoy/deploy/scripts:autodeploy_test` inherit;
+
+- `LEGION_ID_NAMESPACES`, of the exit status of `sudo -n true` and `kernel.apparmor_restrict_unprivileged_userns` as the sandbox step left it, which `disk_watch_test` inherits;
+
+- `LEGION_TEST_DOCKER_SERVER`, of the test Docker's engine, API, containerd and runc versions, storage driver, cgroup driver and image store, which every `requires-docker` test inherits through `bazel/sh/defs.bzl#DOCKER_ENV`.
+
+`.github/scripts/platform-identity.sh --host` writes the first three in setup-bazel's last step, after the sandbox step, in the account the tests run as; `.github/actions/setup-bazel/test-docker.sh start` writes the fourth, read through the test Docker's own socket.
+Each digest is over sorted `name=value` lines, and a setting the host does not have, or a command it lacks (`sudo` in the browser container), is the value `absent`.
+No key holds the host image's programs listed above or every generated payload.
+Native browser/Postgres/SeaweedFS payloads, test-owned judge and other
 containers, bind-mounted configuration and retained direct browser callers still have coverage gaps;
 their affected targets stay `external`. No identity change removes that protection or makes an
 uncovered runtime dependency eligible for caching.
@@ -696,7 +708,8 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, `with_tools_test` and `bun_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
+A `no-sandbox` test that so drops `external` and reads no address outside its inputs carries `closed-egress` too, which runs it in the test Docker's closed cgroup (`docs/testing/running-tests-with-bazel.md#a-test-outside-the-sandbox-with-its-network-closed`).
 It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
 A test of a job's server keeps `external` until its target starts that server itself.
 The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a leg's Bazel flags pass them to a test, so a target whose result may be reused reads none.
@@ -715,6 +728,9 @@ The daily run with no cache finds such a test: each day it runs every test that 
 
 Which runs owe it.
 The scheduled run of `main` (ci.yaml's `schedule`), and a dispatch whose input `daily-comparison` is true, which proves the run on a branch before it reaches `main`.
+A pull request that drops a test's `external` tag owes that proof at its head: a named-job dispatch of the test's job on the pull request's branch (`gh workflow run ci.yaml --ref <branch> -f job=<job>`) runs its tests and fills the cache, and a second dispatch of that job with `daily-comparison` true then compares the cached results of its ordinary run with its run from nothing, in which each compared test must read `same` with `cachedOrigin` `cache`.
+Each leg's `bazel-bep-*` artifact keeps the compact execution log of both runs beside its BEP (`leg/ordinary/execution-log.binpb.zst`, `leg/fresh/execution-log.binpb.zst`), from which `bazel-cache ran --diff` reads each test's key and its parts, so a key that moves between the two runs shows which input moved it.
+Beside each it keeps `runner-identity.txt`: the runner image (`ImageOS` and `ImageVersion`, or in a container leg, where the runner sets neither, the digest of the container's image, `BROWSER_IMAGE`), `LEGION_PLATFORM` and the `LEGION_ID_*` lines `setup-bazel` wrote, so two runs' keys are compared only where these match.
 ci.yaml's workflow-level `CI_DAILY_PAIR` says so: `.github/scripts/ci-targets/targets.py` gives each leg the pair's time limit by it (the `pair_minutes` of each test job in `.github/ci/test-times.json`), and the verdict of `.github/scripts/ci-leg.sh` requires the pair by it.
 Each leg's daily step and the `daily-report` job write the same two cases in their `if:`, since a job's `if:` reads no `env`; `.github/scripts/ci-route.test.sh` (`DailyPair`) holds the three equal, with a broken copy that must disagree.
 

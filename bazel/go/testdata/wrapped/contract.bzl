@@ -4,10 +4,12 @@ The real macros declare these tests. Load-time checks inspect what Bazel's selec
 consume; each public test also executes the declared pipeline. No fixture replaces a rule or runner.
 """
 
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
+load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "built_image_tag", "closed_egress_refusal", "docker_refusal")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 def _require(value, message):
     if not value:
@@ -337,17 +339,23 @@ def wrapper_contract_tests():
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
     docker_contract()
+    closed_egress_contract()
 
 # The image the requires-docker fixtures start, and a loader they do not name.
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
+# The loader BUILD.bazel's built_image_loader makes, over the pulled busybox image as an image this
+# repository builds would be, and a loader of that form no rule here is.
+_BUILT_IMAGE = "//bazel/go/testdata/wrapped:contract_image_built_load"
+_OTHER_BUILT_IMAGE = "//bazel/go/testdata/wrapped:other_built_load"
 
 def docker_contract():
     """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
     runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
-    its base's images, or none with images = []; and docker_refusal refuses each declaration the
-    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
-    wrong; CI's selection keeps manual tests, so a test leg runs them."""
+    its base's images, or none with images = []; built_image_loader's loader loads its image under
+    the tag derived from its own label; and docker_refusal refuses each declaration the macros fail
+    on. manual: a machine with no Docker fails the two that load an image, with nothing wrong; CI's
+    selection keeps manual tests, so a test leg runs them."""
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -394,6 +402,15 @@ def docker_contract():
     _require("LEGION_TEST_IMAGES" not in (no_images.get("env") or {}), "docker_no_images_part_test loads its base's images")
     _require(not [variable for variable in DOCKER_ENV if variable in no_images["env_inherit"]], "docker_no_images_part_test inherits the test Docker's settings, got %r" % (no_images["env_inherit"],))
 
+    # built_image_loader (bazel/images/defs.bzl): its loader is <name>_built_load, and it loads the
+    # image under the tag built_image_tag derives from that loader's own label.
+    built = native.existing_rule(Label(_BUILT_IMAGE).name)
+    _require(built and built["kind"] == "oci_load", "built_image_loader made no oci_load %s" % _BUILT_IMAGE)
+    tag = built_image_tag(Label(_BUILT_IMAGE))
+    _require(tag == "legion-built/bazel/go/testdata/wrapped:contract_image", "built_image_tag derives %r from %s, want legion-built/<package>:<name>" % (tag, _BUILT_IMAGE))
+    tags_file = native.existing_rule(str(built["repo_tags"]).rpartition(":")[2])
+    _require(tags_file and list(tags_file["content"]) == [tag], "%s loads its image under %r, not the tag %s derived from its label" % (_BUILT_IMAGE, tags_file and tags_file["content"], tag))
+
     for what, tags, images, services, env, refused in [
         ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {}, ""),
         ("images without requires-docker", [], [_DOCKER_IMAGE], [], {}, "requires-docker and images go together"),
@@ -408,6 +425,65 @@ def docker_contract():
         ("an env tag of a loader its images name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_DOCKER_IMAGE]}, ""),
         ("an env tag of a loader its images do not name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_OTHER_IMAGE]}, "images do not name //bazel/images:ci_nats_2_10"),
         ("an env tag no loader loads", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c"}, ""),
+        ("a loader built_image_loader makes", [REQUIRES_DOCKER], [_BUILT_IMAGE], [], {}, ""),
+        ("an env tag a built loader its images name derives", [REQUIRES_DOCKER], [_BUILT_IMAGE], [], {"T": built_image_tag(Label(_BUILT_IMAGE))}, ""),
+        ("an env tag of the built form no loader its images name derives", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": built_image_tag(Label(_BUILT_IMAGE))}, "no loader its images name derives"),
+        ("an env tag another built loader derives", [REQUIRES_DOCKER], [_BUILT_IMAGE], [], {"T": built_image_tag(Label(_OTHER_BUILT_IMAGE))}, "no loader its images name derives"),
+        ("an env tag of the built form no loader derives", [REQUIRES_DOCKER], [_BUILT_IMAGE], [], {"T": "legion-built/no-such-image"}, "no loader its images name derives"),
     ]:
         reason = docker_refusal(tags, images, services, env)
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
+
+def closed_egress_contract():
+    """closed-egress (bazel/sh/defs.bzl): a no-sandbox, cacheable with_tools_test or bun_test with no
+    tools and no images runs under with-tools.sh, which joins the closed cgroup, inherits
+    LEGION_TEST_NET_CGROUP, so the cgroup is in its key, and stays cacheable; a no-sandbox bun_test
+    with cacheable and no closed-egress carries no external and runs no with-tools.sh; and
+    closed_egress_refusal refuses each declaration the macros fail on. Each runs: the with_tools_test
+    runs plain_test's binary on a case that reads only its env, and each bun_test runs `bun test`
+    over no test file, which --pass-with-no-tests passes."""
+    with_tools_test(
+        name = "closed_egress_test",
+        test = ":plain_test",
+        tools = [],
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+        env = {
+            "LEGION_TEST_NATS_URL": "private-fixture",
+            "LEGION_TEST_NATS_MONITOR_URL": "",
+        },
+        tags = ["no-sandbox", CLOSED_EGRESS],
+        cacheable = True,
+    )
+    for name, tags in [("closed_egress_bun_test", ["no-sandbox", CLOSED_EGRESS]), ("cacheable_bun_test", ["no-sandbox"])]:
+        bun_test(
+            name = name,
+            srcs = [],
+            bun_args = ["--pass-with-no-tests"],
+            install = False,
+            script = None,
+            tags = tags,
+            cacheable = True,
+        )
+    for name, wrapped in [("closed_egress_test", ":plain_test"), ("closed_egress_bun_test", "//bazel/bun:runner.sh")]:
+        public = native.existing_rule(name)
+        tags = public["tags"]
+        _require(public["kind"] == "sh_test" and str(public["srcs"][0]).endswith("//bazel/tools:with-tools.sh"), name + " does not run under with-tools.sh, which joins the closed cgroup")
+        _require(public["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath %s)" % wrapped, "%s does not run %s under with-tools.sh, got %r" % (name, wrapped, public["env"]))
+        _require(public["env"].get("LEGION_TEST_CLOSED_EGRESS") == "true", name + " does not ask with-tools.sh to join the closed cgroup")
+        _require("LEGION_TEST_NET_CGROUP" in public["env_inherit"], "%s does not inherit LEGION_TEST_NET_CGROUP, so the cgroup it joins is in no key of it, got %r" % (name, public["env_inherit"]))
+        _require(CLOSED_EGRESS in tags and "no-sandbox" in tags and "external" not in tags, "%s lost closed-egress or no-sandbox, or is external though cacheable, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag.startswith(IMAGE_TAG)] and "LEGION_TEST_IMAGES" not in public["env"], name + " loads images it does not name")
+    plain_bun = native.existing_rule("cacheable_bun_test")
+    _require("external" not in plain_bun["tags"], "a no-sandbox bun_test with cacheable = True is external, got %r" % (plain_bun["tags"],))
+    _require(str(plain_bun["srcs"][0]).endswith("//bazel/bun:runner.sh"), "a bun_test with no tools, images or closed-egress runs under %s" % plain_bun["srcs"][0])
+    _require("LEGION_TEST_NET_CGROUP" not in plain_bun["env_inherit"], "a bun_test without closed-egress inherits LEGION_TEST_NET_CGROUP")
+
+    for what, tags, cacheable, joins, refused in [
+        ("a no-sandbox cacheable test whose runner joins", ["no-sandbox", CLOSED_EGRESS], True, True, ""),
+        ("a test without closed-egress, whatever its runner", ["no-sandbox"], False, False, ""),
+        ("closed-egress without cacheable", ["no-sandbox", CLOSED_EGRESS], False, True, "is for a cacheable test"),
+        ("closed-egress in the sandbox", [CLOSED_EGRESS], True, True, "is for a no-sandbox test"),
+        ("closed-egress on a harness_test, whose runner does not join", ["no-sandbox", CLOSED_EGRESS], True, False, "tool_harness_test"),
+    ]:
+        reason = closed_egress_refusal(tags, cacheable, joins)
+        _require(refused in reason if refused else reason == "", "%s: closed_egress_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))

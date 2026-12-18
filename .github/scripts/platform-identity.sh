@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# platform-identity.sh [--manifest DIR]: prints LEGION_PLATFORM=<sha256>, the digest of the bytes of
+# platform-identity.sh [--manifest DIR | --host]: prints LEGION_PLATFORM=<sha256>, the digest of the bytes of
 # the runner's own programs a cacheable test runs undeclared (bazel/rc/ci-test-env.bazelrc's test:ci
 # PATH reaches them in the system directories): each program of PROGRAMS below, every file of the
 # Debian package that installs it and of the packages its shared libraries come from (glibc's among
@@ -32,15 +32,85 @@
 # the dpkg database: an exit of 2 or more from it (1 means only that a package or path is unknown),
 # or an installed package it lists no file of; and when gcc cannot list its search directories.
 # Its own words reach stderr.
+#
+# With --host it prints, in place of LEGION_PLATFORM, the host's state that a test may read and no
+# program's bytes show, three lines, each the SHA-256 of its sorted `<name>=<value>` lines, as
+# LEGION_PLATFORM is a digest of sorted lines:
+#   LEGION_ID_KERNEL      the kernel's release and machine (uname -r, -m), CLK_TCK (getconf), and
+#                         kernel.pid_max and kernel.yama.ptrace_scope;
+#   LEGION_ID_USER        the real and effective uid and gid (id -ru, -u, -rg, -g) and the groups
+#                         (id -G), sorted numerically;
+#   LEGION_ID_NAMESPACES  the exit status of `sudo -n true`, and
+#                         kernel.apparmor_restrict_unprivileged_userns.
+# A setting this kernel does not have, or a command this machine lacks (sudo in the browser
+# container), is the value `absent`; any other read that fails exits 1 with no line printed. They are
+# measured in the account that runs this script, which setup-bazel runs as the tests run, in its
+# last step, after its sandbox step sets the AppArmor setting the tests then see. setup-bazel writes
+# each to the job's environment and to no rc file: a test reads one only through its own
+# env_inherit. Its harness names a stand-in root for /proc/sys in LEGION_PLATFORM_PROC_SYS.
 set -euo pipefail
 export LC_ALL=C
 
 manifest=
+host=false
 case "${1:-}" in
-  --manifest) manifest=${2:?usage: platform-identity.sh [--manifest DIR]}; mkdir -p "$manifest" ;;
+  --manifest) manifest=${2:?usage: platform-identity.sh [--manifest DIR | --host]}; mkdir -p "$manifest" ;;
+  --host) host=true ;;
   "") ;;
-  *) echo "usage: platform-identity.sh [--manifest DIR]" >&2; exit 2 ;;
+  *) echo "usage: platform-identity.sh [--manifest DIR | --host]" >&2; exit 2 ;;
 esac
+
+if [ "$host" = true ]; then
+  proc=${LEGION_PLATFORM_PROC_SYS:-/proc/sys}
+  # setting <path>: REPLY is the value of the kernel setting at <proc>/<path>, absent where this
+  # kernel has none.
+  setting() {
+    REPLY=absent
+    [ -e "$proc/$1" ] || return 0
+    REPLY=$(cat -- "$proc/$1") || { echo "platform-identity: cannot read $proc/$1" >&2; exit 1; }
+  }
+  # output <command>...: REPLY is what the command prints.
+  output() {
+    REPLY=$("$@") || { echo "platform-identity: $* failed" >&2; exit 1; }
+  }
+  # digest <line>...: the SHA-256 of the lines, sorted.
+  digest() { printf '%s\n' "$@" | sort | sha256sum | cut -c1-64; }
+  output uname -r
+  release=$REPLY
+  output uname -m
+  machine=$REPLY
+  output getconf CLK_TCK
+  clk_tck=$REPLY
+  setting kernel/pid_max
+  pid_max=$REPLY
+  setting kernel/yama/ptrace_scope
+  ptrace_scope=$REPLY
+  output id -ru
+  real_uid=$REPLY
+  output id -u
+  effective_uid=$REPLY
+  output id -rg
+  real_gid=$REPLY
+  output id -g
+  effective_gid=$REPLY
+  output id -G
+  read -ra listed <<< "$REPLY"
+  groups=$(printf '%s\n' "${listed[@]}" | sort -n -u)
+  sudo_status=absent
+  if command -v sudo > /dev/null; then
+    sudo_status=0
+    sudo -n true > /dev/null 2>&1 < /dev/null || sudo_status=$?
+  fi
+  setting kernel/apparmor_restrict_unprivileged_userns
+  apparmor=$REPLY
+  kernel=$(digest "release=$release" "machine=$machine" "CLK_TCK=$clk_tck" "kernel.pid_max=$pid_max" \
+    "kernel.yama.ptrace_scope=$ptrace_scope")
+  user=$(digest "real_uid=$real_uid" "effective_uid=$effective_uid" "real_gid=$real_gid" \
+    "effective_gid=$effective_gid" "groups=${groups//$'\n'/ }")
+  namespaces=$(digest "sudo -n true=$sudo_status" "kernel.apparmor_restrict_unprivileged_userns=$apparmor")
+  printf 'LEGION_ID_KERNEL=%s\nLEGION_ID_USER=%s\nLEGION_ID_NAMESPACES=%s\n' "$kernel" "$user" "$namespaces"
+  exit 0
+fi
 
 # The programs the whole-runner hash this replaces covered (the census of what a cacheable test
 # runs, and every program #9639's PATH-shim observation saw run), with fish, which clitest's

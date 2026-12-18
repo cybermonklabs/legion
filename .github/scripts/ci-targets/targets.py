@@ -46,9 +46,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
-     test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
-     test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
-     container image with no dockerd, and its job has no canary step.
+     test of the browser class tagged requires-docker, ci-step or not, or closed-egress, since only
+     a test-arm64 or test-x86_64 leg starts the test Docker, checks its contract and makes its closed
+     cgroup: a test-browser leg runs in a container image with no dockerd, and its job has no
+     canary step.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
@@ -93,7 +94,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
-     the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
+     the requires-docker tag or the closed-egress tag (the leg starts the test Docker, whose setup
+     makes the closed cgroup, and runs its canary first), and, for
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
      test's class where no leg of it has the fact already: the leg with the least expected test
      seconds, which is the class's one empty leg where it selected no test. The canary is such a
@@ -202,6 +204,10 @@ PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
 # test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
 # has no canary step, so a browser test with this tag refuses the selection.
 DOCKER_TAG = "requires-docker"
+# The tag of a no-sandbox test that runs in the cgroup the test Docker's setup makes and closes
+# (bazel/sh/defs.bzl): its leg starts the test Docker as a requires-docker test's does, and a
+# browser test with this tag refuses the selection too.
+CLOSED_EGRESS_TAG = "closed-egress"
 DOCKER_JOBS = ("test-arm64", "test-x86_64")
 # A test tagged ci-step runs as a step of a leg of its class, never in a part (population leaves it
 # out). Each of its tags here names the leg fact on which that step runs: the test Docker's canary,
@@ -766,6 +772,12 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
+        if CLOSED_EGRESS_TAG in tags and job not in DOCKER_JOBS:
+            raise Refusal(f"{label} carries {CLOSED_EGRESS_TAG} and runs in the {klass} class, but only a "
+                          f"{' or '.join(DOCKER_JOBS)} leg starts the test Docker, whose setup makes the closed "
+                          f"cgroup the test joins (a test-browser leg runs in a container image with no dockerd), so "
+                          f"its leg would run it with its network open: take the browser tag off, or the "
+                          f"{CLOSED_EGRESS_TAG} tag")
         if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
         if args.route == "release" and klass != "x86_64":
@@ -835,7 +847,8 @@ def select(args):
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
                 "daily_withheld": withheld,
-                "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
+                "docker": any(DOCKER_TAG in tests[label]["tags"] or CLOSED_EGRESS_TAG in tests[label]["tags"]
+                              for label in part),
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
