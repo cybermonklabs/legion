@@ -64,8 +64,10 @@ const (
 	// accReadsDispatchLine is Dispatch's line for each request it served (accesslog.Message).
 	accReadsDispatchLine = "dispatch: request"
 	// accReadsTimeOutWithin bounds how soon after the boot each of the three issues' reads timed
-	// out twice: the lanes may take the three issues' reads in turn.
-	accReadsTimeOutWithin = 90 * time.Second
+	// out twice. The outbox can take K1's and K2's reads, two rows of each where the boot's ask
+	// queued a second, in turn ahead of K3's for over 90 s (seen at main and at the head on
+	// 2026-12-18), so the bound is five minutes; the front's arrivals show when K3's came.
+	accReadsTimeOutWithin = 5 * time.Minute
 	// accReadsK3Failures is how many failed attempts K3's read makes before k3-backs-off reads its
 	// next_at: the ninth delay of the climb to an hour is 256 s, where fault.Backoff stops at 64 s.
 	accReadsK3Failures = 9
