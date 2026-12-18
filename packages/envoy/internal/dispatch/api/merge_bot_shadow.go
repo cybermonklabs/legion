@@ -78,7 +78,8 @@ type mergeBotRunV2 struct {
 }
 
 // mergeBotShadowRunV2 compares a GitHub run with the proposal at its members' queue entry,
-// including an entry on an earlier day. Membership is cumulative, null where no read holds it.
+// including an entry on an earlier day. Membership is cumulative, null where no read that
+// mergebot.QueueOrder orders holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
 // BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
