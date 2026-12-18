@@ -107,6 +107,16 @@ const AskedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + OwnerProjectJoin
 
+// AskedOfPersonLookup is AskedOfPersonExpression for a read that joins the ask's issue as i and
+// neither its document nor its project: the same three steps, where the project, reached through
+// the document when the ask has no issue, is looked up only for an ask whose recipient and issue
+// name nobody, since coalesce stops at the first person it reaches. projects.key and artifacts.id
+// are keys, so each lookup reads one row or none, as AskedOfPersonJoins' outer joins do. The
+// Inbox number's count of waiting asks (package inbox) reads it, so the asks that name their person
+// spend no join on a document or a project.
+const AskedOfPersonLookup = `coalesce(a.asked_of, i.assignee, (select p.default_assignee from projects p
+		where p.key = coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))))`
+
 // AskItemRefExpression is the SPA item route of the ask aliased a, whose issue is aliased i and
 // whose project document is aliased ar: an issue ask's `/issues/<key>/asks/<id>`, which lands an
 // anchored ask on its document and an unanchored one on its Conversation turn (the bare issue page
