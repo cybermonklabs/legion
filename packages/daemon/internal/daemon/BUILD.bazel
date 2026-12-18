@@ -938,6 +938,7 @@ go_test(
         "session_conflicts_test.go",
         "session_lost_prompt_test.go",
         "session_timing_test.go",
+        "session_wake_start_test.go",
         "set_back_seed_test.go",
         "settle_statement_test.go",
         "share_volumes_kind_test.go",
