@@ -46,11 +46,14 @@ func agentTokenSession(session string) model.Actor {
 
 // answeredAskSocket is DOC-1's spec holding markdown, whose ask of block q-own alice answers, and
 // a socket the api package hands caller to it (socketOn). It answers the issue, the ask's id and
-// the socket.
+// the socket. Alice's answer writes the ask's state into its block in her name, so the room is
+// settled before the socket opens: a version the socket's edits then make lists their author
+// alone, and names no one else as the remover of a block they take out (versionPerson).
 func answeredAskSocket(t *testing.T, markdown string, caller SocketCaller) (*restoreIssue, string, *docstest.Peer) {
 	t.Helper()
 	issue := newRestoreIssue(t, markdown)
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
+	settleCurrentGeneration(t, issue.service, issue.spec)
 	return issue, ask, socketOn(t, issue, caller)
 }
 
@@ -245,7 +248,15 @@ func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.
 	if ids, err := crdt.ContentIDsFromUpdateV1(update); err != nil || ids.Deletes == nil || ids.Deletes.IsEmpty() {
 		t.Fatalf("the move's update deletes nothing (%v): the row would not reach the room's judgement of a deletion", err)
 	}
-	testwait.Receive(t, "the room to take the move", recorded)
+	testwait.Until(t, "the room to take the move", func() (struct{}, bool) {
+		requireOpen(t, peer, "the move")
+		select {
+		case <-recorded:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
 	settleCurrentGeneration(t, issue.service, issue.spec)
 	latest := issue.latest(issue.spec)
 	if at, last := strings.Index(latest, "#q-own "), strings.Index(latest, "The readers are agents."); at < 0 || last < 0 || at < last {
@@ -254,9 +265,17 @@ func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.
 	if held := heldRemovalsOf(t, issue, ask); len(held) != 0 {
 		t.Fatalf("the ask %s holds the removals %+v, want none: the move kept its block", ask, held)
 	}
+	requireOpen(t, peer, "the move")
+}
+
+// requireOpen fails at once if the room has closed peer's socket, which an update the room should
+// have taken (what) never survives, so a wait for that update fails by name rather than running to
+// the binary's deadline.
+func requireOpen(t *testing.T, peer *docstest.Peer, what string) {
+	t.Helper()
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the room closed the socket that moved the block: %s", peer.Ending())
+		t.Fatalf("the room closed the socket that sent %s: %s", what, peer.Ending())
 	default:
 	}
 }
@@ -282,9 +301,15 @@ func TestASocketWhoseWritesAreAPersonsOwnRemovesAnAnsweredAsksBlockAsThatPerson(
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, row.caller)
-			_, recorded, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
+			// A removal inserts nothing, so its update carries no clock of the socket's client
+			// and observeBrowserUpdate never fires for it: the room's tree is read instead.
+			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
 			defer unsubscribe()
-			testwait.Receive(t, "the room to take the removal", recorded)
+			testwait.Until(t, "the room to take the removal", func() (string, bool) {
+				requireOpen(t, peer, "the removal")
+				tree := liveTree(t, issue.service, issue.spec)
+				return "the room still holds q-own", askBlockIn(tree, "q-own") == nil
+			})
 			settleCurrentGeneration(t, issue.service, issue.spec)
 			if latest := issue.latest(issue.spec); strings.Contains(latest, "#q-own ") {
 				t.Fatalf("the settled version still holds q-own, which the socket removed:\n%s", latest)
