@@ -267,8 +267,10 @@ function titleRenders(route: DispatchReferenceRoute | undefined): {
 // A document can cite hundreds of references, and their titles answer one read at a time. Each
 // answer handed to the editor on its own drew the titles over the whole document again, and drew
 // every other reference's title again, for as long as the answers came. The titles that answer
-// within a frame are handed to the editor together, in that frame, before it is painted, and a
-// title whose own read did not change is not drawn again.
+// within a frame are handed to the editor together, in that frame, before it is painted, as one
+// set that replaces the last - never through none, which would drop every title and have the
+// editor read the whole document again - and a title whose own read did not change is not drawn
+// again.
 test("the titles that answer within a frame reach the editor together in it, drawing no other title again", async () => {
   const { editor, frames, queryClient, view } = await offeredEditor(
     ["CORE-3", "CORE-4", AUTOLINK],
@@ -278,6 +280,7 @@ test("the titles that answer within a frame reach the editor together in it, dra
       [AUTOLINK]: "design.md",
     }
   );
+  // Every set the host hands the editor from here on, none (`null`) among them.
   const handed: unknown[] = [];
   let current = editor.references;
   Object.defineProperty(editor, "references", {
@@ -285,7 +288,7 @@ test("the titles that answer within a frame reach the editor together in it, dra
     get: () => current,
     set: (next: typeof current) => {
       current = next;
-      if (next !== null) handed.push(next);
+      handed.push(next);
     },
   });
   const documentTitle = titleRenders(parseNodeReference(AUTOLINK));
@@ -306,7 +309,7 @@ test("the titles that answer within a frame reach the editor together in it, dra
         [AUTOLINK]: "design.md",
       });
     });
-    expect(handed).toHaveLength(1);
+    expect(handed).toEqual([current]);
     expect(documentTitle.count()).toBe(0);
   } finally {
     documentTitle.restore();
@@ -329,6 +332,29 @@ test("a reading of the text that changes no reference's route draws no title aga
     documentTitle.restore();
     frames.restore();
     view.unmount();
+  }
+});
+
+// A document the reader leaves asks for no frame on its way out: React lets its host go before its
+// titles, and each title's leaving reports its name gone.
+test("a document unmounted once its titles are drawn leaves no frame asked for", async () => {
+  const { frames, view } = await offeredEditor(["CORE-2", AUTOLINK], {
+    "CORE-2": "CORE-2",
+    [AUTOLINK]: "design.md",
+  });
+  let mounted = true;
+  try {
+    for (let pass = 0; frames.asked().length > 0; pass += 1) {
+      if (pass === 20) throw new Error("the document never stopped asking for frames");
+      await frames.run();
+      await waitInAct(10);
+    }
+    view.unmount();
+    mounted = false;
+    expect(frames.asked()).toEqual([]);
+  } finally {
+    frames.restore();
+    if (mounted) view.unmount();
   }
 });
 

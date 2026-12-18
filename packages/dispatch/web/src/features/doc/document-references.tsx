@@ -221,13 +221,19 @@ export const DocumentReferences = memo(function DocumentReferences({
   // its names answered, where no frame runs, shows them in its first frame back.
   const reported = useRef(new Map<string, ReferenceName | undefined>());
   const handover = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
+  // Whether this host is unmounting: React runs its cleanup before its titles', and each title's
+  // cleanup reports its name gone, which must ask for no frame once the host is going.
+  const going = useRef(false);
+  useEffect(() => {
+    going.current = false;
+    return () => {
+      going.current = true;
       if (handover.current !== undefined) cancelAnimationFrame(handover.current);
-    },
-    []
-  );
+      handover.current = undefined;
+    };
+  }, []);
   const onName = useCallback((reference: string, name: ReferenceName | undefined) => {
+    if (going.current) return;
     reported.current.set(reference, name);
     if (handover.current !== undefined) return;
     handover.current = requestAnimationFrame(() => {
@@ -364,10 +370,16 @@ export const DocumentReferences = memo(function DocumentReferences({
     () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
+  // Each new set of answers replaces the last in place. The editor is told to draw none only as
+  // this host lets it go: told none between two sets, it would drop every title and read every
+  // block of the document again for the next.
   useEffect(() => {
     editor?.setReferences(references);
-    return () => editor?.setReferences(null);
   }, [editor, references]);
+  useEffect(() => {
+    if (editor === undefined) return;
+    return () => editor.setReferences(null);
+  }, [editor]);
   // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
   // the titles of every candidate it reported have mounted, so the link titles, the reads of the
   // ask blocks drawn while it built and the key and question-map reads of its text go in one
