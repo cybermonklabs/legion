@@ -16,10 +16,13 @@
 --   on one (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy); a row this skips takes the
 --   new project at its issue's next refresh that writes the row, since its key trigger fires on
 --   every update (20261217063004), or at the coverage recount's next pass, which finds a row whose
---   key is not its issue's and re-keys it (embedqueue's staleIssueKeys and rekeyIssueStates). No
---   restricted request reads the table:
---   its readers are embedqueue's counts and coverage loops, and the coverage route answers 404 to a
---   caller who may not read every project before it reads a count (api/search_coverage.go:36-58);
+--   key is not its issue's and re-keys it (embedqueue's staleIssueKeys and rekeyIssueStates). The
+--   refresh that repairs the row runs inside a restricted request's own transaction, so it runs
+--   as its owner from 20261218001200: under the policy flip slice 2 makes, a writer of another
+--   project would find no row where the skipped one stands and its loop would never end. No
+--   request reads the table: its readers are embedqueue's counts and coverage loops, and the
+--   coverage route answers 404 to a caller who may not read every project before it reads a count
+--   (api/search_coverage.go:36-58);
 -- - check_result_retractions: project_key and target_project_key from the issues of its result,
 --   where either is the moved issue;
 -- - write_suggestions: project_key and target_project_key computed again, as their key trigger
@@ -54,10 +57,8 @@ begin
   join public.issues j on j.key = c.check_issue_key
   where r.result_id = c.id and new.key in (c.issue_key, c.check_issue_key);
   update public.write_suggestions s set
-    project_key = coalesce(
-      (select i.project_key from public.issues i where i.key = s.source_issue_key),
-      public.dispatch_project_of_item('document', s.source_artifact_id::text),
-      public.dispatch_project_of_item('ask', s.source_ask_id::text)),
+    project_key = public.dispatch_project_of_suggestion_source(
+      s.source_issue_key, s.source_artifact_id, s.source_ask_id),
     target_project_key = public.dispatch_project_of_item(s.suggested_kind, s.suggested_id)
   where s.source_issue_key = new.key
     or s.suggested_issue_key = new.key

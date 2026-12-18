@@ -29,12 +29,14 @@ import (
 // that long reads hold, but a migration that only gives that one table row security: one whose
 // every statement, read from its own SQL (rowSecurityTableOf), is `alter table <t> enable row level
 // security`, `create policy … on <t>` or `alter policy … on <t>`, each naming the one held table t
-// the lock is on; or a key migration that only keys that one table (keyMigrationTableOf): `alter
-// table <t> add column … text`, its key trigger, and foreign keys from <t> added not valid, whose
-// column add takes ACCESS EXCLUSIVE on t for a catalog write. The admission is safe because it is
-// one table per migration: such a migration holds no other table's
-// ACCESS EXCLUSIVE lock while it waits (a key migration's foreign key takes SHARE ROW EXCLUSIVE on
-// its parent, after its column add), the runner bounds each wait by pgmigrate.LockTimeout, which it
+// the lock is on; or a key migration that only keys that one table (keyMigrationTableOf): its
+// parent's `lock table … in share row exclusive mode`, `alter table <t> add column … text`, its key
+// trigger, and foreign keys from <t> added not valid, whose column add takes ACCESS EXCLUSIVE on t
+// for a catalog write. The admission is safe because it is one table per migration: such a
+// migration holds no other table's ACCESS EXCLUSIVE lock while it waits, and it waits for its
+// parent before it takes its own table's lock, not after (readKeyMigration), so it closes no cycle
+// with a request that holds an issue's row and goes on to write the child. The runner bounds each
+// wait by pgmigrate.LockTimeout, which it
 // cannot raise since it holds no statement but those, and a wait that times out is tried again
 // within the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the table
 // stalls the requests queued behind it for one bounded wait at a time and no other table's requests
@@ -541,10 +543,10 @@ func rowSecurityTableOf(sql string) string {
 	return table
 }
 
-// keyAddColumn, keyTrigger and keyForeignKey are the three statement forms a key migration
-// (`<UTC>_rls_key_<table>.up.sql`, "How every slice runs", item 15) may hold, each matched against a
-// whole statement as pgmigrate.Statements answers it, group 1 the table's schema (empty where the
-// statement names none) and group 2 the table:
+// keyAddColumn, keyTrigger, keyForeignKey and keyParentLock are the four statement forms a key
+// migration (`<UTC>_rls_key_<table>.up.sql`, "How every slice runs", item 15) may hold, each
+// matched against a whole statement as pgmigrate.Statements answers it, group 1 the table's schema
+// (empty where the statement names none) and group 2 the table:
 //
 //   - `alter table <t> add column <name> text`, or `text[]`, or `text not null default
 //     'deployment'`, with no other default and no constraint;
@@ -554,7 +556,10 @@ func rowSecurityTableOf(sql string) string {
 //     function;
 //   - `alter table <t> add constraint <name> foreign key (<columns>) references <parent>
 //     (<columns>) [on delete … | on update …] not valid`, groups 3 the columns, 4 the parent's
-//     schema, 5 the parent and 6 its columns.
+//     schema, 5 the parent and 6 its columns;
+//   - `lock table <parent> in share row exclusive mode`, which a migration that adds a foreign key
+//     holds as its first statement and no other migration holds at all (readKeyMigration says
+//     why).
 var (
 	keyAddColumn = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+column\s+(` +
 		rowSecurityIdentifier + `)\s+(?:(text\s*\[\s*\])|(text\s+not\s+null\s+default\s+'deployment')|text)$`)
@@ -564,6 +569,7 @@ var (
 	keyForeignKey = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+constraint\s+` + rowSecurityIdentifier +
 		`\s+foreign\s+key\s*\(([^()]*)\)\s+references\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s*\(([^()]*)\)` +
 		`(?:\s+on\s+(?:delete|update)\s+(?:cascade|restrict|set\s+null|set\s+default|no\s+action))*\s+not\s+valid$`)
+	keyParentLock = regexp.MustCompile(`(?is)^lock\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+in\s+share\s+row\s+exclusive\s+mode$`)
 )
 
 // keyForeignKeyTargets is each parent a key migration's foreign key may name, with the columns it
@@ -585,49 +591,81 @@ var keyForeignKeyTargets = map[string]string{
 // a default would give a row a key no parent gave it.
 var keyDeploymentOwned = map[string]bool{"route_roster": true, "priority_nodes": true}
 
-// keyStatementOf reads statement as a statement of a key migration: the table it acts on, whether it
-// adds a column, and, where it is no such statement, why not.
-func keyStatementOf(statement string) (table string, addsColumn bool, problem string) {
+// keyStatementKind is what a statement of a key migration does.
+type keyStatementKind int
+
+const (
+	// keyColumnAdded adds the table's key column, keyTriggerMade makes its key trigger,
+	// keyForeignKeyAdded adds a foreign key to a parent's own key columns, and keyParentLocked
+	// takes that parent's SHARE ROW EXCLUSIVE.
+	keyColumnAdded keyStatementKind = iota
+	keyTriggerMade
+	keyForeignKeyAdded
+	keyParentLocked
+)
+
+// keyStatement is one statement of a key migration as keyStatementOf reads it: the table it acts
+// on, which is the parent for a lock and the child for every other kind; what it does; and, for a
+// foreign key, the parent it references, empty in every other kind.
+type keyStatement struct {
+	table  string
+	kind   keyStatementKind
+	parent string
+}
+
+// keyStatementOf reads statement as a statement of a key migration, and answers why it is no such
+// statement where it is none.
+func keyStatementOf(statement string) (read keyStatement, problem string) {
 	inPublic := func(schema string) bool { return schema == "" || foldedIdentifier(schema) == "public" }
 	if match := keyAddColumn.FindStringSubmatch(statement); match != nil {
 		table, column := foldedIdentifier(match[2]), foldedIdentifier(match[3])
 		deploymentDefault := match[5] != ""
 		switch {
 		case !inPublic(match[1]):
-			return "", false, "it adds a column to a table of schema " + foldedIdentifier(match[1])
+			return keyStatement{}, "it adds a column to a table of schema " + foldedIdentifier(match[1])
 		case deploymentDefault && !keyDeploymentOwned[table]:
-			return "", false, "it adds " + column + " with the default 'deployment' to " + table +
+			return keyStatement{}, "it adds " + column + " with the default 'deployment' to " + table +
 				", which is no table whose every row is the deployment's (route_roster, priority_nodes): a column with a default rewrites no row here, but a key with a value the release before did not write is a key no parent gives"
 		case deploymentDefault && column != "owner":
-			return "", false, "it adds " + column + ", not owner, with the default 'deployment'"
+			return keyStatement{}, "it adds " + column + ", not owner, with the default 'deployment'"
 		}
-		return table, true, ""
+		return keyStatement{table: table, kind: keyColumnAdded}, ""
 	}
 	if match := keyTrigger.FindStringSubmatch(statement); match != nil {
-		table = foldedIdentifier(match[4])
+		table := foldedIdentifier(match[4])
 		switch {
 		case !inPublic(match[1]) || !inPublic(match[3]):
-			return "", false, "its trigger is on a table of another schema"
+			return keyStatement{}, "its trigger is on a table of another schema"
 		case foldedIdentifier(match[2]) != table+"_keys":
-			return "", false, fmt.Sprintf("its trigger is named %s, not %s_keys", foldedIdentifier(match[2]), table)
+			return keyStatement{}, fmt.Sprintf("its trigger is named %s, not %s_keys", foldedIdentifier(match[2]), table)
 		case !inPublic(match[5]) || !strings.HasPrefix(foldedIdentifier(match[6]), "dispatch_keys_"):
-			return "", false, "its trigger runs " + foldedIdentifier(match[6]) + ", which is no key trigger function (public.dispatch_keys_*)"
+			return keyStatement{}, "its trigger runs " + foldedIdentifier(match[6]) + ", which is no key trigger function (public.dispatch_keys_*)"
 		}
-		return table, false, ""
+		return keyStatement{table: table, kind: keyTriggerMade}, ""
 	}
 	if match := keyForeignKey.FindStringSubmatch(statement); match != nil {
 		parent := foldedIdentifier(match[5])
 		want, known := keyForeignKeyTargets[parent]
 		switch {
 		case !inPublic(match[1]) || !inPublic(match[4]):
-			return "", false, "its foreign key is between tables of another schema"
+			return keyStatement{}, "its foreign key is between tables of another schema"
 		case !known || keyColumnList(match[6]) != want:
-			return "", false, fmt.Sprintf("its foreign key names %s (%s), which is no key column main holds; a foreign key to a key column a key slice adds lands in the flip slice",
+			return keyStatement{}, fmt.Sprintf("its foreign key names %s (%s), which is no key column main holds; a foreign key to a key column a key slice adds lands in the flip slice",
 				parent, keyColumnList(match[6]))
 		}
-		return foldedIdentifier(match[2]), false, ""
+		return keyStatement{table: foldedIdentifier(match[2]), kind: keyForeignKeyAdded, parent: parent}, ""
 	}
-	return "", false, "it is none of `alter table … add column … text`, `create trigger <table>_keys before insert … execute function dispatch_keys_…(…)` and `alter table … add constraint … foreign key … not valid`"
+	if match := keyParentLock.FindStringSubmatch(statement); match != nil {
+		parent := foldedIdentifier(match[2])
+		switch {
+		case !inPublic(match[1]):
+			return keyStatement{}, "it locks a table of schema " + foldedIdentifier(match[1])
+		case keyForeignKeyTargets[parent] == "":
+			return keyStatement{}, "it locks " + parent + ", which is no parent a key migration's foreign key may name"
+		}
+		return keyStatement{table: parent, kind: keyParentLocked}, ""
+	}
+	return keyStatement{}, "it is none of `alter table … add column … text`, `create trigger <table>_keys before insert … execute function dispatch_keys_…(…)`, `alter table … add constraint … foreign key … not valid` and `lock table <parent> in share row exclusive mode`"
 }
 
 // keyColumnList is a column list as a migration writes it, each column folded, joined by ", ".
@@ -639,17 +677,64 @@ func keyColumnList(list string) string {
 	return strings.Join(columns, ", ")
 }
 
-// keyMigrationTableOf answers the one table that the migration whose text is sql only keys, or
-// empty where it is not such a migration: one whose every statement keyStatementOf reads as a key
-// statement, every one on the same table.
-func keyMigrationTableOf(sql string) string {
-	table := ""
-	for _, statement := range pgmigrate.Statements(sql) {
-		name, _, problem := keyStatementOf(statement)
-		if problem != "" || (table != "" && name != table) {
-			return ""
+// readKeyMigration reads statements as one key migration's: the one table they key, whether one of
+// them adds its key column, and a problem line for each statement that is no key statement, that
+// keys another table, or that breaks the lock order. A migration of the shape answers no problem.
+//
+// The lock order: a migration that adds a foreign key takes its own table's lock (ACCESS EXCLUSIVE
+// for a column add, SHARE ROW EXCLUSIVE for the key itself) and SHARE ROW EXCLUSIVE on the parent.
+// Taking them in that order deadlocks against a request that holds an issue's row and goes on to
+// write the child, each of those locks conflicting with the other's holder,
+// the deadlock cmd/dispatch/README.md records for 0064 to 0066. So such a migration takes the
+// parent's lock in its first statement, before any statement of its own table, and waits for it
+// holding no table's lock but the runner's first lock, which is SHARE UPDATE EXCLUSIVE and which
+// no read or write of a row waits on (pgmigrate.FirstLockTables, taken for the parent already
+// because the foreign key references it). pgmigrate.LockTimeout bounds the wait, and a wait that
+// times out is tried again within the run's retry budget. A migration that adds no foreign key
+// takes no such lock: it waits for nothing but its own table.
+func readKeyMigration(statements []string) (table string, addsColumn bool, problems []string) {
+	locked, referenced := map[string]bool{}, map[string]bool{}
+	for index, statement := range statements {
+		read, problem := keyStatementOf(statement)
+		switch {
+		case problem != "":
+			problems = append(problems, fmt.Sprintf("%q: %s", statement, problem))
+			continue
+		case read.kind == keyParentLocked:
+			if index > 0 {
+				problems = append(problems, fmt.Sprintf("%q is its statement %d and not its first, so the migration would hold its own table's lock while it waited for %s",
+					statement, index+1, read.table))
+			}
+			locked[read.table] = true
+			continue
+		case read.kind == keyForeignKeyAdded:
+			referenced[read.parent] = true
+			if !locked[read.parent] {
+				problems = append(problems, fmt.Sprintf("%q adds a foreign key to %s, which no first statement `lock table public.%s in share row exclusive mode` locks, so the migration waits for %s holding its own table's lock",
+					statement, read.parent, read.parent, read.parent))
+			}
 		}
-		table = name
+		if table != "" && read.table != table {
+			problems = append(problems, fmt.Sprintf("%q is on the table %s, where the migration's statements before it are on %s", statement, read.table, table))
+			continue
+		}
+		table = read.table
+		addsColumn = addsColumn || read.kind == keyColumnAdded
+	}
+	for parent := range locked {
+		if !referenced[parent] {
+			problems = append(problems, fmt.Sprintf("it locks %s, which no foreign key of it references", parent))
+		}
+	}
+	return table, addsColumn, problems
+}
+
+// keyMigrationTableOf answers the one table that the migration whose text is sql only keys, or
+// empty where it is not such a migration: one readKeyMigration reads with no problem.
+func keyMigrationTableOf(sql string) string {
+	table, _, problems := readKeyMigration(pgmigrate.Statements(sql))
+	if len(problems) > 0 {
+		return ""
 	}
 	return table
 }
@@ -705,6 +790,39 @@ create policy limited_reader on public.issues as restrictive for select to dispa
 	}
 }
 
+// TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst holds readKeyMigration, the shape on which
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation admits ACCESS EXCLUSIVE on a
+// held table and which TestEveryOneTableMigrationIsItsShape holds each key migration to: a
+// migration that adds a foreign key locks its parent SHARE ROW EXCLUSIVE in its first statement,
+// one that adds none takes no such lock, and each other shape answers no table. The rows are the
+// controls the embedded files cannot be: every file holds the shape, so the rule's own failures
+// are shown here.
+func TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst(t *testing.T) {
+	t.Parallel()
+	const (
+		lock    = "lock table public.issues in share row exclusive mode;\n"
+		column  = "alter table public.handoffs add column project_key text;\n"
+		trigger = "create trigger handoffs_keys before insert or update of issue_key on public.handoffs\n\tfor each row execute function public.dispatch_keys_from_issue('issue_key');\n"
+		key     = "alter table public.handoffs add constraint handoffs_issue_project_fkey\n\tforeign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;\n"
+	)
+	for _, row := range []struct{ name, sql, want string }{
+		{"a key migration with its parent locked first", lock + column + trigger + key, "handoffs"},
+		{"a key migration that adds no foreign key", column + trigger, "handoffs"},
+		{"the lock left out", column + trigger + key, ""},
+		{"the lock after the column", column + lock + trigger + key, ""},
+		{"the lock in a weaker mode", "lock table public.issues in share update exclusive mode;\n" + column + key, ""},
+		{"a lock of a table no foreign key names", lock + column + trigger, ""},
+		{"a lock of a table that is no parent", "lock table public.handoffs in share row exclusive mode;\n" + column + trigger, ""},
+		{"a lock of another schema's table", "lock table other.issues in share row exclusive mode;\n" + column + key, ""},
+		{"a second table", lock + column + trigger + key + "alter table public.design_gates add column project_key text;\n", ""},
+		{"no statement", "-- " + column, ""},
+	} {
+		if got := keyMigrationTableOf(row.sql); got != row.want {
+			t.Errorf("%s: keyMigrationTableOf = %q, want %q", row.name, got, row.want)
+		}
+	}
+}
+
 // rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it
 // names: <UTC>_row_security_<table>.up.sql.
 var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
@@ -721,7 +839,8 @@ var rlsKeyMigration = regexp.MustCompile(`^[0-9]{14}_rls_key_([a-z0-9_]+)\.up\.s
 // each on the table its name names, in schema public (meaning_vectors's on meaning_vectors_default
 // too). Each embedded migration named *_rls_key_*.sql is <UTC>_rls_key_<table>.up.sql and holds
 // only the key statements keyStatementOf reads (`alter table … add column … text`, the table's key
-// trigger, and foreign keys added not valid to a key column main holds), each on the table its name
+// trigger, foreign keys added not valid to a key column main holds, and, first of all where it adds
+// one, that key's parent locked `in share row exclusive mode`), each on the table its name
 // names, a table classed in a class with policies; one that adds a column names a table of
 // keyFills, whose fill keys the rows stored before it (checkKeyMigrationShape). The test holds each
 // file to its shape alone, not to the tables that carry policies now: a later slice alters a
@@ -811,16 +930,12 @@ func checkKeyMigrationShape(t *testing.T, name string) {
 	if len(statements) == 0 {
 		t.Errorf("%s holds no statement", name)
 	}
-	addsColumn := false
-	for _, statement := range statements {
-		on, adds, problem := keyStatementOf(statement)
-		switch {
-		case problem != "":
-			t.Errorf("%s holds %q: %s", name, statement, problem)
-		case on != table:
-			t.Errorf("%s holds %q, on the table %s, where its name names %s", name, statement, on, table)
-		}
-		addsColumn = addsColumn || adds
+	keyed, addsColumn, problems := readKeyMigration(statements)
+	for _, problem := range problems {
+		t.Errorf("%s holds %s", name, problem)
+	}
+	if len(problems) == 0 && keyed != table {
+		t.Errorf("%s keys the table %s, where its name names %s", name, keyed, table)
 	}
 	if addsColumn && !slices.Contains(KeyFillTables(), table) {
 		t.Errorf("%s adds a key column to %s, which no fill of store's keyFills keys, so its rows stored before it would stay unkeyed", name, table)

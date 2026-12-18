@@ -395,6 +395,53 @@ func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
 	listed("a token with no iat over a list a minted token wrote", brokerTestProject)
 }
 
+// TestAnApproveOnlyTokenLeavesTheSessionsListAlone: the token the broker mints for a person's
+// approve grant names no project (cipher/oauth's grantApprove drops the sign-in's projects), and
+// the broker mints a new one through the grant's life, each newer by `iat` than the tokens that
+// carry the session's real list. recordSessionProject therefore skips it as it skips a read-only
+// credential, and the session keeps the project and the list its ordinary token wrote.
+//
+// The recorder runs where a broker token is resolved (brokerTokenActor), before the route's own
+// approve-only refusal, so the route the token is presented on decides nothing here.
+//
+// Control: `credential.ApproveOnly` taken out of recordSessionProject's skip empties the
+// session's listed projects.
+func TestAnApproveOnlyTokenLeavesTheSessionsListAlone(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	seedSessionProjects(t, rig.database, brokerTestProject)
+	minted := time.Now().Truncate(time.Second)
+
+	named := liveNamedToken(rig.caller.jkt)
+	named.IssuedAt = brokerIssuedAt(minted)
+	rig.broker.Says("named-token", named)
+	presentWhoami(t, rig.brokerTokenRig, rig.caller, "named-token")
+	row, ok := readSessionRow(t, rig.database, brokerTestSession)
+	if !ok || row.project == nil || *row.project != brokerTestProject || !slices.Equal(row.listed, []string{brokerTestProject}) {
+		t.Fatalf("after the ordinary token's request %s holds project %v and listed %v (a row: %t), want %s and [%s]",
+			brokerTestSession, row.project, row.listed, ok, brokerTestProject, brokerTestProject)
+	}
+
+	approve := approveOnlyAnswer(rig.caller.jkt)
+	approve.IssuedAt = brokerIssuedAt(minted.Add(time.Minute))
+	rig.broker.Says(rig.approveOnly, approve)
+	response := rig.send(t, rig.approveOnly, http.MethodGet, "/api/v1/whoami", nil)
+	after, ok := readSessionRow(t, rig.database, brokerTestSession)
+	switch {
+	case !ok:
+		t.Fatalf("the approve-only token's request (answered %d) left %s no row at all", response.Code, brokerTestSession)
+	case !slices.Equal(after.listed, []string{brokerTestProject}):
+		t.Errorf("after the approve-only token's request (answered %d) %s lists %v, want the ordinary token's list [%s]: a token of no project writes no list",
+			response.Code, brokerTestSession, after.listed, brokerTestProject)
+	case after.project == nil || *after.project != brokerTestProject:
+		t.Errorf("after the approve-only token's request (answered %d) %s holds project %v, want %s",
+			response.Code, brokerTestSession, after.project, brokerTestProject)
+	case after.at == nil || row.at == nil || !after.at.Equal(*row.at):
+		t.Errorf("the approve-only token's request moved %s's listed_at from %v to %v, want it where the ordinary token left it",
+			brokerTestSession, row.at, after.at)
+	}
+}
+
 // tokenDigest is the digest recordSessionProject keys a token by: the hex SHA-256 of the token the
 // request presents, which the rigs here present as the token's own name.
 func tokenDigest(token string) string {

@@ -16,8 +16,8 @@
 --   no lock on the issue, for search_coverage_issues alone (below).
 -- - dispatch_keys_from_check_result() sets a retraction's project_key and target_project_key to its
 --   result's two issues' projects, read through check_results.issue_key and check_issue_key.
--- - dispatch_keys_of_write_suggestion() sets project_key to the source's project (its issue, else
---   its document's, else its ask's) and target_project_key to the suggested item's
+-- - dispatch_keys_of_write_suggestion() sets project_key to the source's project
+--   (dispatch_project_of_suggestion_source) and target_project_key to the suggested item's
 --   (dispatch_project_of_item), null for an item that holds no project.
 -- - dispatch_keys_of_word_question() keeps a row with a project keyed by that column and owns a row
 --   of none: by `person:<person>`, its one party, or by `deployment`, with no party, where person is
@@ -29,6 +29,10 @@
 --   block (`<owner>#<block>`) by its owner item; a component by the project its address names
 --   (`<project>/<component>`); a check result by its issue. Any other kind (a value, a URL, a
 --   person) holds no project, and the answer is null.
+-- - dispatch_project_of_suggestion_source(source issue, source document, source ask) is a
+--   suggestion's own project: its source issue's, else its source document's, else its source
+--   ask's. It is the one place that rule is written, and the trigger above, store.FillKeys' fill
+--   and census of write_suggestions, and the issue move's repair (20261217063010) all call it.
 -- - dispatch_session_owner(session_id) is a session's project, from its own row, or else its owner
 --   `session:<id>` and its parties: itself and each person session_owners ties it to.
 --
@@ -108,6 +112,17 @@ end $$;
 revoke execute on function public.dispatch_project_of_item(text, text) from public;
 grant execute on function public.dispatch_project_of_item(text, text) to dispatch_app;
 
+create function public.dispatch_project_of_suggestion_source(source_issue_key text, source_artifact_id uuid, source_ask_id uuid) returns text
+language sql stable security definer set search_path = pg_catalog, public
+as $$
+  select coalesce(
+    (select i.project_key from public.issues i where i.key = $1),
+    public.dispatch_project_of_item('document', $2::text),
+    public.dispatch_project_of_item('ask', $3::text))
+$$;
+revoke execute on function public.dispatch_project_of_suggestion_source(text, uuid, uuid) from public;
+grant execute on function public.dispatch_project_of_suggestion_source(text, uuid, uuid) to dispatch_app;
+
 create function public.dispatch_session_owner(session_id text, out project_key text, out owner text, out parties text[])
 language sql stable security definer set search_path = pg_catalog, public
 as $$
@@ -174,10 +189,8 @@ begin
       case when new.suggested_kind = 'issue' then new.suggested_id end)
   order by i.key
   for key share;
-  new.project_key := coalesce(
-    (select i.project_key from public.issues i where i.key = new.source_issue_key),
-    public.dispatch_project_of_item('document', new.source_artifact_id::text),
-    public.dispatch_project_of_item('ask', new.source_ask_id::text));
+  new.project_key := public.dispatch_project_of_suggestion_source(
+    new.source_issue_key, new.source_artifact_id, new.source_ask_id);
   new.target_project_key := public.dispatch_project_of_item(new.suggested_kind, new.suggested_id);
   return new;
 end $$;

@@ -109,19 +109,15 @@ var keyFills = []keyFill{
 		Fill: keysetFill("write_suggestions", []string{"id::uuid"},
 			[]string{"source_issue_key", "source_artifact_id", "source_ask_id", "suggested_kind", "suggested_id"},
 			`project_key = keys.project_key, target_project_key = keys.target_project_key`,
-			`cross join lateral (select coalesce(
-					(select i.project_key from public.issues i where i.key = b.source_issue_key),
-					public.dispatch_project_of_item('document', b.source_artifact_id::text),
-					public.dispatch_project_of_item('ask', b.source_ask_id::text)) as project_key,
+			`cross join lateral (select public.dispatch_project_of_suggestion_source(
+					b.source_issue_key, b.source_artifact_id, b.source_ask_id) as project_key,
 				public.dispatch_project_of_item(b.suggested_kind, b.suggested_id) as target_project_key) keys`,
 			`t.project_key is null and t.target_project_key is null
 				and (keys.project_key is not null or keys.target_project_key is not null)`),
 		Census: `select count(*) from public.write_suggestions t
 			where t.project_key is null
-				or t.project_key is distinct from coalesce(
-					(select i.project_key from public.issues i where i.key = t.source_issue_key),
-					public.dispatch_project_of_item('document', t.source_artifact_id::text),
-					public.dispatch_project_of_item('ask', t.source_ask_id::text))
+				or t.project_key is distinct from public.dispatch_project_of_suggestion_source(
+					t.source_issue_key, t.source_artifact_id, t.source_ask_id)
 				or t.target_project_key is distinct from public.dispatch_project_of_item(t.suggested_kind, t.suggested_id)`,
 	},
 	{

@@ -267,6 +267,7 @@ go_test(
         "row_security_privileges_test.go",
         "row_security_test.go",
         "runner_state_test.go",
+        "search_coverage_owner_test.go",
         "search_index_config_test.go",
         "search_indexes_test.go",
         "search_items_document_bound_test.go",

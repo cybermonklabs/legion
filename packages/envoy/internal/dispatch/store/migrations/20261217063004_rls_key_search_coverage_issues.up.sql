@@ -18,10 +18,13 @@
 -- new project at the issue's next refresh that writes the row, which this trigger re-derives the
 -- key on, or at the coverage recount's next pass, whose find of stale rows (embedqueue's
 -- staleIssueKeys) finds a row whose key is not its issue's and re-keys it (rekeyIssueStates): the
--- refresh writes no row whose computed values are unchanged. No restricted request reads this
--- table: its only readers are embedqueue's counts and coverage loops, and the coverage route
--- answers 404 to any caller who may not read every project before it reads a count
--- (api/search_coverage.go:36-58).
+-- refresh writes no row whose computed values are unchanged. A row left on the old key is
+-- invisible to no reader of this table: its readers are embedqueue's counts and coverage loops,
+-- and the coverage route answers 404 to any caller who may not read every project before it reads
+-- a count (api/search_coverage.go:36-58). It is written by a restricted request, which runs the
+-- refresh inside its own transaction, so the refresh runs as its owner from 20261218001200: under
+-- the policy flip slice 2 makes, a writer of another project would find no row where this one
+-- stands and its loop would never end.
 --
 -- Catalog changes alone: the column has no default, so adding it writes one pg_attribute row under
 -- a brief ACCESS EXCLUSIVE on the table, and the trigger takes SHARE ROW EXCLUSIVE and reads no row.

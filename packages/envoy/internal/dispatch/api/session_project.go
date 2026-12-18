@@ -93,6 +93,14 @@ const recordSessionProjectQuery = `
 // the few the as-of rule admits (api/as_of_equality_test.go, asOfReadWrites). The session's next
 // request on a credential that may write records it.
 //
+// An approve-only token writes nothing either (model.Credential.ApproveOnly). The broker mints it
+// for a person's approve grant from the sign-in's session less its projects
+// (cipher/oauth's grantApprove), so it names no project at all, and the broker mints a new one
+// through the grant's life, each newer than the tokens that carry the session's real list. A row
+// written for it would therefore list the session as a session of no project until an older
+// token's list could no longer replace it, which is never. The session's project and list are its
+// ordinary tokens' to write.
+//
 // A write that fails writes no memory, so the next request tries again: a refusal is not always
 // permanent (a token can name a project before Dispatch holds its row, which the foreign key
 // refuses until that project exists). The request it rides on is answered without it, and waits
@@ -103,7 +111,7 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, minted
 	if s.deps.Store == nil || credential == nil || credential.Session == "" {
 		return
 	}
-	if credential.ReadOnly || !credential.Cut.IsZero() || queryNamesAsOf(r.URL.RawQuery) {
+	if credential.ReadOnly || credential.ApproveOnly || !credential.Cut.IsZero() || queryNamesAsOf(r.URL.RawQuery) {
 		return
 	}
 	ctx := r.Context()
