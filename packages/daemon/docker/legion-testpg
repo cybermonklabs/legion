@@ -352,12 +352,15 @@ start() {
 		# the next start makes the cluster again.
 		if [ ! -f "$data/PG_VERSION" ]; then
 			rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
-			# --locale-provider=icu with en-US sorts text the way CI's en_US.utf8 databases
-			# do: a suite whose ORDER BY output is a fixture would otherwise pass here and
-			# fail there on C collation. --username keeps the OS user as the superuser; the
-			# DSN's role is made below, with no superuser rights.
+			# --locale=en_US.UTF-8 with the libc provider sorts text as the deployment's
+			# databases (Cloud SQL's default en_US.UTF8) and CI's (the ci image's en_US.utf8)
+			# do: glibc's collation, which passes over a hyphen and other punctuation at the
+			# first levels, where ICU's en-US and C compare it, so a test of the database's
+			# order of two ids would otherwise read another order here than there.
+			# --username keeps the OS user as the superuser; the DSN's role is made below,
+			# with no superuser rights.
 			"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
-				--auth-host=trust --encoding=UTF8 --locale-provider=icu --icu-locale=en-US \
+				--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale=en_US.UTF-8 \
 				--no-sync > "$log" 2>&1 ||
 				die "initdb failed; $log holds its output"
 			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
