@@ -667,8 +667,9 @@ _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
 _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 
-# The host browser targets that run through bazel/bun/runner.sh (bun_script_test), each in a copy
-# of the files it declares with the declared install's node_modules. _HOST_BROWSER_BEFORE runs
+# The host browser targets, which run in the sandbox through bazel/bun/runner.sh (bun_script_test),
+# each in a copy of the files it declares with the declared install's node_modules, so Bazel may
+# reuse a result whose inputs did not change. _HOST_BROWSER_BEFORE runs
 # first in that copy and builds what Playwright's Node resolution reads, which no file of the tree
 # holds: the API documents the install's postinstall would assemble (GEN_API) and contracts' dist/
 # (the harness lane's `before`). _HOST_BROWSER_TOOLS are what the stacks run beside the built
@@ -677,7 +678,9 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # from.
 # The tree's PGBIN is what each target's script hands the harness as DISPATCH_E2E_PG_BIN
 # (e2e/harness-postgres.ts's binaries provider), and its psql is first on PATH. So such a target
-# reads no job service, no Docker image, no browser a leg installs and no network.
+# reads no job service, no Docker image, no browser a leg installs and no network: it carries
+# neither no-sandbox nor requires-network, so the test macros make it no external test, and the
+# daily run with no cache compares it.
 _HOST_BROWSER_BEFORE = GEN_API + "\ncd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
@@ -1135,8 +1138,6 @@ bun_script_test(
     ],
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1236,8 +1237,6 @@ bun_script_test(
     tags = [
         "exclusive",
         "merge-group-placement",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
