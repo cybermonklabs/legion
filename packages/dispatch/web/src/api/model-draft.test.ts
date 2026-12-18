@@ -145,14 +145,20 @@ test("a null path drops the draft, so the same path read again starts with none"
 });
 
 // A run whose process stopped sends no event, so the end frame is the caller's one word that the
-// run ended: the caller reads how. The end frame takes the draft with it, so the draft does not
-// outlive its run while the caller's read still says it runs. A stream that goes, or one the hook
-// stops, says nothing of the end.
-test("the end frame drops the draft and tells the caller the run ended, and a drop or a stop does not tell it", async () => {
+// run ended: the caller reads how. The draft stays until that read has landed, the promise the
+// caller answers settling, so the page goes from the last draft to what the read says; then it
+// goes, so it does not outlive its run where the read still says it runs. A stream that goes, or
+// one the hook stops, says nothing of the end.
+test("the end frame tells the caller the run ended and keeps the draft until the caller's read lands, and a drop or a stop does not tell it", async () => {
   holdReads();
   const ends: string[] = [];
+  const read = Promise.withResolvers<void>();
   const hook = renderHook(
-    ({ path }) => useModelDraft<Draft>(path, () => ends.push(path ?? "none")),
+    ({ path }) =>
+      useModelDraft<Draft>(path, () => {
+        ends.push(path ?? "none");
+        return read.promise;
+      }),
     { initialProps: { path: "/api/v1/asks/a/rewrite/stream" as string | null } }
   );
   try {
@@ -161,6 +167,13 @@ test("the end frame drops the draft and tells the caller the run ended, and a dr
     await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship" }));
     act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
     await waitFor(() => expect(ends).toEqual(["/api/v1/asks/a/rewrite/stream"]));
+    // Nothing signals that the draft stays, so the test gives the hook's promise chain a turn, in
+    // which a draft the end frame dropped would go, before it reads the draft.
+    const turn = Promise.withResolvers<void>();
+    setTimeout(turn.resolve, 0);
+    await act(() => turn.promise);
+    expect(hook.result.current).toEqual({ body: "Ship" });
+    await act(async () => read.resolve());
     await waitFor(() => expect(hook.result.current).toBeUndefined());
 
     // A stream that goes before its end: its draft goes, and the caller hears nothing.

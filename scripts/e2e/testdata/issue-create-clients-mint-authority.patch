@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -1883,7 +1883,7 @@
+@@ -2176,7 +2176,7 @@
  			return
  		}
  		for _, scope := range scopes {
@@ -9,12 +9,18 @@
  				refuseMissingScope(w, r, scope, fmt.Sprintf(
  					"this request's credential does not hold the %s scope, which this route requires", scope))
  				return
-@@ -2271,7 +2271,7 @@
+@@ -2573,8 +2573,14 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
--	if !actor.Credential.Holds(model.ScopePerson) {
-+	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+ 	person, holds := personLogin(actor)
++	if !holds && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens") {
++		person, holds = model.CanonicalLogin(actor.ID), true
++		if actor.Owner != nil {
++			person = model.CanonicalLogin(*actor.Owner)
++		}
++	}
+ 	if !holds {
  		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
  			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
  		return model.Actor{}, false

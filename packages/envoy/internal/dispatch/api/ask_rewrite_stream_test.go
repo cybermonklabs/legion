@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // ageHeartbeat dates the ask id's run back by age, its start and its heartbeat both, as that much
@@ -293,7 +294,7 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 		t.Fatalf("leave a draft on the run: %v", err)
 	}
 	served := httptest.NewServer(rig.handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	request, err := http.NewRequest(http.MethodGet, served.URL+"/api/v1/asks/"+id+"/rewrites/stream", nil)
 	if err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { api } from "../../api/client";
-import type { Ask, TextRewrite } from "../../api/types";
+import type { Ask, AskRead, TextRewrite } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
@@ -71,6 +71,14 @@ function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
 }
 
+/** Lets the turns after an act run, so what the card draws is what its settled reads and timers
+ *  leave. */
+async function turns(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 0);
+  await act(() => promise);
+}
+
 // While the model writes the rewrite, the card draws the question so far in place of the
 // question, and the options as they are, until the read carries the rewrite.
 test("Rewrite draws the model's draft as the question while it runs, then the rewrite", async () => {
@@ -110,11 +118,15 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship today?" })));
     expect(await card().findByText("Ship today?")).toBeTruthy();
 
-    // The stream's end drops the draft: the card draws the question as its read holds it until
-    // the read says how the run ended.
+    // The stream's end reads the ask again, and the card keeps the draft while that read is out:
+    // it goes from the draft to what a read says of how the run ended, here the host's.
+    getAsk.mockReturnValue(Promise.withResolvers<AskRead>().promise);
+    const readsBefore = getAsk.mock.calls.length;
     act(() => streams.reads[0]?.give(END_FRAME));
-    expect(await card().findByText(ask.question)).toBeTruthy();
-    expect(card().queryByText("Ship today?")).not.toBeInTheDocument();
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
+    await turns();
+    expect(card().getByText("Ship today?")).toBeTruthy();
+    expect(card().queryByText(ask.question)).not.toBeInTheDocument();
     const rewritten = "Ship it today, or hold it a week?";
     rerender(
       keyedCard({
@@ -127,6 +139,71 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     expect(card().queryByText("Ship today?")).not.toBeInTheDocument();
     expect(streams.reads).toHaveLength(1);
   } finally {
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+// The read the end frame makes is the page's read of how the run ended: the card goes from the
+// last draft to the rewrite as that read lands, and draws the agent's question at no moment
+// between, though Dispatch sends the end frame before the page can read the rewritten ask.
+test("the end frame keeps the draft until the read of the rewritten ask lands", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: "2026-10-08T00:04:00Z",
+      by: "person",
+      original: agentWording,
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(keyedCard(ask));
+  const questionDrawn: number[] = [];
+  const watch = new MutationObserver(() => {
+    if (card().queryByText(ask.question) !== null) questionDrawn.push(performance.now());
+  });
+  try {
+    await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship it today?" })));
+    expect(await card().findByText("Ship it today?")).toBeTruthy();
+    const rewritten = openAsk({
+      question: "Ship it today, or hold it a week?",
+      rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewritten" },
+    });
+    const read = Promise.withResolvers<AskRead>();
+    getAsk.mockReturnValue(read.promise);
+    watch.observe(screen.getByTestId(`ask-${ask.id}`), {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    const readsBefore = getAsk.mock.calls.length;
+    act(() => streams.reads[0]?.give(END_FRAME));
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
+    await turns();
+    expect(card().getByText("Ship it today?")).toBeTruthy();
+
+    // The read lands, and the host draws what it says.
+    act(() => {
+      read.resolve(thread(rewritten));
+      rerender(keyedCard(rewritten));
+    });
+    expect(await card().findByText(rewritten.question)).toBeTruthy();
+    await turns();
+    expect(card().queryByText("Ship it today?")).not.toBeInTheDocument();
+    expect(questionDrawn).toEqual([]);
+  } finally {
+    watch.disconnect();
     view.unmount();
     streams.readStream.mockRestore();
     rewriteAsk.mockRestore();
@@ -317,8 +394,8 @@ test("a draft stream that ends while the read still says rewriting reads the ask
 
 // The stream ends at its time limit while the run still goes on, or once another person's new
 // run took the row before the read the end makes returns: that read still says a rewrite runs.
-// The end frame drops the draft all the same, so a run's draft never outlives the run: the card
-// draws the question as the read holds it.
+// Once that read has landed the draft goes all the same, so a run's draft never outlives the run:
+// the card draws the question as the read holds it.
 test("the end frame drops the draft though the ask's read still says a rewrite runs", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
