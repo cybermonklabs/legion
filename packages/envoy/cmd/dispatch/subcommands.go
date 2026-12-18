@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationversions"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -351,7 +352,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 }
 
 // openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
+// binary's migrations are not all applied (migrationversions.CheckVersions, which migrates nothing and reads
 // in a read-only transaction), it refuses on out under the subcommand's label, since applying
 // them is a write; otherwise it opens the store and installs its block schema, as openMigrated
 // does after its migration run. The caller closes the returned store's pool.
@@ -362,7 +363,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := migrationversions.CheckVersions(ctx, storeVersions(), databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false

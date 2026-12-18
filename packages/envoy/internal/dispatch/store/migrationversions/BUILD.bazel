@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "migrationversions",
+    srcs = ["versions.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/migrationversions",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

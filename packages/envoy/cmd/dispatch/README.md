@@ -3942,7 +3942,7 @@ So a pull request that edits a migration the previous release holds, with its re
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.
 A migration edited in place after this runner's first release needs its replaces line, which the pre-merge check requires.
 `DATABASE_URL=<url> envoy-dispatch versions`, run as a one-off task of the image about to roll out, reads in a read-only transaction what that image's next boot would do with each row, and exits 1 when a recorded version has no file, a row would be refused, or the table records nothing on the connection's `search_path`, which it reports as `NOTHING CHECKED` rather than as a clean check (`pgmigrate.CheckVersions`); a `search_path` that names no schema is an error, exit 2.
-`envoy-dispatch versions` (`store.CheckVersions`) does not apply the migration runner's public-schema guard ("Database migrations" above).
+`envoy-dispatch versions` (`migrationversions.CheckVersions`) does not apply the migration runner's public-schema guard ("Database migrations" above).
 It rejects a null `current_schema()`, but an existing non-public schema is not itself a refusal, since it judges recorded identities rather than requiring `public`.
 A passing check does not establish the runner's public-schema requirement: check the effective schema separately with the query in "Database migrations".
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
