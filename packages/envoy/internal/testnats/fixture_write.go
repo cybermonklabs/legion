@@ -38,21 +38,30 @@ import (
 //
 // So write must be one whose second landing leaves what its first did: a put of the same value,
 // a delete, a write that reads what it writes over. The wait's one bound is the test's deadline
-// (until), whose failure names what was written and the last answer.
+// (until), whose failure names what was written and the last answer. Each send after the first
+// is logged with the answer of the one before it, so a test's log shows a write sent again.
 func AwaitWrite(t testing.TB, what string, write func(context.Context) error) error {
 	t.Helper()
+	var last error
+	sends := 0
 	return AwaitReply(t, what, func(wait time.Duration) error {
+		sends++
+		if sends > 1 {
+			t.Logf("testnats: sending %s again (send %d): the one before it drew no answer within %s: %v", what, sends, wait, last)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		for {
 			err := write(ctx)
 			if !noStreamTook(err) {
+				last = err
 				return err
 			}
 			if ctx.Err() != nil {
 				// No stream took the write within this send's wait: a send with no answer, which
 				// keeps the answer it last drew, so a wait that gives up names it.
-				return fmt.Errorf("%w; the last send was answered: %w", ctx.Err(), err)
+				last = fmt.Errorf("%w; the last send was answered: %w", ctx.Err(), err)
+				return last
 			}
 		}
 	})
