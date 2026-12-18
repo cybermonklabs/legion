@@ -79,8 +79,14 @@ func (v verifiedHistory) check() error {
 // cannot read or parse is logged and ignored, so the next check reads the clone's whole history; no
 // file is no record.
 func (c *cache) loadVerified() {
-	left, _ := filepath.Glob(filepath.Join(c.opts.Root, historyCheckPrefix+"*"))
-	for _, dir := range left {
+	// The root is listed, not globbed: a root whose name holds a pattern's characters (cache[1])
+	// would otherwise match a sibling and miss its own.
+	entries, _ := os.ReadDir(c.opts.Root)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), historyCheckPrefix) {
+			continue
+		}
+		dir := filepath.Join(c.opts.Root, entry.Name())
 		if err := os.RemoveAll(dir); err != nil {
 			c.opts.Log("remove the history check a killed process left at " + dir + ": " + oneLine(err))
 		}

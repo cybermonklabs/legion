@@ -368,6 +368,30 @@ func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	}
 }
 
+// A cache removes the history checks a killed process left in its own root, read literally: a root
+// named like a pattern (cache[1]) has its own removed, and a sibling the pattern would match
+// (cache1) keeps its.
+func TestALeftHistoryCheckIsRemovedUnderTheRootAlone(t *testing.T) {
+	parent := t.TempDir()
+	root, sibling := filepath.Join(parent, "cache[1]"), filepath.Join(parent, "cache1")
+	own, theirs := filepath.Join(root, historyCheckPrefix+"killed"), filepath.Join(sibling, historyCheckPrefix+"killed")
+	for _, dir := range []string{own, theirs} {
+		if err := os.MkdirAll(filepath.Join(dir, "repo.git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := testOptions(t, newTestRunner(t, newRemote(t)))
+	opts.Root = root
+	opts.Log = (&syncLog{}).log
+	cacheOn(t, opts).loadVerified()
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Errorf("the check left in the root at %s is still there (%v)", own, err)
+	}
+	if _, err := os.Stat(theirs); err != nil {
+		t.Errorf("the check left beside the root at %s is gone: %v", theirs, err)
+	}
+}
+
 // A default branch whose name ends in .pack is a ref, not a pack: the record the cache writes of its
 // history names the clone's packs alone, so a cache made again on the volume reads it back and
 // vouches with no new check.
