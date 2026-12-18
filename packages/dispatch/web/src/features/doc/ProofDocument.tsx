@@ -538,6 +538,7 @@ export function ProofDocument({
     }
   }, [artifact.id, artifact.name, artifact.slug, owner]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `isClosed` is what this reset is of: a close or a reopen drops the refusal the closed document's last Comment gave, and the reset reads nothing of it.
   useEffect(() => {
     setQuoteRefusal(undefined);
   }, [isClosed]);
