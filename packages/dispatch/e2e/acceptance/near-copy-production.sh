@@ -4,7 +4,9 @@
 # project for one window, and its `read_ms` and its `reason`.
 #
 # Inputs: FROM and TO, each UTC to the second (YYYY-MM-DDTHH:MM:SSZ), the window the route reads;
-# READ_P95, the bound of the p95 of `read_ms` in ms (default 100). The `dispatch` command on PATH
+# READ_P95, the bound of the p95 of `read_ms` in ms (default 100); MIN_N, the fewest checks a
+# verdict reads (default 200, as writes-production.sh: a bound share of at most 0.5% cannot be
+# shown on fewer than 200 checks). The `dispatch` command on PATH
 # reads, as the account and Dispatch it is configured with: `dispatch projects` lists the
 # projects (the first word of each line), and for each `dispatch api --path
 # '/api/v1/near-copy-checks?project=<key>&from=<FROM>&to=<TO>&limit=500[&after=<next_after>]'`
@@ -18,11 +20,13 @@
 # read_ms_p50=<ms> read_ms_p95=<ms> bound=<pct>%`, `-` for each value no check gives; then the
 # line of every project together, `all from=<t> to=<t> projects=<k> n=<n> timed=<m>
 # read_ms_p50=<ms> read_ms_p95=<ms> bound=<pct>% verdict=<PASS|OVER|UNKNOWN>`. PASS is a p95 at
-# most READ_P95 and a bound share at most 0.5%.
+# most READ_P95 and a bound share at most 0.5%. Fewer than MIN_N checks is UNKNOWN, written
+# `verdict=UNKNOWN: <n> checks, fewer than <MIN_N>`: an empty set, or a handful, is never PASS.
 #
-# Exit codes: 0 PASS; 1 OVER; 2 the look cannot measure (no check in the window, `UNKNOWN: 0
-# checks`; an input unset or malformed; a project list or a page the command does not answer,
-# since a reading that leaves out a project is not the gate's); 3 a window that has not ended.
+# Exit codes: 0 PASS; 1 OVER; 2 the look cannot measure (fewer than MIN_N checks in the window, or
+# none that records its read_ms; an input unset or malformed; a project list or a page the command
+# does not answer, since a reading that leaves out a project is not the gate's); 3 a window that
+# has not ended.
 #
 # Usage: FROM=2026-12-10T23:00:00Z TO=2026-12-17T23:00:00Z \
 #   bash packages/dispatch/e2e/acceptance/near-copy-production.sh
@@ -32,7 +36,7 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: FROM=<time> TO=<time> [READ_P95=<ms>] near-copy-production.sh
+Usage: FROM=<time> TO=<time> [READ_P95=<ms>] [MIN_N=<checks>] near-copy-production.sh
        (each time UTC to the second, YYYY-MM-DDTHH:MM:SSZ)
 USAGE
 }
@@ -50,6 +54,8 @@ to_s="$epoch_s"
 readonly from_s to_s
 readonly read_p95="${READ_P95:-100}"
 [[ "$read_p95" =~ ^[0-9]+$ ]] || cannot_measure "READ_P95 is $read_p95, not a whole number of ms"
+readonly min_n="${MIN_N:-200}"
+[[ "$min_n" =~ ^[1-9][0-9]*$ ]] || cannot_measure "MIN_N is $min_n, not a whole number above 0"
 if (($(now) < to_s)); then
   printf 'the window from %s to %s has not ended: read again at or after %s\n' "$from" "$to" "$to"
   exit 3
@@ -114,8 +120,8 @@ done
 jq -r '"\(.read_ms) \(.reason)"' "$work/checks" >"$work/all"
 read -r n timed p50 p95 bound < <(summary "$work/all")
 line="all from=$from to=$to projects=${#projects[@]} n=$n timed=$timed read_ms_p50=$p50 read_ms_p95=$p95 bound=$(share "$bound" "$n")"
-if ((n == 0)); then
-  printf '%s verdict=UNKNOWN: 0 checks\n' "$line"
+if ((n < min_n)); then
+  printf '%s verdict=UNKNOWN: %s checks, fewer than %s\n' "$line" "$n" "$min_n"
   exit 2
 fi
 if ((timed == 0)); then

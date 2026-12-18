@@ -422,10 +422,13 @@ hold_roles() {
   pass "$section" "gave the roles of $issue: $*"
 }
 
-# The looks at production, priorities-production.sh, priority-list-production.sh and
-# priority-page-production.sh, share what follows: each reads Dispatch's access log in
-# production's container logs, and only once production's fleet serves a commit that carries
-# MERGE_SHA. A look that cannot measure prints why on stderr and exits 2, as a refusal above does;
+# The looks at production, priorities-production.sh, priority-list-production.sh,
+# priority-page-production.sh, writes-production.sh and near-copy-production.sh, share what
+# follows. The first four read Dispatch's access log in production's container logs: the three
+# priority looks, and writes-production.sh under MERGE_SHA, only once production's fleet serves a
+# commit that carries MERGE_SHA. near-copy-production.sh reads the near-copy gate's own records.
+# A look that cannot measure
+# prints why on stderr and exits 2, as a refusal above does;
 # a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`
 # and `work`, `fleet_commit` its `base` and `work`, `carries` its `merge` (MERGE_SHA, checked) and
 # `work`, `container_log`, through which `access_log` reads, its `work` and LOGGING_PROJECT,

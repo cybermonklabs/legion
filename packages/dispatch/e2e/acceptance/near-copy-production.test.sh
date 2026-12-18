@@ -74,7 +74,7 @@ printf '{"checks":[]}' >"$scratch/paged/B.first.json"
 case_ "every page of every project; a bound share over 0.5% is OVER" paged 1 \
   "project=A n=5 timed=4 read_ms_p50=20 read_ms_p95=2000 bound=20.0%
 project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
-all $window projects=2 n=5 timed=4 read_ms_p50=20 read_ms_p95=2000 bound=20.0% verdict=OVER"
+all $window projects=2 n=5 timed=4 read_ms_p50=20 read_ms_p95=2000 bound=20.0% verdict=OVER" MIN_N=5
 
 production fast
 printf '{"checks":[%s,%s,%s]}' "$(check 10 null)" "$(check 20 null)" "$(check 30 null)" \
@@ -83,11 +83,37 @@ printf '{"checks":[],"next_after":null}' >"$scratch/fast/B.first.json"
 case_ "a p95 at READ_P95 and no bound passes" fast 0 \
   "project=A n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0%
 project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
-all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=PASS" READ_P95=30
+all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=PASS" READ_P95=30 MIN_N=3
 case_ "a p95 over READ_P95 is OVER" fast 1 \
   "project=A n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0%
 project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
-all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=OVER" READ_P95=29
+all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=OVER" READ_P95=29 MIN_N=3
+case_ "fewer checks than MIN_N: UNKNOWN, never PASS" fast 2 \
+  "project=A n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0%
+project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
+all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=UNKNOWN: 3 checks, fewer than 200" READ_P95=30
+
+# bounded NAME BOUND: a case of 200 checks of A, BOUND of them stopped at the gate's 2 s bound and
+# the rest read in 10 ms, so the p95 (the 190th) is 10 ms whatever the bound share.
+bounded() {
+  local i checks=''
+  production "$1"
+  for ((i = 1; i <= 200; i++)); do
+    if ((i <= $2)); then checks+="$(check 2000 '"bound"'),"; else checks+="$(check 10 null),"; fi
+  done
+  printf '{"checks":[%s]}' "${checks%,}" >"$scratch/$1/A.first.json"
+  printf '{"checks":[]}' >"$scratch/$1/B.first.json"
+}
+bounded bound1 1
+case_ "a bound share of 0.5% passes" bound1 0 \
+  "project=A n=200 timed=200 read_ms_p50=10 read_ms_p95=10 bound=0.5%
+project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
+all $window projects=2 n=200 timed=200 read_ms_p50=10 read_ms_p95=10 bound=0.5% verdict=PASS"
+bounded bound2 2
+case_ "a bound share over 0.5% is OVER beside a p95 within READ_P95" bound2 1 \
+  "project=A n=200 timed=200 read_ms_p50=10 read_ms_p95=10 bound=1.0%
+project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
+all $window projects=2 n=200 timed=200 read_ms_p50=10 read_ms_p95=10 bound=1.0% verdict=OVER"
 
 production empty
 printf '{"checks":[]}' >"$scratch/empty/A.first.json"
@@ -95,7 +121,7 @@ printf '{"checks":[]}' >"$scratch/empty/B.first.json"
 case_ "no check in the window: UNKNOWN, never PASS" empty 2 \
   "project=A n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
 project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
-all $window projects=2 n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=- verdict=UNKNOWN: 0 checks"
+all $window projects=2 n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=- verdict=UNKNOWN: 0 checks, fewer than 200"
 
 production refused
 cp "$scratch/fast/A.first.json" "$scratch/refused/A.first.json"
