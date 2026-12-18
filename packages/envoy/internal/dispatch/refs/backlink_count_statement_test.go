@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,14 +19,20 @@ var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
 
 // The issue's count reads buffers in proportion to the sources it counts, not to their square nor
 // to every tuple's history. The seed is one issue cited by 3,000 blocks of 2,500 documents, each
-// block's mention stated twice in the store and carried by its block_refs row, and by each of the
-// 2,500 documents' own mentions, which the blocks hold; beside it, 10,000 other issues cited twice
-// each, so the planner's statistics read a cited issue as the few rows production's do. The count
-// answers 3,000, and `EXPLAIN (ANALYZE, BUFFERS)` of it reads at most issueCountBuffers under a
-// custom plan and under a generic one. Main's statement at 16d6d3e2, which tests each tuple for
-// being its relation's newest by sorting that relation's history, and runs the visibility test of
-// each held mention before dropping it, reads more than the bound under each: that is the control
-// the bound must fail.
+// block's node naming the issue's project, each block's mention stated twice in the store and
+// carried by its block_refs row, and by each of the 2,500 documents' own mentions, which the blocks
+// hold; beside it, 10,000 other issues cited twice each, so the planner's statistics read a cited
+// issue as the few rows production's do. The count answers 3,000, and `EXPLAIN (ANALYZE, BUFFERS)`
+// of it reads at most issueCountBuffers under a custom plan and under a generic one. Main's
+// statement at 16d6d3e2, which tests each tuple for being its relation's newest by sorting that
+// relation's history, and runs the visibility test of each held mention before dropping it, reads
+// more than the bound under each: that is the control the bound must fail.
+//
+// A person who sees every project, as every full member does while no project is private, is
+// counted the same 3,000 by a statement of their own (backlinkCountStatement), which reads at most
+// issueCountBuffers too and no more block_refs rows than the count of every project: its subtracted
+// count reads none of its rows for them. A person who sees no project is counted none, the control
+// that the subtracted count is live on this seed.
 func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -49,9 +56,9 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from cost_blocks`},
-		{"store the blocks' nodes", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
+		{"store the blocks' nodes, each naming its project", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, 'COST' from cost_blocks`},
 		{"state each block's mention twice", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'mentions', 'issue', 'COST-1', now(), '{"kind":"user","id":"alice"}', 0, true
@@ -88,6 +95,20 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if counts["COST-1"] != 3000 {
 		t.Fatalf("the issue's count = %d; the seed's 3,000 blocks cite it once each, and their documents' own mentions are held", counts["COST-1"])
 	}
+	everyProject := model.Viewer{Person: "alice", Open: true, Sees: []string{"COST"}}
+	for _, person := range []struct {
+		name  string
+		reads model.Viewer
+		want  int
+	}{{"sees every project", everyProject, 3000}, {"sees no project", model.Viewer{Person: "alice", Open: true, Sees: []string{}}, 0}} {
+		counts, err := BacklinkCounts(ctx, database.Pool, reader, person.reads, "issue", []string{"COST-1"}, nil)
+		if err != nil {
+			t.Fatalf("count the issue's backlinks for a person who %s: %v", person.name, err)
+		}
+		if counts["COST-1"] != person.want {
+			t.Fatalf("a person who %s is counted %d backlinks of the issue, want %d", person.name, counts["COST-1"], person.want)
+		}
+	}
 
 	statement, args, err := backlinkCountStatement(ctx, reader, *model.ServerViewer, "issue", []string{"COST-1"}, nil)
 	if err != nil {
@@ -102,6 +123,14 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	address := backlinkAddressShapes([]string{"COST-1"})[1]
 	types := []string{address.sqlType, "text[]", "jsonb"}
 	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
+	personStatement, personArgs, err := backlinkCountStatement(ctx, reader, everyProject, "issue", []string{"COST-1"}, nil)
+	if err != nil {
+		t.Fatalf("build the issue's count for a person who sees every project: %v", err)
+	}
+	// The person's statement binds their projects last, as the visibility argument.
+	personReads, _ := personArgs[len(personArgs)-1].([]byte)
+	personTypes := append(slices.Clone(types), "jsonb")
+	personLiterals := append(slices.Clone(literals), `'`+string(personReads)+`'::jsonb`)
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
@@ -149,7 +178,30 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			t.Errorf("main's statement at 16d6d3e2 under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
 				mode, atMain, issueCountBuffers[mode], explaintest.Outline(t, atMainPlan))
 		}
+		personRead, personPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_person", personStatement, personTypes, personLiterals, personArgs...)
+		t.Logf("the issue's count for a person who sees every project under its %s plan reads %.0f buffers", mode, personRead)
+		if personRead > issueCountBuffers[mode] {
+			t.Errorf("the issue's count for a person who sees every project under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
+				mode, personRead, issueCountBuffers[mode], explaintest.Outline(t, personPlan))
+		}
+		if person, every := blockRefsRowsRead(t, personPlan), blockRefsRowsRead(t, plan); person > every {
+			t.Errorf("the issue's count for a person who sees every project under its %s plan reads %.0f block_refs rows, more than the %.0f the count of every project reads: its subtracted count reads rows for a caller who sees every project:\n%s",
+				mode, person, every, explaintest.Outline(t, personPlan))
+		}
 	}
+}
+
+// blockRefsRowsRead is how many rows the scans of block_refs in plan answered, over every loop of
+// each: a scan the plan never ran answers none.
+func blockRefsRowsRead(t *testing.T, plan json.RawMessage) float64 {
+	t.Helper()
+	var rows float64
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "block_refs" {
+			rows += node.Rows * max(node.Loops, 1)
+		}
+	}
+	return rows
 }
 
 // askCountBuffers is, for each plan, the most shared buffers the count of six asks may read on

@@ -3,9 +3,11 @@
 // reference_targets_private_project_test.go holds reference-targets: a references read of a record
 // of a private project, by its backlinks or by its links, answers a caller that does not read the
 // project exactly as the same read of a record no row holds; an edge whose far node is a record of
-// such a project is no edge of a read of a public record; and no backlink count the issue and ask
-// reads answer counts such an edge. The owner and the person the project's access list names are
-// the control of each. The rig is private_project_documents_test.go's.
+// such a project is no edge of a read of a public record; no backlink count the issue and ask reads
+// answer counts such an edge; and the count of an ask in an event's payload, which every reader of
+// the event shares, counts no edge of a private project but the event's own. The owner and the
+// person the project's access list names are the control of each. The rig is
+// private_project_documents_test.go's.
 package api
 
 import (
@@ -210,6 +212,66 @@ func TestABacklinkCountHoldsNoEdgeOfAPrivateProject(t *testing.T) {
 			}
 			if counted := countIn(t, read.path, read.counted, answer); counted != owner-1 {
 				t.Errorf("GET %s, %s: %d backlinks of %s, want %d, the owner's %d less the private project's comment", read.path, caller.name, counted, read.counted, owner-1, owner)
+			}
+		}
+	}
+}
+
+// TestAnEventPayloadsAskCountHoldsNoEdgeOfAnotherPrivateProject: the referenced_by_count that the
+// public issue's ask carries in the payload of its event, in both versions of the public issue's
+// event feed, is one less than the owner's own read of the ask counts, for the owner, the listed
+// person and each caller that does not read the private project (deniedReaders) alike: the payload
+// is counted for what every reader of the event sees, so it leaves out the comment on the private
+// project's issue that mentions the ask. The owner's and the listed person's own reads of the ask
+// count that comment, the control that it is there to leave out. The event's own project is
+// counted: in the private issue's feed, an ask of the private issue carries in its payload the
+// mention from a comment on that issue, for the owner and the listed person.
+func TestAnEventPayloadsAskCountHoldsNoEdgeOfAnotherPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateReferencesRig(t)
+	askRead := "/api/v1/asks/" + rig.ask
+	own := countIn(t, askRead, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, askRead, nil, brokerTestPerson))
+	if listed := countIn(t, askRead, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, askRead, nil, listedPerson)); listed != own || own < 1 {
+		t.Fatalf("GET %s: the owner counts %d backlinks and the listed person %d, want the same count, holding the private project's comment", askRead, own, listed)
+	}
+	callers := rig.deniedReaders(t)
+	for _, feed := range []string{"/api/v1/issues/" + rig.public.issue + "/events", "/api/v2/issues/" + rig.public.issue + "/events"} {
+		for _, login := range projectReaders {
+			if counted := countIn(t, feed, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, login)); counted != own-1 {
+				t.Errorf("GET %s as %s: the ask's payload counts %d backlinks, want %d, the owner's own read's %d less the private project's comment", feed, login, counted, own-1, own)
+			}
+		}
+		for index, caller := range callers {
+			answer := rig.answer(caller, http.MethodGet, feed, "", "")
+			if answer.Code != http.StatusOK && index == 0 {
+				t.Fatalf("GET %s, %s: %d %s, want the feed the count is compared on", feed, caller.name, answer.Code, answer.Body.String())
+			}
+			if answer.Code != http.StatusOK {
+				continue
+			}
+			if counted := countIn(t, feed, rig.ask, answer); counted != own-1 {
+				t.Errorf("GET %s, %s: the ask's payload counts %d backlinks, want %d, the owner's own read's %d less the private project's comment", feed, caller.name, counted, own-1, own)
+			}
+		}
+	}
+
+	opened := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/asks", map[string]any{
+		"question": "Is the private issue cited?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, brokerTestPerson)
+	requireTaken(t, "ask on "+rig.private.issue, opened, http.StatusCreated)
+	privateAsk := decodeBody[model.Ask](t, opened).ID
+	noted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/comments",
+		map[string]any{"body": "The private note cites dispatch://" + rig.private.issue + "/ask/" + privateAsk + "."}, brokerTestPerson)
+	requireTaken(t, "comment on "+rig.private.issue, noted, http.StatusCreated)
+	privateAskRead := "/api/v1/asks/" + privateAsk
+	testwait.Until(t, "the owner's GET "+privateAskRead+" to count the private note", func() (struct{}, bool) {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, privateAskRead, nil, brokerTestPerson)
+		return struct{}{}, countIn(t, privateAskRead, privateAsk, answer) == 1
+	})
+	for _, feed := range []string{"/api/v1/issues/" + rig.private.issue + "/events", "/api/v2/issues/" + rig.private.issue + "/events"} {
+		for _, login := range projectReaders {
+			if counted := countIn(t, feed, privateAsk, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, login)); counted != 1 {
+				t.Errorf("GET %s as %s: the private ask's payload counts %d backlinks, want 1, the note on the event's own project", feed, login, counted)
 			}
 		}
 	}
