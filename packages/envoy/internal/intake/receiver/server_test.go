@@ -325,3 +325,22 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		require.Len(t, lines, refusals[route], "one %q line for each 431 under %s", receiver.RefusedLine, route)
 	}
 }
+
+// net/http answers a request whose Expect is not 100-continue with its own 417 before any handler
+// runs, in the request's own protocol: an HTTP/1.0 request's answer begins "HTTP/1.0 417". That
+// refusal is counted and logged as malformed, under the route its request line names, as an
+// HTTP/1.1 request's is (TestEveryRefusalReasonIsCountedAndLogged).
+func TestAnHTTP10RequestNetHTTPRefusesIsCountedAsMalformed(t *testing.T) {
+	t.Parallel()
+	served := newRouteRig(t, nil)
+	address := serveOnReceiverServer(t, served, clock.Real())
+	request := []byte("POST /webhook/github HTTP/1.0\r\nHost: a\r\nExpect: x-intake-test\r\nContent-Length: 2\r\n\r\n{}")
+	require.Equal(t, []int{http.StatusExpectationFailed}, exchange(t, address, request))
+	refusal := map[string]string{"route": "github", "hook": receiver.UnverifiedHook, "reason": string(receiver.Malformed)}
+	require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.RefusalsMetric, refusal),
+		"%s:\n%s", receiver.RefusalsMetric, served.registry.Text(receiver.RefusalsMetric))
+	lines := intaketest.LinesOf(t, served.logs, receiver.RefusedLine)
+	require.Len(t, lines, 1, "one %q line for the 417:\n%s", receiver.RefusedLine, served.logs.String())
+	require.Equal(t, string(receiver.Malformed), lines[0]["reason"])
+	require.Equal(t, "github", lines[0]["route"])
+}

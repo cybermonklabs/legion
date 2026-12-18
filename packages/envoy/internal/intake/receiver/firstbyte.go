@@ -56,9 +56,10 @@ type requestConnection struct {
 // path, with room to spare.
 const requestLineCap = 256
 
-// answerLine is how Go 1.27's net/http begins each answer it writes, its refusals of a request no
-// handler ran for among them.
-var answerLine = []byte("HTTP/1.1 ")
+// answerLines are how Go 1.27's net/http begins each answer it writes, its refusals of a request no
+// handler ran for among them: in HTTP/1.1, and in HTTP/1.0 where it answers an HTTP/1.0 request in
+// that request's own protocol (writeStatusLine), as its 417 for an Expect other than 100-continue.
+var answerLines = [][]byte{[]byte("HTTP/1.1 "), []byte("HTTP/1.0 ")}
 
 // CloseWrite preserves net/http's half-close when a refusal leaves an upload unread.
 func (c *requestConnection) CloseWrite() error {
@@ -108,7 +109,13 @@ func (c *requestConnection) Write(p []byte) (int, error) {
 // refusalStatus is the status of the answer p begins where that is a 4xx or 5xx status line, and
 // 0 otherwise.
 func refusalStatus(p []byte) int {
-	rest, ok := bytes.CutPrefix(p, answerLine)
+	var rest []byte
+	ok := false
+	for _, line := range answerLines {
+		if rest, ok = bytes.CutPrefix(p, line); ok {
+			break
+		}
+	}
 	if !ok || len(rest) < 4 || rest[3] != ' ' {
 		return 0
 	}

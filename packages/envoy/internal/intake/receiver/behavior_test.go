@@ -757,3 +757,19 @@ func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 		require.Equal(t, "equal", d.SenderID, "the delivery stored on %s", route)
 	}
 }
+
+// A refusal line written before the signature checks carries at most the first 128 bytes of the
+// unverified X-GitHub-Delivery in its sender_id: the signature covers no header, and the public
+// server reads up to 48 KiB of them.
+func TestAnUnverifiedDeliveryIDIsCutTo128BytesInItsRefusalLine(t *testing.T) {
+	t.Parallel()
+	rig := newRouteRig(t, nil)
+	id := strings.Repeat("0123456789", 20)
+	request := intaketest.GitHubRequest(t, "/webhook/github", "push", id, []byte(`{}`), nil)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("0", 64))
+	answer := rig.serve(request)
+	require.Equal(t, http.StatusUnauthorized, answer.Code, answer.Body.String())
+	lines := intaketest.LinesOf(t, rig.logs, receiver.RefusedLine)
+	require.Len(t, lines, 1, "one %q line for the 401:\n%s", receiver.RefusedLine, rig.logs.String())
+	require.Equal(t, id[:128], lines[0]["sender_id"])
+}
