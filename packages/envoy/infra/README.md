@@ -1594,7 +1594,8 @@ and the app's `DISPATCH_SERVER_URL`. With Google sign-in its host must be one Go
 [redirect URI](https://developers.google.com/identity/protocols/oauth2/web-server), and the Google
 client lists `<publicOrigin>/auth/callback`.
 Without the tailnet group the component builds what the sandbox builds, requires `natsInCluster`,
-and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes the sign-in group.
+and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes the sign-in group and
+`signInWorkspaceDomains`.
 `allowedNamespaces` is optional there: the entrance forwards to the app's Service `<hostname>` on port 8766, or straight to the app's pods, labelled `app=<hostname>`, through a network endpoint group of that Service.
 
 Beside the tailnet group, `publicOrigin` is the canonical address too, and the front door's name, `https://<hostname>.<tailnetDnsName>`, is a served address, the first entry of `DISPATCH_SERVED_ORIGINS`.
@@ -1682,8 +1683,8 @@ is refused without echoing it. It needs `publicOrigin`, the origin that load bal
 `signInDomain`, the Workspace domain whose accounts may use Dispatch, which Dispatch holds the
 token's `hd` claim to.
 The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
-It refuses `signInClientId` and `signInClientSecret`, since IAP signs a person in and a browser
-reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
+It refuses `signInClientId`, `signInClientSecret` and `signInWorkspaceDomains`, since IAP signs a
+person in and a browser reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
 other `DISPATCH_SIGNIN_*` variable; the Secret
@@ -1700,8 +1701,23 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-The component refuses `outsideOrigin`, `signInOutside`, `signInPasskey` and
-`signInWorkspaceDomains`; remove them from existing stacks.
+The component refuses `outsideOrigin`, `signInOutside` and `signInPasskey`; remove them from
+existing stacks.
+
+`signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
+beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
+entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. `envoy-dispatch`
+reads none of it, and its `config check` and `migrate` commands accept it. The setting belongs to
+Google sign-in, so the input needs the sign-in group, though it is not in that group. It is
+refused without that group, with the clause naming each sign-in input still unset; the sandbox
+and `iapAudience` refuse it by name. Each entry must be, once trimmed of surrounding whitespace,
+lowercase, taken by IDNA lookup, written in Unicode
+(`bücher.example`) or as its A-labels (`xn--bcher-kva.example`), and then a DNS name of two labels
+or more, each of at most 63 characters, at most 253 characters in all
+(`packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json` lists entries the rule takes
+and refuses). The entries render trimmed. An empty entry, or any other, is refused naming its
+index. With it unset the component renders exactly what it rendered before it existed. An
+`envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `databaseVersion` defaults to `POSTGRES_18`; envoy-infra v2.9.1 and every release before this
 change defaulted to `POSTGRES_16`. A stack that leaves `databaseVersion` unset is upgraded in place
@@ -1783,8 +1799,8 @@ its own uid alone.
 SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
-(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools and its permanent
-`LISTEN` connections); the listener's and the front door's pods open none. During a roll, every
+(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
+`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
@@ -2326,7 +2342,8 @@ registering any resources, in every mode, so a sandbox or cluster-only stack can
 door later. The component also refuses invalid tailnet DNS
 names, tags, image references, a `signInDomain` Dispatch would refuse at its boot (any whose text,
 trimmed of surrounding whitespace as Dispatch trims it, is not a lowercase DNS name in ASCII of two
-labels or more, each of at most 63 characters, at most 253 in all; the domain renders trimmed), a
+labels or more, each of at most 63 characters, at most 253 in all, the rule `signInWorkspaceDomains`
+entries are held to once IDNA lookup has made them ASCII; the domain renders trimmed), a
 `signInClientId` of whitespace alone, which Dispatch trims to nothing and refuses to boot without,
 namespaces, allowed namespaces, an `appCpu`, `appMemory`, `proxyCpu`, `proxyMemory`,
 `appEphemeralStorage` or `proxyEphemeralStorage` outside
@@ -2365,8 +2382,9 @@ a `conversationFrameOrigins` entry that is not an `https` origin written as a br
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
-`signInClientId` or `signInClientSecret`, and, once it resolves, an `iapAudience` of another form
-than a backend service's, an
+`signInClientId`, `signInClientSecret` or `signInWorkspaceDomains`, and, once it resolves, an
+`iapAudience` of another form than a backend service's, a `signInWorkspaceDomains` without the
+sign-in inputs or with an entry its paragraph's rule refuses, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an
@@ -3228,6 +3246,15 @@ startup:
 ```yaml
       migrateStep: true
 ```
+
+A deployment whose Google Workspace owns other domains beside `signInDomain` lists them; every
+other property above is unchanged:
+
+```yaml
+      signInWorkspaceDomains: [example.net, example.org]
+```
+
+Its app then also carries `DISPATCH_SIGNIN_WORKSPACE_DOMAINS=example.net,example.org`.
 
 A sandbox stack sets neither the tailnet group nor the sign-in group, and sets the two inputs the
 mode then requires: `natsInCluster`, since no front door runs a proxy to a tailnet hub, and

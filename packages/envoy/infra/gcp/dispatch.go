@@ -15,6 +15,7 @@ import (
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
@@ -129,11 +130,11 @@ const (
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
 // counted pools (the boot repairs take the parent status fix's caller), its health retirement
 // allowance (one backend of a failed health connection still closing while the health pool's
-// replacement connects) and its permanent listeners.
+// replacement connects), its permanent listeners and the direct HNSW freeze connection.
 // The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 126
+const dispatchConnectionsPerPod = 128
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -304,12 +305,18 @@ type DispatchArgs struct {
 	SignInClientId     string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
 	SignInDomain       string             `pulumi:"signInDomain,optional"`
+	// SignInWorkspaceDomains are the other domains the Google Workspace owns beside signInDomain,
+	// rendered comma-joined, in the order given, as DISPATCH_SIGNIN_WORKSPACE_DOMAINS, which
+	// envoy-dispatch accepts without reading it. The setting belongs to Google sign-in, so it needs
+	// the sign-in inputs and is no member of their group; it is refused in the sandbox and beside
+	// iapAudience. Each entry is held to workspaceDomainRule, whose accepted and refused examples
+	// are the shared domain vectors' workspaceDomains. Unset renders nothing.
+	SignInWorkspaceDomains []string `pulumi:"signInWorkspaceDomains,optional"`
 	// The retired sign-in inputs are kept only to reject supplied values. Construct silently
 	// ignores inputs with no matching field; pointers distinguish false and "" from absence.
-	SignInWorkspaceDomains []string `pulumi:"signInWorkspaceDomains,optional"`
-	OutsideOrigin          *string  `pulumi:"outsideOrigin,optional"`
-	SignInOutside          *bool    `pulumi:"signInOutside,optional"`
-	SignInPasskey          *bool    `pulumi:"signInPasskey,optional"`
+	OutsideOrigin *string `pulumi:"outsideOrigin,optional"`
+	SignInOutside *bool   `pulumi:"signInOutside,optional"`
+	SignInPasskey *bool   `pulumi:"signInPasskey,optional"`
 	// MigrateStep runs this build's migrations and release passes in a Job before updating
 	// the app Deployment. Unset or false, the app runs them at boot.
 	MigrateStep bool `pulumi:"migrateStep,optional"`
@@ -343,10 +350,10 @@ type DispatchArgs struct {
 	// and networkEndpointGroupName are refused beside the tailnet inputs. Without the tailnet
 	// inputs the app's pods (labelled app=<hostname>) admit that entrance by
 	// loadBalancerSourceRanges, which the component renders into the app's own NetworkPolicy, or by
-	// a NetworkPolicy of the deployment's own, since policies add up. The sign-in inputs are
-	// taken there, natsInCluster is required, as it is in the sandbox, and allowedNamespaces is
-	// not, since the entrance admits its own traffic. Unset, Dispatch is reached as it always was:
-	// at the front door's name or, in the sandbox, inside its cluster.
+	// a NetworkPolicy of the deployment's own, since policies add up. The sign-in inputs and
+	// signInWorkspaceDomains are taken there, natsInCluster is required, as it is in the sandbox,
+	// and allowedNamespaces is not, since the entrance admits its own traffic. Unset, Dispatch is
+	// reached as it always was: at the front door's name or, in the sandbox, inside its cluster.
 	PublicOrigin string `pulumi:"publicOrigin,optional"`
 	// ServedOrigins are the other addresses Dispatch serves beside its canonical one, rendered
 	// comma-joined, in the order given, as DISPATCH_SERVED_ORIGINS right after
@@ -403,9 +410,9 @@ type DispatchArgs struct {
 	// origin that load balancer serves, and signInDomain, the Workspace domain whose accounts may
 	// use Dispatch, rendered as DISPATCH_SIGNIN_DOMAIN, which Dispatch holds the signed header's hd
 	// claim to; it is refused beside the tailnet inputs, whose front door serves Dispatch where no
-	// request carries IAP's signed header, and beside signInClientId and signInClientSecret: IAP
-	// signs a person in, and a browser reaches Dispatch through it alone. Unset renders none of
-	// the three variables, and Dispatch keeps its default identity.
+	// request carries IAP's signed header, and beside signInClientId, signInClientSecret and
+	// signInWorkspaceDomains: IAP signs a person in, and a browser reaches Dispatch through it
+	// alone. Unset renders none of the three variables, and Dispatch keeps its default identity.
 	IapAudience pulumi.StringInput `pulumi:"iapAudience,optional"`
 	// LoadBalancerSourceRanges are the CIDRs the deployment's load balancer reaches the app's pods
 	// from, such as Google's health-check and proxy ranges, which the component renders as ipBlock
@@ -1038,6 +1045,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
 		}
 	}
+	for i, domain := range args.SignInWorkspaceDomains {
+		if bus.HoldsSeed(domain) {
+			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
+		}
+	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -1214,7 +1226,8 @@ type Dispatch struct {
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
 // cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
-// tailscale and tools images, and signIn are empty, since nothing reads them.
+// tailscale and tools images, signIn and signInWorkspaceDomains are empty, since nothing reads
+// them. signInWorkspaceDomains is set only with signInOn.
 // oidcIssuer is "" when its input is unset and oidcAudience is set, where the issuer rendered is
 // the cluster's own, which only the cluster half knows (dispatchCluster.issuer) and so is no
 // field here. existingCluster is the input of that name, its name and location checked
@@ -1254,6 +1267,7 @@ type dispatchSettings struct {
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
+	signInWorkspaceDomains                      []string
 	migrateStep                                 bool
 	migrateJobConnections                       int // Connection demand declared for the migration Job.
 	parentStatusRule                            bool
@@ -1631,6 +1645,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 // them gains is refused here without being written down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
+		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"migrateStep", args.MigrateStep},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
@@ -1810,8 +1825,9 @@ const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs
 // refuseDispatchSandbox judges what the sandbox cannot make good, and requires the two inputs the
 // mode needs. It runs only while the tailnet group is wholly unset and publicOrigin is unset,
 // which is what asks for the mode: no front door is built and no origin is served, so a sign-in
-// input would ask an OAuth provider to redirect to an in-cluster http:// address. What any
-// Dispatch without a front door cannot make good is refuseDispatchWithoutFrontDoor's.
+// input, signInWorkspaceDomains among them, would ask an OAuth provider to redirect to an
+// in-cluster http:// address. What any Dispatch without a front door cannot make good is
+// refuseDispatchWithoutFrontDoor's.
 // Refuse the sign-in inputs here, before their group checks, so a sandbox reports that it
 // cannot serve browser sign-in rather than reporting an incomplete group.
 func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) error {
@@ -1819,6 +1835,9 @@ func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) erro
 		if in.set {
 			return core.InputErrorf(in.input, dispatchSandboxSignInRefusal, in.input, "the sign-in inputs")
 		}
+	}
+	if len(args.SignInWorkspaceDomains) > 0 {
+		return core.InputErrorf("signInWorkspaceDomains", dispatchSandboxSignInRefusal, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
@@ -2002,10 +2021,10 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 // no request through the tailnet front door or into the sandbox carries IAP's signed header. It
 // needs signInDomain, the Workspace domain whose accounts may use Dispatch, which Dispatch holds
 // the signed header's hd claim to by the membership rule its own sign-in uses, and which it
-// refuses to boot without under IAP. It refuses the Google client inputs before the sign-in
-// group's own checks, since IAP signs a person in and Dispatch runs no Google sign-in of its
-// own. The audience's value may be another resource's output, so it is judged once it
-// resolves (dispatchIAPAudience).
+// refuses to boot without under IAP. It refuses the Google client inputs and
+// signInWorkspaceDomains before the sign-in group's own checks, since IAP signs a person in and
+// Dispatch runs no Google sign-in of its own. The audience's value may be another resource's
+// output, so it is judged once it resolves (dispatchIAPAudience).
 func refuseDispatchIAP(args *DispatchArgs) error {
 	if args.PublicOrigin == "" {
 		return core.InputErrorf("iapAudience", "iapAudience needs publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch at that origin, and no request through the tailnet front door or into the sandbox carries IAP's signed header; set publicOrigin, or unset iapAudience")
@@ -2018,6 +2037,9 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 		if in.set {
 			return core.InputErrorf(in.input, signIn, in.input, in.input)
 		}
+	}
+	if len(args.SignInWorkspaceDomains) > 0 {
+		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
@@ -2051,9 +2073,10 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 
 // dispatchDomainShape is a DNS name of two labels or more, each a lowercase letter or digit, then
 // up to 61 letters, digits or hyphens, then a letter or digit (63 characters at most): the shape
-// Dispatch holds DISPATCH_SIGNIN_DOMAIN to, with maxDispatchDomainLength, the longest DNS name
-// in its dotted text form. The server and component both test the accepted and refused values
-// in packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json. resolveDispatchRbacSecurityGroup also
+// Dispatch holds DISPATCH_SIGNIN_DOMAIN and each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry's A-labels
+// to, with maxDispatchDomainLength, the longest DNS name in its dotted text form. The domains
+// Dispatch takes and refuses are packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json,
+// which this package's tests and Dispatch's read alike. resolveDispatchRbacSecurityGroup also
 // holds the domain of rbacSecurityGroup to it, untrimmed (dispatchDomainShaped).
 var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -2071,6 +2094,38 @@ func dispatchDomainShaped(domain string) bool {
 // at most maxDispatchDomainLength characters. The component renders the trimmed value.
 func dispatchDomainName(domain string) bool {
 	return dispatchDomainShaped(strings.TrimSpace(domain))
+}
+
+// workspaceDomainRule reports whether entry is one Dispatch takes in DISPATCH_SIGNIN_WORKSPACE_DOMAINS:
+// once trimmed of surrounding whitespace, as Dispatch trims each entry of the list, lowercase,
+// taken by IDNA lookup (idna.Lookup.ToASCII), and then, as its A-labels, a dispatchDomainName. An
+// internationalized domain may be written in Unicode (bücher.example) or as its A-labels
+// (xn--bcher-kva.example); a label such as xn--a, which decodes to nothing, is refused.
+// dispatchDomainShape admits no comma, so no entry splits into two when the list is comma-joined.
+// The component renders each entry trimmed.
+func workspaceDomainRule(entry string) bool {
+	entry = strings.TrimSpace(entry)
+	ascii, err := idna.Lookup.ToASCII(entry)
+	return err == nil && entry == strings.ToLower(entry) && dispatchDomainName(ascii)
+}
+
+// refuseDispatchWorkspaceDomains judges signInWorkspaceDomains where the sign-in inputs are set,
+// the one place it may be: each entry must be one workspaceDomainRule takes, and an empty one is
+// refused on its own; one of whitespace alone, which Dispatch trims to nothing, is refused by that
+// rule. Each refusal is a core.InputError naming signInWorkspaceDomains, as the schema names the
+// input, whose message names the entry by its index. dispatchSeededInput has refused a seed in any
+// entry already, so a refusal may quote it.
+func refuseDispatchWorkspaceDomains(domains []string) error {
+	for i, domain := range domains {
+		entry := fmt.Sprintf("signInWorkspaceDomains[%d]", i)
+		if domain == "" {
+			return core.InputErrorf("signInWorkspaceDomains", "%s is empty: each entry is a domain the Workspace owns", entry)
+		}
+		if !workspaceDomainRule(domain) {
+			return core.InputErrorf("signInWorkspaceDomains", "%s %q must be a lowercase domain name that IDNA lookup takes, such as example.net or bücher.example, of two labels or more, each of at most 63 characters, and at most 253 characters in all, as Dispatch requires of each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry", entry, domain)
+		}
+	}
+	return nil
 }
 
 // negNameRule is a Compute Engine resource name, which a network endpoint group's is: a lowercase
@@ -2423,7 +2478,6 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	for _, in := range []dispatchInput{
 		{"signInOutside", args.SignInOutside != nil},
-		{"signInWorkspaceDomains", args.SignInWorkspaceDomains != nil},
 		{"signInPasskey", args.SignInPasskey != nil},
 		{"outsideOrigin", args.OutsideOrigin != nil},
 	} {
@@ -2536,6 +2590,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if err := refuseDispatchSignInGroup(args, dispatchGroupClause("sign-in", signInGroup)); err != nil {
 			return dispatchSettings{}, err
 		}
+		if err := refuseDispatchWorkspaceDomains(args.SignInWorkspaceDomains); err != nil {
+			return dispatchSettings{}, err
+		}
+	} else if len(args.SignInWorkspaceDomains) > 0 {
+		return dispatchSettings{}, core.InputErrorf("signInWorkspaceDomains", "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, which Dispatch reads only with Google sign-in; set the sign-in inputs, or unset signInWorkspaceDomains%s",
+			dispatchGroupClause("sign-in", signInGroup))
 	}
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
@@ -2745,7 +2805,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.images.proxy = args.CloudSqlProxyImage
 	s.images.tools = args.FrontDoorToolsImage
 	s.signIn.clientID = args.SignInClientId
-	// Render the domain trimmed, as Dispatch reads it.
+	// The domain and each Workspace domain render trimmed, which is what Dispatch reads of them
+	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.migrateStep = args.MigrateStep
 	if s.migrateStep {
@@ -2755,6 +2816,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.issueCreateScope = args.IssueCreateScope
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
+	}
+	if len(args.SignInWorkspaceDomains) > 0 {
+		s.signInWorkspaceDomains = make([]string, len(args.SignInWorkspaceDomains))
+		for i, domain := range args.SignInWorkspaceDomains {
+			s.signInWorkspaceDomains[i] = strings.TrimSpace(domain)
+		}
 	}
 	s.publicOrigin = publicOrigin
 	s.servedOrigins = servedOrigins

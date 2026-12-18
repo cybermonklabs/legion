@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -335,16 +336,16 @@ func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
 // token, which stays for the next repair pass.
-func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
+func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
 		return nil, auth.SigningKeys{}, err
 	}
-	var revoker store.RefreshTokenRevoker
+	var revoker peoplestore.RefreshTokenRevoker
 	if signIn != nil {
 		revoker = signIn
 	}
-	return store.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
+	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
 }
 
 // requestIdentityFor is how a browser request names its person under boot: a header-identity
@@ -358,7 +359,7 @@ func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn. The cookie identity reads browser principals from
-// people where it keeps them (auth.PrincipalStore: store.PgPeopleStore does), so a verified
+// people where it keeps them (auth.PrincipalStore: peoplestore.PgPeopleStore does), so a verified
 // sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
 func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
 	if boot.IdentityHeader != "" {

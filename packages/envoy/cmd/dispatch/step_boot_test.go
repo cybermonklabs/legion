@@ -339,7 +339,7 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch")
 	// A non-commit stamp changes the binary but leaves releaseBuild on the executable-hash path.
-	b := cmdtest.BuildStamped(t, "envoy-dispatch", "decisions-build-b")
+	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b")
 	aID, err := hashReleaseExecutable(a)
 	if err != nil {
 		t.Fatal(err)

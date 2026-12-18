@@ -242,7 +242,7 @@ func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.C
 
 // openTwoBuildCommand measures command's executable at its path before it runs. A command that
 // runs asynchronously, such as a lane's migrate step, keeps the file for recordTwoBuildCommand.
-func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile {
+func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
@@ -254,7 +254,7 @@ func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.
 
 // recordTwoBuildCommand checks, once command has ended, that its executable kept its identity at
 // its path, and records the run with its exit code when it started.
-func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) {
+func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	file.requirePath(t, command.Path)
 	if command.ProcessState == nil {

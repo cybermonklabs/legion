@@ -94,7 +94,7 @@ func (startup *startupState) openDatabase() {
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: record the display tree build", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after a step-off

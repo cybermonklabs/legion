@@ -918,10 +918,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
-	// and one without it names no client, no issuer and no domain. The IAP door's three
-	// variables take that same place: the identity mode, the audience, and the domain whose
-	// accounts may use Dispatch. DISPATCH_SERVER_URL is also the url output's derivation
-	// (serverURL).
+	// and one without it names no client, no issuer and no domain. DISPATCH_SIGNIN_WORKSPACE_DOMAINS
+	// follows the domain only with signInWorkspaceDomains, which needs sign-in on: the entries
+	// comma-joined. The IAP door's three variables take that same place: the identity mode, the
+	// audience, and the domain whose accounts may use Dispatch. DISPATCH_SERVER_URL is also the url
+	// output's derivation (serverURL).
 	// DISPATCH_SERVED_ORIGINS and then DISPATCH_FORMER_ORIGINS follow it, each only with a list to
 	// render, then DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
 	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
@@ -931,6 +932,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
+		if len(s.signInWorkspaceDomains) > 0 {
+			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
+		}
 	}
 	if s.iap {
 		appEnv = append(appEnv, valueEnv("DISPATCH_IDENTITY", "iap"),

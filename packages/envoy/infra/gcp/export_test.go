@@ -214,9 +214,11 @@ type DispatchSettings struct {
 	AppEphemeral       string
 	ProxyEphemeral     string
 	PprofPort          int
-	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain is DISPATCH_SIGNIN_DOMAIN.
-	ServerURL    string
-	SignInDomain string
+	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
+	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	ServerURL              string
+	SignInDomain           string
+	SignInWorkspaceDomains []string
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -230,27 +232,28 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	}
 	strategy := dispatchStrategyFor(s.replicas)
 	settings := DispatchSettings{
-		DatabaseVersion:    s.databaseVersion,
-		DatabaseTier:       s.databaseTier,
-		DatabaseName:       s.databaseName,
-		DatabaseUser:       s.databaseUser,
-		ExistingNetwork:    s.existingNetwork,
-		DeletionProtection: s.deletionProtection,
-		Namespace:          s.namespace,
-		Replicas:           s.replicas,
-		StrategyType:       strategy.strategyType,
-		AgentSecretsURL:    s.agentSecretsURL,
-		AppClientID:        s.appClientID,
-		AppID:              s.appID,
-		AppKeySecretName:   s.appKeySecretName,
-		AppKeySecretKey:    s.appKeySecretKey,
-		AppCPU:             s.appResources.appCPU,
-		AppMemory:          s.appResources.appMemory,
-		AppEphemeral:       s.appResources.appEphemeralStorage,
-		ProxyEphemeral:     s.appResources.proxyEphemeralStorage,
-		PprofPort:          s.pprofPort,
-		ServerURL:          s.serverURL(),
-		SignInDomain:       s.signIn.domain,
+		DatabaseVersion:        s.databaseVersion,
+		DatabaseTier:           s.databaseTier,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
+		DeletionProtection:     s.deletionProtection,
+		Namespace:              s.namespace,
+		Replicas:               s.replicas,
+		StrategyType:           strategy.strategyType,
+		AgentSecretsURL:        s.agentSecretsURL,
+		AppClientID:            s.appClientID,
+		AppID:                  s.appID,
+		AppKeySecretName:       s.appKeySecretName,
+		AppKeySecretKey:        s.appKeySecretKey,
+		AppCPU:                 s.appResources.appCPU,
+		AppMemory:              s.appResources.appMemory,
+		AppEphemeral:           s.appResources.appEphemeralStorage,
+		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
+		PprofPort:              s.pprofPort,
+		ServerURL:              s.serverURL(),
+		SignInDomain:           s.signIn.domain,
+		SignInWorkspaceDomains: s.signInWorkspaceDomains,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,

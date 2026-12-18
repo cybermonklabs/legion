@@ -171,6 +171,7 @@ type dispatchInput struct {
 // against DispatchArgs itself.
 func dispatchClusterOnlyRefusals() []dispatchInput {
 	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
+		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
 		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
@@ -330,7 +331,7 @@ func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
 	// (TestDispatchSetsTheRbacSecurityGroup).
 	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork", "rbacSecurityGroup"}
 	// The resolver rejects retired inputs before deciding whether to build Dispatch.
-	covered = append(covered, "outsideOrigin", "signInOutside", "signInPasskey", "signInWorkspaceDomains")
+	covered = append(covered, "outsideOrigin", "signInOutside", "signInPasskey")
 	for _, row := range dispatchClusterOnlyRefusals() {
 		covered = append(covered, row.input)
 	}

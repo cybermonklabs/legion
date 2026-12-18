@@ -114,7 +114,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
 // the DSN another repository's URL builder writes. It is 63 so that ConnectionsPerProcess holds
-// healthRetirementAllowance and stays 126. Sixteen were too few: a request takes a connection per
+// healthRetirementAllowance and stays 128. Sixteen were too few: a request takes a connection per
 // statement one after another (an issue read once took six statements, two more when the issue
 // had documents, two more when it had open asks, and one per artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
@@ -510,7 +510,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-nine names are leased. The thirteen timer loops also record each pass in duty_passes
+// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -530,8 +530,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (docs.Service.RunSettlementResumption).
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
+//   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to sixteen:
+// The three leased woken loops bring those loops' names to seventeen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -602,14 +603,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more, the search items fill one more, the meaning vector fill one more
-// and the check states settler one more. The three sequential boot repairs take R25's fix's
-// caller and add none: a step-off process finishes the fix before it starts them, and a step-on
-// process does not run the fix. A serving process opens at most 126 connections
+// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
+// the check states settler one more and the HNSW freeze one more. The three sequential boot
+// repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
+// starts them, and a step-on process does not run the fix. The HNSW freeze also opens one direct
+// work connection (HNSWFreezeConnections), so a serving process opens at most 128 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
-// such processes need 378 connections against the Dispatch deployment's configured 800. Four need
-// 504, exceeding the default tier's 497 non-superuser slots. A deployment must also account for
-// terminating pods and other clients when checking its own max_connections and roll size.
+// such processes need 384 connections against the Dispatch deployment's configured 800. A tier
+// with max_connections=500 and three reserved slots admits three processes at that ceiling, not
+// four: 4*128=512 exceeds 497. A tier with 800 admits six (768 of 797), not seven. Count serving,
+// surge and terminating pods and other clients together, and read SHOW max_connections before
+// changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -623,7 +627,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 36
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -822,23 +826,29 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // production never sets, so it is not counted here.
 const listenerConnections = 5
 
+// HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
+// reads the catalog and vacuums heaps. It is separate from both the lease and request pools,
+// and remains one connection at every test budget.
+const HNSWFreezeConnections = 1
+
 // ConnectionsPerProcess is the most Postgres backends one Dispatch server process opens at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
 // room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
 // pool (processes.Register) and the event horizon's (Horizon) - the one-backend health retirement
 // allowance (healthRetirementAllowance) for a retiring health backend overlapping a replacement,
-// and one connection per listener it may hold at once, which the listener pool dials and hands off
-// rather than holds. Transient PostgreSQL cancel sockets are not server backends and are outside
-// this count. A test process given a connection budget opens at most that budget instead
-// (ScaledPoolSizes).
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+// the direct HNSW freeze connection, and one connection per listener it may hold at once, which
+// the listener pool dials and hands off rather than holds. Transient PostgreSQL cancel sockets are
+// not server backends and are outside this count. A test process given a connection budget opens
+// at most that budget instead (ScaledPoolSizes).
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
 // runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
 // Dispatch processes a test suite starts fit a test server too small for production's. The health
-// probe's pool and retirement allowance, the registry's pool and the listener connections are the
-// same whatever the budget (unscaledConnections), so none of them is here.
+// probe's pool and retirement allowance, the registry's pool, the HNSW freeze's direct connection
+// and the listener connections are the same whatever the budget (unscaledConnections), so none of
+// them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -897,9 +907,10 @@ const testHooksListenerConnections = 1
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolSizes,
-// whatever its budget: the health probe's pool and retirement allowance, the registry's pool, and
-// one connection per listener it may hold at once, the test hooks' included.
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections
+// whatever its budget: the health probe's pool and retirement allowance, the registry's pool, the
+// HNSW freeze's direct connection and one connection per listener it may hold at once, the test
+// hooks' included.
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections + HNSWFreezeConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).

@@ -63,7 +63,7 @@ func requireDispatchStepOffPodGoldens(t *testing.T, edit func(*gcp.DispatchArgs)
 	t.Helper()
 	// The retired env entries are each a plain name/value object followed by a comma. Drop
 	// only those bytes; parsing and re-encoding the historical goldens would hide other changes.
-	retired := regexp.MustCompile(`(?m)^          \{\n            "name": "DISPATCH_(SIGNIN_OUTSIDE|SIGNIN_WORKSPACE_DOMAINS|SIGNIN_PASSKEY|OUTSIDE_ORIGIN)",\n            "value": "[^"\n]*"\n          \},\n`)
+	retired := regexp.MustCompile(`(?m)^          \{\n            "name": "DISPATCH_(SIGNIN_OUTSIDE|SIGNIN_PASSKEY|OUTSIDE_ORIGIN)",\n            "value": "[^"\n]*"\n          \},\n`)
 	covered := []string{filepath.Join("testdata", dispatchMigratePodGolden)}
 	for _, row := range dispatchPodFixtures(t) {
 		covered = append(covered, filepath.Join("testdata", row.golden))
@@ -113,8 +113,6 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 		{"signInPasskey", property.New(true)},
 		{"outsideOrigin", property.New("")},
 		{"outsideOrigin", property.New("https://dispatch-outside.example.com")},
-		{"signInWorkspaceDomains", property.New(property.NewArray([]property.Value{}))},
-		{"signInWorkspaceDomains", property.New(property.NewArray([]property.Value{property.New("example.net")}))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -212,6 +210,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 		a.ApiV1End = dispatchAPIV1End
 		a.MergeWindowImage = dispatchMergeWindowImage
 		setMergeGroupCancel(a)
+		a.SignInWorkspaceDomains = dispatchWorkspaceDomains
 	})})
 	for _, row := range fixtures {
 		for _, step := range []bool{false, true} {
@@ -243,6 +242,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 				}
 				require.NotEmpty(t, seen, "the inventory found Dispatch settings in pods")
 				require.Equal(t, args.MergeWindowImage != "", seen["DISPATCH_MERGE_WINDOW_WORKER_URL"])
+				require.Equal(t, len(args.SignInWorkspaceDomains) > 0, seen["DISPATCH_SIGNIN_WORKSPACE_DOMAINS"])
 				// The list renders only beside the cancel App, which it needs; the App's three
 				// variables render whenever the App is set, list or no list.
 				require.Equal(t, len(args.MergeGroupCancels) > 0, seen["DISPATCH_MERGE_GROUP_CANCELS"])

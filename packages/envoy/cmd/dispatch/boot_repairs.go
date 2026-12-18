@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 // bootRepairRetry is the issue-ask repair's wait between startup attempts and the first wait
@@ -27,7 +27,7 @@ const bootRepairPassTimeout = 30 * time.Second
 type bootRepairDeps struct {
 	api.Deps
 	documents   *docs.Service
-	people      *store.PgPeopleStore
+	people      *peoplestore.PgPeopleStore
 	canRevoke   bool
 	issueLeases duty.Leases
 	retry       time.Duration
@@ -131,7 +131,7 @@ func logBootRepair(ctx context.Context, failed, done string, err error, counts .
 	return true
 }
 
-func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore) (int, error) {
+func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore) (int, error) {
 	retired, failed, err := people.RetirePlainRefreshTokens(ctx)
 	logBootRepair(ctx, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
 		err, "retired", retired, "failed", failed)

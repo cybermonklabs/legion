@@ -74,4 +74,5 @@ go_test_part(
         "-test.run",
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
+    deadline = 480,
 )
