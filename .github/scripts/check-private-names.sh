@@ -90,7 +90,7 @@
 # not read. It fails with exit 2 beside PRIVATE_NAME_PUBLIC_ONLY=yes, since the two together would
 # apply no rule, and so does any other value of PRIVATE_NAME_RULES.
 #
-# With no arguments it scans the repository: every file git tracks, a file under an ignored path
+# With no arguments it scans the repository (tester scratch copy, step 7): every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
 # caught before it is added. The repository is the one this script sits in, or the directory
 # PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
