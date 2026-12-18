@@ -1137,6 +1137,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseCx2": [
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWhole",
     ],
     "Cores.Workflow.ProgressCloseCx3": [
@@ -1208,9 +1209,13 @@ MODULES = {
         "Cores.Workflow.ProgressReport",
     ],
     "Cores.Workflow.ProgressHeads": [
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.Faults.HeadsUnrecorded",
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.Rows.LastImpl",
     ],
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressWrites",
@@ -1265,6 +1270,28 @@ MODULES = {
         "Cores.Workflow.MainGateRules",
         "Cores.Workflow.ProgressRelease",
         "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep2": [
+        "Cores.Workflow.ProgressSelfCoveredStep",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep3": [
+        "Cores.Workflow.ProgressSelfCoveredStep2",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep4": [
+        "Cores.Workflow.ProgressSelfCoveredStep3",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep5": [
+        "Cores.Workflow.ProgressSelfCoveredStep4",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep6": [
+        "Cores.Workflow.ProgressReportFrame",
+        "Cores.Workflow.ProgressSelfCoveredStep5",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep7": [
+        "Cores.Workflow.ProgressSelfCoveredStep6",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep8": [
+        "Cores.Workflow.ProgressSelfCoveredStep7",
     ],
     "Cores.Workflow.ProgressSettle": [
         "Cores.Workflow.ProgressEntryMoves",
@@ -1531,6 +1558,12 @@ MODULES = {
     "Cores.Workflow.Witnesses.PullHead": [
         "Cores.Workflow.PullHeadRules",
     ],
+    "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
+        "Cores.Workflow.ProgressClose",
+    ],
+    "Cores.Workflow.Witnesses.ReachMergeMissing": [
+        "Cores.Workflow.ProgressClose",
+    ],
     "Cores.Workflow.Witnesses.RerunUnmerged": [
         "Cores.Workflow.Witnesses.MainGateRoute",
     ],
@@ -1700,8 +1733,12 @@ ENTRIES = {
             "Cores.Workflow.ProgressEventsFindings",
             "Cores.Workflow.ProgressFinal",
             "Cores.Workflow.ProgressHolds",
+            "Cores.Workflow.ProgressKept",
+            "Cores.Workflow.ProgressPassHead",
             "Cores.Workflow.ProgressRelease",
             "Cores.Workflow.ProgressRelease2",
+            "Cores.Workflow.ProgressSelfCovered",
+            "Cores.Workflow.ProgressStated",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
@@ -1714,6 +1751,8 @@ ENTRIES = {
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
+            "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+            "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },
