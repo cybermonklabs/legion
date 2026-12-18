@@ -14,8 +14,9 @@ body: |-
     keeps the shim's record of a file on POSIX locks until the file's last close that is under way
     returns, so another thread's first lock in that time stays on POSIX locks. omp installs the
     shim before it opens its first database, so its startup holds no SQLite lock taken before the
-    shim; the shim still leaves a file on POSIX locks where it cannot read a descriptor's
-    `fdinfo` entry or open the file again.
+    shim. The shim still uses POSIX locks in three cases: for every file, where it cannot list the
+    process's descriptors; for a file open at install whose `fdinfo` read fails with an error other
+    than `ENOENT`; and for a file it cannot open again for its own descriptor.
   - A background `task` job's live widget no longer keeps the output buffers of child jobs the job
     manager has dropped, also for a subagent on a worker thread (`102ead05`). A job can offer more
     than one buffer: a bash job offers its output (its newest 256 Ki characters) and each tapped
