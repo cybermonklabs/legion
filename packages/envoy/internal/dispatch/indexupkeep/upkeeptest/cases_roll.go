@@ -69,11 +69,9 @@ func (h Harness) caseQ(ctx context.Context) (err error) {
 	if err = next.Stop(); err != nil {
 		return err
 	}
-	// No server names q_new now; the record dates its last naming past the settle, as an hour with
-	// no server naming it would leave it.
-	if _, err = h.DB.Pool.Exec(ctx, `update public.index_upkeep_tables set named_at = now() - interval '1 hour'
-		where table_name = $1`, name); err != nil {
-		return fmt.Errorf("fixture SQL date the last naming of %s: %w", name, err)
+	// No server names q_new now; the record dates its last naming past the settle.
+	if err = h.unname(ctx, name); err != nil {
+		return err
 	}
 	mark = from(old)
 	var tableRows, indexRows int
@@ -93,6 +91,16 @@ func (h Harness) caseQ(ctx context.Context) (err error) {
 	}
 	return h.record("q", map[string]any{"passes_beside": beside, "first_seen_option_off": record.FirstSeenOptionOff,
 		"reset_lines": after(old, mark, indexupkeep.LineOption, name)})
+}
+
+// unname dates the last time a server named the recorded table name an hour back, past the settle
+// (indexupkeep.NamedSettle), as an hour in which no server named it would leave the record.
+func (h Harness) unname(ctx context.Context, name string) error {
+	if _, err := h.DB.Pool.Exec(ctx, `update public.index_upkeep_tables set named_at = now() - interval '1 hour'
+		where table_name = $1`, name); err != nil {
+		return fmt.Errorf("fixture SQL date the last naming of %s: %w", name, err)
+	}
+	return nil
 }
 
 // tableRecord is name's row of index_upkeep_tables, nil where the record holds none.

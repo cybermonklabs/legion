@@ -226,11 +226,11 @@ func TestTheLeftoverCheckDropsWhatEveryUnfinishedEndLeaves(t *testing.T) {
 
 // TestATableRemovedAfterACancelledRebuildLeavesNoLeftover: an operator's REINDEX INDEX
 // CONCURRENTLY of a named table's graph, cancelled with pg_cancel_backend, leaves its _ccnew; the
-// table then leaves the setting. At the first pass after the removal, run while another named
-// table's slowed rebuild holds UPKP, its option is already reset and its rows are still there; after
-// the passes that follow that rebuild's end no invalid _ccnew remains on it and its rows are gone.
-// The control deletes the rows at the removal, as a build that forgot the table at once would, and
-// the _ccnew stays.
+// table then leaves the setting, and no process has named it for NamedSettle. At the first pass
+// after the removal, run while another named table's slowed rebuild holds UPKP, its option is
+// already reset and its rows are still there; after the passes that follow that rebuild's end no
+// invalid _ccnew remains on it and its rows are gone. The control deletes the rows at the removal,
+// as a build that forgot the table at once would, and the _ccnew stays.
 func TestATableRemovedAfterACancelledRebuildLeavesNoLeftover(t *testing.T) {
 	t.Parallel()
 	for _, forget := range []bool{false, true} {
@@ -257,6 +257,7 @@ func TestATableRemovedAfterACancelledRebuildLeavesNoLeftover(t *testing.T) {
 				t.Fatalf("control: the cancelled rebuild left %q, want removed_a_ccnew", left)
 			}
 			after := h.buildWith(Config{Tables: named(t, "public.kept")})
+			h.unname("removed")
 			h.passOf(after)
 			if option := h.option("removed"); option != "" {
 				t.Errorf("at the first pass after the removal the option reads %q, want it reset", option)

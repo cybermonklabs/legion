@@ -697,8 +697,9 @@ func TestAGraphAddedInMidCycleIsRebuiltBeforeTheCleanup(t *testing.T) {
 }
 
 // TestATableThatLeavesTheSettingMidRebuildStartsNothingMore: a table that leaves the setting while
-// its rebuild runs keeps its option and its rows while that rebuild runs; once the rebuild has
-// ended, the next pass resets its option and removes its rows, and no pass starts its other graph.
+// its rebuild runs, and that no process has named for NamedSettle, keeps its option and its rows
+// while that rebuild runs; once the rebuild has ended, the next pass resets its option and removes
+// its rows, and no pass starts its other graph.
 func TestATableThatLeavesTheSettingMidRebuildStartsNothingMore(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -709,6 +710,7 @@ func TestATableThatLeavesTheSettingMidRebuildStartsNothingMore(t *testing.T) {
 	h.passOf(first)
 	h.waiting(store.MaintenanceReindexApplication)
 	after := h.buildWith(Config{})
+	h.unname("leave")
 	h.passOf(after)
 	if option := h.option("leave"); option != "off" {
 		t.Errorf("while the table's rebuild runs the pass left its option %q, want it untouched, off", option)

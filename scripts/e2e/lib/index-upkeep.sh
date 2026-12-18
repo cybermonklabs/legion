@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared build route of the index upkeep's proofs. Run only in a builds Job.
-#   rebuild      cf-rebuild's cases (--case a..p or all) against servers built from the head, after the
+#   rebuild      cf-rebuild's cases (--case a..q or all) against servers built from the head, after the
 #                mutation controls of the cases' judgements, then the wrong builds of those cases.
 #   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer,
 #                then the same run with its wrong build and with main's server (--base-commit).
@@ -26,11 +26,11 @@ scale=1.0
 build_workers=''
 build_memory=''
 base=''
-usage='usage: --output <absolute directory> [--case a..p|all] [--live-rows <count> --pgvector-version <x.y.z> [--cycle-limit <duration> --base-commit <full40hex>] [--mix today|post6816] [--scale <n>] [--build-workers <n>] [--build-memory <size>]]'
+usage='usage: --output <absolute directory> [--case a..q|all] [--live-rows <count> --pgvector-version <x.y.z> [--cycle-limit <duration> --base-commit <full40hex>] [--mix today|post6816] [--scale <n>] [--build-workers <n>] [--build-memory <size>]]'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) output=${2:?--output needs an absolute directory}; shift 2 ;;
-    --case) which=${2:?--case needs a..p or all}; shift 2 ;;
+    --case) which=${2:?--case needs a..q or all}; shift 2 ;;
     --live-rows) live_rows=${2:?--live-rows needs a count}; shift 2 ;;
     --pgvector-version) pgvector_version=${2:?--pgvector-version needs a version}; shift 2 ;;
     --cycle-limit) cycle_limit=${2:?--cycle-limit needs a duration}; shift 2 ;;
@@ -46,7 +46,7 @@ done
 [[ "$output" = /* ]] || { echo '--output must be absolute' >&2; exit 2; }
 case "$mode" in
   rebuild)
-    [[ "$which" =~ ^([a-p]|all)$ ]] || { echo '--case must be a..p or all' >&2; exit 2; } ;;
+    [[ "$which" =~ ^([a-q]|all)$ ]] || { echo '--case must be a..q or all' >&2; exit 2; } ;;
   cycle-copy | copy-inputs)
     [[ "$live_rows" =~ ^[1-9][0-9]*$ ]] || { echo '--live-rows must be a positive count' >&2; exit 2; }
     [[ "$pgvector_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '--pgvector-version is required, as x.y.z' >&2; exit 2; }
@@ -263,6 +263,8 @@ case "$mode" in
       "forgets-hold-reason n hold_survives_restart"
       "no-leftover-check o leftover_dropped"
       "cancels-past-deadline p runs_past_deadline"
+      "resets-named-elsewhere q named_elsewhere_kept"
+      "never-settles q settled_reset"
     )
     controlled=()
     failed_controls=()

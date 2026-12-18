@@ -28,14 +28,15 @@ const (
 	upkeepGuards    = "dispatch/indexupkeep/guards.go"
 	upkeepLeftover  = "dispatch/indexupkeep/leftover.go"
 	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
+	upkeepNaming    = "dispatch/indexupkeep/naming.go"
 	fixedGauge      = "dispatch/dbgauge/fixed.go"
 	lockWatch       = "pgmigrate/lock.go"
 	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's twenty-one wrong builds, each named as Verification's negative
-// control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its
-// named predicate.
+// rebuildWrongBuilds are cf-rebuild's twenty-three wrong builds, each named as Verification's
+// negative control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
+// fail on its named predicate.
 var rebuildWrongBuilds = []wrongBuild{
 	// The option goes off once the cycle is due, before its rebuilds.
 	{"option-before-rebuilds", []substitution{{upkeepWorker,
@@ -138,6 +139,15 @@ var rebuildWrongBuilds = []wrongBuild{
 	{"retries-lock-timeouts-only", []substitution{{lockDeadlock,
 		"\treturn errors.As(err, &deadlock)\n",
 		"\treturn false && errors.As(err, &deadlock)\n"}}},
+	// A recorded table this server's setting does not name is named by no server at once, whatever
+	// another server's stamp says.
+	{"resets-named-elsewhere", []substitution{{upkeepNaming,
+		"\treturn !u.namedQualified(row.name) && now.Sub(row.namedAt) >= NamedSettle\n",
+		"\treturn !u.namedQualified(row.name)\n"}}},
+	// No recorded table is ever named by no server, however long no server has stamped it.
+	{"never-settles", []substitution{{upkeepNaming,
+		"\treturn !u.namedQualified(row.name) && now.Sub(row.namedAt) >= NamedSettle\n",
+		"\treturn false\n"}}},
 }
 
 // cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With

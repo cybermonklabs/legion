@@ -1083,8 +1083,19 @@ The server records that it owns the option in `index_upkeep_tables.option_owned`
 Each change waits at most 30 seconds for the table's lock, is tried again at the next pass when the lock does not come, and logs `dispatch: index upkeep option` with `table`, `action` (`off` or `reset`), `outcome` (`done`, `lock_not_taken` or `error`) and, for an error, `error`.
 
 To remove a table, take it out of the setting and restart the servers.
-The first pass after that on which no rebuild or cleanup of the table is undecided resets the table's option to its default, whether or not the server set it.
+Every serving process, whether or not it makes the passes, records once a minute in `index_upkeep_tables.named_at` that its own setting names each of its tables, and records a named table the record does not hold yet as a pass first sees it.
+A pass takes a recorded table as named by no server only once its `named_at` is more than 10 minutes old, so while a roll that changes the setting runs servers of the old setting beside servers of the new, no server resets the option of a table, or forgets it, while another server names it.
+Once no server has named the table for 10 minutes, the first pass on which no rebuild or cleanup of the table is undecided resets the table's option to its default, whether or not the server set it.
 The record keeps the table's rows until a pass finds no start of it undecided, its option reset and no [leftover](#leftovers) of its indexes; that pass deletes them.
+
+A release before the first one that runs the upkeep rebuilds no graph and runs no cleanup vacuum, so a table whose option the server owns keeps `vacuum_index_cleanup` off under it with nothing to repair its graphs or clean up its heap.
+Before you roll back past that release, reset the option of each table the server owns, which this query lists:
+
+```sql
+select table_name from public.index_upkeep_tables where option_owned;
+```
+
+Reset each with `alter table <table> reset (vacuum_index_cleanup);`, which waits for the table's `SHARE UPDATE EXCLUSIVE` lock, so give it a `lock_timeout` and run it again when that ends it.
 
 ### The cycle
 

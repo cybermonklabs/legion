@@ -449,8 +449,13 @@ func (h Harness) caseA(ctx context.Context) (err error) {
 	if err = judgeUntouched(beforeOther, afterFirst, upkeepLines(naming(firstLogs, qualified(other.name)))); err != nil {
 		return err
 	}
-	// a_off leaves the setting while another session holds a lock its option's reset waits for: the
-	// change waits its 30 s, leaves the option, and the next pass after the lock is gone resets it.
+	// a_off leaves the setting: no server names it once the first has stopped, and the record dates
+	// its last naming past the settle. Another session holds a lock its option's reset waits for:
+	// the change waits its 30 s, leaves the option, and the next pass after the lock is gone resets
+	// it.
+	if err = h.unname(ctx, qualified(off.name)); err != nil {
+		return err
+	}
 	lock, err := h.DB.Pool.Begin(ctx)
 	if err != nil {
 		return err

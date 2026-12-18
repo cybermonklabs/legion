@@ -1,6 +1,6 @@
 # index-upkeep-rebuild
 
-`cf-rebuild` drives the server's index upkeep through its sixteen cases, (a) to (p) of Verification's `cf-rebuild` block, against actual `envoy-dispatch` processes built from the head.
+`cf-rebuild` drives the server's index upkeep through its seventeen cases, (a) to (q) of Verification's `cf-rebuild` block, against actual `envoy-dispatch` processes built from the head.
 Each case makes its own tables in a schema `upkeep_proof` of a fresh migrated database, starts servers that name them in `DISPATCH_INDEX_UPKEEP_TABLES`, with the test hooks, a one-second pass, builds with no workers and 64 MB, and the fixed gauge, and judges what happened from its own reads.
 Those reads are `pg_index`, `pg_class`, the table's reloptions, `index_upkeep` and `index_upkeep_tables`, `pg_locks`, `pg_stat_activity`, `pg_stat_progress_create_index`, `pg_stat_user_tables`, and the server log's lines, read through the message constants of `indexupkeep/lines.go`.
 A server's own claim never decides a case alone: a rebuild line's OIDs are compared with `pg_class` read before and after it, a dropped leftover with the catalog after the next pass.
@@ -33,7 +33,7 @@ Case (o)'s read and case (i)'s restart need a login that may run programs; the s
 
 | Case | What the harness does | Predicates |
 | :--- | :--- | :--- |
-| (a) | Makes three tables, one named with its option absent, one named with it off and one not named with it off; grows the first's graph past twice its size; judges the unnamed table once the first server stops; removes the second from the setting while a session holds `SHARE UPDATE EXCLUSIVE` on it, then releases it. | `off_rebuilt_at_once`, `rebuild_oids`, `first_sight_kept`, `option_after_rebuilds`, `unnamed_untouched`, `option_lock_bounded`, `option_reset` |
+| (a) | Makes three tables, one named with its option absent, one named with it off and one not named with it off; grows the first's graph past twice its size; judges the unnamed table once the first server stops; removes the second from the setting, dates its last naming in `index_upkeep_tables.named_at` an hour back, past the settle, while a session holds `SHARE UPDATE EXCLUSIVE` on it, then releases it. | `off_rebuilt_at_once`, `rebuild_oids`, `first_sight_kept`, `option_after_rebuilds`, `unnamed_untouched`, `option_lock_bounded`, `option_reset` |
 | (b) | Triples the table with rows outside the predicate, then updates rows inside it until the index is 2.5 to 6 times its baseline. | `size_by_predicate` |
 | (c) | Makes three partitions of `public.meaning_vectors`, matched by `public.meaning_vectors_p_upkeep*`, two with graphs; inserts alone, a sixth of one's rows after them; updates and deletes of more than 10% of it; a reset of the other's counters under a failing gauge, then a passing one. | `first_sight_kept`, `inserts_start_nothing`, `partition_due`, `counters_reset_due` |
 | (d) | Each guard in turn through the fixed gauge's file, another build held at its snapshot wait, the pause, the freeze threshold; an owed cleanup under each; a build in another database. | `disk_present_only`, `load_at_bar`, `load_fresh`, `busy_per_sample`, `gauge_error_refuses`, `other_builds_refuses`, `pause_refuses`, `freezing_refuses`, `freeze_runs`, `other_database_ignored`, `admitted_when_clear`, `cleanup_pause_only` |
@@ -49,6 +49,7 @@ Case (o)'s read and case (i)'s restart need a login that may run programs; the s
 | (n) | A 5 s deadline and telemetry age under a disk guard that refuses every pass, then a failing gauge; two restarts while the harness holds the maintenance key, so each restarted server names what held the cycle from the record alone; and a fresh gauge that never answers with two restarts. | `warned_each_pass`, `ages_survive_restart`, `hold_survives_restart` |
 | (o) | A table with `parallel_workers` 2 rebuilt with two workers and a build memory of one GiB more than the server's `/dev/shm`. | `refusal_retried`, `leftover_dropped` |
 | (p) | A 10 s deadline and a rebuild held 30 s by a snapshot, inside its one-hour rebuild wait. | `runs_past_deadline` |
+| (q) | Starts a server that names one table, then, beside it, a second that also names a table whose option is already off, under a failing gauge; reads the option, the record and the first server's option lines after three of its passes; stops the second server, dates the table's last naming an hour back, past the settle, and waits for the first server's reset. | `named_elsewhere_kept`, `settled_reset` |
 
 Each "slowed" statement is real work held by a real wait: a rebuild waits for a repeatable-read transaction the harness holds, at the concurrent build's old-snapshot wait; a cleanup vacuum runs under `vacuum_cost_delay` 20 ms and `vacuum_cost_limit` 1, set as the database's defaults for the case and reset after it.
 Case (g)'s migrations run through the migration runner's own watched path, `pgmigrate.Locking.Exec`, on the harness's store, which is opened with the give-way exactly as a server opens its store; a server boot cannot carry a migration the head's build does not embed.
@@ -63,7 +64,7 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 
 ## The wrong builds
 
-`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-one wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
+`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-three wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay, and the driver too where the table says so, and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
@@ -93,3 +94,5 @@ A wrong build counts as caught only where its test fails with a `--- FAIL` line 
 | `warning-age-from-process-start` | measures both warnings from the process's start | (n): `ages_survive_restart` |
 | `forgets-hold-reason` | clears what held each cycle when a process starts | (n): `hold_survives_restart` |
 | `cancels-past-deadline` | cancels the running statement at each overdue warning | (p): `runs_past_deadline` |
+| `resets-named-elsewhere` | takes a recorded table its setting does not name as named by no server at once, whatever another server's stamp says | (q): `named_elsewhere_kept` |
+| `never-settles` | never takes a recorded table as named by no server | (q): `settled_reset` |

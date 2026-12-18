@@ -58,6 +58,11 @@ const (
 	OptionWait = 30 * time.Second
 	// LoadFreshness is the age past which the load guard refuses a reading's newest sample.
 	LoadFreshness = 6 * time.Minute
+	// NamedSettle is how long after a server last named a recorded table a pass may take it as
+	// named by no server, reset its option and forget it. Every process stamps the tables its own
+	// setting names every Interval, so this stays well above that, and above a roll's overlap, in
+	// which servers of the old setting pass beside servers of the new.
+	NamedSettle = 10 * time.Minute
 )
 
 // The defaults of the settings whose values R9's measurements give.

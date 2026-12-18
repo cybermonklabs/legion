@@ -6,8 +6,9 @@ import (
 )
 
 // TestATableThatLeavesTheSettingGetsItsOptionReset (cf-rebuild a): once a named table's cycle has
-// completed with its option off, an upkeep whose setting no longer names it resets the option to
-// its default at its first pass, logs the reset done, and removes the table's rows from the record.
+// completed with its option off, and no process has named it for NamedSettle, an upkeep whose
+// setting no longer names it resets the option to its default at its first pass, logs the reset
+// done, and removes the table's rows from the record.
 func TestATableThatLeavesTheSettingGetsItsOptionReset(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -18,6 +19,7 @@ func TestATableThatLeavesTheSettingGetsItsOptionReset(t *testing.T) {
 		t.Fatalf("after its cycle the named table's option reads %q, want off", option)
 	}
 	h.upkeep = h.buildWith(Config{})
+	h.unname("leaving")
 	h.passAndSettle()
 	if option := h.option("leaving"); option != "" {
 		t.Errorf("the first pass after the table left the setting left its option %q, want it reset", option)
@@ -32,9 +34,10 @@ func TestATableThatLeavesTheSettingGetsItsOptionReset(t *testing.T) {
 }
 
 // TestAnOptionChangeThatMissesItsLockIsTriedAgain (cf-rebuild a): with a 200 ms option wait, the
-// reset of a table that left the setting, while a session of the test's own holds the table's SHARE
-// UPDATE EXCLUSIVE lock, gives up within a few seconds, logs lock_not_taken, keeps the option and the
-// table's rows; once the lock is free, the next pass resets it.
+// reset of a table that left the setting and no process has named for NamedSettle, while a session
+// of the test's own holds the table's SHARE UPDATE EXCLUSIVE lock, gives up within a few seconds,
+// logs lock_not_taken, keeps the option and the table's rows; once the lock is free, the next pass
+// resets it.
 func TestAnOptionChangeThatMissesItsLockIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -42,6 +45,7 @@ func TestAnOptionChangeThatMissesItsLockIsTriedAgain(t *testing.T) {
 	h.graphTable("locked", true, "a")
 	h.cycleOf(first, "locked")
 	h.upkeep = h.buildWith(Config{OptionWait: 200 * time.Millisecond})
+	h.unname("locked")
 	release := h.slow("locked")
 	began := time.Now()
 	h.passAndSettle()
@@ -88,7 +92,7 @@ func TestATableAnotherProcessNamesKeepsItsOptionAndRecord(t *testing.T) {
 		t.Fatalf("after the old process's pass the option reads %q, the option lines are %q and first_seen_option_off is %t, want off, none and true",
 			option, changed, firstSeenOff)
 	}
-	h.exec(`update index_upkeep_tables set named_at = now() - interval '1 hour' where table_name = 'public.rolled'`)
+	h.unname("rolled")
 	h.passOf(old)
 	if option := h.option("rolled"); option != "" {
 		t.Errorf("once no process had named the table for an hour the option reads %q, want it reset", option)
