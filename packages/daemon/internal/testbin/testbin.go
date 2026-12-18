@@ -4,7 +4,8 @@
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
 // names (StateModel) and the session files it left (SessionFiles). It answers a test's own
 // provider as Anthropic does (AnthropicAnswer). It probes the pinned jj for the working-copy
-// filters provisioning is proven against (RequireJJFilters).
+// filters provisioning is proven against (RequireJJFilters). It names the real `dispatch`
+// command's bundle a test runs with Bun (DispatchJS).
 package testbin
 
 import (
