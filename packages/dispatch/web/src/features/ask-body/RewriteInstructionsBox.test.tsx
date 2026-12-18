@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
+import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 
 // The box a Rewrite's instructions are typed in: the field takes the focus, Enter sends, Shift+Enter
@@ -17,11 +17,15 @@ function Host({
   initial = "",
   onClose = () => {},
   onSend,
+  returnFocus = () => {},
+  running = false,
   selectAll = false,
 }: {
   initial?: string;
   onClose?: () => void;
   onSend: (instructions: string) => void;
+  returnFocus?: () => void;
+  running?: boolean;
   selectAll?: boolean;
 }): ReactNode {
   const [held, setHeld] = useState({ selectAll, text: initial });
@@ -31,6 +35,8 @@ function Host({
         onClose={onClose}
         onSend={onSend}
         onTextChange={(text) => setHeld({ selectAll: false, text })}
+        returnFocus={returnFocus}
+        running={running}
         selectAll={held.selectAll}
         text={held.text}
       />
@@ -233,6 +239,86 @@ test("an input method's Enter sends nothing and its Escape closes nothing", asyn
     expect(onClose).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     expect(onSend.mock.calls).toEqual([["短く"]]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Safari, and Firefox on macOS, give a button no focus on a mouse press: the press's default action
+// moves the focus from the field to the page, so the field's blur names no element, and the button
+// takes the click only at the release. The box closes on that blur, as its host closes it, so a
+// ready choice the box no longer draws at the release would send nothing.
+test("a ready choice pressed the Safari way, which moves no focus to it, still sends its words", () => {
+  const onSend = mock((_instructions: string) => {});
+  function ClosingHost(): ReactNode {
+    const [open, setOpen] = useState(true);
+    const [text, setText] = useState("");
+    return open ? (
+      <RewriteInstructionsBox
+        onClose={() => setOpen(false)}
+        onSend={onSend}
+        onTextChange={setText}
+        returnFocus={() => {}}
+        running={false}
+        selectAll={false}
+        text={text}
+      />
+    ) : null;
+  }
+  const view = render(<ClosingHost />);
+  try {
+    expect(document.activeElement).toBe(field());
+    const choice = screen.getByRole("button", {
+      name: REWRITE_INSTRUCTIONS_WORDS.choices[0].label,
+    });
+    // The press: unless the page prevents it, Safari blurs the field to the page.
+    if (fireEvent.mouseDown(choice)) act(() => field().blur());
+    // The release: the click reaches the choice only while the page still draws it.
+    if (choice.isConnected) fireEvent.click(choice);
+    expect(onSend.mock.calls).toEqual([[REWRITE_INSTRUCTIONS_WORDS.choices[0].instructions]]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Escape and a send end the box's work, and the person goes on from the card: the focus goes back
+// to its Rewrite control, never to the page.
+test("Escape and a send give the focus back to the Rewrite control", async () => {
+  const user = userEvent.setup();
+  const onSend = mock((_instructions: string) => {});
+  const onClose = mock(() => {});
+  const control = () => screen.getByRole("button", { name: "Elsewhere" });
+  const view = render(
+    <Host onClose={onClose} onSend={onSend} returnFocus={() => control().focus()} />
+  );
+  try {
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(control());
+    expect(onClose).toHaveBeenCalled();
+    act(() => field().focus());
+    await user.keyboard("shorter{Enter}");
+    expect(onSend.mock.calls).toEqual([["shorter"]]);
+    expect(document.activeElement).toBe(control());
+  } finally {
+    view.unmount();
+  }
+});
+
+// A box another run holds the ask under keeps what it holds, says that a rewrite is running, and
+// sends nothing, from Enter or from a ready choice, until that run ends.
+test("while another run holds the ask, the box says a rewrite is running and sends nothing", async () => {
+  const user = userEvent.setup();
+  const onSend = mock((_instructions: string) => {});
+  const view = render(<Host initial="Use plainer words." onSend={onSend} running />);
+  try {
+    expect(field()).toHaveValue("Use plainer words.");
+    expect(screen.getByRole("status").textContent).toBe(ASK_MENU_WORDS.rewrite_refused);
+    expect(field()).toHaveAccessibleDescription(ASK_MENU_WORDS.rewrite_refused);
+    await user.keyboard("{Enter}");
+    await user.click(
+      screen.getByRole("button", { name: REWRITE_INSTRUCTIONS_WORDS.choices[0].label })
+    );
+    expect(onSend).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

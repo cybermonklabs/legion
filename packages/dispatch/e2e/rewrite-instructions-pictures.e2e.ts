@@ -26,13 +26,16 @@ import { asUser } from "./users";
  * badge - each picture the card's (the menu's, for the menu), with its share of changed pixels
  * (`ask-card-pictures-diff.ts`).
  *
- * The one difference the build makes on purpose is the preview's line "Enter sends · Esc closes"
- * at the end of the box's ready choices, which the build leaves out: a control carries no help
- * text (packages/dispatch/AGENTS.md). So each screen is compared twice: as the preview draws it,
- * where only the screens that show that line may differ; and with that line taken out of the
- * preview's layout, where none may. The preview's corner note that its back end is stubbed is
- * hidden in both, since it is the preview's own and stands over the card at 390 px; so is the
- * ask's edit record on the two screens after the first rewrite (`hideEditRecord` says why).
+ * The build differs from the preview on purpose in three ways. It leaves out the preview's line
+ * "Enter sends · Esc closes" at the end of the box's ready choices: a control carries no help text
+ * (packages/dispatch/AGENTS.md). So each screen is compared twice: as the preview draws it, where
+ * only the screens that show that line may differ; and with that line taken out of the preview's
+ * layout, where none may. Below 1280 px it draws the rule that stopped or kept a run on a line
+ * under the badge, and Escape and a send give the focus back to the card's Rewrite control: each
+ * screen after a send or a run is taken as drawn (`departure-`) and then with those two set aside
+ * (`takeDeparted`). The preview's corner note that its back end is stubbed is hidden in both, since
+ * it is the preview's own and stands over the card at 390 px; so is the ask's edit record on the
+ * two screens after the first rewrite (`hideEditRecord` says why).
  *
  * DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names the agreed preview's single file: the file
  * `rewrite-instructions-demo.html` of dispatch://INFRA-8756, sha256 f04c41e3c183…, which
@@ -148,6 +151,30 @@ async function hideEditRecord(card: Locator): Promise<void> {
 }
 
 /**
+ * Takes `card` into `departure-<name>` as the page draws it, then sets aside the two ways the build
+ * departs from the agreed preview, so `name` compares: below 1280 px the line under the badge that
+ * says the rule which stopped or kept a run (`data-ask-rewrite-rule`), taken out of the layout; and
+ * the focus that Escape and a send give back to the card's Rewrite control, taken off it. The
+ * preview draws neither, so its `departure-` pictures show what it draws in their place.
+ */
+async function takeDeparted(
+  page: Page,
+  card: Locator,
+  name: string,
+  take: (name: string, target: Locator) => Promise<void>
+): Promise<void> {
+  await take(`departure-${name}`, card);
+  await card.locator("[data-ask-rewrite-rule]").evaluateAll((all) => {
+    for (const one of all) (one as HTMLElement).style.display = "none";
+  });
+  await page.evaluate(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches("[data-ask-menu-button]")) focused.blur();
+  });
+  await take(name, card);
+}
+
+/**
  * The walk both pages make on the card `card`, taking each screen of `SHOTS` with `take`: the
  * menu by its chevron; Shift+R's box, empty, with `KEEP`, and refusing 2,001 characters; `KEEP`
  * sent, and the rewrite in place; `RELABEL` sent, and Rewrite failed; and the box opened again
@@ -187,7 +214,7 @@ async function walk(
   const badge = card.locator("[data-ask-rewrite]");
   await expect(badge).toHaveText("Rewritten", { timeout: 30_000 });
   await expect(card.locator("[data-ask-question]")).toContainText("The train chose B on Tuesday");
-  await take("rewritten", card);
+  await takeDeparted(page, card, "rewritten", take);
 
   await grab();
   await page.keyboard.press("Shift+R");
@@ -197,12 +224,12 @@ async function walk(
   await expect(badge).toHaveText("Rewrite failed", { timeout: 30_000 });
   await expect(card.locator("[data-ask-question]")).toContainText("The train chose B on Tuesday");
   await hideEditRecord(card);
-  await take("failed", card);
+  await takeDeparted(page, card, "failed", take);
   await badge.click();
   await expect(field).toBeFocused();
   await expect(field).toHaveValue(RELABEL);
   await hideEditRecord(card);
-  await take("reopened", card);
+  await takeDeparted(page, card, "reopened", take);
 }
 
 /** The preview's walk at `screen`: each picture as it draws it into `drawnDir`, and with its keys
@@ -221,8 +248,9 @@ async function previewWalk(
   await walk(page, card, async (name, target) => {
     await shot(target, join(drawnDir, `${screen}-${name}.png`));
     const hint = page.getByText(KEYS_HINT, { exact: true });
-    // The line is drawn exactly where the walk expects it, and nowhere else.
-    await expect(hint).toHaveCount(HINTED[name] ? 1 : 0);
+    // The line is drawn exactly where the walk expects it, and nowhere else; a departure's
+    // picture is of its screen (`takeDeparted`).
+    await expect(hint).toHaveCount(HINTED[name.replace(/^departure-/, "")] ? 1 : 0);
     // Gone from the layout, as the build leaves it out, so a line it wrapped onto goes too.
     await hint.evaluateAll((all) => {
       for (const one of all) (one as HTMLElement).style.display = "none";

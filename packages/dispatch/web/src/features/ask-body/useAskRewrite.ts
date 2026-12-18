@@ -20,9 +20,11 @@ interface RewritePress extends AskPress {
 }
 
 /** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`), while it is open:
- *  what its field holds, whether that text opens selected, and its acts. */
+ *  what its field holds, whether that text opens selected, whether a run holds the ask, and its
+ *  acts. */
 export interface RewriteInstructions {
   readonly close: () => void;
+  readonly running: boolean;
   readonly selectAll: boolean;
   readonly send: (instructions: string) => void;
   readonly setText: (text: string) => void;
@@ -127,6 +129,19 @@ export function useAskRewrite({
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
+    // A press that found another run holding the ask started none, and that run follows other
+    // instructions or none: the box opens again with the person's own, which the box says it holds
+    // back while that run runs.
+    onSuccess: (answer, press) => {
+      if (
+        answer !== null &&
+        !answer.started &&
+        press.instructions !== undefined &&
+        answer.rewrite.instructions !== press.instructions
+      ) {
+        setBox({ askId: press.ask.id, open: true, selectAll: false, text: press.instructions });
+      }
+    },
     onSettled: (_answer, _error, press) => readAgain(press.ask),
   });
   // The press's state is the body's only while the press is of the ask on screen: a host draws
@@ -220,10 +235,13 @@ export function useAskRewrite({
       toggleKey: "w",
     },
     draft,
+    // The box stays while a run holds the ask, which it says, and sends nothing until that run ends:
+    // it opens only where a press runs, or again for the instructions a press found a run holding.
     instructions:
-      heldBox.open && runs
+      heldBox.open && isOpen && !isApproval
         ? {
             close: () => changeBox((held) => ({ ...held, open: false })),
+            running: rewriteRunning,
             selectAll: heldBox.selectAll,
             send,
             setText: (text) => changeBox((held) => ({ ...held, selectAll: false, text })),
