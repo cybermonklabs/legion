@@ -1805,8 +1805,8 @@ func TestDaemonRateReadingLinesNameEveryLiveWindow(t *testing.T) {
 	})
 
 	for pass, lines := range passes {
-		if len(lines) != 1 || lines[0].Error != "" {
-			t.Fatalf("pass %d wrote %+v, want acme's one line, read", pass+1, lines)
+		if len(lines) != 1 {
+			t.Fatalf("pass %d wrote %+v, want acme's one line", pass+1, lines)
 		}
 	}
 	sameWindow := func(got, want rateWindow) bool {
@@ -1829,6 +1829,11 @@ func TestDaemonRateReadingLinesNameEveryLiveWindow(t *testing.T) {
 	graphQL := github.start.Add(acme.graphQLAhead).UTC().Format(time.RFC3339)
 	if len(first.GraphQLWindows) != 1 || first.GraphQLWindows[0].Reset != graphQL {
 		t.Errorf("the first line's graphql_windows = %+v, want the one window that resets at %s", first.GraphQLWindows, graphQL)
+	}
+	for pass, lines := range passes {
+		if lines[0].Error != "" {
+			t.Errorf("pass %d's line carries error %q, want acme's counters", pass+1, lines[0].Error)
+		}
 	}
 	lastMinute := earlier.Add(-githubrate.BeforeReset)
 	for n, want := range []time.Time{lastMinute, lastMinute.Add(githubrate.Interval), lastMinute.Add(2 * githubrate.Interval), later.Add(-githubrate.BeforeReset)} {

@@ -36,7 +36,8 @@ const outboxDeferredMsg = "outbox row deferred behind a GitHub rate limit"
 // row that met it, and the window of GitHub's primary limit the limit names (githubrest.WindowLimit),
 // its X-RateLimit-Resource and its X-RateLimit-Reset, both "" for a limit that names no window, such
 // as a secondary limit. A task branch row, 41, met the limit; the issue branch row of LEGION-208,
-// which spends the same budgets, is claimed next and deferred, and GitHub gets no create.
+// which spends the same budgets, is claimed next and deferred, and GitHub gets no create. Each
+// limit outlasts the minute the run moves the runner's clock on (branchAdmission.run).
 func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -54,9 +55,9 @@ func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 				Limit: githubrest.LimitHeaders{Remaining: "0", Resource: "core", Reset: strconv.FormatInt(at.Add(10*time.Minute).Unix(), 10)}}
 		}, budget: "core", after: 10 * time.Minute, resource: "core", window: true},
 		{name: "a secondary limit", limit: func(time.Time) error {
-			return &githubrest.Answer{Status: 403, RateLimited: true, Budget: "secondary", RetryAfter: 60 * time.Second,
-				Limit: githubrest.LimitHeaders{RetryAfter: "60"}}
-		}, budget: "secondary", after: 60 * time.Second},
+			return &githubrest.Answer{Status: 403, RateLimited: true, Budget: "secondary", RetryAfter: 2 * time.Minute,
+				Limit: githubrest.LimitHeaders{RetryAfter: "120"}}
+		}, budget: "secondary", after: 2 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
