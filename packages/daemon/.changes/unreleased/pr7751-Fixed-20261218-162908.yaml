@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   The controller's prompt says that where `admission.rank.unread` says Dispatch has no
   delivery-rank route, the daemon still starts work from the waiting line, in the order it used
-  before the reader release. Each issue's `waitingLine.reason` gives that order. Before, the prompt
-  said only that the daemon starts nothing from the line while Dispatch's decision is not current.
+  before the reader release. Each waiting issue's `waitingLine.reason` says what that order is.
+  Before, the prompt said only that the daemon starts nothing from the line while Dispatch's
+  decision is not current.
 time: 2026-12-18T16:29:08Z
 custom:
     Issue: pr7751
