@@ -2469,14 +2469,22 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
-func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
 	t.Parallel()
 	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	const controllerPod = "example-project-controller"
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = append(id.accounts, kubernetes.AccountEntry{
-			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+			Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod,
 		})
 	})
+	// controllerToken is the token of controllerAccount's pod named controllerPod, of uid.
+	controllerToken := func(uid string) string {
+		return f.podToken(t, uid, func(claims map[string]any) {
+			claims["sub"] = controllerAccount
+			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": controllerPod}}
+		})
+	}
 	key := newKey(t)
 	jkt := thumbprint(t, key)
 
@@ -2490,7 +2498,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			f.registers(t, controllerAccount, step.uid, step.session)
-			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			form := exchangeForm(controllerToken(step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
 			if step.askScope != "" {
 				form.Set("scope", step.askScope)
 			}
@@ -2515,7 +2523,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
 		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
-		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		readForm := exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
 		readForm.Set("scope", oauthwire.ScopeRead)
 		answer := f.introspected(t, f.exchanged(t, readForm, key))
 		want := oauthwire.Introspection{
@@ -2542,7 +2550,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
-			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
 			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
 		} {
 			form.Set("scope", oauthwire.ScopeIssueCreate)

@@ -80,11 +80,12 @@ const (
 	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it
 	// without ScopePerson and names one project to creating in that project; its grant does not
 	// depend on that setting. A ProjectScopeConsented token holds it when its person approved it
-	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token, a
-	// project controller's own: the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS
-	// marks, which names one project and a person and fixes no session, for a trade that does not
-	// ask for ScopeRead. That entry decides it, never the request: the exchange client is not
-	// registered for it, so the library refuses a request that names it invalid_scope.
+	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token: the
+	// token of the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a
+	// project's controller pod, whose entry names one project and a person and fixes no session,
+	// for a trade that does not ask for ScopeRead. That entry decides it, never the request: the
+	// exchange client is not registered for it, so the library refuses a request that names it
+	// invalid_scope.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
@@ -836,8 +837,8 @@ type Introspection struct {
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
 	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
-	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
-	// controller's own, and its trade did not ask for ScopeRead. A
+	// the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account minted it, such as a
+	// project's controller pod, and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
 	// A confirmed box sign-in's ordinary exchange holds "person approve".

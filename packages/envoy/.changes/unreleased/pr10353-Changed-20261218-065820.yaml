@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` replaces `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS`:
+  whitespace-separated `<account>=<pod name>` pairs, each naming the one pod of an account whose tokens hold `issue-create`,
+  read from the token's signed `kubernetes.io.pod.name`.
+  A project's controller pod and its issue pods can run as one account, and the controller's pod alone holds the scope.
+  A broker of this build ignores `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS`, so set the pairs before you take the old setting out.
+time: 2026-12-18T06:58:20Z
+custom:
+  Issue: pr10353
