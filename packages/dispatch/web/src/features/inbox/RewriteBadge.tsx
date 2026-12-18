@@ -55,7 +55,7 @@ const ON_PAGE = {
  * a rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
  * the original wording in place and reads **Original** until it is pressed again (`toggleKey`,
  * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), or, where the run
- * followed the person's instructions (its `instructions`), opens them again to change, and why
+ * followed the person's instructions (`changesInstructions`), opens them again to change, and why
  * it failed is its tooltip alone. A rewrite in place that kept what its instructions asked to
  * change carries the rules that kept it (`reason`), which its tooltip says first, as Rewrite
  * failed's says why it failed. `onRetry` is absent where nothing can be rewritten again from the
@@ -67,6 +67,7 @@ const ON_PAGE = {
  * Rewriting… is named by its words, and every colour is the page's (`ON_PAGE`).
  */
 export function RewriteBadge({
+  changesInstructions = false,
   onRetry,
   onToggle,
   rewrite,
@@ -74,9 +75,11 @@ export function RewriteBadge({
   showingOriginal,
   toggleKey,
 }: {
+  /** The failed run followed the person's instructions, which a press opens again. */
+  changesInstructions?: boolean;
   onRetry?: () => void;
   onToggle: () => void;
-  rewrite: Pick<TextRewrite, "instructions" | "reason" | "state"> | undefined;
+  rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
   /** The reader's own rewrite is out, before the read says so. */
   running?: boolean;
   showingOriginal: boolean;
@@ -114,7 +117,7 @@ export function RewriteBadge({
     const tip = told(
       onRetry === undefined
         ? reason
-        : `${reason} ${rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS}`
+        : `${reason} ${changesInstructions ? CHANGE_INSTRUCTIONS : TRY_AGAIN}`
     );
     return (
       <>
