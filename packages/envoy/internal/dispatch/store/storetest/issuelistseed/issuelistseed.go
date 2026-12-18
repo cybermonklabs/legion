@@ -534,8 +534,14 @@ const taskProgressRule = "paragraph-task-markers-v1"
 // of the server records beside a count it wrote: the issue's tasks_version and taskProgressRule.
 // The boot's reconciliation counts again every issue whose count no such row vouches for
 // (docs.TaskProgressDrift), so without the rows every boot of the seeded corpus writes every issue
-// again, inside the window a load step measures.
+// again, inside the window a load step measures. The load harness seeds beside a server built at a
+// base whose schema can predate the table (20261209152803); such a server's drift predicate reads
+// no stamp, so there the seed writes none.
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
+	var stamps bool
+	if err := tx.QueryRow(ctx, `select to_regclass('issue_task_progress_rules') is not null`).Scan(&stamps); err != nil || !stamps {
+		return err
+	}
 	written, err := tx.Exec(ctx, `
 		insert into issue_task_progress_rules (issue_key, counted_version, rule)
 		select key, tasks_version, $2 from issues where project_key = any($1)`, l.corpus.ProjectKeys(), taskProgressRule)

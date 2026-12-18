@@ -641,3 +641,22 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 		t.Errorf("%d of the corpus's %d issues hold task progress the boot's reconciliation writes again, want none", drifted, corpus.Issues)
 	}
 }
+
+// The load harness seeds with the head's seed beside a server built at the base, whose schema can
+// predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
+// There the seed writes no stamp, and the issues land as on the schema that holds the table.
+//
+// Not parallel: it seeds as seeded does.
+func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop the stamp table: %v", err)
+	}
+	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree on a schema without issue_task_progress_rules: %v", err)
+	}
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+}
