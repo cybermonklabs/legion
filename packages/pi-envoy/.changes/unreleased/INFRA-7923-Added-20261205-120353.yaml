@@ -32,7 +32,7 @@ body: |-
     and a refresh or a viewer's answer that waited acts only while its session is still open.
     Older hosts use the same reducers over full history. Plugin bundles keep the host's
     history-fence constructor external, and no plugin custom entry is copied into a
-    reducer-enabled resume record.
+    reducer-enabled resume record, the AskGate verdicts and records older builds wrote included.
 time: 2026-12-05T12:03:53Z
 custom:
     Issue: INFRA-7923

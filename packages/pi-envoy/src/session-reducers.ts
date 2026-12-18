@@ -33,7 +33,7 @@ import {
   userTurnOriginsReducer,
 } from "./transcript-messages";
 
-/** Custom types read by the delivery and conversation reducers. */
+/** Custom types read by the delivery and conversation reducers, and types older builds wrote that no reader reads. */
 export const ENVOY_UNCARRIED = [
   ROLE_CLAIM_ENTRY,
   LEGION_MANAGED_ENTRY,
@@ -52,6 +52,9 @@ export const ENVOY_UNCARRIED = [
   DISPATCH_FIRST_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
+  // Older builds wrote AskGate's verdicts and records; no reader remains, and a long session still holds them.
+  "advisor-gate",
+  "advisor-gate-record",
 ] as const;
 
 /** The delivery and conversation reducers, using the caller's canonical history-fence error. */
