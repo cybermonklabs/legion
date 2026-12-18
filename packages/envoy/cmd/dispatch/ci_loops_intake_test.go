@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -155,7 +154,7 @@ func TestTheCIResultsRepairRunsUnderIntake(t *testing.T) {
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	github := githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	stub := newStubAnswerer(t, rig.natsURL)
 	stub.covers([]string{strings.ToLower(ciReconcileRepository)}, nil)
 	stopped := startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: rig.natsURL, SigningKey: ciLoopsSigningKey, Env: map[string]string{

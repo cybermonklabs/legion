@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestTheGitHubStandServesCapturedFixturesOnlyToItsApp(t *testing.T) {
-	key, _ := githubapptest.Key(t)
+	key, _ := githubtest.Key(t)
 	dir := t.TempDir()
 	for name, data := range map[string]string{
 		"routes.json": `[{"method":"GET","path":"/app/hook/deliveries","query":"cursor=second","file":"second.json"},{"method":"GET","path":"/app/hook/deliveries","file":"first.txt"},{"method":"GET","path":"/repos/acme/proofs/commits/head/check-runs","file":"checks.json"}]`,

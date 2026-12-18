@@ -4846,7 +4846,7 @@ func (f *PendingForward) Wait() (stored StoredAck, err error) {
 		if err != nil {
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				// A reply already in the inbox wins over a loss, as requestConfirmedOn's does.
-				response = readyReply(f.replies)
+				response = readyReply(confirmedReplies{subscription: f.replies})
 				if response == nil {
 					return StoredAck{}, named
 				}

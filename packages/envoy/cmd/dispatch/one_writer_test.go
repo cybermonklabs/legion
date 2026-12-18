@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -330,7 +329,7 @@ func newOneWriterRig(t *testing.T) *oneWriterRig {
 	w.progress = recordProgress(t, w.js)
 	w.wire = startWireHold(t, w.natsURL)
 	w.github = startOneWriterGitHub(t)
-	_, w.pem = githubapptest.Key(t)
+	_, w.pem = githubtest.Key(t)
 	w.dispatchBinary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch"})
 	w.processorBin = cmdtest.BuildCommand(t, cmdtest.Command{Name: oneWriterService, Dir: "../intake-processor"})
 	w.cipher, w.processorEnv = startOneWriterCipher(t, w.natsURL)

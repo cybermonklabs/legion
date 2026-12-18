@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,7 +66,7 @@ type ciLoopsRig struct {
 	database *store.Store
 	natsURL  string
 	pem      string
-	github   *githubapptest.Webhook
+	github   *githubtest.Webhook
 }
 
 func newCILoopsRig(t *testing.T) *ciLoopsRig {
@@ -74,8 +74,8 @@ func newCILoopsRig(t *testing.T) *ciLoopsRig {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	key, pem := githubapptest.Key(t)
-	return &ciLoopsRig{database: database, natsURL: natsURL, pem: pem, github: githubapptest.NewWebhook(t, &key.PublicKey, ciLoopsClientID, nil)}
+	key, pem := githubtest.Key(t)
+	return &ciLoopsRig{database: database, natsURL: natsURL, pem: pem, github: githubtest.NewWebhook(t, &key.PublicKey, ciLoopsClientID, nil)}
 }
 
 // replica starts an envoy-dispatch process on the rig with the GitHub App, so each of the three

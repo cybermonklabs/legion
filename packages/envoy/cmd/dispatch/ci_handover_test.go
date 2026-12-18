@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -404,7 +403,7 @@ func readSpansTakeover(t *testing.T, now time.Time) {
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	github := githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.takeover", PEM: pemText}, github.URL)
 	if err != nil {
 		t.Fatalf("the App's GitHub client: %v", err)

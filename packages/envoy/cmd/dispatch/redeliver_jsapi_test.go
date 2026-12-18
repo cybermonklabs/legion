@@ -19,8 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -102,8 +102,8 @@ func servedMetrics(t *testing.T, process *cmdtest.Process) string {
 type heldSweep struct {
 	process *cmdtest.Process
 	proxy   *heldRedeliveryProxy
-	webhook *githubapptest.Webhook
-	failed  githubapptest.Delivery
+	webhook *githubtest.Webhook
+	failed  githubtest.Delivery
 	metrics string
 	prefix  string
 }
@@ -114,10 +114,10 @@ type heldSweep struct {
 // the bank before it connects.
 func startHeldSweep(t *testing.T, natsURL, prefix string, dryRun bool) *heldSweep {
 	t.Helper()
-	key, pemText := githubapptest.Key(t)
+	key, pemText := githubtest.Key(t)
 	const clientID = "Iv1.jsapi"
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	failed := webhook.Record(githubapptest.Attempt{GUID: "guid-jsapi", Event: "push", Payload: []byte(`{}`)},
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	failed := webhook.Record(githubtest.Attempt{GUID: "guid-jsapi", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	final, after := redeliveryRequest, []string(nil)
 	if dryRun {

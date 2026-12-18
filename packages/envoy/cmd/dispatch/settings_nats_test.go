@@ -214,8 +214,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			})
 		}
 		connectPublisher(server)
-		key, pemText := githubapptest.Key(t)
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+		key, pemText := githubtest.Key(t)
+		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		var stdout logtest.Buffer
 		var stderr bytes.Buffer
 		if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
