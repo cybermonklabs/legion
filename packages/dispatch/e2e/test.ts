@@ -82,7 +82,13 @@
 import { test as base } from "@playwright/test";
 
 import * as api from "./api";
-import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
+import {
+  type BlockSeed,
+  resetDatabase,
+  runBlockStates,
+  type SeededIds,
+  stackBlockStates,
+} from "./reset";
 import { signIn } from "./users";
 
 export type { BlockSeed, SeededIds } from "./reset";
@@ -130,7 +136,11 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   blockState: [
     // biome-ignore lint/correctness/noEmptyPattern: the worker's states take no other fixture.
     async ({}, use) => {
-      const states = stackBlockStates(api, (title, body) => base.step(title, body));
+      const states = stackBlockStates(
+        api,
+        (title, body) => base.step(title, body),
+        (type, description) => base.info().annotations.push({ description, type })
+      );
       try {
         await use((seed) => {
           blockStateCalls += 1;
@@ -144,6 +154,10 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   ],
   freshDatabase: [
     async ({ seededByBlock }, use, testInfo) => {
+      // The run seeds its block states beside the workers' start, in the stacks' own databases
+      // and servers (e2e/run-block-states.ts). A row of a block waits for its stack in its seed
+      // phase (`blockState`); every other row waits here, before it touches the stack.
+      if (!seededByBlock) await runBlockStates();
       // A row that reads no state of the server - it writes its page itself - declares
       // `{ annotation: NO_SERVER_STATE }`, and takes neither a reset nor a block's state.
       if (testInfo.annotations.some(({ type }) => type === NO_SERVER_STATE.type)) {

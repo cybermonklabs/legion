@@ -1,7 +1,7 @@
 /**
- * A block's seeded state once in a run, before the first row (INFRA-8839 B0). A spec whose rows
- * read a state through `blockState` (e2e/test.ts) can list the states every run of it needs in a
- * module beside it, `<name>.seeds.ts` beside `<name>.e2e.ts`, as `runSeeds`. Before any row,
+ * A block's seeded state once in a run, beside the workers' start (INFRA-8839 B0). A spec whose
+ * rows read a state through `blockState` (e2e/test.ts) can list the states every run of it needs
+ * in a module beside it, `<name>.seeds.ts` beside `<name>.e2e.ts`, as `runSeeds`.
  * `seedRunBlockStates` (e2e/global-setup.ts) seeds each such state once, in one stack, through the
  * product API, as a worker's first row of the block would; the stack dumps its template, and each
  * other stack's Postgres loads the dump's rows into a copy of its own database as a template of its
@@ -9,6 +9,14 @@
  * own stack's template (`DatabaseCopies.adopt`): every row of the block, the first included, reads
  * a fresh copy of it, and no row seeds it. So the rows of such a spec run in any worker, as the
  * project runs them.
+ *
+ * The setup returns once the seeds have started, so the workers start and launch their browsers
+ * beside them. Each worker asks the run for the states (`runBlockStates`, e2e/reset.ts), which
+ * answers once the worker's own stack holds a copy of each and no seeding process uses it: a
+ * block's first row in the worker waits in its seed phase, and any other row before its reset.
+ * A setup that waited for the seeds put whole-text-input's first row 3.6 s later than at the base,
+ * at the median of five runs (INFRA-8839 B0's runs bj-20261218t211833-59c81afe-e396 to
+ * bj-20261218t211906-59c81afe-f69a).
  *
  * The seeds run in processes of this module's own, one per stack, because the product API's
  * module (e2e/api.ts) reads its stack's ports when it loads, and in this, the runner's, process it
@@ -34,6 +42,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -56,9 +65,16 @@ import {
   blockKey,
   blockStatesVariable,
   processTables,
+  type RunStatesAnswer,
   type SeededIds,
   stackBlockStates,
 } from "./reset";
+
+/** Each stack's states once the run has left the stack with a copy of each (`seedAndCopy`). */
+export type StacksFree = ReadonlyMap<
+  number,
+  PromiseWithResolvers<Readonly<Record<string, SeededIds>>>
+>;
 
 const self = fileURLToPath(import.meta.url);
 const named = "e2e/run-block-states.ts";
@@ -102,28 +118,101 @@ function seedModules(argv: readonly string[], testDir: string): string[] {
 }
 
 /**
- * Seeds each state the run's specs list (`seedModules`) once, the states spread over `stacks`, and
- * puts a copy of each in every other stack's Postgres, then writes `blockStatesVariable` for the
- * workers. It writes nothing, and the workers seed their blocks themselves, where the run has no
- * such module, no Postgres binaries on this side, or two Dispatch processes on a stack.
+ * Starts the seeds of each state the run's specs list (`seedModules`), the states spread over
+ * `stacks`, and the copies of each into every other stack's Postgres, and returns as soon as the
+ * workers can ask for them (`blockStatesVariable`), before the seeds end. It returns the function
+ * that waits for the seeding to end, stops answering and removes the dumps, and throws the
+ * seeding's failure, with which each worker that asked has been answered too. It starts nothing,
+ * and the workers seed their blocks themselves, where the run has no such module, no Postgres
+ * binaries on this side, or two Dispatch processes on a stack.
  */
 export async function seedRunBlockStates(
   stacks: readonly Stack[],
   argv: readonly string[],
   testDir: string
-): Promise<void> {
+): Promise<(() => Promise<void>) | undefined> {
   // A second setup in this process (Playwright's UI mode) starts stacks of its own.
   delete process.env[blockStatesVariable];
   const bin = pgClientDirectory();
   const modules = seedModules(argv, testDir);
   if (bin === undefined || modules.length === 0 || stacks.length === 0 || harnessProcessCount === 2)
-    return;
+    return undefined;
   const out = mkdtempSync(join(tmpdir(), "dispatch-e2e-block-states-"));
+  const free: StacksFree = new Map(
+    stacks.map((stack) => [
+      stack.index,
+      Promise.withResolvers<Readonly<Record<string, SeededIds>>>(),
+    ])
+  );
+  for (const stack of free.values()) stack.promise.catch(() => undefined);
+  const seeding = seedAndCopy(stacks, bin, modules, out, free).catch((error: unknown) => {
+    for (const stack of free.values()) stack.reject(error);
+    throw error;
+  });
+  seeding.catch(() => undefined);
+  let answering: Answering;
   try {
-    await seedAndCopy(stacks, bin, modules, out);
-  } finally {
+    answering = await answerWorkers(free);
+  } catch (error) {
+    await seeding.catch(() => undefined);
     rmSync(out, { force: true, recursive: true });
+    throw error;
   }
+  process.env[blockStatesVariable] = answering.address;
+  return async () => {
+    answering.close();
+    try {
+      await seeding;
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
+  };
+}
+
+/** Where `answerWorkers` answers, `<host>:<port>`, and the function that stops it answering. */
+export interface Answering {
+  readonly address: string;
+  readonly close: () => void;
+}
+
+/** A server on the loopback interface that answers each worker that writes its stack's index and
+ *  a line break (`runBlockStates`, e2e/reset.ts) with one line of JSON, `RunStatesAnswer`, once
+ *  `free` gives that stack's states or the seeding's failure, and then ends the connection. It is
+ *  unref'd: the workers it answers hold the runner open, not it. */
+export async function answerWorkers(free: StacksFree): Promise<Answering> {
+  const server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    socket.on("error", () => undefined);
+    let asked = "";
+    const ask = (chunk: string): void => {
+      asked += chunk;
+      const end = asked.indexOf("\n");
+      if (end < 0) return;
+      socket.off("data", ask);
+      const stack = asked.slice(0, end);
+      const states = /^(0|[1-9][0-9]*)$/u.test(stack) ? free.get(Number(stack)) : undefined;
+      (states?.promise ?? Promise.reject(new Error(`${named}: the run has no stack ${stack}`)))
+        .then(
+          (each): RunStatesAnswer => ({ states: each }),
+          (error: unknown): RunStatesAnswer => ({
+            error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+          })
+        )
+        .then((answer) => socket.end(`${JSON.stringify(answer)}\n`));
+    };
+    socket.on("data", ask);
+  });
+  server.unref();
+  const { promise, reject, resolve } = Promise.withResolvers<void>();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => resolve());
+  await promise;
+  const bound = server.address();
+  if (bound === null || typeof bound === "string") {
+    server.close();
+    throw new Error(`${named}: the server for the workers is bound to ${String(bound)}, no port`);
+  }
+  return { address: `127.0.0.1:${bound.port}`, close: () => server.close() };
 }
 
 /** What one import of a template into a stack took (`importBlockTemplate`): when it began, in ms
@@ -139,12 +228,15 @@ interface Imported {
 /** `seedRunBlockStates`'s seeds and copies, with `out` the directory of the dumps. Each stack's
  *  seeding process takes every module, seeds its own share of their states (`ownShare`), and
  *  copies its stack's database as the base of the imports into it. The copies of a state start as
- *  soon as its dump is written and each other stack's base is made, while the stacks seed on. */
+ *  soon as its dump is written and each other stack's base is made, while the stacks seed on. Each
+ *  stack is free once every seeding process has ended and each import into it has: `free` then
+ *  gives its states. */
 async function seedAndCopy(
   stacks: readonly Stack[],
   bin: string,
   modules: readonly string[],
-  out: string
+  out: string,
+  free: StacksFree
 ): Promise<void> {
   const started = Date.now();
   const urlOf = (stack: Stack): string => {
@@ -156,7 +248,7 @@ async function seedAndCopy(
   const bases = new Map(stacks.map((stack) => [stack.index, Promise.withResolvers<void>()]));
   for (const base of bases.values()) base.promise.catch(() => undefined);
   const manifest: Record<string, SeededIds> = {};
-  const imports: Promise<Imported>[] = [];
+  const imports: { readonly into: number; readonly imported: Promise<Imported> }[] = [];
   const copy = (template: string): void => {
     if (template in manifest) return;
     const { ids, stack } = JSON.parse(
@@ -173,8 +265,8 @@ async function seedAndCopy(
     data.catch(() => undefined);
     for (const other of stacks) {
       if (other.index === stack) continue;
-      imports.push(
-        Promise.all([data, bases.get(other.index)?.promise]).then(async ([written]) => {
+      imports.push({
+        imported: Promise.all([data, bases.get(other.index)?.promise]).then(async ([written]) => {
           const began = Date.now();
           const steps = await importBlockTemplate({
             base: baseTemplate,
@@ -184,8 +276,9 @@ async function seedAndCopy(
             url: urlOf(other),
           });
           return { began: began - started, data: written.took, steps, took: Date.now() - began };
-        })
-      );
+        }),
+        into: other.index,
+      });
     }
   };
   // What each seeding process wrote to stderr: its base's and its seeds' times, and where it
@@ -207,7 +300,7 @@ async function seedAndCopy(
   if (refused !== undefined || unfinished.length > 0) {
     const stopped = new Error(`${named}: a seeding process stopped`);
     for (const base of bases.values()) base.reject(stopped);
-    await Promise.allSettled(imports);
+    await Promise.allSettled(imports.map((each) => each.imported));
     if (refused !== undefined) throw (refused as PromiseRejectedResult).reason;
     throw new Error(
       `${named}: the seeding process of stack ${unfinished.map((stack) => stack.index).join(", ")} exited 0 before it finished its share of ${modules.join(", ")}; the seeding processes wrote:\n${said.join("\n") || "nothing"}`
@@ -219,18 +312,31 @@ async function seedAndCopy(
   for (const file of readdirSync(out).filter((name) => name.endsWith(".json"))) {
     copy(file.slice(0, -".json".length));
   }
-  const settled = await Promise.allSettled(imports);
-  const failed = settled.find((result) => result.status === "rejected");
-  if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
-  for (const line of said) console.error(line);
   // A seed module that left no state is a process that seeded nothing, never a run with nothing
   // to seed: the workers would then seed each block themselves, unseen.
   if (Object.keys(manifest).length === 0) {
+    for (const line of said) console.error(line);
     throw new Error(
       `${named}: the stacks seeded no state of ${modules.join(", ")}${said.length === 0 ? ", and no seeding process wrote to stderr" : ""}`
     );
   }
-  process.env[blockStatesVariable] = JSON.stringify(manifest);
+  const freeAt: number[] = [];
+  const freeing = stacks.map((stack) =>
+    Promise.all(
+      imports.filter((each) => each.into === stack.index).map((each) => each.imported)
+    ).then(
+      () => {
+        freeAt.push(Date.now() - started);
+        free.get(stack.index)?.resolve(manifest);
+      },
+      (error: unknown) => free.get(stack.index)?.reject(error)
+    )
+  );
+  const settled = await Promise.allSettled(imports.map((each) => each.imported));
+  await Promise.all(freeing);
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
+  for (const line of said) console.error(line);
   const done = settled.map((result) => (result as PromiseFulfilledResult<Imported>).value);
   const range = (values: readonly number[]): string =>
     values.length === 0 ? "none" : `${Math.min(...values)} to ${Math.max(...values)} ms`;
@@ -238,7 +344,7 @@ async function seedAndCopy(
     .map((step) => `${step} ${range(done.map((each) => each.steps[step]))}`)
     .join(", ");
   console.error(
-    `${named}: seeded ${Object.keys(manifest).length} block states once (${modules.length} spec seed modules) in ${seededAt - started} ms, and put a copy of each in ${stacks.length - 1} other stacks by ${Date.now() - started} ms (${done.length} imports, begun from ${range(done.map((each) => each.began))} after the seeding began, ${range(done.map((each) => each.took))} each: ${steps}; each template's rows written in ${range(done.map((each) => each.data))})`
+    `${named}: seeded ${Object.keys(manifest).length} block states once (${modules.length} spec seed modules) in ${seededAt - started} ms, and put a copy of each in ${stacks.length - 1} other stacks by ${Date.now() - started} ms (${done.length} imports, begun from ${range(done.map((each) => each.began))} after the seeding began, ${range(done.map((each) => each.took))} each: ${steps}; each template's rows written in ${range(done.map((each) => each.data))}); each stack free from ${range(freeAt)} after the seeding began`
   );
 }
 
@@ -256,8 +362,14 @@ function seedOneShare(
 ): Promise<void> {
   const command = [self, out, String(share), String(shares), ...modules];
   const { promise, reject, resolve } = Promise.withResolvers<void>();
+  // A seeding process is what the workers wait for, so it asks the run for no state of its own.
   const child = spawn("bun", command, {
-    env: { ...process.env, [seedingVariable]: "1", TEST_PARALLEL_INDEX: String(stack.index) },
+    env: {
+      ...process.env,
+      [blockStatesVariable]: "",
+      [seedingVariable]: "1",
+      TEST_PARALLEL_INDEX: String(stack.index),
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";

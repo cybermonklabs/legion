@@ -14,9 +14,22 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
-import { dumpBlockTemplate, importBlockTemplate, writeTemplateData } from "../harness-postgres";
+import {
+  dumpBlockTemplate,
+  importBlockTemplate,
+  type RestoreParts,
+  writeTemplateData,
+} from "../harness-postgres";
 import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
-import { type BlockSeed, type BlockStateHarness, blockKey, blockStates } from "../reset";
+import {
+  askRunStates,
+  type BlockSeed,
+  type BlockStateHarness,
+  blockKey,
+  blockStates,
+  type SeededIds,
+} from "../reset";
+import { answerWorkers } from "../run-block-states";
 
 /** The PostgreSQL server this run may make a database on (psql-session.test.ts says where each
  *  run gets one); the cases skip without it. */
@@ -251,12 +264,17 @@ test.skipIf(!live)(
       const { template, title } = blockKey(seed);
       await sql(`update issues set title = 'changed' where id = ${seeded.issues[0]}`);
       calls = [];
-      const worker = blockStates({ ...harness(), adopted: new Map([[template, seeded]]) });
+      const worker = blockStates({
+        ...harness(),
+        adopted: async () => new Map([[template, seeded]]),
+      });
       try {
         expect(await worker.state(seed)).toEqual(seeded);
         expect(await titles()).toBe("hotel");
-        // No reset and no seed: the worker's first row is a restore, as every later row is.
+        // No reset and no seed: the worker's first row waits for the run's states, then restores,
+        // as every later row does.
         expect(calls).toEqual([
+          "blockState wait for the run's states",
           `blockState restore ${title}`,
           "quiesce",
           "hold",
@@ -273,6 +291,43 @@ test.skipIf(!live)(
   },
   copyBound
 );
+
+// The run seeds its states beside the workers' start (e2e/run-block-states.ts), so a worker that
+// asks before its stack is free must not be answered until it is, whatever another stack's state.
+test("a worker that asks for the run's states is answered once its own stack is free, and with the seeding's failure where it failed", async () => {
+  type States = Readonly<Record<string, SeededIds>>;
+  const free = new Map([
+    [0, Promise.withResolvers<States>()],
+    [1, Promise.withResolvers<States>()],
+  ]);
+  const answering = await answerWorkers(free);
+  try {
+    const { address } = answering;
+    const states: States = { dispatch_e2e_block_x: { issue: "CORE-1" } };
+    let stackZero = "unanswered";
+    const asked = askRunStates(address, 0).then(
+      (answer) => {
+        stackZero = `answered ${JSON.stringify(Object.fromEntries(answer))}`;
+      },
+      (error: unknown) => {
+        stackZero = `refused ${error instanceof Error ? error.message : String(error)}`;
+      }
+    );
+    free.get(1)?.resolve(states);
+    expect(Object.fromEntries(await askRunStates(address, 1))).toEqual(states);
+    // Stack 1's answer came back over its own connection after stack 0 asked, and stack 0 is still
+    // not free.
+    expect(stackZero).toBe("unanswered");
+    free.get(0)?.reject(new Error("the seed of stack 0 failed"));
+    await asked;
+    expect(stackZero).toContain(
+      "refused The run's block states failed: Error: the seed of stack 0 failed"
+    );
+    await expect(askRunStates(address, 7)).rejects.toThrow("the run has no stack 7");
+  } finally {
+    answering.close();
+  }
+});
 
 test.skipIf(!live)(
   "a restore puts in place the copy made beside the row before it, in the harness's own psql session",
@@ -434,16 +489,24 @@ test.skipIf(!superuser || pgRestore === null)(
 );
 
 test.skipIf(!superuser)(
-  "a restore leaves the server-process rows as they stand on the stack's database, not as the template holds them",
+  "a restore leaves the server-process rows as they stand on the stack's database, not as the template holds them, and carries only the tables whose rows differ from the template's",
   async () => {
     calls = [];
-    // A server-process table of `processTables` (e2e/reset.ts): its row is the server's own, and
-    // its heartbeat moves on after the template is made.
+    // Two server-process tables of `processTables` (e2e/reset.ts): their rows are the server's
+    // own, and the heartbeat moves on after the template is made, where the duty does not.
     await sql(
       "create table server_processes (id text primary key, heartbeat int not null)",
-      "insert into server_processes values ('this server', 1)"
+      "insert into server_processes values ('this server', 1)",
+      "create table duty_holds (duty text primary key)",
+      "insert into duty_holds values ('index')"
     );
-    const states = blockStates(harness());
+    const carried: string[] = [];
+    const states = blockStates(
+      harness({
+        note: (type, description) =>
+          carried.push(`${type}: ${(JSON.parse(description) as RestoreParts).carried.join(" ")}`),
+      })
+    );
     try {
       const seed = corpus({ titles: ["india"] });
       await states.state(seed);
@@ -454,9 +517,24 @@ test.skipIf(!superuser)(
       expect(await sql("select id || ' ' || heartbeat from server_processes")).toBe(
         "this server 2"
       );
+      const madeBefore = await insertIssue("kilo");
+      await sql("update server_processes set heartbeat = 3");
+      await states.state(seed);
+      expect(await titles()).toBe("india");
+      expect(await sql("select id || ' ' || heartbeat from server_processes")).toBe(
+        "this server 3"
+      );
+      expect(await sql("select duty from duty_holds")).toBe("index");
+      expect(await insertIssue("lima")).toBeGreaterThan(madeBefore);
+      // The worker's first restore of the template carries every table, since it has not read
+      // the template's rows yet; the next carries only the one whose rows differ from them.
+      expect(carried).toEqual([
+        "blockState copy: duty_holds server_processes",
+        "blockState copy: server_processes",
+      ]);
     } finally {
       await states.dispose();
-      await sql("drop table server_processes");
+      await sql("drop table server_processes", "drop table duty_holds");
     }
   },
   copyBound

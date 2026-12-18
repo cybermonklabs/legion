@@ -59,7 +59,10 @@
  *  directory and its variable, which Playwright keeps and calls when the run ends, and in its UI
  *  mode before a re-run sets up again; a hook that throws returns nothing to call
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6597-6612 and
- *  6936-6961), so a refused or failed setup makes no directory to leave behind.
+ *  6936-6961), so a refused or failed setup makes no directory to leave behind. Where the run
+ *  seeds block states (`e2e/run-block-states.ts`), which goes on beside the workers, the function
+ *  also waits for the seeding to end, and throws its failure, before Playwright stops the stacks
+ *  (`e2e/global-teardown.ts` runs after it, lib/runner/index.js:6553-6554).
  */
 import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
@@ -249,7 +252,9 @@ async function requireOneCookieKey(url: string): Promise<void> {
   }
 }
 
-export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+export default async function globalSetup(
+  config: FullConfig
+): Promise<(() => void | Promise<void>) | undefined> {
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.
@@ -323,9 +328,21 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
     process.env[sessionCookiesVariable] = JSON.stringify(cookies);
   }
   // The block states the run's specs list, each seeded once in one stack and copied to the others
-  // before any row (e2e/run-block-states.ts).
-  await seedRunBlockStates(stacks, process.argv, config.rootDir);
+  // beside the workers' start: each worker's first row waits for its own stack
+  // (e2e/run-block-states.ts). The function it returns waits for the seeding to end.
+  const seeding = await seedRunBlockStates(stacks, process.argv, config.rootDir);
   // Last, once every check has passed: a hook that throws returns no function to remove it, so a
   // directory made before a check that failed would be left behind.
-  return openCliTranspilerCache();
+  let removeCache: () => void;
+  try {
+    removeCache = openCliTranspilerCache();
+  } catch (error) {
+    await seeding?.();
+    throw error;
+  }
+  if (seeding === undefined) return removeCache;
+  return async () => {
+    removeCache();
+    await seeding();
+  };
 }

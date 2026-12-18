@@ -690,21 +690,55 @@ function endServerBackends(name: string): string {
   );
 }
 
-/** Where every sequence of the database the session is on stands, as JSON. */
-const sequencesNow =
-  "select coalesce(json_agg(json_build_object('schemaname', schemaname, 'sequencename', " +
-  "sequencename, 'value', last_value)), '[]') from pg_sequences where last_value is not null";
+/** Where a sequence of a database stands (`readFacts`), its value as text, since a bigint can pass
+ *  what a JavaScript number holds exactly. */
+interface SequenceAt {
+  readonly schemaname: string;
+  readonly sequencename: string;
+  readonly value: string;
+}
 
-/** Moves each sequence of the database the session is on up to where `sequences` (`sequencesNow`)
- *  says it stood, where it stands below that. */
-function sequencesBackTo(sequences: string): string {
+/** What a restore reads of a database in one query (`readFacts`): where each sequence stands, and
+ *  a fingerprint of the rows of each table of `kept` it holds. */
+interface DatabaseFacts {
+  readonly sequences: readonly SequenceAt[];
+  readonly prints: Readonly<Record<string, string>>;
+}
+
+/** The query whose one value is the `DatabaseFacts` of the database the session is on, `tables`
+ *  being the tables of `kept` it holds, after `label` and a colon. */
+function readFacts(label: string, tables: readonly string[]): string {
   return (
-    "select count(setval(format('%I.%I', w.schemaname, w.sequencename)::regclass, w.value)) " +
-    `from json_to_recordset('${sequences.replaceAll("'", "''")}'::json) ` +
-    "as w(schemaname text, sequencename text, value bigint) " +
-    "join pg_sequences s using (schemaname, sequencename) " +
-    "where s.last_value is null or s.last_value < w.value"
+    `select '${label}:' || json_build_object('sequences', (select coalesce(json_agg(json_build_object(` +
+    "'schemaname', schemaname, 'sequencename', sequencename, 'value', last_value::text)), '[]') " +
+    `from pg_sequences where last_value is not null), 'prints', ${printsOf(tables)})::text`
   );
+}
+
+/** A JSON object of a fingerprint of each table of `tables` (`readFacts`): the md5 of its rows'
+ *  md5s in order, so two tables print alike only where they hold the same rows. */
+function printsOf(tables: readonly string[]): string {
+  const prints = tables.map(
+    (table) =>
+      `'${table}', (select md5(coalesce(string_agg(md5(t::text), '' order by md5(t::text)), '')) from public.${table} t)`
+  );
+  return `json_build_object(${prints.join(", ")})`;
+}
+
+/** The value of the line of `output` that starts with `label` and a colon (`readFacts`). */
+function labelled<T>(output: string, label: string): T {
+  const line = output.split("\n").find((each) => each.startsWith(`${label}:`));
+  if (line === undefined) {
+    throw new Error(`A restore's psql step printed no ${label} line; it printed: ${output}`);
+  }
+  return JSON.parse(line.slice(label.length + 1)) as T;
+}
+
+/** How long each part of a restore took, in ms, in the order it ran, and the tables of `kept` it
+ *  carried over the swap (`DatabaseCopies.restore`). */
+export interface RestoreParts {
+  readonly ms: Readonly<Record<string, number>>;
+  readonly carried: readonly string[];
 }
 
 /** The copies one worker's blocks take of the database `url` names, which this process's psql
@@ -726,8 +760,8 @@ export interface DatabaseCopies {
    *  of `kept` as they stood before. Every sequence then stands where it stood before, if that is
    *  past where the template left it: the server keeps the ids it has seen in memory - the event
    *  log's relay and horizon read only above the last event id they passed - and the reset this
-   *  replaces never turns a sequence back, so neither does this. */
-  restore(template: string): Promise<void>;
+   *  replaces never turns a sequence back, so neither does this. Answers how long each part took. */
+  restore(template: string): Promise<RestoreParts>;
   /** Takes `template`, which a process before this one made in this database's server
    *  (`importBlockTemplate`, or this process's own predecessor on the stack), as one of this
    *  worker's: the next `restore` puts a copy of it in place, and `dispose` leaves it, since it is
@@ -740,15 +774,7 @@ export interface DatabaseCopies {
   dispose(): Promise<void>;
 }
 
-/** Runs `body` as a step titled `title` of the row's report (Playwright's `test.step`), which times
- *  it; a caller with no report runs `body` bare. */
-export type Step = <T>(title: string, body: () => Promise<T>) => Promise<T>;
-
-export function databaseCopies(
-  url: string,
-  kept: readonly string[] = [],
-  step: Step = (_title, body) => body()
-): DatabaseCopies {
+export function databaseCopies(url: string, kept: readonly string[] = []): DatabaseCopies {
   for (const table of kept) harnessDatabase(table);
   const { admin, name } = databaseAt(url);
   const next = (template: string): string => harnessDatabase(`${template}_next`);
@@ -806,8 +832,13 @@ export function databaseCopies(
   // restore swaps the databases, which are in two databases no statement reaches both of.
   let keptHere: Promise<string[]> | undefined;
   let carried: string | undefined;
-  const keptCounts = (tables: readonly string[]): string =>
-    `select concat_ws(' ', ${tables.map((table) => `(select count(*) from public.${table})`).join(", ")})`;
+  // What each template holds, read in this worker's first restore of it: a copy of it holds the
+  // same, so a restore carries only the tables of `kept` whose rows have changed since the
+  // template, and moves only the sequences that have moved past it. Carrying every table cost 18
+  // to 20 ms of each restore's 55 to 59 ms copy, 12 to 14 ms of it the load into the copy just
+  // swapped in, whose new session reads each table's catalog anew (INFRA-8839 B0's runs
+  // bj-20261218t222216-5b6a8141-ef17 and the one beside it).
+  const templateFacts = new Map<string, DatabaseFacts>();
   return {
     async freeze(template) {
       templates.add(harnessDatabase(template));
@@ -815,69 +846,91 @@ export function databaseCopies(
       makeBeside(copyOf(template));
     },
     snapshot: copyTo,
-    // Each part of a restore is a step of its own, so the row's report times each.
     async restore(template) {
-      await step("beside", () => making);
-      await step("end", () => inSession(endServerBackends(name)));
-      const sequences = await step("sequences", () => inSession(sequencesNow));
+      const ms: Record<string, number> = {};
+      let at = performance.now();
+      const lap = (part: string): void => {
+        const now = performance.now();
+        ms[part] = Math.round((now - at) * 10) / 10;
+        at = now;
+      };
+      await making;
+      lap("beside");
+      await inSession(endServerBackends(name));
+      lap("end");
       keptHere ??= inSession(
         "select coalesce(string_agg(relname, ',' order by relname), '') from pg_class " +
           `where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname = any(array[${kept.map((table) => `'${table}'`).join(", ")}]::text[])`
       ).then((names) => (names === "" ? [] : names.split(",")));
       const tables = await keptHere;
+      const now = labelled<DatabaseFacts>(await inSession(readFacts("now", tables)), "now");
+      lap("read");
+      const known = templateFacts.get(template);
+      const changed = tables.filter((table) => known?.prints[table] !== now.prints[table]);
       carried ??=
         tables.length === 0 ? undefined : mkdtempSync(join(tmpdir(), "dispatch-e2e-kept-"));
       const file = (table: string): string => join(carried ?? "", table);
-      // Each script's last line is the count of each table's rows, which a load that failed part
-      // way changes: psql runs on past a meta-command that fails, and judges only the last query.
-      const before =
-        tables.length === 0
-          ? ""
-          : await step("carry out", async () =>
-              (
-                await inSession(
-                  [
-                    ...tables.map((table) => `\\copy public.${table} to '${file(table)}'`),
-                    `${keptCounts(tables)};`,
-                  ].join("\n")
-                )
-              )
-                .split("\n")
-                .at(-1)
-            );
-      await step("to postgres", () => connect("postgres"));
-      await step("rename", () =>
-        inSession(
-          endServerBackends(name),
-          `alter database ${name} rename to ${old(template)}`,
-          `alter database ${next(template)} rename to ${name}`
-        )
-      );
-      await step("back", () => connect(name));
-      if (tables.length > 0) {
-        // The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows.
-        const after = await step("carry in", async () =>
-          (
-            await inSession(
-              [
-                `set session_replication_role = replica; ${tables.map((table) => `delete from public.${table};`).join(" ")}`,
-                ...tables.map((table) => `\\copy public.${table} from '${file(table)}'`),
-                "reset session_replication_role;",
-                `${keptCounts(tables)};`,
-              ].join("\n")
-            )
-          )
-            .split("\n")
-            .at(-1)
+      if (changed.length > 0) {
+        await inSession(
+          changed.map((table) => `\\copy public.${table} to '${file(table)}'`).join("\n")
         );
-        if (after !== before) {
+      }
+      lap("carry out");
+      await connect("postgres");
+      lap("to postgres");
+      await inSession(
+        endServerBackends(name),
+        `alter database ${name} rename to ${old(template)}`,
+        `alter database ${next(template)} rename to ${name}`
+      );
+      lap("rename");
+      await connect(name);
+      lap("back");
+      // The first time, the copy's facts, which are the template's, are read before the rows go
+      // in. The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows;
+      // psql runs on past a meta-command that fails, so the tables loaded are printed again and
+      // held to their prints before the swap.
+      const script = [
+        ...(known === undefined ? [`${readFacts("template", tables)};`] : []),
+        ...(changed.length === 0
+          ? []
+          : [
+              `set session_replication_role = replica; ${changed.map((table) => `delete from public.${table};`).join(" ")}`,
+              ...changed.map((table) => `\\copy public.${table} from '${file(table)}'`),
+              "reset session_replication_role;",
+              `select 'after:' || ${printsOf(changed)}::text;`,
+            ]),
+      ];
+      const output = script.length === 0 ? "" : await inSession(script.join("\n"));
+      const facts = known ?? labelled<DatabaseFacts>(output, "template");
+      templateFacts.set(template, facts);
+      if (changed.length > 0) {
+        const after = labelled<Readonly<Record<string, string>>>(output, "after");
+        const differ = changed.filter((table) => after[table] !== now.prints[table]);
+        if (differ.length > 0) {
           throw new Error(
-            `The restore of ${template} put back other rows of ${tables.join(", ")} than the database held: ${before} before, ${after} after.`
+            `The restore of ${template} put back other rows of ${differ.join(", ")} than the database held before it.`
           );
         }
       }
-      await step("sequences back", () => inSession(sequencesBackTo(sequences)));
+      lap("carry in");
+      const stood = new Map(
+        facts.sequences.map((each) => [`${each.schemaname}.${each.sequencename}`, each.value])
+      );
+      const moved = now.sequences.filter((each) => {
+        const there = stood.get(`${each.schemaname}.${each.sequencename}`);
+        return there === undefined || BigInt(there) < BigInt(each.value);
+      });
+      if (moved.length > 0) {
+        await inSession(
+          "select count(setval(format('%I.%I', w.schemaname, w.sequencename)::regclass, w.value)) " +
+            `from json_to_recordset('${JSON.stringify(moved).replaceAll("'", "''")}'::json) ` +
+            "as w(schemaname text, sequencename text, value bigint)"
+        );
+      }
+      lap("sequences back");
       makeBeside([`drop database ${old(template)}`, ...copyOf(template)]);
+      return { carried: changed, ms };
     },
     async adopt(template) {
       adopted.add(harnessDatabase(template));

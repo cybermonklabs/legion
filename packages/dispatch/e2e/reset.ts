@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { connect } from "node:net";
 
 import { resetFakeEnvoy } from "./agents";
 import type * as ApiModule from "./api";
@@ -14,7 +15,8 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { type DatabaseCopies, databaseCopies, type Step } from "./harness-postgres";
+import { stackIndex } from "./harness-ports";
+import { type DatabaseCopies, databaseCopies } from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
@@ -925,9 +927,10 @@ export interface BlockStateHarness {
   /** The stack's `DATABASE_URL`, which the copies replace, and which this process's psql session
    *  (`sql`, e2e/psql.ts) is on: the copies run in that session (`databaseCopies`). */
   readonly databaseUrl: () => string;
-  /** The states the run seeded before its first row, each a template of the stack's Postgres by
-   *  the ids its seed returned (e2e/run-block-states.ts). */
-  readonly adopted?: ReadonlyMap<string, SeededIds>;
+  /** The states the run seeded once, each a template of the stack's Postgres by the ids its seed
+   *  returned (e2e/run-block-states.ts), which the run gives once its stack holds a copy of each
+   *  (`runBlockStates`); undefined where the run seeds none. */
+  readonly adopted?: () => Promise<ReadonlyMap<string, SeededIds>>;
   readonly api: Api;
   /** Empties the database and the fake services before a seed: `resetDatabase`. */
   readonly reset: () => Promise<void>;
@@ -941,11 +944,18 @@ export interface BlockStateHarness {
   readonly afterCopy: () => Promise<void>;
   /** Runs `body` as a step of the row's report (Playwright's `test.step`): `lane-cost.ts` counts
    *  the requests of the step titled `blockState seed …` once, as the block's seed. Each part of a
-   *  copy is a step of its own inside that step (`quiesce`, `hold`, `copy`, `release`, `fakes`),
-   *  and each part of a restore's `copy` one inside that (`DatabaseCopies.restore`), so the report
-   *  times each. */
-  readonly step: Step;
+   *  copy is a step of its own inside that step (`quiesce`, `hold`, `copy`, `release`, `fakes`), so
+   *  the report times each. */
+  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
+  /** Puts a note on the row's report (a Playwright annotation): each restore notes how long each
+   *  part of its copy took (`DatabaseCopies.restore`), which costs the row nothing, where a step
+   *  for each part cost it about 12 ms. */
+  readonly note?: (type: string, description: string) => void;
 }
+
+/** The type of the note in which a restore puts how long each part of its copy took, and the
+ *  server-process tables it carried (`RestoreParts`, as JSON). */
+export const restoreNote = "blockState copy";
 
 /** The worker's seeded states: `state(seed)` gives a row its block's state, seeding it first in
  *  the worker's first row of the block; `dispose()` drops every template the worker made. */
@@ -1011,14 +1021,16 @@ function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
  */
 export function blockStates(harness: BlockStateHarness): BlockStates {
   const seeded = new Map<string, SeededIds>();
+  // The states the run seeded, once the worker's first row of a block has waited for them.
+  let run: ReadonlyMap<string, SeededIds> | undefined;
   let copies: DatabaseCopies | undefined;
-  const swapped = async (copy: (copies: DatabaseCopies) => Promise<void>): Promise<void> => {
-    copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps, harness.step);
+  const swapped = async <T>(copy: (copies: DatabaseCopies) => Promise<T>): Promise<T> => {
+    copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
     const made = copies;
     await harness.step("quiesce", harness.quiesce);
     await harness.step("hold", harness.hold);
     try {
-      await harness.step("copy", () => copy(made));
+      return await harness.step("copy", () => copy(made));
     } finally {
       await harness.step("release", harness.release);
     }
@@ -1032,9 +1044,14 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
         );
       }
       const { template, title } = blockKey(seed);
-      const adopted = harness.adopted?.get(template);
+      // The worker's first row of a block waits here, in its seed phase, for the run to leave its
+      // stack with a copy of each state it seeds: the workers start beside the seeds.
+      if (run === undefined && harness.adopted !== undefined) {
+        run = await harness.step("blockState wait for the run's states", harness.adopted);
+      }
+      const adopted = run?.get(template);
       if (!seeded.has(template) && adopted !== undefined) {
-        copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps, harness.step);
+        copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
         await copies.adopt(template);
         seeded.set(template, adopted);
       }
@@ -1051,7 +1068,8 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
       }
       const ids = seeded.get(template) as Ids;
       await harness.step(`blockState restore ${title}`, async () => {
-        await swapped((made) => made.restore(template));
+        const parts = await swapped((made) => made.restore(template));
+        harness.note?.(restoreNote, JSON.stringify(parts));
         await harness.step("fakes", async () => {
           await harness.afterCopy();
           await seed.fakes?.(ids);
@@ -1072,10 +1090,14 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
 }
 
 /** The worker's real harness for `blockStates`: its stack's database and server, `step` being
- *  the row's `test.step`. */
-export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
+ *  the row's `test.step` and `note` an annotation of the row's. */
+export function stackBlockStates(
+  api: Api,
+  step: BlockStateHarness["step"],
+  note?: BlockStateHarness["note"]
+): BlockStates {
   return blockStates({
-    adopted: runBlockStates(),
+    adopted: process.env[blockStatesVariable] ? runBlockStates : undefined,
     afterCopy: async () => {
       await measured("reset-fakes", resetFakes);
       forgetSessions();
@@ -1083,6 +1105,7 @@ export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): Blo
     api,
     databaseUrl,
     hold: holdDatabase,
+    note,
     quiesce: quiesceDocuments,
     release: releaseDatabase,
     reset: resetDatabase,
@@ -1090,20 +1113,52 @@ export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): Blo
   });
 }
 
-/** What `e2e/run-block-states.ts` writes for the workers: each state the run seeded before its
- *  first row, by its template's name, with the ids its seed returned. */
+/** Where `e2e/run-block-states.ts` answers the workers, `<host>:<port>`: it answers a worker that
+ *  writes its stack's index and a line break with one line of JSON, `RunStatesAnswer`, once that
+ *  stack holds a copy of each state the run seeds. Unset, or empty, where the run seeds none, as in
+ *  a run whose stacks' Postgres binaries this side lacks, and in a stack's seeding process. */
 export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
 
-/** The states the run seeded before its first row (`blockStatesVariable`): none where the
- *  variable is unset, as in a run whose stacks' Postgres binaries this side lacks. */
-function runBlockStates(): ReadonlyMap<string, SeededIds> {
-  const value = process.env[blockStatesVariable];
-  if (value === undefined || value === "") return new Map();
-  const parsed: unknown = JSON.parse(value);
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${blockStatesVariable} must hold an object of template names, not ${value}`);
+/** The run's answer to a worker (`blockStatesVariable`): each state it seeded, by its template's
+ *  name, with the ids its seed returned; or why the worker's stack holds none of them. */
+export type RunStatesAnswer =
+  | { readonly states: Readonly<Record<string, SeededIds>> }
+  | { readonly error: string };
+
+let runStates: Promise<ReadonlyMap<string, SeededIds>> | undefined;
+
+/** The states the run seeded once (`blockStatesVariable`), asked for once in this worker: it waits
+ *  until the run has left the worker's stack, with a copy of each state, and refuses with the run's
+ *  own failure where the seeding failed. None where the run seeds none. */
+export function runBlockStates(): Promise<ReadonlyMap<string, SeededIds>> {
+  const address = process.env[blockStatesVariable] ?? "";
+  if (address === "") return Promise.resolve(new Map());
+  runStates ??= askRunStates(address, stackIndex());
+  return runStates;
+}
+
+/** Asks the run at `address` (`blockStatesVariable`) for the states of stack `stack`, and waits for
+ *  its answer. */
+export async function askRunStates(
+  address: string,
+  stack: number
+): Promise<ReadonlyMap<string, SeededIds>> {
+  const at = /^(.+):([0-9]+)$/u.exec(address);
+  if (at === null) throw new Error(`${blockStatesVariable} must be <host>:<port>, not ${address}`);
+  const refusal = `The run's block states could not be asked for at ${address} for stack ${stack}`;
+  let text = "";
+  try {
+    const socket = connect({ host: at[1], port: Number(at[2]) });
+    socket.setEncoding("utf8");
+    socket.write(`${stack}\n`);
+    for await (const chunk of socket) text += chunk;
+  } catch (error) {
+    throw new Error(`${refusal}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return new Map(Object.entries(parsed as Record<string, SeededIds>));
+  if (text.trim() === "") throw new Error(`${refusal}: the run closed the connection unanswered`);
+  const answer = JSON.parse(text) as RunStatesAnswer;
+  if ("error" in answer) throw new Error(`The run's block states failed: ${answer.error}`);
+  return new Map(Object.entries(answer.states));
 }
 
 /**
