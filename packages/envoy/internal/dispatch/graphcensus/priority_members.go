@@ -151,7 +151,7 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 		}
 		r.writeNotPrinted(w, "chain_differs", r.ChainsDiffering, len(r.ReportedChainsDiffering))
 	} else {
-		fmt.Fprintf(w, "census: priority_members chains not compared: the record of the chain fill (priority_members_chain_fill) reads not done\n")
+		fmt.Fprintf(w, "census: priority_members chains not compared: the record of the chain fill (%s) reads not done\n", store.PriorityMembersChainFill.Table())
 	}
 	r.writeVerdict(w, r.Differences())
 }
@@ -263,7 +263,7 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		}
 		report.ReportedFieldsDiffering = diffs
 	}
-	if err := tx.QueryRow(ctx, `select done from priority_members_chain_fill`).Scan(&report.ChainsCompared); err != nil {
+	if err := tx.QueryRow(ctx, "select done from "+store.PriorityMembersChainFill.Table()).Scan(&report.ChainsCompared); err != nil {
 		return nil, fmt.Errorf("read whether the priority_members chain fill is done: %w", err)
 	}
 	if report.ChainsCompared {

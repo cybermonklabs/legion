@@ -6,54 +6,21 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// observedSeries is what a histogram holds for one label set: its count and its sum.
-type observedSeries struct {
-	count int64
-	sum   float64
-}
-
 // prioritiesSeries reads the series of PrioritiesRequestDurationMetric labelled api, form and
 // code from registry's exposition text, and whether the text holds it at all.
-func prioritiesSeries(t *testing.T, registry *metrics.Registry, api, form, code string) (observedSeries, bool) {
+func prioritiesSeries(t *testing.T, registry *metrics.Registry, api, form, code string) (accesslogtest.Series, bool) {
 	t.Helper()
-	return readObservedSeries(t, registry, PrioritiesRequestDurationMetric, `{api="`+api+`",form="`+form+`",code="`+code+`"}`)
-}
-
-// readObservedSeries reads one label set's count and sum from the histogram's exposition text.
-func readObservedSeries(t *testing.T, registry *metrics.Registry, metric, labels string) (observedSeries, bool) {
-	t.Helper()
-	var series observedSeries
-	found := false
-	for line := range strings.SplitSeq(string(registry.Text(metric)), "\n") {
-		name, value, ok := strings.Cut(line, " ")
-		if !ok {
-			continue
-		}
-		switch name {
-		case metric + "_count" + labels:
-			count, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				t.Fatalf("the count line %q: %v", line, err)
-			}
-			series.count, found = count, true
-		case metric + "_sum" + labels:
-			sum, err := strconv.ParseFloat(value, 64)
-			if err != nil {
-				t.Fatalf("the sum line %q: %v", line, err)
-			}
-			series.sum = sum
-		}
-	}
-	return series, found
+	return accesslogtest.HistogramSeries(t, string(registry.Text(PrioritiesRequestDurationMetric)),
+		PrioritiesRequestDurationMetric, `{api="`+api+`",form="`+form+`",code="`+code+`"}`)
 }
 
 // requireObserved fails unless the series labelled api, form and code holds exactly one
@@ -61,22 +28,10 @@ func readObservedSeries(t *testing.T, registry *metrics.Registry, metric, labels
 func requireObserved(t *testing.T, registry *metrics.Registry, api, form, code string, seconds float64) {
 	t.Helper()
 	series, found := prioritiesSeries(t, registry, api, form, code)
-	if !found || series.count != 1 || math.Abs(series.sum-seconds) > 1e-9 {
+	if !found || series.Count != 1 || math.Abs(series.Sum-seconds) > 1e-9 {
 		t.Fatalf("%s %s %s: series found %v with count %d and sum %g, want one observation of %g s\n%s",
-			api, form, code, found, series.count, series.sum, seconds, registry.Text(PrioritiesRequestDurationMetric))
+			api, form, code, found, series.Count, series.Sum, seconds, registry.Text(PrioritiesRequestDurationMetric))
 	}
-}
-
-// slowWriter is a response writer whose every Write takes per on clock, as a slow client's does.
-type slowWriter struct {
-	*httptest.ResponseRecorder
-	clock *clocktest.Fake
-	per   time.Duration
-}
-
-func (w *slowWriter) Write(body []byte) (int, error) {
-	w.clock.Advance(w.per)
-	return w.ResponseRecorder.Write(body)
 }
 
 // observedRig is an observer on a registry of its own over a fake clock.
@@ -115,7 +70,7 @@ func read(handler http.HandlerFunc) http.HandlerFunc {
 func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
 	rig := newObservedRig()
 	const route = "/api/v2/priorities"
-	w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+	w := accesslogtest.NewSlowWriter(rig.clock, 10*time.Millisecond)
 	rig.serve(w, httptest.NewRequest(http.MethodGet, route+"?limit=0", nil), route, func(w http.ResponseWriter, r *http.Request) {
 		NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesSummary)
 		rig.clock.Advance(20 * time.Millisecond)
@@ -127,14 +82,14 @@ func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
 }
 
 // The state table of the priorities series (PrioritiesRequestDurationMetric): each read whose
-// handler noted its form is observed once, at the end of its reply's last write, or at its
-// handler's return where it wrote nothing, on the clock its line reads, under the form it noted
-// and its line's status class. Every moment is one the row moves the fake clock to, so nothing here
-// sleeps.
+// handler noted its form is observed once, at the end of its reply's last write after that note,
+// or at its handler's return where it wrote nothing after it, on the clock its line reads, under
+// the form it noted and its line's status class. Every moment is one the row moves the fake clock
+// to, so nothing here sleeps.
 func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 	t.Run("a reply is timed to the end of its last write, not to its handler's return", func(t *testing.T) {
 		rig := newObservedRig()
-		w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+		w := accesslogtest.NewSlowWriter(rig.clock, 10*time.Millisecond)
 		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(30 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
@@ -157,6 +112,17 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(http.ResponseWriter, *http.Request) {
 			rig.clock.Advance(40 * time.Millisecond)
 		}))
+		requireObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+	})
+	t.Run("a write before its handler noted its form is not timed, so the read is timed to its return", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, r *http.Request) {
+			rig.clock.Advance(10 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`)) // ends at t+10 ms, before the note
+			NotePrioritiesForm(r.Context(), PrioritiesV1, PrioritiesFull)
+			rig.clock.Advance(30 * time.Millisecond)
+		})
 		requireObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
 	})
 	t.Run("a 404 is a 4xx", func(t *testing.T) {

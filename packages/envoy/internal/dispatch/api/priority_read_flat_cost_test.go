@@ -8,12 +8,16 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // requireHeavyPrioritiesFixture skips a test whose fixture, what, is a build Job's work: it
@@ -25,24 +29,39 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 	}
 }
 
-// openPrioritiesFixtureCopy opens the disposable copy DISPATCH_PRIORITIES_FIXTURE_URL names, nil
-// where it names none. It moves close times away from the seven-day edge so a close cannot age out
-// between reads, migrates the copy with this tree's runner and runs the fills of
-// priority_members (fillPriorityMembers), so a server over it reads the stored membership, its
-// fields and its chains, as a deployment of this tree does once its boot has filled them.
+// openPrioritiesFixtureCopy opens a database of the test's own made from the disposable copy
+// DISPATCH_PRIORITIES_FIXTURE_URL names, nil where it names none, and drops it when the test ends.
+// The named copy stays as it was: the tests here that run beside each other each write their own,
+// and the test of two builds makes its databases from the same copy (cmd/dispatch's
+// priorityAnswerDatabases). Postgres copies a database only while nothing is connected to it, so
+// the copy is made over a connection to the server's own postgres database (testdb.DatabaseOn),
+// and nothing here connects to the named one. It moves close times away from the seven-day edge so
+// a close cannot age out between reads, migrates the database with this tree's runner and runs the
+// fills of priority_members (fillPriorityMembers), so a server over it reads the stored
+// membership, its fields and its chains, as a deployment of this tree does once its boot has
+// filled them. A failure names the variable and never its URL, which carries a credential.
 func openPrioritiesFixtureCopy(t *testing.T) *store.Store {
 	t.Helper()
-	url := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL")
-	if url == "" {
+	fixtureURL := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL")
+	if fixtureURL == "" {
 		return nil
 	}
-	database, err := store.Open(t.Context(), url)
+	server, err := url.Parse(fixtureURL)
 	if err != nil {
-		t.Fatalf("open the disposable priorities fixture: %v", err)
+		t.Fatal("DISPATCH_PRIORITIES_FIXTURE_URL does not parse as a URL")
 	}
-	t.Cleanup(database.Pool.Close)
+	template := strings.TrimPrefix(server.Path, "/")
+	if template == "" {
+		t.Fatal("DISPATCH_PRIORITIES_FIXTURE_URL names no database")
+	}
+	copyURL := testdb.DatabaseOn(t, testdb.DatabaseURL(*server, "postgres"), template, "priorities_fixture_copy")
+	database, err := store.Open(t.Context(), copyURL)
+	if err != nil {
+		t.Fatalf("open a copy of the disposable priorities fixture: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate the disposable priorities fixture: %v", err)
+		t.Fatalf("migrate a copy of the disposable priorities fixture: %v", err)
 	}
 	prioritytest.HoldClosesFromTheWeekEdge(t, database.Pool, "the copy")
 	fillPriorityMembers(t, database)
@@ -205,12 +224,15 @@ type flatCostForm struct {
 // Both use the generic plan, so they face the same planning rules in each state. The route must
 // send the statement over the stored membership and its fields (priorityReadQuery,
 // prioritySummaryQuery), which it sends once every fill has recorded itself done: a reading of
-// any other is no reading of the read this test holds.
+// any other is no reading of the read this test holds. The frozen read takes no wire version,
+// only whether a form is a summary, so it is measured once for each of the two, and that reading
+// serves both versions' forms.
 func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	t.Helper()
 	served := newPrioritiesReadServer(t, database, prioritiesReadPlans[0])
 	ctx := context.WithValue(t.Context(), countedRead{}, true)
 	out := make([]flatCostForm, len(prioritytest.RouteForms))
+	bases := make(map[bool]flatCostReading, 2)
 	for i, form := range prioritytest.RouteForms {
 		warm, statements, _ := served.warm(t, form.Target)
 		stored := fieldsFillText(form.Summary, true)
@@ -225,30 +247,34 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 			}
 			return prioritiesReadStatements(sent)
 		})
-		readBase := func() []prioritiesReadStatement {
-			served.trace.take()
-			if err := walkBaseReadPriorities(ctx, served.store.Pool, form.Summary); err != nil {
-				t.Fatalf("frozen %s read: %v", form.Name, err)
-			}
-			sent, _ := served.trace.take()
-			if len(sent) == 0 {
-				t.Fatalf("the trace saw no statement for the frozen %s read", form.Name)
-			}
-			statements := prioritiesReadStatements(sent)
-			for i, statement := range statements {
-				switch statement.sql {
-				case walkBaseReadQuery:
-					statements[i].name = "the full statement"
-				case walkBaseSummaryQuery:
-					statements[i].name = "the summary statement"
+		base, measured := bases[form.Summary]
+		if !measured {
+			readBase := func() []prioritiesReadStatement {
+				served.trace.take()
+				if err := walkBaseReadPriorities(ctx, served.store.Pool, form.Summary); err != nil {
+					t.Fatalf("frozen %s read: %v", form.Name, err)
 				}
+				sent, _ := served.trace.take()
+				if len(sent) == 0 {
+					t.Fatalf("the trace saw no statement for the frozen %s read", form.Name)
+				}
+				statements := prioritiesReadStatements(sent)
+				for i, statement := range statements {
+					switch statement.sql {
+					case walkBaseReadQuery:
+						statements[i].name = "the full statement"
+					case walkBaseSummaryQuery:
+						statements[i].name = "the summary statement"
+					}
+				}
+				return statements
 			}
-			return statements
+			for range prioritiesReadWarmReads {
+				readBase()
+			}
+			base = measureFlatCostReads(t, served, readBase)
+			bases[form.Summary] = base
 		}
-		for range prioritiesReadWarmReads {
-			readBase()
-		}
-		base := measureFlatCostReads(t, served, readBase)
 		out[i] = flatCostForm{name: form.Name, answer: answer, head: head, base: base}
 	}
 	return out

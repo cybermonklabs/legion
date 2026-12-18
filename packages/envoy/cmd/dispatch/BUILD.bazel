@@ -99,7 +99,8 @@ _TEST_BINARIES = [
 # sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
 # broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
 # dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
-# imports.
+# imports, and the corpus that twobuild_priorities_answers_test.go runs into each database under its
+# corpus fixture.
 # keep
 _TWO_BUILD_DATA = [
     ":commands_go_srcs",
@@ -107,6 +108,7 @@ _TWO_BUILD_DATA = [
     "//packages/cipher-client:tree",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:tree",
+    "//packages/envoy/internal/dispatch/api:testdata/priorities-read-corpus.sql",
 ]
 
 go_library(
@@ -363,6 +365,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",

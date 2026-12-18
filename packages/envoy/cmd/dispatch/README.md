@@ -7796,8 +7796,9 @@ time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST rou
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
-Its caller, host and addresses are the request's.
+Its caller, host, addresses and `commit` are the request's.
 It carries no `db_ms`, `db_calls`, `db_wait_ms`, `roster_wait_ms` or `github_calls`: the request's own line counts the member's store time and its requests to GitHub.
+Its `commit` follows `bytes`, as the request's line's follows those timings.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 
@@ -7921,7 +7922,7 @@ Each item below names a field of the line, then what it holds.
   The commit the process that served the request registers under: the legion commit its image build stamped (the Dockerfile's `LEGION_COMMIT`), which `/healthz` names as `commit`; `""` in an unstamped build, whose `/healthz` names none.
   A reader of the log filters on it to read one release's lines apart from another's while two builds serve one database.
   It is the request line's alone, not a field of every line the process writes: the announcement that every live server process serves one build (`msg="dispatch: every live server process serves one build; announced it"`) names the commit it announces, once.
-  A member's line carries none, as it carries none of the timings before it.
+  A member's line carries its request's, right after `bytes`, so a reader that keeps one release's lines keeps the lines of its members too.
 
 - `credential`
 

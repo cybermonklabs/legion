@@ -277,8 +277,7 @@ export function accessLogRead(...terms: readonly string[]): string[] {
 }
 
 /** One access log line as Dispatch's server writes it through slog's text handler (the example of
- *  "Access log" in `packages/envoy/cmd/dispatch/README.md`), with that example's `commit` right
- *  after the four timings. No look reads a request line's `commit`; each reads the fields it needs
+ *  "Access log" in `packages/envoy/cmd/dispatch/README.md`). No look reads a request line's `commit`; each reads the fields it needs
  *  from a line that carries it. */
 export function requestLine(line: {
   readonly method: string;

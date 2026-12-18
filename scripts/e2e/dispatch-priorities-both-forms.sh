@@ -36,7 +36,9 @@
 #                  priority_members to done, keeps it, and prints its census, which it holds to
 #                  the corpus's counts.
 #   settings       pg_stat_statements created in the database, and jit = off set on it
-#                  (alter database ... set), as production's Cloud SQL runs.
+#                  (alter database ... set), as production's Cloud SQL runs, with
+#                  pg_stat_statements.track_planning = on, so each statement's row counts its
+#                  planning beside its execution.
 #   serve-<plan>   plan_cache_mode = force_<plan>_plan set on the database, generic first and
 #                  custom second, and the server started on a port held for it (lib/rig.sh's
 #                  start_held) with these settings and nothing else of this shell's environment,
@@ -52,9 +54,6 @@
 #                  reconciliation of each issue's task counts (docs.RunTaskProgressReconciliation),
 #                  which updates issues over the fresh corpus and writes nothing once no count is
 #                  drift, leaves no issue's count drift (docs.TaskProgressDrift holds for none).
-#                  So every read is timed with nothing writing beside it, over the stored
-#                  membership and its fields, and a reading prints each statement that still ran
-#                  beside the reads (below).
 #   read-<plan>    for each form, full (GET /api/v1/priorities) and summary (?summary=true), with
 #                  no project named: 10 warm reads, then pg_stat_statements_reset(), then 200
 #                  reads, one at a time, over HTTP with the agent bearer, each sent with
@@ -80,7 +79,7 @@
 # those times, sorted. Of the pg_stat_statements rows it takes the statements called exactly once a
 # read, the read's own, and db is their execution and planning time over the 200 reads. It prints
 #
-#   c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms> machine=<kind>
+#   c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms> machine=<kind> run=<run id> commit=<commit>
 #
 # and one `c-both-forms: statement:` line for each statement it took, with its calls, its mean
 # execution and planning times and its text, and one `c-both-forms: beside:` line for each
@@ -97,11 +96,13 @@
 # proves on a real server that cmd/dispatch times each priorities read under its form
 # (accesslog.NewObserver, startup_http.go).
 #
-# --read passes where the logs hold readings of one machine kind, each form under each plan has
-# three readings, one in each log, and the median of its three p90s is at most 200 ms; it prints a
-# `c-both-forms: verdict:` line for each form and plan and exits 1 naming each form and plan that
-# fails, and 0 with `c-both-forms: PASS ...`. A line of a log is read wherever it holds
-# `c-both-forms: reading:`, so a log with a time prefix on each line reads as one without.
+# --read passes where the logs hold readings of one machine kind and one commit, each form under
+# each plan has three readings, one in each log, of three runs, and the median of its three p90s is
+# at most 200 ms; it prints a `c-both-forms: verdict:` line for each form and plan and exits 1
+# naming each form and plan that fails, and 0 with `c-both-forms: PASS ...`, which names the
+# commit. So one Job's log given three times, or the logs of Jobs of two commits, fail. A line of
+# a log is read wherever it holds `c-both-forms: reading:`, so a log with a time prefix on each
+# line reads as one without.
 #
 # --reading FORM PLAN RUN_ID COMMIT MACHINE SERVER_LOG STATEMENTS is a Job's reading step on its own
 # files, STATEMENTS being the rows psql prints of pg_stat_statements (calls, total execution ms,
@@ -232,7 +233,7 @@ if not statements:
 database_ms = sum(executing + planning for _, executing, planning, _ in statements) / reads
 
 print(f"c-both-forms: reading: form={form} plan={plan} p50={rank(50, elapsed)} p90={rank(90, elapsed)} "
-      f"db={database_ms:.2f} machine={machine}")
+      f"db={database_ms:.2f} machine={machine} run={run_id} commit={commit}")
 for kind, taken in (("statement", statements), ("beside", beside)):
     for calls, executing, planning, text in taken:
         print(f"c-both-forms: {kind}: form={form} plan={plan} calls={calls} mean_ms={executing / calls:.3f} "
@@ -288,7 +289,8 @@ import sys
 
 bound, forms, plans, *logs = sys.argv[1:]
 bound, forms, plans = int(bound), forms.split(), plans.split()
-READING = re.compile(r"c-both-forms: reading: form=(\S+) plan=(\S+) p50=(\d+) p90=(\d+) db=(\S+) machine=(\S+)\s*$")
+READING = re.compile(r"c-both-forms: reading: form=(\S+) plan=(\S+) p50=(\d+) p90=(\d+) db=(\S+) machine=(\S+) "
+                     r"run=(\S+) commit=(\S+)\s*$")
 
 problems = []
 readings = {(form, plan): [] for form in forms for plan in plans}
@@ -304,7 +306,7 @@ for path in logs:
         match = READING.search(line)
         if match is None:
             continue
-        form, plan, _, p90, _, machine = match.groups()
+        form, plan, _, p90, _, machine, run, commit = match.groups()
         if (form, plan) not in readings:
             problems.append(f"{path} holds a reading of form={form} plan={plan}, a form and plan this check reads none of")
             continue
@@ -312,19 +314,33 @@ for path in logs:
             problems.append(f"form={form} plan={plan}: {path} holds two readings of it, where one Job's log holds one")
             continue
         seen.add((form, plan))
-        readings[(form, plan)].append((int(p90), machine, path))
+        readings[(form, plan)].append((int(p90), machine, path, run, commit))
+
+commits = {}
+for got in readings.values():
+    for _, _, path, _, commit in got:
+        commits.setdefault(commit, set()).add(path)
+if len(commits) > 1:
+    built = "; ".join(f"{commit} in {', '.join(sorted(paths))}" for commit, paths in sorted(commits.items()))
+    problems.append(f"the readings are of {len(commits)} commits, want one: {built}")
 
 for (form, plan), got in readings.items():
-    kinds = sorted({machine for _, machine, _ in got})
+    kinds = sorted({machine for _, machine, _, _, _ in got})
     if len(kinds) > 1:
-        ran = "; ".join(f"{kind} in {', '.join(path for _, machine, path in got if machine == kind)}" for kind in kinds)
+        ran = "; ".join(f"{kind} in {', '.join(path for _, machine, path, _, _ in got if machine == kind)}" for kind in kinds)
         problems.append(f"form={form} plan={plan}: its readings ran on {len(kinds)} machine kinds, want one: {ran}")
+    runs = {}
+    for _, _, path, run, _ in got:
+        runs.setdefault(run, []).append(path)
+    for run, paths in sorted(runs.items()):
+        if len(paths) > 1:
+            problems.append(f"form={form} plan={plan}: {len(paths)} readings are of one run, {run}, in {', '.join(paths)}, where each Job's run is its own")
     if len(got) != 3:
-        lacking = [path for path in logs if path not in {path for _, _, path in got}]
+        lacking = [path for path in logs if path not in {path for _, _, path, _, _ in got}]
         problems.append(f"form={form} plan={plan}: {len(got)} readings, want 3, one in each Job's log"
                         + (f"; none in {', '.join(lacking)}" if lacking else ""))
         continue
-    p90s = [p90 for p90, _, _ in got]
+    p90s = [p90 for p90, _, _, _, _ in got]
     median = sorted(p90s)[1]
     within = median <= bound
     print(f"c-both-forms: verdict: form={form} plan={plan} p90s={','.join(map(str, p90s))} median={median} "
@@ -336,8 +352,9 @@ if problems:
     for problem in problems:
         print(f"c-both-forms: FAIL: {problem}", file=sys.stderr)
     sys.exit(1)
-kind = next(machine for got in readings.values() for _, machine, _ in got)
-print(f"c-both-forms: PASS: three Jobs on {kind}, each form under each plan at most {bound} ms at the median of its p90s")
+kind = next(machine for got in readings.values() for _, machine, _, _, _ in got)
+print(f"c-both-forms: PASS: three Jobs of commit {next(iter(commits))} on {kind}, each form under each plan at most "
+      f"{bound} ms at the median of its p90s")
 PY
 }
 
@@ -551,6 +568,8 @@ begin settings
 psql_on -c 'create extension if not exists pg_stat_statements' >/dev/null ||
   fail "could not create pg_stat_statements in the database"
 set_on_database jit off || fail "could not set jit = off on the database"
+set_on_database pg_stat_statements.track_planning on ||
+  fail "could not set pg_stat_statements.track_planning = on on the database"
 pass
 
 for plan in "${plans[@]}"; do
@@ -559,10 +578,11 @@ for plan in "${plans[@]}"; do
   begin "serve-$plan"
   set_on_database plan_cache_mode "force_${plan}_plan" || fail "could not set plan_cache_mode on the database"
   start_server "$plan"
-  settings=$(psql_on -tAc 'select current_setting($$plan_cache_mode$$) || $$ $$ || current_setting($$jit$$)')
-  [ "$settings" = "force_${plan}_plan off" ] ||
-    fail "a new session of the database reads plan_cache_mode and jit as '$settings', want 'force_${plan}_plan off'"
-  note "the server serves $server_url under plan_cache_mode = force_${plan}_plan and jit = off"
+  settings=$(psql_on -tAc 'select current_setting($$plan_cache_mode$$) || $$ $$ || current_setting($$jit$$) || $$ $$ ||
+    current_setting($$pg_stat_statements.track_planning$$)')
+  [ "$settings" = "force_${plan}_plan off on" ] ||
+    fail "a new session of the database reads plan_cache_mode, jit and pg_stat_statements.track_planning as '$settings', want 'force_${plan}_plan off on'"
+  note "the server serves $server_url under plan_cache_mode = force_${plan}_plan, jit = off and pg_stat_statements.track_planning = on"
   pass
 
   begin "read-$plan"

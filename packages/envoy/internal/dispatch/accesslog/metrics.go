@@ -60,10 +60,12 @@ type prioritiesLabels struct {
 
 // Observer times each priorities read whose handler noted its form (NotePrioritiesForm) into
 // PrioritiesRequestDurationMetric. The time runs from the moment the line's handler took the
-// request (serveLogged) to the end of the reply's last write - the last Write, ReadFrom or Flush,
-// or the WriteHeader of a reply with no body - observed once the handler returns, so work a
-// handler does after its answer is written is not counted; a handler that wrote nothing is
-// observed at its return. A read that fails is observed under the form it noted.
+// request (serveLogged) to the end of the reply's last write after that note - the last Write,
+// ReadFrom or Flush, or the WriteHeader of a reply with no body - observed once the handler
+// returns, so work a handler does after its answer is written is not counted. A write before the
+// note is not timed, so a route that notes no form reads no clock as it writes; a handler that
+// wrote nothing after its note is observed at its return. A read that fails is observed under the
+// form it noted.
 //
 // Labels stay bounded: api and form are the ones the handler noted, and code is the status class
 // the line's status falls in (a client's close, the line's 499, is 4xx; a panic is 5xx).

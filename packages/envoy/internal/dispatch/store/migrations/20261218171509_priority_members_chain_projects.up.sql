@@ -17,8 +17,10 @@
 -- projects of the issues it has climbed, and each row takes those of the climb up to the nearest
 -- issue that states the row's priority. A row written before this migration holds its chain null
 -- until the fill whose progress row 20261218171511 creates writes it, and the priorities read walks
--- until that fill has recorded itself done (api/priority_queries.go, priorityMembersChainFilled),
--- so a policy that reads the chain never hides a row the fill has not reached.
+-- until that fill has recorded itself done (api/priority_queries.go, priorityMembersChainFilled).
+-- The listing's `?advances=` (api/issue_queries.go) and a priority's page (api/priority_page.go)
+-- read the table with no such gate, so until that fill is done a policy that reads the chain would
+-- hide from them each row it has not reached.
 --
 -- A move of an issue to another project changes the chain of every row of its subtree and fires
 -- no trigger that recomputes it, so `issues_priority_members_project`, the function of

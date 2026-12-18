@@ -30,6 +30,8 @@
 #   read: a log of another machine kind fails, naming the form, the plan and both kinds.
 #   read: a log with no reading of one form and plan fails, naming that form, that plan and the
 #     log.
+#   read: one Job's log given three times fails, naming each form and plan and the one run.
+#   read: logs of Jobs of two commits fail, naming both commits and their logs.
 #
 # Run it with `bash scripts/e2e/dispatch-priorities-both-forms.test.sh` from the repository root.
 set -uo pipefail
@@ -112,7 +114,7 @@ write_log "$tmp/server.log"
 # ---- the reading -----------------------------------------------------------------------------
 
 run_script --reading full generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/statements.tsv"
-want='c-both-forms: reading: form=full plan=generic p50=200 p90=360 db=8.10 machine=c4d-standard-16'
+want="c-both-forms: reading: form=full plan=generic p50=200 p90=360 db=8.10 machine=c4d-standard-16 run=$run commit=$commit"
 beside="c-both-forms: beside: form=full plan=generic calls=232 mean_ms=10.345 plan_ms=0.000 query=$reconcile"
 if [ "$code" -eq 0 ] && has "$out" "$want" && [ "$(grep -c '^c-both-forms: statement: form=full plan=generic calls=200 ' <<<"$out")" = 2 ] &&
   has "$out" "$beside" && [ "$(grep -c '^c-both-forms: beside:' <<<"$out")" = 1 ] && ! holds "$out" server_processes; then
@@ -122,7 +124,7 @@ else
 fi
 
 run_script --reading summary generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/statements.tsv"
-want='c-both-forms: reading: form=summary plan=generic p50=1100 p90=1180 db=8.10 machine=c4d-standard-16'
+want="c-both-forms: reading: form=summary plan=generic p50=1100 p90=1180 db=8.10 machine=c4d-standard-16 run=$run commit=$commit"
 if [ "$code" -eq 0 ] && has "$out" "$want"; then
   pass "the summary's reading of the same log takes the summary's 200 reads"
 else
@@ -233,8 +235,12 @@ fi
 
 # ---- the verdict over three Jobs' logs -------------------------------------------------------
 
-# reading_line FORM PLAN P90 MACHINE prints one reading line of a Job's log.
-reading_line() { printf 'c-both-forms: reading: form=%s plan=%s p50=%s p90=%s db=4.20 machine=%s\n' "$1" "$2" "$(($3 / 2))" "$3" "$4"; }
+# reading_line FORM PLAN P90 MACHINE RUN COMMIT prints one reading line of a Job's log, of the run
+# RUN-PLAN of the build of COMMIT.
+reading_line() {
+  printf 'c-both-forms: reading: form=%s plan=%s p50=%s p90=%s db=4.20 machine=%s run=%s-%s commit=%s\n' \
+    "$1" "$2" "$(($3 / 2))" "$3" "$4" "$5" "$2" "$6"
+}
 
 # The first Job's log is the script's own reading lines, of the fixture log under both plans, each
 # with the time a log reader puts before it: p90 360 for the full form and 1,180 for the summary.
@@ -245,22 +251,23 @@ for plan in generic custom; do
       sed 's/^/2026-12-07T10:05:00.000000000Z /' >>"$tmp/job-1.log"
   done
 done
-# job_log FILE MACHINE FULL_GENERIC SUMMARY_GENERIC FULL_CUSTOM SUMMARY_CUSTOM writes a Job's log of
-# the four readings with those p90s, an empty one left out, among lines of the run's own.
+# job_log FILE MACHINE RUN COMMIT FULL_GENERIC SUMMARY_GENERIC FULL_CUSTOM SUMMARY_CUSTOM writes a
+# Job's log of the four readings of the run RUN of COMMIT with those p90s, an empty one left out,
+# among lines of the run's own.
 job_log() {
-  local file=$1 kind=$2
+  local file=$1 kind=$2 job=$3 built=$4
   {
     echo '== seed'
     echo '   corpus: 17646 issues, 14 live priorities and 6 gone'
-    [ -z "$3" ] || reading_line full generic "$3" "$kind"
-    [ -z "$4" ] || reading_line summary generic "$4" "$kind"
-    [ -z "$5" ] || reading_line full custom "$5" "$kind"
-    [ -z "$6" ] || reading_line summary custom "$6" "$kind"
+    [ -z "$5" ] || reading_line full generic "$5" "$kind" "$job" "$built"
+    [ -z "$6" ] || reading_line summary generic "$6" "$kind" "$job" "$built"
+    [ -z "$7" ] || reading_line full custom "$7" "$kind" "$job" "$built"
+    [ -z "$8" ] || reading_line summary custom "$8" "$kind" "$job" "$built"
     echo 'dispatch priorities both forms e2e: PASS in 1234s'
   } >"$file"
 }
-job_log "$tmp/job-2.log" "$machine" 199 200 199 150
-job_log "$tmp/job-3.log" "$machine" 100 120 100 120
+job_log "$tmp/job-2.log" "$machine" 1111111111111111 "$commit" 199 200 199 150
+job_log "$tmp/job-3.log" "$machine" 2222222222222222 "$commit" 100 120 100 120
 
 run_script --read "$tmp/job-1.log" "$tmp/job-2.log" "$tmp/job-3.log"
 if [ "$code" -eq 0 ] &&
@@ -268,13 +275,13 @@ if [ "$code" -eq 0 ] &&
   has "$out" "c-both-forms: verdict: form=summary plan=generic p90s=1180,200,120 median=200 machine=$machine: at most 200 ms" &&
   has "$out" "c-both-forms: verdict: form=full plan=custom p90s=360,199,100 median=199 machine=$machine: at most 200 ms" &&
   has "$out" "c-both-forms: verdict: form=summary plan=custom p90s=1180,150,120 median=150 machine=$machine: at most 200 ms" &&
-  has "$out" "c-both-forms: PASS: three Jobs on $machine, each form under each plan at most 200 ms at the median of its p90s"; then
+  has "$out" "c-both-forms: PASS: three Jobs of commit $commit on $machine, each form under each plan at most 200 ms at the median of its p90s"; then
   pass "three logs on one machine kind pass on the median of the three p90s, the bound itself included"
 else
   fail 'three passing logs: exit %s, want 0 and a verdict at most 200 ms for each form and plan; got:\n%s\n%s' "$code" "$out" "$err"
 fi
 
-job_log "$tmp/job-2-slow.log" "$machine" 199 200 199 201
+job_log "$tmp/job-2-slow.log" "$machine" 1111111111111111 "$commit" 199 200 199 201
 run_script --read "$tmp/job-1.log" "$tmp/job-2-slow.log" "$tmp/job-3.log"
 want='c-both-forms: FAIL: form=summary plan=custom: the median of its three p90s is 201 ms, over 200 ms'
 if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c '^c-both-forms: FAIL:' <<<"$err")" = 1 ] &&
@@ -284,7 +291,7 @@ else
   fail 'a median over 200 ms: exit %s, want 1 and the one line %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
-job_log "$tmp/job-3-other.log" c4d-standard-8 100 120 100 120
+job_log "$tmp/job-3-other.log" c4d-standard-8 2222222222222222 "$commit" 100 120 100 120
 run_script --read "$tmp/job-1.log" "$tmp/job-2.log" "$tmp/job-3-other.log"
 want="c-both-forms: FAIL: form=full plan=generic: its readings ran on 2 machine kinds, want one: c4d-standard-16 in $tmp/job-1.log, $tmp/job-2.log; c4d-standard-8 in $tmp/job-3-other.log"
 if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c 'its readings ran on 2 machine kinds' <<<"$err")" = 4 ]; then
@@ -293,13 +300,30 @@ else
   fail 'two machine kinds: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
-job_log "$tmp/job-3-missing.log" "$machine" 100 120 '' 120
+job_log "$tmp/job-3-missing.log" "$machine" 2222222222222222 "$commit" 100 120 '' 120
 run_script --read "$tmp/job-1.log" "$tmp/job-2.log" "$tmp/job-3-missing.log"
 want="c-both-forms: FAIL: form=full plan=custom: 2 readings, want 3, one in each Job's log; none in $tmp/job-3-missing.log"
 if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c '^c-both-forms: FAIL:' <<<"$err")" = 1 ]; then
   pass "a log with no reading of one form and plan fails, naming the form, the plan and the log"
 else
   fail 'a missing reading: exit %s, want 1 and the one line %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+fi
+
+run_script --read "$tmp/job-2.log" "$tmp/job-2.log" "$tmp/job-2.log"
+want="c-both-forms: FAIL: form=full plan=generic: 3 readings are of one run, 1111111111111111-generic, in $tmp/job-2.log, $tmp/job-2.log, $tmp/job-2.log, where each Job's run is its own"
+if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c 'readings are of one run' <<<"$err")" = 4 ]; then
+  pass "one Job's log given three times fails, naming each form and plan and the run"
+else
+  fail 'one log three times: exit %s, want 1 and four lines such as %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
+fi
+
+job_log "$tmp/job-3-commit.log" "$machine" 2222222222222222 "$other_commit" 100 120 100 120
+run_script --read "$tmp/job-1.log" "$tmp/job-2.log" "$tmp/job-3-commit.log"
+want="c-both-forms: FAIL: the readings are of 2 commits, want one: $commit in $tmp/job-1.log, $tmp/job-2.log; $other_commit in $tmp/job-3-commit.log"
+if [ "$code" -eq 1 ] && has "$err" "$want" && [ "$(grep -c '^c-both-forms: FAIL:' <<<"$err")" = 1 ]; then
+  pass "logs of Jobs of two commits fail, naming both commits and their logs"
+else
+  fail 'two commits: exit %s, want 1 and the one line %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
 if [ "$fails" -gt 0 ]; then

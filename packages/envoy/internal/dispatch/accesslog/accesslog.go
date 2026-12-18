@@ -10,11 +10,12 @@
 // still uses before one is retired. A request refused before any route read it writes the same
 // line (Refused).
 //
-// Each request's line (Handler, Refused) names the commit its process registers under, which
-// cmd/dispatch gives every route through Served, so a reader of the log keeps the lines of one
-// release apart from another's while two builds serve one database; a build that carries none
-// writes commit="". Under Served's Observer, a priorities read whose handler noted its form
-// (NotePrioritiesForm) is also timed into PrioritiesRequestDurationMetric.
+// Each request's line (Handler, Refused), and the line of each member of a read of several
+// (Member), names the commit its process registers under, which cmd/dispatch gives every route
+// through Served, so a reader of the log keeps the lines of one release apart from another's while
+// two builds serve one database; a build that carries none writes commit="". Under Served's
+// Observer, a priorities read whose handler noted its form (NotePrioritiesForm) is also timed
+// into PrioritiesRequestDurationMetric.
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
@@ -161,12 +162,16 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
-	// commit is the commit the line names (Served), "" where no Served handler served the request.
+	// commit is the commit the request's line and its members' lines name (Served, Member), ""
+	// where no Served handler served the request. It is set before the handler runs and never
+	// after, so a member's goroutine reads it without mu.
 	commit string
 	// observer times the request into PrioritiesRequestDurationMetric (Served), nil when nothing
 	// does, and clock and start are what it reads, set only beside it. lastWrite is when the
-	// reply's last write ended. All of them are the handler's goroutine's, as status is, and none
-	// is touched while observer is nil.
+	// reply's last write after the handler noted its form (priorities) ended: a write before that
+	// note is not timed, and a read that wrote nothing after it is timed to its handler's return.
+	// All of them are the handler's goroutine's, as status is, and none is touched while observer
+	// is nil.
 	observer  *Observer
 	clock     clock.Clock
 	start     time.Time
@@ -285,8 +290,8 @@ func (rec *recorder) WriteHeader(status int) {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
-	if final && rec.observer != nil {
-		rec.lastWrite = rec.clock.Now()
+	if final {
+		rec.sent()
 	}
 }
 
@@ -364,9 +369,11 @@ func (rec *recorder) Flush() {
 	}
 }
 
-// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
+// sent is the end of a write of the response, its final header or its bytes, which a priorities
+// read is timed to the last of. A write before the handler noted its form is not timed, so a route
+// that notes none, which is every route but the two priorities reads, reads no clock as it writes.
 func (rec *recorder) sent() {
-	if rec.observer != nil {
+	if rec.observer != nil && rec.priorities.api != 0 {
 		rec.lastWrite = rec.clock.Now()
 	}
 }
@@ -446,15 +453,16 @@ type serving struct {
 }
 
 // Served serves next with observer and commit on every request's context, as one value, so each
-// route's line under it (Handler, Refused) names commit and times a priorities read with observer
-// (Observer), and the request is copied once for both. cmd/dispatch wraps its routes in it with
-// its Observer and the commit its process registers under (processes.Instance), so a reader of the
-// log keeps one release's lines apart from another's while a release rolls. A nil observer times
-// nothing. The line writes commit as it is given, "" for a build that carries none; a request no
-// Served handler served, which is how this package's tests and every handler outside cmd/dispatch
-// run, is timed by nothing and writes "" too. The commit is the request line's alone, not an
-// attribute of the default logger: a line the process writes through that logger, such as its
-// announcement that every process serves one build, names only the commit it is given.
+// route's line under it (Handler, Refused), and each member's line of a read of several under it
+// (Member), names commit, a priorities read is timed with observer (Observer), and the request is
+// copied once for both. cmd/dispatch wraps its routes in it with its Observer and the commit its
+// process registers under (processes.Instance), so a reader of the log keeps one release's lines
+// apart from another's while a release rolls. A nil observer times nothing. The line writes commit
+// as it is given, "" for a build that carries none; a request no Served handler served, which is
+// how this package's tests and every handler outside cmd/dispatch run, is timed by nothing and
+// writes "" too. The commit is the request line's alone, not an attribute of the default logger: a
+// line the process writes through that logger, such as its announcement that every process serves
+// one build, names only the commit it is given.
 func Served(observer *Observer, commit string, next http.Handler) http.Handler {
 	given := &serving{observer: observer, commit: commit}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -705,8 +713,9 @@ func NoteCut(ctx context.Context, source CutSource) {
 
 // NotePrioritiesForm records the version and form of the priorities read its request serves, so
 // the request is timed under them (Observer). The handler notes them before it reads, so a read
-// that then fails is timed under the form it tried. Call it on the handler's goroutine, which
-// writes the request's line. A context with no recorder, or one Detached masks, does nothing.
+// that then fails is timed under the form it tried, and before it writes, since a write before the
+// note is not timed. Call it on the handler's goroutine, which writes the request's line. A
+// context with no recorder, or one Detached masks, does nothing.
 func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
 	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
 		rec.priorities = prioritiesLabels{api, form}
@@ -934,11 +943,13 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
 // request it is a member of, which reads 200: the route and status that single read's own line
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
-// that request, whose line names it as member_of and whose caller, host, address, peer and user
-// agent the member's line repeats. route is the single read's registered pattern and path its
-// escaped path, with no query; written is the member's answer in bytes, and elapsed its own time.
-// The member's store time and its requests to GitHub stay on the request's line, which counted
-// them, so this line carries none.
+// that request, whose line names it as member_of and whose caller, host, address, peer, user
+// agent and commit (Served) the member's line repeats. route is the single read's registered
+// pattern and path its escaped path, with no query; written is the member's answer in bytes, and
+// elapsed its own time. The member's store time and its requests to GitHub stay on the request's
+// line, which counted them, so this line carries none, and its commit follows bytes, as the
+// request's line's follows those timings, so a reader that keeps the lines of one release keeps
+// it too.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
 // closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
 // request's line goes to (HandlerOn).
@@ -946,7 +957,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	if status < http.StatusInternalServerError {
 		return
 	}
-	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
 	logger := slog.Default()
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
@@ -955,7 +966,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		rec.mu.Lock()
 		kind, id, credential = rec.kind, rec.id, rec.credential
 		rec.mu.Unlock()
-		enclosing = rec.route
+		enclosing, commit = rec.route, rec.commit
 		logger = rec.log()
 	}
 	attrs := []any{
@@ -971,6 +982,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", written,
+		"commit", commit,
 		"member_of", enclosing,
 	}
 	if credential != "" {
@@ -980,9 +992,10 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 }
 
 // write logs the request's line, the handler having returned at returned, elapsed after it took
-// the request, and observes the request (Observer): at the end of its reply's last write, or at
-// returned for a handler that wrote nothing. A handler that panicked is observed as a 5xx whatever
-// status it wrote, since its client is left a cut connection.
+// the request, and observes the request (Observer): at the end of its reply's last write after its
+// handler noted its form, or at returned for a handler that wrote nothing after that note. A
+// handler that panicked is observed as a 5xx whatever status it wrote, since its client is left a
+// cut connection.
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential

@@ -124,17 +124,19 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 // TestEveryRequestLineNamesTheCommitItsProcessServes serves requests through Served, which
 // cmd/dispatch wraps around every route with its Observer and the commit its process registers
 // under, here with no Observer: a route that answers, one that answers 500, one whose handler
-// panics with http.ErrAbortHandler, and a request refused before any route read it (Refused).
-// Given a commit, each request's line writes commit=<commit> once, as a field of its own right
-// after github_calls, so a reader that filters the lines of one release finds every line of it;
-// given "", as a build that carries none writes it, each writes commit="". The commit is the
-// request line's alone: a line the process writes through the default logger while it serves the
-// request, as its announcement that every process serves one build writes its own commit, carries
-// that one commit and no other.
+// panics with http.ErrAbortHandler, a request refused before any route read it (Refused), and a
+// read of several whose one member answers 503 (Member). Given a commit, each request's line
+// writes commit=<commit> once, as a field of its own right after github_calls, and the member's
+// line writes its request's commit once, right after bytes, so a reader that filters the lines of
+// one release finds every line of it; given "", as a build that carries none writes it, each
+// writes commit="". The commit is the request line's alone: a line the process writes through the
+// default logger while it serves the request, as its announcement that every process serves one
+// build writes its own commit, carries that one commit and no other.
 //
 // Negative control: a request line that writes no commit fails every row with `access-log line
 // ... does not carry commit=0123456789abcdef0123456789abcdef01234567 once, right after
-// github_calls`.
+// github_calls`, and a member line that writes none fails every row with `... once, right after
+// bytes`.
 func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 	const announcement = "dispatch: every live server process serves one build; announced it"
 	const announced = "fedcba9876543210fedcba9876543210fedcba98"
@@ -156,6 +158,9 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			mux.Handle("GET /aborts", Handler("/aborts", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				panic(http.ErrAbortHandler)
 			})))
+			mux.Handle("GET /reads", Handler("/reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
+			})))
 			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
 				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
 			})
@@ -165,6 +170,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 				httptest.NewRequest(http.MethodGet, "/fails", nil),
 				httptest.NewRequest(http.MethodGet, "/aborts", nil),
 				httptest.NewRequest(http.MethodPost, "/refused", nil),
+				httptest.NewRequest(http.MethodGet, "/reads", nil),
 			} {
 				func() {
 					defer func() {
@@ -177,19 +183,27 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			}
 
 			lines := accesslogtest.Lines(logged.String())
-			if len(lines) != 4 {
-				t.Fatalf("want four access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+			if len(lines) != 6 {
+				t.Fatalf("want six access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
-			field := regexp.MustCompile(` github_calls=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
-			for _, line := range lines {
+			const memberLine = 4
+			requestField := regexp.MustCompile(` github_calls=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
+			memberField := regexp.MustCompile(` bytes=\d+ ` + regexp.QuoteMeta(row.field) + ` member_of=/reads(?: |$)`)
+			for i, line := range lines {
+				field, place := requestField, "github_calls"
+				if i == memberLine {
+					field, place = memberField, "bytes"
+				}
 				if !field.MatchString(line) || strings.Count(line, " commit=") != 1 {
-					t.Errorf("access-log line %q does not carry %s once, right after github_calls", line, row.field)
+					t.Errorf("access-log line %q does not carry %s once, right after %s", line, row.field, place)
 				}
 			}
 			carries(t, lines[0], `status=200`, `credential=shared-token`)
 			carries(t, lines[1], `status=500`)
 			carries(t, lines[2], `status=500`, `aborted=true`)
 			carries(t, lines[3], `route=`+RefusedRoute+` `, `status=400`)
+			carries(t, lines[memberLine], `route=/single `, `status=503`)
+			carries(t, lines[5], `route=/reads `, `status=200`)
 
 			var announcements []string
 			for _, written := range strings.Split(logged.String(), "\n") {

@@ -128,9 +128,8 @@ func (startup *startupState) startStoreLoops() {
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
 	// The chain of projects priority_members stores on each row (migrations 20261218171509 to
-	// 20261218171511), which a row-security policy on the table reads, is filled the same way, by
-	// recomputing each issue's rows; the priorities read walks until
-	// `priority_members_chain_fill.done` reads true (api.RunPriorityMembersChainFill).
+	// 20261218171511) is filled the same way, by recomputing each issue's rows; the priorities read
+	// walks until `priority_members_chain_fill.done` reads true (api.RunPriorityMembersChainFill).
 	go api.RunPriorityMembersChainFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).

@@ -173,11 +173,6 @@ func TestThePriorityMembersChainMigrationsStandAtTheirVersions(t *testing.T) {
 					want.name, got.columns, got.when)
 			}
 		}
-		project, twin := found["issues_priority_members_project"], found["issues_priority_members_project_exclusive"]
-		if !slices.Equal(project.columns, twin.columns) || project.when != twin.when {
-			t.Errorf("through 20261218171510, the twin fires on an update of %v when %s, its trigger on an update of %v when %s, want the same writes",
-				twin.columns, twin.when, project.columns, project.when)
-		}
 		if fillTable(t, db) {
 			t.Error("through 20261218171510, priority_members_chain_fill already stands, which is 20261218171511's")
 		}

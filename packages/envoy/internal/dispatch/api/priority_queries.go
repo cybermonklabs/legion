@@ -609,17 +609,13 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms(``) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), ` + priorityReadParts
-
-// priorityUnplacedFrom is the from and where of priorityReadWalkQuery's `unplaced`: the open issues
-// in flight that the project filter keeps and that no member issue is, below its select list.
-var priorityUnplacedFrom = `
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)`
+			and not exists (select 1 from members m where m.key = i.key)
+	), ` + priorityReadParts
 
 // priorityNewestEventTerms is the term `member_event` of the two reads over issues rows
 // (priorityReadIssuesQuery, priorityReadWalkQuery), which priorityReadIssuesQuery describes, over
@@ -736,12 +732,7 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 // is the issues of the second fault's climb (priorityBacklogTerms), from the relations' own issues
 // that the project filter keeps, each counted once however many priorities it originates.
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
-
-// prioritySummaryCounts is the two counts of prioritySummaryWalkQuery, from one scan of the open
-// issues in flight that the project filter keeps, each joined to the distinct keys of `members`,
-// and the distinct issues of `backlog_origins`.
-var prioritySummaryCounts = `
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from issues i

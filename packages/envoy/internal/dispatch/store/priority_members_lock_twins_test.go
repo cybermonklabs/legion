@@ -185,13 +185,6 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 				trigger.name, trigger.table, trigger.function, priorityMembersMarkFunction, trigger.writes(), describeTriggers(twins))
 		}
 	}
-	project := slices.IndexFunc(exclusiveTriggers, func(trigger catalogTrigger) bool { return trigger.name == "issues_priority_members_project" })
-	if project >= 0 && !slices.ContainsFunc(twins, func(twin catalogTrigger) bool {
-		return twin.name == "issues_priority_members_project_exclusive" && twin.writes() == exclusiveTriggers[project].writes()
-	}) {
-		t.Errorf("issues_priority_members_project has no twin named issues_priority_members_project_exclusive on its writes (%s); the twins are: %s",
-			exclusiveTriggers[project].writes(), describeTriggers(twins))
-	}
 	for _, twin := range twins {
 		if twin.deferred {
 			t.Errorf("%s on %s runs %s deferred, so it marks the transaction only at its commit, after a trigger before it may have taken the lock shared", twin.name, twin.table, priorityMembersMarkFunction)

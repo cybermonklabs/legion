@@ -73,6 +73,18 @@ harness_test(
     ],
 )
 
+# Job test-arm64: c-both-forms' reading, series check and verdict on fixture files (`bash
+# scripts/e2e/dispatch-priorities-both-forms.test.sh`), with no server, no database and no Job. The
+# script sources scripts/e2e/lib's rig before it reads its mode.
+harness_test(
+    name = "dispatch_priorities_both_forms_test",
+    src = "e2e/dispatch-priorities-both-forms.test.sh",
+    data = [
+        "e2e/dispatch-priorities-both-forms.sh",
+        "//scripts/e2e/lib:all_files",
+    ],
+)
+
 # Job test-arm64: the load cell's GitHub mix counter's unittest module in scripts/e2e.
 harness_test(
     name = "test_github_mix",

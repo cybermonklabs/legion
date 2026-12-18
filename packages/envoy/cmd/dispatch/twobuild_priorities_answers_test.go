@@ -38,9 +38,9 @@ import (
 const prioritiesFixtureVariable = "DISPATCH_TWOBUILD_PRIORITIES_FIXTURE"
 
 // prioritiesCopyVariable names the disposable scratch copy of a copy of production's database the
-// existing fixture makes both databases from, the variable through which
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite in the api package reads a
-// scratch copy of its own.
+// existing fixture makes both databases from, as
+// TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite in the api package makes a
+// database of its own from it.
 const prioritiesCopyVariable = "DISPATCH_PRIORITIES_FIXTURE_URL"
 
 // prioritiesFixtures are the fixtures the test runs on: small, which both builds' routes write
@@ -85,11 +85,13 @@ var priorityFills = []*store.CursorFill{
 //
 // After the fixture and after each write kind of the api package's
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite, each on the targets
-// prioritytest.PickWriteTargets names and made on both servers (the move to another project and the
-// priority's return to live in SQL on both databases, since no route makes either), the test holds
-// the times (holdTheTimes): both databases hold the same events by (issue_key, seq, type), the same
-// issues by key and the same priorities by id, or it fails naming the first row that differs; then
-// the base's times of each are written onto this build's database. It then reads GET
+// prioritytest.PickWriteTargets names and made on both servers (the move to another project, the
+// event appended as a process of the release before 20261125143901 appends one
+// (prioritytest.AppendLeavingThePairBehind) and the priority's return to live in SQL on both
+// databases, since no route makes any of them), the test holds the times (holdTheTimes): both
+// databases hold the same events by (issue_key, seq, type), the same issues by key and the same
+// priorities by id, or it fails naming the first row that differs; then the base's times of each
+// are written onto this build's database. It then reads GET
 // /api/v1/priorities, ?summary=true, GET /api/v2/priorities?limit=200&include=fault_issues and
 // ?limit=0 from both servers, holds each pair equal byte for byte and each answer's counts to the
 // counts prioritytest computes from its own database's base tables (prioritytest.ExpectedWork), and
@@ -191,6 +193,12 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 		{"event", func() {
 			sides.send(t, sourceWrite{what: "comment on " + target.Member, method: http.MethodPost, path: "/api/v1/issues/" + target.Member + "/comments",
 				body: map[string]string{"body": "The revision is ready."}, status: http.StatusCreated})
+		}},
+		{"event-pair-behind", func() {
+			for _, side := range sides {
+				behind := prioritytest.AppendLeavingThePairBehind(t, side.database.Pool, target.Member, "the "+side.name+"'s database")
+				t.Logf("%d rows of priority_members of %s in the %s's database hold their newest-event pair behind their last_seq", behind, target.Member, side.name)
+			}
 		}},
 		{"priority-gone", func() {
 			sides.send(t, sourceWrite{what: "delete the priority " + target.Priority, method: http.MethodDelete, path: "/api/v1/priorities/" + target.Priority,
