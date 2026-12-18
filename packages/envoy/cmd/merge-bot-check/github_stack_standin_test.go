@@ -53,9 +53,11 @@ type stackStandIn struct {
 	reviewToken        string // GH_REVIEWER_TOKEN for the run; newStackStandIn sets standReviewToken
 	authorToken        string // GH_AUTHOR_TOKEN for the run; newStackStandIn sets standAuthorToken
 	// codeOwners is CODEOWNERS on main by its place; a place without one answers 404.
-	// codeOwnersStatus, when set, answers every read of CODEOWNERS instead.
-	codeOwners       map[string]string
-	codeOwnersStatus int
+	// codeOwnersStatus, when set, answers every read of CODEOWNERS instead. codeOwnersNoContent
+	// answers a found CODEOWNERS as GitHub answers a file above 1 MB: encoding none, no content.
+	codeOwners          map[string]string
+	codeOwnersStatus    int
+	codeOwnersNoContent bool
 
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
@@ -262,6 +264,8 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				answer(s.codeOwnersStatus, map[string]string{"message": "Resource not accessible by integration"})
 			case !found:
 				answer(http.StatusNotFound, map[string]string{"message": "Not Found"})
+			case s.codeOwnersNoContent:
+				answer(http.StatusOK, map[string]any{"type": "file", "encoding": "none", "path": place, "content": ""})
 			default:
 				// GitHub breaks a file's base64 content into lines of 60 characters.
 				encoded, content := base64.StdEncoding.EncodeToString([]byte(text)), ""
@@ -796,20 +800,25 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners map[string]string
-		status int
+		knob   func(*stackStandIn)
 		reads  []string
 		names  []string
 	}{
-		{"a .github/CODEOWNERS whose * owns every file", map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}, 0,
+		{"a .github/CODEOWNERS whose * owns every file", map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}, nil,
 			[]string{".github/CODEOWNERS"}, []string{".github/CODEOWNERS line 1 gives merge-bot-stack-", `(pattern "*")`}},
-		{"a root CODEOWNERS whose pattern names the run's prefix", map[string]string{"CODEOWNERS": "/docs/ @acme/docs\n/merge-bot-stack-*/ @acme/owners\n"}, 0,
+		{"a root CODEOWNERS whose pattern names the run's prefix", map[string]string{"CODEOWNERS": "/docs/ @acme/docs\n/merge-bot-stack-*/ @acme/owners\n"}, nil,
 			[]string{".github/CODEOWNERS", "CODEOWNERS"}, []string{"CODEOWNERS line 2 gives merge-bot-stack-", `(pattern "/merge-bot-stack-*/")`}},
-		{"a CODEOWNERS GitHub does not let the run read", nil, http.StatusForbidden,
+		{"a CODEOWNERS GitHub does not let the run read", nil, func(s *stackStandIn) { s.codeOwnersStatus = http.StatusForbidden },
 			[]string{".github/CODEOWNERS"}, []string{".github/CODEOWNERS on main is unreadable (HTTP 403)"}},
+		{"a CODEOWNERS too large for GitHub to give its content", map[string]string{".github/CODEOWNERS": "/docs/ @acme/docs\n"}, func(s *stackStandIn) { s.codeOwnersNoContent = true },
+			[]string{".github/CODEOWNERS"}, []string{".github/CODEOWNERS on main is unreadable (HTTP 200)"}},
 	} {
 		t.Run(tc.name+" refuses the run before any write", func(t *testing.T) {
 			s := newStackStandIn(t)
-			s.rules, s.codeOwners, s.codeOwnersStatus = codeOwnerRules(t), tc.owners, tc.status
+			s.rules, s.codeOwners = codeOwnerRules(t), tc.owners
+			if tc.knob != nil {
+				tc.knob(s)
+			}
 			code, out, replay := runStackAgainst(t, s)
 			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
 			if reads, _ := s.codeOwnersReads(); code != 3 || replay != 3 || len(writes) != 0 || !slices.Equal(reads, tc.reads) {

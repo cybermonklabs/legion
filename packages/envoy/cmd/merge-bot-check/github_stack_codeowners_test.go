@@ -127,6 +127,9 @@ func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 		{"a comment that names * owns nothing", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, ownersFile(".github/CODEOWNERS", 200, "# * @acme/owners\n"))
 		}, 0, nil},
+		{"a comment line owns nothing, even one that would match as a pattern", func(r map[string]any) {
+			requireCodeOwners(r, []any{"docs/#notes.md"}, ownersFile(".github/CODEOWNERS", 200, "#notes.md @acme/owners\n"))
+		}, 0, nil},
 		{"a pattern that owns only moved-head's files", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, ownersFile(".github/CODEOWNERS", 200, "/merge-bot-stack-*/moved-head/ @acme/owners\n"))
 		}, 3, []string{`.github/CODEOWNERS line 1 gives merge-bot-stack-0123456789abcdef/moved-head/layer-1.txt a code owner (pattern "/merge-bot-stack-*/moved-head/")`}},
