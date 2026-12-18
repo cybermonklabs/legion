@@ -118,6 +118,7 @@ go_test(
         "stack_build_test.go",
         "stack_red_group_test.go",
         "stacks_test.go",
+        "stage_era_test.go",
         "staging_acceptance_test.go",
         "staging_audit_regressions_test.go",
         "staging_build_test.go",

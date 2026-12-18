@@ -15,7 +15,7 @@ import (
 func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 	t.Helper()
 	s, p := openStore(t)
-	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}}
+	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}, StartedMode: mergebot.ModeLand}
 	if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
 		t.Fatalf("StartStaging = %v, %v", ok, err)
 	}
@@ -180,6 +180,26 @@ func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
 	}
 	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&after); err != nil || !after.Equal(before) {
 		t.Fatalf("tested time moved from %v to %v: %v", before, after, err)
+	}
+}
+
+// A pass that ends in land keeps the staging in flight to land only when land started it. One
+// that stage started, or that started before the start mode was recorded, ends with no landing.
+func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeStage, ""} {
+		s, _ := openStore(t)
+		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
+		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+			t.Fatalf("StartStaging = %v, %v", ok, err)
+		}
+		if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+			t.Fatalf("passing verdict = %t %v", ok, err)
+		}
+		got, found, err := s.Staging(t.Context(), g.Repo, g.ID)
+		if err != nil || !found || got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() != (mode == mergebot.ModeLand) {
+			t.Fatalf("a pass in land of a staging started under %q: %+v %t %v; want in flight only for land", mode, got, found, err)
+		}
 	}
 }
 

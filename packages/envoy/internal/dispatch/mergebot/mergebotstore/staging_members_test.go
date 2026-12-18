@@ -20,7 +20,7 @@ func TestPassedStagingLookupFindsMembersAndTimesWrittenThroughTheStore(t *testin
 		{Number: 7, Head: "first", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "TEST-7", Project: "TEST", BoardRank: "A"}},
 		{Number: 8, Head: "second", Lower: 7},
 	}
-	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", Members: members}
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", Members: members, StartedMode: mergebot.ModeLand}
 	if ok, err := st.StartStaging(t.Context(), staging); err != nil || !ok {
 		t.Fatalf("start = %t, %v", ok, err)
 	}
