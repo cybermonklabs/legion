@@ -171,9 +171,10 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // second failed read in a row shows its own Unread. A recovered wait is built from view like any
 // other, each of those terms with its since from the kept terms (readTermsOf). Every other item is
 // built from view and stands from now unless old held it in the same state. Entered is old's: only
-// an entry into verifying sets it (enterVerifying, endChange). VerificationArtifactID is old's:
-// only a failed read sets it (keepVerification). Closed is set by the close alone, so it is said in
-// one version.
+// an entry into verifying sets it (enterVerifying, endChange). VerificationArtifactID is old's
+// while the newest read has no answer: only a failed read sets it (keepVerification), and a read
+// that answers names the document itself, so a recovered wait is the one before the failures.
+// Closed is set by the close alone, so it is said in one version.
 //
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
@@ -185,7 +186,10 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // end of a change from the document.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
-	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn), VerificationArtifactID: old.VerificationArtifactID}
+	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn)}
+	if view.answer == nil {
+		stored.VerificationArtifactID = old.VerificationArtifactID
+	}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
 	prior := readTermsOf(old)
