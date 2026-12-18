@@ -141,10 +141,10 @@ func putNoStepEntry(w *leancodec.Writer) {
 }
 
 func skipStepEntry(r *leancodec.Reader) {
-	r.String()
-	r.String()
-	r.Int64()
-	r.Int64()
+	_ = r.String()
+	_ = r.String()
+	_ = r.Int64()
+	_ = r.Int64()
 }
 
 // putNoS6Events writes the copy's Backward, Retry and WorkerLost payloads of an Event as their zero
@@ -169,22 +169,22 @@ func putNoS6Events(w *leancodec.Writer) {
 }
 
 func skipS6Events(r *leancodec.Reader) {
-	r.String()
-	r.String()
-	r.String()
-	r.Int64()
-	r.String()
-	r.String()
-	r.Int64()
-	r.Int64()
+	_ = r.String()
+	_ = r.String()
+	_ = r.String()
+	_ = r.Int64()
+	_ = r.String()
+	_ = r.String()
+	_ = r.Int64()
+	_ = r.Int64()
 	skipStepEntry(r)
-	r.String()
-	r.String()
-	r.String()
-	r.Bool()
-	r.String()
-	r.String()
-	r.String()
+	_ = r.String()
+	_ = r.String()
+	_ = r.String()
+	_ = r.Bool()
+	_ = r.String()
+	_ = r.String()
+	_ = r.String()
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
@@ -558,6 +558,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	w.Bool(t.RetroHeldMovedBack)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -568,7 +569,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool()}
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -585,7 +586,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullState: leancodec.MarkString(at+16, t.PullState), PullHead: leancodec.MarkString(at+17, t.PullHead),
 		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
 		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
-		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren)}
+		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
+		RetroHeldMovedBack:      leancodec.MarkBool(at+21, t.RetroHeldMovedBack)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -617,7 +619,7 @@ func PutLineStep(w *leancodec.Writer, l workflow.LineStep) {
 func GetLineStep(r *leancodec.Reader) workflow.LineStep {
 	l := workflow.LineStep{Phase: workflow.Phase(r.String()), Role: r.String(), Claim: r.String(),
 		Implements: r.Bool(), Attests: r.Bool(), Type: r.String(), Owner: r.Bool(), Agent: r.String(), ClaimAgent: r.String()}
-	r.String() // Key
+	_ = r.String() // Key
 	return l
 }
 
@@ -1086,7 +1088,7 @@ func GetOwe(r *leancodec.Reader) workflow.Owe {
 	o := workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), Entry: r.Int64(), MovedBack: r.Bool(), Report: GetHandoff(r),
 		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
-	r.Bool() // Fresh
+	_ = r.Bool() // Fresh
 	return o
 }
 

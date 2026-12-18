@@ -512,11 +512,12 @@ def readMerge (s : State) (t : Core.Time) (r : Report) : List Effect :=
       kind := EffectReadMergeState, read := { repo := s.pullRequest.repo, number := s.pullRequest.number } }]
   else []
 
-/-- The retro-held notice of the hold `hold` on `T`'s retro. -/
+/-- The retro-held notice of the hold `hold` on `T`'s retro, in the words of the move that entered it, which `T` carries
+(`retroHeldMovedBack`). -/
 def retroHeldOf (s : State) (T : Task) (hold : RetroHold) : Effect :=
   noticeOf { (default : Notice) with
     to := s.owner, kind := NoticeRetroHeld, task := T.id, place := T.«at», role := Implementer, phase := Retro,
-    why := retroHeldWords s.issue hold }
+    why := retroHeldWords s.issue hold T.retroHeldMovedBack }
 
 /-- A row's key: its task, place and role. -/
 def keyOf (row : Row) : String × Int64 × String := (row.task, row.place, row.role)
@@ -662,11 +663,13 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   (hold.2 = true →
     let held := { T' with
       state := TaskHeldForChildren,
-      retroHeldTold := if fresh = true then sortStrings (T'.retroHeldTold ++ [hold.1.code]) else T'.retroHeldTold }
+      retroHeldTold := if fresh = true then sortStrings (T'.retroHeldTold ++ [hold.1.code]) else T'.retroHeldTold,
+      retroHeldMovedBack := movedBack }
     EntryOutput { B.s with tasks := B.s.tasks.set i held } (if fresh = true then toldLast + 1 else toldLast)
       (heldRetroAgents { B.s with tasks := B.s.tasks.set i held, runningAgents := left } held)
       (B.effects ++ toldAt ended (B.s.lastEffect + 1) ++
-        (if fresh = true then [{ retroHeldOf B.s T' hold.1 with id := toldLast + 1 }] else [])) suffix s' effs) ∧
+        (if fresh = true then [{ retroHeldOf B.s { T' with retroHeldMovedBack := movedBack } hold.1 with
+          id := toldLast + 1 }] else [])) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = true →
     let held := { T' with state := TaskAwaitingChildren }
     let cause := heldCause «from» ended.role movedBack
@@ -884,10 +887,12 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { T₀ with
           state := TaskHeldForChildren,
-          retroHeldTold := if fresh = true then sortStrings (T₀.retroHeldTold ++ [hold.1.code]) else T₀.retroHeldTold },
+          retroHeldTold := if fresh = true then sortStrings (T₀.retroHeldTold ++ [hold.1.code]) else T₀.retroHeldTold,
+          retroHeldMovedBack := w.start.movedBack },
         agentWaiters := waiters, runningAgents := heldRetroAgents B.s T }
       B.effects
-      ([closed] ++ (if fresh = true then [{ retroHeldOf B.s T₀ hold.1 with id := B.s.lastEffect + 1 + 1 }] else []))
+      ([closed] ++ (if fresh = true then [{ retroHeldOf B.s { T₀ with retroHeldMovedBack := w.start.movedBack } hold.1 with
+        id := B.s.lastEffect + 1 + 1 }] else []))
       s' effs) ∧
   (hold.2 = false → take = true →
     let entry := entryRun B.s.runs T.id T.«at» step.role
@@ -1752,7 +1757,7 @@ theorem enter_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : 
 
 theorem holdsStart_retro {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {ti : Nat}
     (hti : (taskIndex st.s.tasks t.id).1 = ti) (hr : (retroHoldOf st.s t).2 = true) :
-    holdsStart st t mb c n = (true, holdRetro st ti t (retroHoldOf st.s t).1 n) := by
+    holdsStart st t mb c n = (true, holdRetro st ti { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
   unfold holdsStart
   simp only [hti, hr, ↓reduceIte, Id.run_pure]
 
@@ -2962,7 +2967,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         | (simp only [X, List.set_set]; rfl)
   · -- The retro's hold.
     have hE : E = rememberHeldRetroAgent
-        (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended) T'.id := by
+        (holdRetro { X with s.runningAgents := ra } i { T' with retroHeldMovedBack := mb } (retroHoldOf B.s T').1
+          ended) T'.id := by
       rw [hEF, holdsStart_retro htiF (by rw [hrh, hr])]
       rfl
     have hheldF : ∀ (H : Task) (q : Stepping), H.id = T'.id → H.state = TaskHeldForChildren →
@@ -2979,15 +2985,18 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     obtain ⟨H, hHdef⟩ : ∃ H : Task, H = { T' with
         state := TaskHeldForChildren,
         retroHeldTold := if (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = true then
-          sortStrings (T'.retroHeldTold ++ [(retroHoldOf B.s T').1.code]) else T'.retroHeldTold } := ⟨_, rfl⟩
-    have hHt : (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended).s.tasks =
-        B.s.tasks.set i H := by
+          sortStrings (T'.retroHeldTold ++ [(retroHoldOf B.s T').1.code]) else T'.retroHeldTold,
+        retroHeldMovedBack := mb } := ⟨_, rfl⟩
+    have hHt : (holdRetro { X with s.runningAgents := ra } i { T' with retroHeldMovedBack := mb }
+        (retroHoldOf B.s T').1 ended).s.tasks = B.s.tasks.set i H := by
       rw [hHdef, holdRetro_eq]
       dsimp only
       split <;> simp only [tellEnded_spec, emit_eq] <;> exact List.set_set ..
     obtain ⟨ra', hra'⟩ := rememberHeldRetroAgent_eq
-      (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended) T'.id
-    have hra'v := hheldF H (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended)
+      (holdRetro { X with s.runningAgents := ra } i { T' with retroHeldMovedBack := mb } (retroHoldOf B.s T').1 ended)
+      T'.id
+    have hra'v := hheldF H
+      (holdRetro { X with s.runningAgents := ra } i { T' with retroHeldMovedBack := mb } (retroHoldOf B.s T').1 ended)
       (by rw [hHdef]) (by rw [hHdef]) hHt
     rw [hra'] at hra'v
     simp only at hra'v
@@ -8534,15 +8543,15 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.
-    have hH : H = (true, holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default) := by
+    have hH : H = (true, holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default) := by
       show holdsStart st2 _ _ _ _ = _
       rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh]
     -- The task the hold writes at its index, and the running agents the start reads from it.
     have hX : ∃ t₁ : Task, t₁.id = T.id ∧ t₁.state = TaskHeldForChildren ∧
-        (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default).s.tasks =
+        (holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default).s.tasks =
           (B.s.tasks.set ti { T with wait := "" }).set ti t₁ ∧
         heldRetroAgents
-          (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default).s t₁ =
+          (holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default).s t₁ =
           heldRetroAgents B.s T := by
       refine ⟨{ T with
         wait := "", state := TaskHeldForChildren,
@@ -8550,7 +8559,8 @@ theorem starts (B : Stepping) (j : Nat)
             (retroHoldOf B.s { T with wait := "" }).1.code) = true
           then sortStrings (({ T with wait := "" } : Task).retroHeldTold ++
             [(retroHoldOf B.s { T with wait := "" }).1.code])
-          else ({ T with wait := "" } : Task).retroHeldTold }, rfl, rfl, ?_⟩
+          else ({ T with wait := "" } : Task).retroHeldTold,
+        retroHeldMovedBack := w.start.movedBack }, rfl, rfl, ?_⟩
       rw [holdRetro_eq]
       split <;> refine ⟨rfl, heldRetroAgents_congr ?_ ?_ ?_ rfl rfl rfl rfl⟩ <;>
         simp only [emit_eq, tellEnded_spec, st2, st1, removeAgentWait]
@@ -8563,18 +8573,18 @@ theorem starts (B : Stepping) (j : Nat)
       rw [hx] at e1
       exact e1.trans (e2.trans (congrArg (taskIndex B.s.tasks) hid))
     have hra : (rememberHeldRetroAgent
-        (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default)
+        (holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default)
         ({ T with wait := "" } : Task).id).s.runningAgents = heldRetroAgents B.s T := by
       obtain ⟨t₁, hid₁, hs₁, hXt, hXh⟩ := hX
       have hlt' : ti < (B.s.tasks.set ti { T with wait := "" }).length := by rw [List.length_set]; exact hlt
       rw [rememberHeldRetroAgent_agents _ _ t₁ (by rw [hXt, hidx t₁ hid₁]; exact hf)
         (by rw [hXt, hidx t₁ hid₁]; exact getD_set_self_proof hlt') hs₁, hXh]
     obtain ⟨ra', hra'⟩ := rememberHeldRetroAgent_eq
-      (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default)
+      (holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default)
       ({ T with wait := "" } : Task).id
     have hra'' : ra' = heldRetroAgents B.s T := by rw [← hra, hra']
     subst hra''
-    have hS : S = { holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default with
+    have hS : S = { holdRetro st2 ti { T with wait := "", retroHeldMovedBack := w.start.movedBack } (retroHoldOf B.s { T with wait := "" }).1 default with
         s.runningAgents := heldRetroAgents B.s T } := by
       show (if H.1 = true then _ else _) = _
       rw [hH]
@@ -8583,14 +8593,14 @@ theorem starts (B : Stepping) (j : Nat)
     refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
     split
     · rename_i hfr
-      have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains
+      have hf' : (!({ T with wait := "", retroHeldMovedBack := w.start.movedBack } : Task).retroHeldTold.contains
           (retroHoldOf B.s { T with wait := "" }).1.code) = true := hfr
       simp only [hf', ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
       try simp only [hfr, ↓reduceIte]
       refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>
         start_out hti2
     · rename_i hfr
-      have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains
+      have hf' : (!({ T with wait := "", retroHeldMovedBack := w.start.movedBack } : Task).retroHeldTold.contains
           (retroHoldOf B.s { T with wait := "" }).1.code) = false := Bool.eq_false_iff.mpr hfr
       simp only [hf', Bool.false_eq_true, ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
       refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>

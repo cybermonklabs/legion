@@ -62,9 +62,17 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
 }
 
-func retroHeldWords(parent string, hold retroHold) string {
+// retroHeldWords is the engine's retroHeldNotice (workflow/retro_hold.go:56-68): the move that
+// entered the hold, the pass of the task's last step or, where movedBack, a move back out of
+// merging; what the hold holds the parent before, the issues of the hold, what to do about them,
+// and what starts the retro.
+func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
 	holding, retro, childRules := retroHoldTexts(hold.code)
-	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
+	entered := "%[1]s passed its last step"
+	if movedBack {
+		entered = "%[1]s moved back from merging"
+	}
+	words := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
 		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
 		words += " " + endChildWords

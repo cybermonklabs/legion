@@ -71,7 +71,8 @@ theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
       obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
       exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
   · rw [holdsStart_retro rfl hr]
-    obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
+    obtain ⟨t', h1, h2, h3, h4⟩ :=
+      holdRetro_fields st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1
     exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
 
 /-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/

@@ -220,7 +220,8 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (r
         calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h)) hx.1
       dsimp only [Id.run, ForInStep.value]
       exact enter_keeps' (B := { x with s.movedAt := x.«at» }) (i := ti)
-        (T' := { x.s.tasks.getD ti default with state := TaskRunning }) rfl rfl hlt _ _ _ _ hB hx.2
+        (T' := { x.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }) rfl rfl hlt _ _ _ _
+        hB hx.2
 
 /-! ## The join of the carried joins -/
 

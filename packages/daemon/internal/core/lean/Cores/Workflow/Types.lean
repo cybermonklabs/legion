@@ -225,6 +225,10 @@ structure Task where
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
+  its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
+  clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
+  retroHeldMovedBack : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

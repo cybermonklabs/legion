@@ -875,6 +875,12 @@ MODULES = {
     "Cores.Workflow.Faults.S6OnMainMovesBack": [
         "Cores.Workflow.S6Cases",
     ],
+    "Cores.Workflow.Faults.S6RetellPassed": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RetryReadsStepRole": [
+        "Cores.Workflow.S6Cases",
+    ],
     "Cores.Workflow.Faults.S6RetryStartsHeld": [
         "Cores.Workflow.S6Cases",
         "Cores.Workflow.StartAgentWhole",
@@ -992,6 +998,9 @@ MODULES = {
     ],
     "Cores.Workflow.RequestWords": [
         "Cores.Workflow.Tree",
+    ],
+    "Cores.Workflow.RetroHeldMove": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -1307,12 +1316,15 @@ ENTRIES = {
             "Cores.Workflow.Faults.S6FreshDropped",
             "Cores.Workflow.Faults.S6LostWorkerSilent",
             "Cores.Workflow.Faults.S6OnMainMovesBack",
+            "Cores.Workflow.Faults.S6RetellPassed",
+            "Cores.Workflow.Faults.S6RetryReadsStepRole",
             "Cores.Workflow.Faults.S6RetryStartsHeld",
             "Cores.Workflow.Faults.S6StepNamedByRole",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.RequestWords",
+            "Cores.Workflow.RetroHeldMove",
             "Cores.Workflow.S6Cases",
             "Cores.Workflow.S6Guarantees",
             "Cores.Workflow.S6Judge",

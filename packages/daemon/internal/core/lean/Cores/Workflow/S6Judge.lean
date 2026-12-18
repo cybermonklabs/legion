@@ -228,7 +228,13 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
       · exact hrun
       · exact absurd (by simpa using hrun) h2
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hf
-    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hw, hrole, rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
+        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
+      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
+      unfold retryRole at hrole
+      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
+      exact hrole
+    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hw, hrole', rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · split at h
     · exact absurd h (by simp)
     split at h
