@@ -363,9 +363,11 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 // push runs p from repo and reads back what it did. Its environment is the rig's (environment).
 // Once it ends, no process that carries its mark may be left (leftOf), by ten seconds after its
 // end or by the kit's bound after the step's first line, whichever comes first, and git worktree
-// list in repo must name no worktree but repo's own and those p allows. The step's first line, where
-// it prints one, must name the kit's bound. A process of it that is still there when the test ends
-// is killed then (killMarked).
+// list in repo must name no worktree but repo's own and those p allows; a push started in a session
+// of its own (p.setsid) is waited for, its output and every process it started, until the test
+// binary's deadline less testwait's margin instead. The step's first line, where it prints one,
+// must name the kit's bound. A process of it that is still there when the test ends is killed then
+// (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -400,7 +402,18 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		}
 		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	span := 5 * time.Minute
+	var end time.Time
+	if p.setsid {
+		// git dies of the case's signal at once, and the hook it ran, which holds the push's
+		// output, goes on to its cleanup: the push has ended once that output closes, which a
+		// loaded machine can take longer than any fixed span to reach. So the push, and the wait
+		// for its processes after it, end at one moment taken now: the test binary's deadline less
+		// testwait's margin, where a push whose output is still open fails the case naming them.
+		end = time.Now().Add(testwait.Remaining(t))
+		span = time.Until(end) + time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir, command.Env = repo, env
@@ -408,13 +421,8 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = time.Second
 	if p.setsid {
-		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes, which a
-		// loaded machine can take longer than any fixed span to reach, so the wait for it gives up
-		// only at the test binary's deadline (testwait.Remaining), where a hook that never ends
-		// then fails the case by name.
 		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = testwait.Remaining(t)
+		command.WaitDelay = 0 // the wait below ends at end, not at a span after git's exit
 	}
 	started := time.Now()
 	var output prepushOutput
@@ -428,7 +436,21 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		running := &prepushRunning{pid: command.Process.Pid, dir: res.dir, standIn: standIn, output: &output, done: done}
 		acted.Go(func() { p.during(t, running) })
 	}
-	err := command.Wait()
+	waited := make(chan error, 1)
+	go func() { waited <- command.Wait() }()
+	var expired <-chan time.Time
+	if p.setsid {
+		expired = time.After(time.Until(end))
+	}
+	var err error
+	select {
+	case err = <-waited:
+	case <-expired:
+		close(done)
+		acted.Wait()
+		t.Fatalf("%s: the push's output is still open %s before the test binary's deadline; the processes the push started:\n%s",
+			strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+	}
 	res.ended = time.Now()
 	close(done)
 	acted.Wait()
@@ -463,8 +485,8 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		// with pipes of its own), and the hook's cleanup after the signal ends only when the step's
 		// session has been killed and its worktrees removed, which a loaded machine can stretch
 		// past any fixed span: the case asks that nothing is left, so it waits for the hook and
-		// all it started to go until the test binary's deadline, where one that stays is named.
-		deadline = time.Now().Add(testwait.Remaining(t))
+		// all it started to go until end, where one that stays is named.
+		deadline = end
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))
