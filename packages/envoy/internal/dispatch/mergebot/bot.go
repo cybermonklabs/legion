@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -175,6 +173,9 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// resultsReads counts this step's issue-results reads, by repository, which the step logs
+	// when it ends (logResultsReads).
+	resultsReads map[string]*resultsReads
 }
 type StagingDispatch interface {
 	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
@@ -328,6 +329,8 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
+	b.resultsReads = map[string]*resultsReads{}
+	defer func() { logResultsReads(b.log(), b.resultsReads) }()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -470,10 +473,8 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
-// read fails is left out of the map, which Build reads as results not read, and logged. A step
-// that read writes one line of its reads: how many, how many failed, how many selected heads of a
-// check CI proves and how many such heads in all (IssueResults.CIHeads), and the reads of each
-// issue, so an operator can set the listing the snapshot spared beside GitHub's own count.
+// read fails is left out of the map, which Build reads as results not read, and logged. Each read
+// counts in the step's resultsReads, which the step logs once.
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
@@ -481,8 +482,6 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	reads, failed, ciReads, ciHeads := 0, 0, 0, 0
-	issues := map[string]int{}
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, repo, seen.snapshot.ApprovalCheck).Ready {
@@ -492,27 +491,18 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		reads++
-		issues[pr.Rank.IssueKey]++
 		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number, SnapshotChecksOf(pr))
+		counted := b.resultsReads[repo]
+		if counted == nil {
+			counted = &resultsReads{issues: map[string]int{}}
+			b.resultsReads[repo] = counted
+		}
+		counted.add(pr.Rank.IssueKey, read, err)
 		if err != nil {
-			failed++
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
 		}
-		if read.CIHeads > 0 {
-			ciReads++
-			ciHeads += read.CIHeads
-		}
 		results[pr.Number] = read
-	}
-	if reads > 0 {
-		counts := make([]string, 0, len(issues))
-		for _, issue := range slices.Sorted(maps.Keys(issues)) {
-			counts = append(counts, issue+":"+strconv.Itoa(issues[issue]))
-		}
-		log.Info("dispatch: merge bot: read the issues' results", "reads", reads, "failed", failed, "ci_reads", ciReads,
-			"ci_heads", ciHeads, "issues", strings.Join(counts, ","))
 	}
 	return results
 }

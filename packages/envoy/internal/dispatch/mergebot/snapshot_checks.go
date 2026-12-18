@@ -12,7 +12,8 @@ type SnapshotChecks struct {
 	Statuses                    []string // StatusContexts
 }
 
-// SnapshotChecksOf is pr's checks at its ChecksHead.
+// SnapshotChecksOf names ChecksHead as the evidence's head, not Head: the window can hold checks of
+// a head the pull request has moved past, and the gate must see that to fail closed.
 func SnapshotChecksOf(pr mergewindow.PullRequest) SnapshotChecks {
 	return SnapshotChecks{Head: pr.ChecksHead, Failed: pr.FailedChecks, Running: pr.RunningChecks, Successful: pr.SuccessfulChecks,
 		Statuses: pr.StatusContexts}

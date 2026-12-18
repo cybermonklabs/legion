@@ -568,17 +568,20 @@ func (h *mergeBotRuntime) pullTitle(number int) string {
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
 }
 
-// listings is how many times the GitHub stand-in was asked to list a commit's check runs, the read
-// a results read of a check CI proves makes at each head it lists (githubapp.CommitCheckRuns).
+// listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever
+// the query names (a check's name, a filter, a page): the read a results read of a check CI proves
+// makes at each head it lists (githubapp.CommitCheckRuns).
 func (h *mergeBotRuntime) listings() int {
 	listed := 0
 	for _, request := range h.recorder.all() {
-		if request.Method == http.MethodGet && strings.Contains(request.URL, "/check-runs?filter=all") {
+		path, _, _ := strings.Cut(request.URL, "?")
+		if request.Method == http.MethodGet && strings.Contains(path, "/commits/") && strings.HasSuffix(path, "/check-runs") {
 			listed++
 		}
 	}
 	return listed
 }
+
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)

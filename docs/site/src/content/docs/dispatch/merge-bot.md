@@ -108,7 +108,7 @@ snapshot holds no view; and a snapshot read at another head. Each leaves the pul
 
 Where a check names branches, the bot also makes the ordinary read, which names no commit and reads
 check runs from GitHub as the results routes do. The routes, `?at=` included, read check runs from
-GitHub as before.
+GitHub.
 
 Each step that read results logs `dispatch: merge bot: read the issues' results` with `reads`,
 `failed`, `ci_reads`, `ci_heads` and `issues`. `ci_heads` is the number of heads those reads

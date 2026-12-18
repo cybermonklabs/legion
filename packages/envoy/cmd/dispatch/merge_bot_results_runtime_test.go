@@ -69,8 +69,15 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
 		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
 	})
+	// The readings below are what Dispatch and the conflict worker did through the minute, so both
+	// must run through all of it: a process that exits early leaves readings that say nothing of
+	// the time after.
 	select {
 	case <-time.After(time.Minute):
+	case <-h.process.Exited:
+		t.Fatalf("Dispatch exited within a minute of the first group; its output:\n%s", h.process.Output.String())
+	case <-h.worker.Exited:
+		t.Fatalf("the conflict worker exited within a minute of the first group; its output:\n%s", h.worker.Output.String())
 	case <-t.Context().Done():
 		t.Fatal("the test ended within a minute of the first group")
 	}
