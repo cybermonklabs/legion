@@ -2,6 +2,7 @@ package going
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -60,10 +61,12 @@ func SpentTokens(usage agentloop.Usage) int {
 
 // paced is the answerer's model with the quota's pacing taken in its endpoint's Token, which
 // agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
-// attempt the service is sent. Each attempt is charged the estimate of what it
-// sends: the system prompt, the question and its items, the tool definitions, and the tool
-// output so far. With nil AnswererConfig.Pace, no estimate is charged. An unlimited limiter holds
-// no attempt but still records its charge. Either way the wrapper sets callOut once an HTTP
+// attempt the service is sent. Each attempt reserves the estimate of what it sends
+// (modelpace.Caller.Reserve, with no reply bound, since the request names none): the system
+// prompt, the question and its items, the tool definitions, and the tool output so far. The model
+// call settles that reservation as it ends (answerRun.settle); an attempt whose credential could
+// not be read is never sent, so its reservation is settled to nothing at once. With nil
+// AnswererConfig.Pace, no estimate is charged. Either way the wrapper sets callOut once an HTTP
 // attempt has cleared the pacer and read its credential, as the attempt is sent, so faultCode
 // tells a window that ended while a model call waited on its reply from one that ended while
 // the run waited on anything else.
@@ -74,52 +77,87 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		var reservation *modelpace.Reservation
+		chars := run.promptChars()
 		if a.pacer != nil {
-			tokens := run.estimate()
-			held, err := a.pacer.WaitHeld(ctx, tokens)
-			if err != nil {
-				run.charge(held, 0, err)
+			var err error
+			if reservation, err = a.pacer.Reserve(ctx, chars, 0); err != nil {
+				run.paceRefused(err)
 				return "", err
 			}
-			run.charge(held, tokens, nil)
+			run.held(reservation.Waited())
 		}
 		key, err := token(ctx)
-		if err == nil {
-			run.callOut.Store(true)
+		if err != nil {
+			if reservation != nil {
+				reservation.Settle(0)
+			}
+			return "", err
 		}
-		return key, err
+		if reservation != nil {
+			run.reserved(reservation, modelpace.Charge(chars, 0))
+		}
+		run.callOut.Store(true)
+		return key, nil
 	}
 	return model
 }
 
-// estimate is what the next HTTP attempt is charged against the quota before it is made: the
-// characters it sends, at modelpace.CharsPerToken. It counts the request alone, which is what a call can
+// promptChars is the characters the next HTTP attempt sends, which the quota charges it before it
+// is made (modelpace.Charge, Answerer.paced). It counts the request alone, which is what a call can
 // be charged for before its reply exists.
-func (r *answerRun) estimate() int {
-	return modelpace.Charge(r.prompt+int(r.toolChars.Load()), 0)
+func (r *answerRun) promptChars() int {
+	return r.prompt + int(r.toolChars.Load())
 }
 
-// charge keeps what the pacer did with one HTTP attempt of the model call in flight
-// (Answerer.paced): the tokens it drew for it, or, where it refused it with refused, that the
-// quota failed to pace the call. Where the pacer held the attempt, its wait joins the run's steps,
-// ending now, so the model call starts after it.
-func (r *answerRun) charge(held time.Duration, drawn int, refused error) {
-	if held > 0 {
-		r.steps.paced(held, time.Now())
+// held joins the pacer's wait for an HTTP attempt of the model call in flight (Answerer.paced) to
+// the run's steps, ending now, so the model call starts after it. The pacer counts its own lock in
+// the wait (modelpace.Reservation.Waited), so an attempt it served at once still reads some
+// microseconds; a wait shorter than the millisecond the log line counts in held nothing, and adds
+// no step.
+func (r *answerRun) held(waited time.Duration) {
+	if waited >= time.Millisecond {
+		r.steps.paced(waited, time.Now())
 	}
-	if refused != nil {
-		r.paceFailed.Store(true)
-		r.callOut.Store(false)
-		return
-	}
-	r.drawn.Add(int64(drawn))
 }
 
-// settle charges the pacer, as a model call ends, the tokens the call spent past those drawn for
-// its HTTP attempts (modelpace.Caller.Owe), keeps both for the run's log line (answerSteps.settled), and
-// starts the count of the next call's draws.
+// paceRefused keeps that the pacer refused an HTTP attempt of the model call in flight with err
+// (Answerer.paced): the quota failed to pace the call. The wait the refusal says the attempt made
+// first (modelpace.ReserveError) joins the run's steps.
+func (r *answerRun) paceRefused(err error) {
+	var refused *modelpace.ReserveError
+	if errors.As(err, &refused) {
+		r.held(refused.Waited)
+	}
+	r.paceFailed.Store(true)
+	r.callOut.Store(false)
+}
+
+// reserved keeps the reservation the pacer served an HTTP attempt of the model call in flight
+// (Answerer.paced), and the tokens it was charged, for the call to settle as it ends (settle).
+func (r *answerRun) reserved(reservation *modelpace.Reservation, drawn int) {
+	r.pace.Lock()
+	defer r.pace.Unlock()
+	r.reservations = append(r.reservations, reservation)
+	r.drawn += drawn
+}
+
+// settle settles, as a model call ends, the reservation of its last HTTP attempt to the tokens the
+// call spent as its provider reported them (modelpace.Reservation.Settle), since that attempt's
+// reply is the one the usage counts: what the call did not use goes back to the quota at once, and
+// what it used past that reservation is debt the calls after it wait out. An attempt before it,
+// which the service answered with no reply, keeps its charge, and so does every attempt of a call
+// whose provider reported no usage, since what it used is then unknown. settle keeps what the call
+// drew and spent for the run's log line (answerSteps.settled), adds its usage to the run's
+// (Outcome.Usage), and starts the count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
-	charged := callCharge{drawn: int(r.drawn.Swap(0)), spent: SpentTokens(usage)}
-	r.pacer.Owe(charged.spent - charged.drawn)
+	r.pace.Lock()
+	charged := callCharge{drawn: r.drawn, spent: SpentTokens(usage)}
+	if n := len(r.reservations); n > 0 && usage.Metered {
+		r.reservations[n-1].Settle(charged.spent)
+	}
+	r.reservations, r.drawn = r.reservations[:0], 0
+	r.used = agentloop.SumUsage(r.used, usage)
+	r.pace.Unlock()
 	r.steps.settled(charged)
 }

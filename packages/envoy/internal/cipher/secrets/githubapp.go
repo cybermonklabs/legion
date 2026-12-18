@@ -34,6 +34,13 @@ type GitHubApp struct {
 	Retry *Retry
 }
 
+func (m GitHubApp) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
 type githubInstallation struct {
 	ID int64 `json:"id"`
 	// Account is the user or organization the App is installed on, named by Login, or the
@@ -564,13 +571,9 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	if err := scope.refusal(secret.AppID); err != nil {
 		return Minted{}, err
 	}
-	now := time.Now
-	if m.Now != nil {
-		now = m.Now
-	}
 	// Mint signs its own JWT, at its own clock's now: ParseValue has signed one with this key
 	// already, so this signature fails only where that one would have, and as the same class.
-	signedAt := now()
+	signedAt := m.now()
 	jwt, err := githubappjwt.Sign(secret.AppID, secret.Key, signedAt)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: sign GitHub App JWT: %w", ErrMintStoredValue, err)

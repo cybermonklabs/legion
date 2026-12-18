@@ -185,6 +185,51 @@ func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
 	}
 }
 
+// pacedLine is the steps field of a run whose one model call the pacer held first: the seeding
+// search, the pacer's hold, and the call, which starts where the hold ended.
+var pacedLine = regexp.MustCompile(`^search (\d+)-(\d+); pacer (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) spent 0$`)
+
+// TestTheShortAnswerLogsThePacersHoldBeforeItsCall: where the pacer holds a run's model call, the
+// run's line logs the hold as a step of its own, between the seeding search and the call, which
+// starts where the hold ended (pacedLine). The answerer's share of 1,200,000 tokens a minute
+// refills 20,000 a second, and it owes 2,000 tokens past its whole before the run, so the call,
+// which draws its prompt's estimate on top of them, waits at least 100 ms. A run the pacer serves
+// at once logs no such step (TestTheShortAnswerLogsEachFieldOfItsSteps).
+func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
+	// Not parallel: it swaps the default logger.
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	const share = 1_200_000
+	pace := testPace(share, nil)
+	owed, err := pace.Reserve(t.Context(), 0, 0)
+	if err != nil {
+		t.Fatalf("reserve nothing on the full share: %v", err)
+	}
+	owed.Settle(share + 2_000)
+	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
+	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: testModel(model), Pace: pace})
+	if err != nil {
+		t.Fatalf("NewAnswerer: %v", err)
+	}
+	stream := &answerStream{}
+	if err := answerer.Run(t.Context(), (&reads{}).request("port", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.ended(t)
+	steps, _ := stepsRecord(t, logged.String())["steps"].(string)
+	match := pacedLine.FindStringSubmatch(steps)
+	if match == nil {
+		t.Fatalf("steps = %q, want the seeding search, the pacer's hold and the model call (%s)", steps, pacedLine)
+	}
+	number := func(at int) int {
+		n, _ := strconv.Atoi(match[at])
+		return n
+	}
+	if held := number(4) - number(3); held < 100 || number(5) != number(4) {
+		t.Errorf("steps = %q, want a hold of at least 100 ms, and the model call to start where it ended", steps)
+	}
+}
+
 // stepsRecord is the fields of the one "going: the short answer's steps" line that logged holds.
 func stepsRecord(t *testing.T, logged string) map[string]any {
 	t.Helper()

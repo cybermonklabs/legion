@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -413,5 +414,47 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	stream := rig.stream(t, run.ID, "alice", "")
 	if stream.Code != http.StatusOK || !strings.Contains(stream.Body.String(), "and only once.") {
 		t.Fatalf("the stream of the keyed run: status=%d body=%q, want the answer's own frames", stream.Code, stream.Body.String())
+	}
+}
+
+// TestGoingAnswerWritesOneBarCardRecord: a run of the answer route logs one run record
+// (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
+// bar-card, and it names the run, the build this server was built from, that the run answered,
+// and the tokens the provider reported its model call used. The same reader of the log finds no
+// record of Rewrite's, which this server never ran, so it tells the aids apart.
+func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{
+		Final: &goingtest.Final{Answer: "The pelicans arrive in spring: [ARZ-1](/issues/ARZ-1)."},
+		Usage: json.RawMessage(`{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}`),
+	})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		answerer: answerer, clock: clocktest.Held(), logger: logger, buildCommit: "3482759d",
+	})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	if key, _ := seedGoingProject(t, handler, "ARZ"); key != "ARZ-1" {
+		t.Fatalf("the seeded issue is %s, want ARZ-1", key)
+	}
+	response := rig.ask(t, "alice", map[string]any{"words": "what is the pelican migration?", "project": "ARZ"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, response)
+	frames := rig.awaitTerminal(t, run.ID)
+	// The run logs its record as the answerer returns, in the detached work the POST started.
+	served.detached.Wait()
+	records := runRecords(t, logged, "bar-card")
+	want := map[string]string{"run": run.ID, "build": "3482759d", "outcome": "answered", "input_tokens": "1200", "output_tokens": "40"}
+	if len(records) != 1 {
+		t.Fatalf("the run %s ended %v and logged the bar-card records %v, want one", run.ID, frames, records)
+	}
+	for field, value := range want {
+		if records[0][field] != value {
+			t.Errorf("the bar-card record's %s is %q, want %q: %v", field, records[0][field], value, records[0])
+		}
+	}
+	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {
+		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }

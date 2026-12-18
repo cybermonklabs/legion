@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"testing"
 	"time"
@@ -1160,8 +1161,9 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			{"status": "done", "count": 2},
 		}}}, nil
 	}}
-	// A share larger than the least prompt lets one call through. The first run spends
-	// the rest explicitly below, so the next waits past its 20 s window.
+	// A share larger than the least prompt lets one call through. The first run's share is then
+	// spent past its whole, as debt a settlement takes (modelpace.Reservation.Settle), so the next
+	// waits past its 20 s window.
 	frozen := time.Now()
 	share := 10 * modelpace.Charge(going.LeastCallChars(), 0)
 	spendShare := func(t *testing.T, r *windowRun) {
@@ -1170,7 +1172,11 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			t.Fatalf("prior Run: %v", err)
 		}
 		prior.ended(t)
-		r.pace.Owe(2 * share)
+		spend, err := r.pace.Reserve(t.Context(), 0, 0)
+		if err != nil {
+			t.Fatalf("reserve nothing on the spent share: %v", err)
+		}
+		spend.Settle(2 * share)
 	}
 	for _, c := range []struct {
 		name    string
@@ -1688,6 +1694,69 @@ func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 	}
 }
 
+// TestACallThatSpentLessThanItsDrawGivesTheRestBack: a run's model call whose provider reports it
+// spent fewer tokens than the quota drew for it gives the rest back as it ends
+// (modelpace.Reservation.Settle), so of a share of one and a half calls' draws a second run of the
+// same question makes its call too. A call whose provider reports no usage keeps its whole draw,
+// since what it spent is then unknown, so there the second run cannot be paced inside the 10 s its
+// caller's context leaves it: it ends SERVER_BUSY and makes no call. The pacer's clock stands
+// still, so the share earns nothing back.
+func TestACallThatSpentLessThanItsDrawGivesTheRestBack(t *testing.T) {
+	const words = "who owns the broadcast order"
+	estimate := 0
+	probe := goingtest.NewModel(t, answer("The probe's answer."))
+	probed := &answerStream{}
+	measured := testAnswerer(t, probe, going.AnswererConfig{Loop: func(ctx context.Context, call agentloop.Request) (agentloop.Result, error) {
+		estimate = modelpace.Charge(going.PromptChars(call.System, call.Input, call.Tools), 0)
+		return agentloop.Run(ctx, call)
+	}})
+	if err := measured.Run(t.Context(), testReads().request(words, probed), probed.emit); err != nil {
+		t.Fatalf("probe Run: %v", err)
+	}
+	probed.ended(t)
+	const spent = 15
+	if estimate <= 2*spent {
+		t.Fatalf("a call's draw is %d tokens, want more than twice the %d the reply below reports spent", estimate, spent)
+	}
+	for _, c := range []struct {
+		name  string
+		usage json.RawMessage
+		calls int
+	}{
+		{name: "the provider reported 15 tokens", usage: json.RawMessage(`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`), calls: 2},
+		{name: "the provider reported no usage", calls: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			frozen := time.Now()
+			reply := answer("An answer.")
+			reply.Usage = c.usage
+			model := goingtest.NewModel(t, reply)
+			answerer := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(estimate+estimate/2, func() time.Time { return frozen })})
+			first := &answerStream{}
+			if err := answerer.Run(t.Context(), testReads().request(words, first), first.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			first.ended(t)
+			second := &answerStream{}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := answerer.Run(ctx, testReads().request(words, second), second.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if c.calls == 1 {
+				if got := second.code(t); got != contracts.GoingErrorServerBusy {
+					t.Errorf("the second run ended with %s, want %s: the first call keeps its whole draw of %d", got, contracts.GoingErrorServerBusy, estimate)
+				}
+			} else {
+				second.ended(t)
+			}
+			if got := model.Calls(); got != c.calls {
+				t.Errorf("model served %d calls, want %d, of a share of %d and draws of %d", got, c.calls, estimate+estimate/2, estimate)
+			}
+		})
+	}
+}
+
 // TestRunFailsWhenTheModelRefusesTheCall: a model service that answers a status other than a
 // 400 ends the run with the failure code, with no fallback, and the reader is told nothing the
 // service said.
@@ -1960,10 +2029,45 @@ func TestEachHTTPAttemptOfTheAnswererChargesTheSharedQuota(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := groupPace.Wait(short, quota-2*estimate); err != nil {
+	if _, err := groupPace.Reserve(short, 0, quota-2*estimate); err != nil {
 		t.Fatalf("the attempts charged more than two estimates: %v", err)
 	}
-	if err := groupPace.Wait(short, 1); !errors.Is(err, modelpace.ErrPastDeadline) {
+	if _, err := groupPace.Reserve(short, 0, 1); !errors.Is(err, modelpace.ErrPastDeadline) {
 		t.Errorf("another caller spent past both attempts' remainder: %v, want the shared quota's refusal", err)
+	}
+}
+
+// TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack: an HTTP attempt the pacer served
+// but whose credential could not be read is never sent, so it gives its whole reservation back at
+// once (modelpace.Reservation.Settle with nothing): the run sends the model no call, and another
+// caller of the deployment can then take the whole quota. The pacer's clock stands an hour ahead,
+// so the quota earns nothing back.
+func TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack(t *testing.T) {
+	t.Parallel()
+	const quota = testTokensPerMinute
+	ahead := time.Now().Add(time.Hour)
+	pacer := modelpace.New(modelpace.Config{Now: func() time.Time { return ahead }})
+	key := modelpace.Deployment{Name: "chat"}
+	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota, StatesQuota: true})
+	groupPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
+	model := goingtest.NewModel(t, answer("An answer no attempt is sent for."))
+	unread := testModel(model)
+	var reads atomic.Int32
+	unread.Endpoint.Token = func(context.Context) (string, error) {
+		reads.Add(1)
+		return "", errors.New("the credential could not be read")
+	}
+	stream := &answerStream{}
+	a := testAnswerer(t, model, going.AnswererConfig{Model: unread, Pace: answerPace})
+	if err := a.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+		t.Fatal(err)
+	}
+	if reads.Load() == 0 || model.Calls() != 0 {
+		t.Fatalf("%d credential reads and %d calls, want the credential asked for and no call sent", reads.Load(), model.Calls())
+	}
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := groupPace.Reserve(short, 0, quota); err != nil {
+		t.Errorf("another caller asking the whole quota after %d unsent attempts: %v, want it served, since each gave its charge back", reads.Load(), err)
 	}
 }

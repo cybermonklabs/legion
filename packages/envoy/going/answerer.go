@@ -111,6 +111,9 @@ type Outcome struct {
 	// Final is the structured reply, set exactly when StructuredOutput is accepted. The
 	// stream carries its answer; its block is the caller's to draw.
 	Final *Final
+	// Usage is what the run's model calls used, summed, as their provider reported it; a call
+	// still out as its attempt ended, which left no step, reported none.
+	Usage agentloop.Usage
 }
 
 // Answerer answers one question from what Dispatch holds. It is built once at boot from the
@@ -143,8 +146,9 @@ type AnswererConfig struct {
 	// endpoint's first attempt, so such a model would not be paced.
 	Model agentloop.Model
 	// Pace is the answerer's share of the process's shared deployment limiter. Each HTTP
-	// attempt is charged before it is sent, and actual usage past its draw becomes debt.
-	// Nil paces no call.
+	// attempt reserves its prompt's estimate before it is sent (modelpace.Caller.Reserve), and
+	// each model call settles its last attempt's reservation to the usage its provider reported
+	// (modelpace.Reservation.Settle). Nil paces no call.
 	Pace *modelpace.Caller
 	// Loop replaces agentloop.Run, which makes each answer call; a test wraps the callbacks a
 	// call is given with it, to order them as no stream decides.
@@ -258,7 +262,6 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		askAgain:   a.askAgain,
 		citations:  make(map[string]Hit),
 		runesLeft:  contracts.GoingRequestRuneMax,
-		pacer:      a.pacer,
 		named:      KindsNamed(request.Words),
 		asked:      slices.Collect(answerNumbers(request.Words)),
 		blockAsked: slices.Collect(blockTokens(request.Words)),
@@ -272,7 +275,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// back the stream writer's failure.
 		ending: runEnding{how: endedWriterFailed},
 	}
-	defer func() { run.steps.log(run.ending, run.reads, run.pacer) }()
+	defer func() { run.steps.log(run.ending, run.reads, a.pacer) }()
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
 	deadline := started.Add(contracts.GoingRunWindow)
@@ -636,13 +639,13 @@ type answerRun struct {
 	prompt    int
 	toolChars atomic.Int64
 	// paceFailed says the pacer did not let an attempt of the model call in flight go out
-	// (charge): it could not fit the attempt into the time left, which ends the call, never sent,
-	// as a provider error, or the window ended while it held the attempt. Either way the run ends
-	// SERVER_BUSY (faultCode).
+	// (paceRefused): it could not fit the attempt into the time left, which ends the call, never
+	// sent, as a provider error, or the window ended while it held the attempt. Either way the run
+	// ends SERVER_BUSY (faultCode).
 	paceFailed atomic.Bool
 	// callOut says a model call waits on its reply: an HTTP attempt of it cleared the pacer and
 	// read its credential (paced), and the call has not yet ended in a tool call (toolBegins) or a
-	// step (OnStep). attempt clears it as each answer call begins, and charge where the pacer
+	// step (OnStep). attempt clears it as each answer call begins, and paceRefused where the pacer
 	// refuses an attempt. A window that ends while it is set ends the run ANSWER_DID_NOT_ARRIVE,
 	// and one that ends while it is clear ends it SERVER_BUSY (faultCode). It stays set while
 	// agentloop waits to make a call again after a 429 or another outage status, a wait the reader
@@ -650,11 +653,15 @@ type answerRun struct {
 	// lies past the wait's end (its waitable), so the window never ends a run there, and only a
 	// writer that refuses the wait frame does (waiting).
 	callOut atomic.Bool
-	// pacer is the answerer's pacer, AnswererConfig.Pace: nil where the answerer was configured
-	// with none, so no attempt is paced or charged, and drawn the tokens it drew for the HTTP
-	// attempts of the model call in flight, which that call is charged against as it ends (settle).
-	pacer *modelpace.Caller
-	drawn atomic.Int64
+	// pace guards reservations, drawn and used. reservations are what the pacer served the HTTP
+	// attempts of the model call in flight (Answerer.paced), oldest first, which that call settles
+	// as it ends (settle), and drawn the tokens they were charged; both stay empty where the
+	// answerer was configured with no pacer. used is what the run's model calls used, as their
+	// provider reported it, which Outcome.Usage tells.
+	pace         sync.Mutex
+	reservations []*modelpace.Reservation
+	drawn        int
+	used         agentloop.Usage
 
 	// readErr is the first store read that failed, which ends the run: Run sends its code as
 	// the run's one ending, and stop has already kept the run from making another call. The
@@ -678,9 +685,9 @@ type answerRun struct {
 // had begun to stream (replace), and streams its answer property's growth, for every kind of
 // question, but for an answer withheld keeps whole; otherwise the call asks for prose and streams
 // the prose, told no block, since prose carries none. It has what is left of the run's window and
-// calls model calls. Each model call is charged what it spent past its draws as it ends
+// calls model calls. Each model call settles the reservations of its HTTP attempts as it ends
 // (settle): agentloop gives it to OnStep before the next call is paced, and a call it gives
-// none, one whose reply passed its limit or that came after a callback failed, is charged as Run
+// none, one whose reply passed its limit or that came after a callback failed, settles as Run
 // returns. Each model call joins the run's steps as it ends (answerSteps.toolBegins, stepGiven,
 // attemptEnded), and the reader is told of each wait on a 429 that agentloop makes before it
 // makes a model call again (waiting).
@@ -699,7 +706,10 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	call.Input = []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
 	r.prompt = PromptChars(call.System, call.Input, call.Tools)
 	r.toolChars.Store(0)
-	r.drawn.Store(0)
+	// The reservations of a model call still out as the last attempt ended keep their charge.
+	r.pace.Lock()
+	r.reservations, r.drawn = r.reservations[:0], 0
+	r.pace.Unlock()
 	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
 	// settled counts the model calls of the attempt that OnStep was given. agentloop gives OnStep
 	// each call before the stream it is on ends, so as the check reads a reply it counts every
@@ -763,7 +773,10 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	for _, step := range result.Steps[min(int(settled.Load()), len(result.Steps)):] {
 		r.settle(step.Usage)
 	}
-	r.steps.attemptEnded(result, err, time.Now(), int(r.drawn.Load()))
+	r.pace.Lock()
+	drawn := r.drawn
+	r.pace.Unlock()
+	r.steps.attemptEnded(result, err, time.Now(), drawn)
 	return result, err
 }
 
@@ -885,9 +898,13 @@ func (r *answerRun) restart(filter *answerFilter) {
 	}
 }
 
-// end tells the caller what the answer came to, then writes the run's terminal frame.
+// end tells the caller what the answer came to, with what the run's model calls used, then writes
+// the run's terminal frame.
 func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	if r.request.OnOutcome != nil {
+		r.pace.Lock()
+		outcome.Usage = r.used
+		r.pace.Unlock()
 		if err := r.request.OnOutcome(outcome); err != nil {
 			return err
 		}
