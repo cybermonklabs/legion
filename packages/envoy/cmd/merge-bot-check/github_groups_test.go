@@ -136,6 +136,9 @@ func TestGithubGroupsChecksEachRule(t *testing.T) {
 		{name: "merge-bot not required", plant: func(r *githubGroupsRecord) {
 			r.Ruleset.Rules[rule(r, "required_status_checks")].Parameters.RequiredChecks[1].Context = "other"
 		}, says: "does not require merge-bot"},
+		{name: "a strict required-checks rule", plant: func(r *githubGroupsRecord) {
+			r.Ruleset.Rules[rule(r, "required_status_checks")].Parameters.StrictRequiredStatusChecksPolicy = true
+		}, says: "strict_required_status_checks_policy is true"},
 		{name: "a ruleset with no rules", plant: func(r *githubGroupsRecord) { r.Ruleset.Rules = nil }, unknown: true, says: "enumerated no rules"},
 		// The group and its workflows.
 		{name: "no pull requests", plant: func(r *githubGroupsRecord) { r.Group.Pulls = nil }, unknown: true, says: "opened no pull requests"},

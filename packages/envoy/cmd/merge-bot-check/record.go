@@ -61,13 +61,16 @@ type branchRule struct {
 	Parameters struct {
 		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
 		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
-		MaxBuild            *int            `json:"max_entries_to_build,omitempty"`
-		MaxMerge            *int            `json:"max_entries_to_merge,omitempty"`
-		GroupingStrategy    *string         `json:"grouping_strategy,omitempty"`
-		MergeMethod         *string         `json:"merge_method,omitempty"`
-		MinMerge            *int            `json:"min_entries_to_merge,omitempty"`
-		MinWaitMinutes      *int            `json:"min_entries_to_merge_wait_minutes,omitempty"`
-		CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes,omitempty"`
+		// StrictRequiredStatusChecksPolicy is a required_status_checks rule's "require branches to
+		// be up to date before merging".
+		StrictRequiredStatusChecksPolicy bool    `json:"strict_required_status_checks_policy"`
+		MaxBuild                         *int    `json:"max_entries_to_build,omitempty"`
+		MaxMerge                         *int    `json:"max_entries_to_merge,omitempty"`
+		GroupingStrategy                 *string `json:"grouping_strategy,omitempty"`
+		MergeMethod                      *string `json:"merge_method,omitempty"`
+		MinMerge                         *int    `json:"min_entries_to_merge,omitempty"`
+		MinWaitMinutes                   *int    `json:"min_entries_to_merge_wait_minutes,omitempty"`
+		CheckTimeoutMinutes              *int    `json:"check_response_timeout_minutes,omitempty"`
 	} `json:"parameters"`
 }
 

@@ -192,6 +192,10 @@ func checkNoQueueRuleset(r ruleset) result {
 			out.fail("scratch ruleset %d holds a merge_queue rule", r.ID)
 		case "required_linear_history":
 			linear = true
+		case "required_status_checks":
+			if rule.Parameters.StrictRequiredStatusChecksPolicy {
+				out.fail("scratch ruleset %d: strict_required_status_checks_policy is true, so GitHub refuses each member after main moves", r.ID)
+			}
 		case "pull_request":
 			pullRules++
 			switch methods := rule.Parameters.AllowedMergeMethods; {

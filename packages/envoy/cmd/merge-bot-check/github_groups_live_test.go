@@ -96,6 +96,9 @@ func TestGithubGroupsLiveGuardsTheScratchRepository(t *testing.T) {
 		{"merge-bot from another App", func(s *groupsStandIn) { s.requiredCheck("merge-bot")["integration_id"] = 15368 }, "merge-bot is required from App 15368"},
 		{"no ruleset requires merge-bot", func(s *groupsStandIn) { s.requiredCheck("merge-bot")["context"] = "something-else" }, "no ruleset requires merge-bot"},
 		{"two rulesets require merge-bot", func(s *groupsStandIn) { s.twoMergeBot = true }, "rulesets 12331919 and 4243 both require merge-bot"},
+		{"a strict required-checks rule", func(s *groupsStandIn) {
+			s.rule("required_status_checks")["parameters"].(map[string]any)["strict_required_status_checks_policy"] = true
+		}, "strict_required_status_checks_policy is true"},
 		{"a workflow whose sha is not its blob's", func(s *groupsStandIn) { s.workflowSHAWrong = true }, "git blob hash"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
