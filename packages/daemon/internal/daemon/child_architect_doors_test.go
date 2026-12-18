@@ -145,12 +145,13 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 
 // architectTodo is the root's architect setting the child todo in Dispatch itself, from triage
 // (design row 14, R35), as Dispatch shows the child after it (issue): the event of that write,
-// which names the architect's session, as the consumer delivers it.
+// which names the architect's session and the status the child stood at before it, as the
+// consumer's preparation delivers it (DispatchIssue.StatusBefore).
 func (r *childArchitectRig) architectTodo(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
 	fact := intake.ObservedIssue(issue)
-	fact.Observed, fact.Type, fact.StatusChanged, fact.ActorSession = false, "issue.updated", true, "ses-root-architect"
+	fact.Observed, fact.Type, fact.StatusChanged, fact.ActorSession, fact.StatusBefore = false, "issue.updated", true, "ses-root-architect", "triage"
 	r.apply(id, fact)
 }
 
