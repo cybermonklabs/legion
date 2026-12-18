@@ -232,7 +232,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				continue
 			}
 			o := noticeOutcome(answer.delivery, answer.published)
-			if (o.Kind == notice.Reached || o.Kind == notice.Held) && job.taken != nil {
+			if (o.Kind == notice.Stored || o.Kind == notice.Held) && job.taken != nil {
 				if err := job.taken(ctx, f.Role, answer.delivery); err != nil {
 					return err
 				}
@@ -363,12 +363,14 @@ func firstOwed(run noticeRun, id string, failed bool, skipped map[notice.Effect]
 	return notice.Effect{}, false
 }
 
-// noticeOutcome is what the core reads from a publish's answer: a session took it; the listener
-// kept it for the role's next session (Envoy's keep), or its answer to a kept publish was lost, so
-// it may have kept it (notify.ErrAnswerLost); the holder's delivery mode, the listener's grant or
-// the listener itself refused it; or it failed, which is every other answer, a role with no live
-// holder and nothing kept, a holder the listener calls unresponsive and a forward the holder did
-// not confirm among them.
+// noticeOutcome is what the core reads from a publish's answer: the stream stored it on the
+// holder's agent subject (200 holder), which is no take, so the core holds the notice until
+// Envoy's receipt that the holder's session took it (EventTaken) or a dead letter; the listener kept
+// it for the role's next session (Envoy's keep), or its answer to a kept publish was lost, so it may
+// have kept it (notify.ErrAnswerLost); the holder's delivery mode, the listener's grant or the
+// listener itself refused it; or it failed, which is every other answer, a role with no live holder
+// and nothing kept, a holder the listener calls unresponsive and a forward the holder did not
+// confirm among them.
 func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -377,7 +379,7 @@ func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
 	case err == nil && delivery.Kept:
 		return notice.Outcome{Kind: notice.Held}
 	case err == nil:
-		return notice.Outcome{Kind: notice.Reached}
+		return notice.Outcome{Kind: notice.Stored}
 	case errors.Is(err, notify.ErrAnswerLost):
 		// The listener may have kept the message, so the core waits for Envoy's keep rather than
 		// publish it again (rule 3 of the notice-delivery model, cybermonklabs/legion#10368).
@@ -748,7 +750,7 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	}
 	outcome := noticeOutcome(r.publishKept(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key))
 	switch outcome.Kind {
-	case notice.Reached, notice.Held:
+	case notice.Stored, notice.Held:
 		r.log.Info("outbox notice published to the controller", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "kept", outcome.Kind == notice.Held)
 	default:
 		r.log.Info("outbox notice to the controller not taken", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "outcome", outcome.Kind, "why", outcome.Why)

@@ -51,7 +51,7 @@ func sequence(seed uint64) run {
 		notice.RoleTarget("legion-a-tester"), notice.ControllerTarget}
 	states := []notice.HolderState{notice.HolderNone, notice.Running, notice.Startable, notice.NotStartable,
 		notice.Suspended, notice.NotAdmitted}
-	outcomes := []notice.Outcome{{Kind: notice.Reached}, {Kind: notice.Held}, {Kind: notice.Failed},
+	outcomes := []notice.Outcome{{Kind: notice.Stored}, {Kind: notice.Held}, {Kind: notice.Failed},
 		{Kind: notice.Refused, Why: notice.RefusedMode}, {Kind: notice.Refused, Why: notice.RefusedDenied},
 		{Kind: notice.Refused, Why: notice.RefusedMessage}}
 	kinds := []notice.Kind{notice.Plain, notice.Plain, notice.Upgrade}
@@ -353,6 +353,15 @@ func plantedFaults() []plantedFault {
 				e = notice.TickEvent(e.At)
 			}
 			return notice.Step(l, s, e)
+		}},
+		{"a 200 holder answer ends the notice", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			next, effects := notice.Step(l, s, e)
+			if e.Kind == notice.EventResult && e.Outcome.Kind == notice.Stored {
+				next.Notices = slices.DeleteFunc(slices.Clone(next.Notices), func(x notice.Notice) bool {
+					return x.ID == e.ID && x.Attempts == e.Attempt
+				})
+			}
+			return next, effects
 		}},
 		{"a take receipt is read as a tick", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
 			if e.Kind == notice.EventTaken {

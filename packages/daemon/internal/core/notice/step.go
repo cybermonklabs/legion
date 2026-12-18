@@ -89,11 +89,11 @@ func settle(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 }
 
 // onResult is Envoy's answer o to x's current publish, which ends its wait for that answer: a
-// failed publish goes again under the same bound, or moves on where it must.
+// stored or kept publish leaves x held, its receipt owed, since no answer says a session took it;
+// a refusal moves it on at once; a failed publish goes again under the same bound, or moves on
+// where it must.
 func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
 	switch o.Kind {
-	case Reached:
-		return Notice{}, false, nil
 	case Refused:
 		return moveOn(l, s, x)
 	case Failed:
