@@ -566,25 +566,13 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 		return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
 	})
 	needed := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)}
+	// a's start waited for the join of b, which ended on b's passed head at joined-a (the workflow's
+	// taskJoined, through the helper's join end).
 	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning,
-		place: stepPlace(1)}
+		place: stepPlace(1), joined: "joined-a"}
 	rig := heldChildIn(newWaitRigOn(t, pool, ""), needed, merges)
 	assertAttestationRun(t, pool, waitChild, waitGeneration)
 	ran := waitMergedAt.Add(-time.Hour)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
-		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
-			return err
-		}
-		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
-	})
 	// a's arrival at its implementer's step showed the child in implementing's status, which its stop
 	// leaves as it was.
 	child := rig.issue(waitChild)

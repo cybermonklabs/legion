@@ -165,10 +165,25 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	if got, err = storedTask(ctx, tx, records, want); err != nil {
 		return got, err
 	}
+	if stored.TaskAttestations && got.PassedHead == "" && pastItsPass(got, stored.Steps[want.Task]) {
+		return got, fmt.Errorf("a run that takes task attestations writes the head of the pass of the task's last implementation step on the way past it (record.Store.PassStep), which names no passed head here (PassedHead)")
+	}
 	if field := unlike(got, want); field != "" {
 		return got, fmt.Errorf("the daemon's writes leave its %s as %v, not %v (%s)", field, fieldOf(got, field), fieldOf(want, field), field)
 	}
 	return got, nil
+}
+
+// pastItsPass says whether task, whose steps are steps, stands past the pass the daemon records the
+// head of in a run that takes task attestations (workflow's pass of a step): its own steps passed,
+// at a place after its steps, or at a step after its last of the type implementation
+// (record.StepOfPlace of the retro).
+func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
+	if task.State.StepsPassed() || task.Place.Started() && task.Place.Kind != record.PlaceStep {
+		return true
+	}
+	last, implements := record.StepOfPlace(steps, record.TaskPlace{Kind: record.PlaceRetro})
+	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
 }
 
 // endJoin ends the join of the task want names as the daemon's join end does (record.Store.EndJoin):

@@ -363,7 +363,8 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 // that takes them, b passed at its last step with its pass's head as both its passed head and its
 // joined head, and refuses, naming the field: a passed head or a joined head in a run that takes
 // none, a passed task there, c passed in a run that takes them, and there a task past the end of
-// its join that names no head the join left.
+// its join that names no head the join left, a task past its last implementation step that names
+// no head of that step's pass, and a join that ends before each need of the task passed.
 func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -403,6 +404,15 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 			tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
 			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
 		}, "(JoinedHead)"},
+		{"a task past its last implementation step with no head of its pass", true, func(tasks []PlanTask) {
+			tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
+		}, "(PassedHead)"},
+		{"a join that ends before each need of the task passed", true, func(tasks []PlanTask) {
+			tasks[2].Needs = []string{"a", "b"}
+			tasks[0].State, tasks[0].Place, tasks[0].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-a"
+			tasks[1].State, tasks[1].Place, tasks[1].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-b"
+			tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
+		}, "(JoinedInputs)"},
 	} {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			if tc.attested {
@@ -465,9 +475,9 @@ func TestPutTasksTakesARunningTaskBackToNoAct(t *testing.T) {
 // In a run that takes task attestations the daemon's join end reads the passed heads of the task's
 // needs (StoredPlan.JoinInputs) and writes them with the head the join left. Task c needs a and b,
 // both passed with their heads. recordtest.PutPlan keeps c's join wait where the test asks for it;
-// recordtest.PutTasks then takes c past it to its second step, ending the join first, as the daemon
-// never passes a step that still waits for its join, so c holds the head its join left and a's and
-// b's passed heads. A test that names other inputs for the join is refused, naming them.
+// recordtest.PutTasks then takes c past it at its first step, ending the join, as the daemon never
+// runs a step that still waits for its join, so c holds the head its join left and a's and b's
+// passed heads. A test that names other inputs for the join is refused, naming them.
 func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -484,7 +494,7 @@ func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 		tasks[2].State, tasks[2].Place, tasks[2].StepWait = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, StepWaitJoin
 		tasks[2].WaitedStart = WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
-		past := []PlanTask{{Issue: planIssue, Generation: 1, Task: "c", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}, JoinedHead: "joined-c"}}
+		past := []PlanTask{{Issue: planIssue, Generation: 1, Task: "c", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}, JoinedHead: "joined-c"}}
 		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, past))
 		want := map[string]string{"a": "head-a", "b": "head-b"}
 		if got := taskOf(t, tx, planIssue, 1, "c"); got.StepWait != StepWaitNone || got.JoinedHead != "joined-c" || !reflect.DeepEqual(got.JoinedInputs, want) {

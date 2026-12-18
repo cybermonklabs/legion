@@ -77,7 +77,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			return err
 		}
 		if run != nil && run.TaskAttestations {
-			nameHeads(ordered)
+			nameHeads(ordered, steps)
 		}
 		return recordtest.PutPlan(ctx, tx, records, v, ordered, steps)
 	})
@@ -86,17 +86,18 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 
 // nameHeads names on each of rows, in the order recordtest.PutPlan takes them, the heads a run that
 // takes task attestations leaves where the row names none: head-<id> as the passed head of a task
-// whose own steps passed (record.Store.PassStep), and head-<id> as the joined head of a task whose
-// start's join ended and that names no passed head (record.Store.EndJoin, which reads that join's
-// inputs from the passed heads of the task's needs; where the task names a passed head, its join's
-// end and its pass write that head as the joined one). A start joins where the task needs others or
-// works on a branch of its own, which each task to start takes but the first, which takes the
-// issue's own branch (record.Store.StartTask).
-func nameHeads(rows []record.PlanTask) {
+// past the pass of its last implementation step, whose own steps passed or that stands after that
+// step (record.Store.PassStep, which the daemon writes on the way past it), and head-<id> as the
+// joined head of a task whose start's join ended and that names no passed head (record.Store.EndJoin,
+// which reads that join's inputs from the passed heads of the task's needs; where the task names a
+// passed head, its join's end and its pass write that head as the joined one). A start joins where
+// the task needs others or works on a branch of its own, which each task to start takes but the
+// first, which takes the issue's own branch (record.Store.StartTask). steps are the plan's steps.
+func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
 	first := true
 	for i := range rows {
 		row := &rows[i]
-		if row.PassedHead == "" && row.State.StepsPassed() {
+		if row.PassedHead == "" && pastItsPass(*row, steps) {
 			row.PassedHead = "head-" + row.Task
 		}
 		if !row.Place.Started() {
@@ -108,6 +109,23 @@ func nameHeads(rows []record.PlanTask) {
 			row.JoinedHead = "head-" + row.Task
 		}
 	}
+}
+
+// pastItsPass says whether task, of a plan whose steps are steps, stands past the pass of its last
+// step of the type implementation (record.StepOfPlace of the retro): its own steps passed, at a
+// place after its steps, or at a step after that one.
+func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
+	if task.State.StepsPassed() || task.Place.Started() && task.Place.Kind != record.PlaceStep {
+		return true
+	}
+	var own []record.PlanStep
+	for _, step := range steps {
+		if step.Task == task.Task {
+			own = append(own, step)
+		}
+	}
+	last, implements := record.StepOfPlace(own, record.TaskPlace{Kind: record.PlaceRetro})
+	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
 }
 
 // firstStartKept is what the engine's first start of a task waiting at no act keeps for after the
