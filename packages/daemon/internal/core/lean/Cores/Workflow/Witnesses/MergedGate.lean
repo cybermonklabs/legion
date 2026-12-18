@@ -22,8 +22,8 @@ which the move into the merge reads, is `m`'s own pull request #7 in the state i
 - `issue_base_lacking_returns`: `m`'s pull request merged into another issue's branch, the read lacking `a`: no merge
   of `m`'s work (v105), so the settle returns `m` as in `open_lacking_returns`, and it does not stand as merged.
 - `merged_unread_moves`: `m`'s pull request merged to main and no read of `h`: `m` stands as merged at the gate whatever
-  a read would find, so it moves as in `merged_lacking_moves`; the read of `h` is still asked first, as wherever the
-  gate is read (LEGION 2026-12-15 22:33Z).
+  a read would find, so it moves as in `merged_lacking_moves`, and no read of `h` is asked: no read of its head can send
+  merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
 - `merged_lacking_moves` meets the loader's contract (`MergedGate.GatePullLoaded`, LEGION 2026-12-17 05:01Z: a
   `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded, the
   contract broken, owes the merger instead: `Faults/MergedGateUnloaded.lean`'s `unloaded_owes_merger`.
@@ -124,8 +124,7 @@ def mergedUnreadOut : State × List Effect :=
 theorem merged_unread_moves :
     (mergedUnreadOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedUnreadOut.1.tasks.getD 1 default).state = TaskVerifying ∧
-    mergedUnreadOut.2.map (·.kind) = [EffectReadInputs, EffectNotice, EffectTakeMerge, EffectEndStep] ∧
-    (mergedUnreadOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
+    mergedUnreadOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] := by
   decide +kernel
 
 /-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch. -/

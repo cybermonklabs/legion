@@ -469,7 +469,10 @@ theorem mergeAttested_fixed (st : Stepping) (ti : Nat) :
       (mergeAttested st ti).2.s.owed = st.s.owed := by
   have h : GateFrame st (mergeAttested st ti).2 := by
     rw [SettleAttest.mergeAttested_reads]
-    exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
+    dsimp only
+    split
+    · exact finishRounds_gate _ st
+    · exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
   obtain ⟨tasks, told, L, e⟩ := h
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl⟩

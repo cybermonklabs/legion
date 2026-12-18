@@ -804,16 +804,18 @@ def doneState (s : State) (t : Task) : TaskState :=
 
 /-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
-first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
-follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own coverage, or
-where its own pull request merged to main (`onMain`): such a task stands as merged at its gate, also
-where the read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the
-issue to verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
+so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
+the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
+`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
+coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
+own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
+(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
+asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
+`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
-  st := queueAttestationRead st st.s t
+  st := if onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)

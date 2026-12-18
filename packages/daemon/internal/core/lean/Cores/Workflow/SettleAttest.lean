@@ -500,7 +500,10 @@ theorem RowsOf.put {id : String} {a b : Stepping} {row : Row} (h : b.s.rows = pu
 
 theorem mergeAttested_rows (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.rows = st.s.rows := by
   rw [mergeAttested_reads]
-  exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
+  dsimp only
+  split
+  · exact (finishAttested_rows_view st).1
+  · exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
 
 theorem waitAttestation_rows (st : Stepping) (j : Nat) : (waitAttestation st j).s.rows = st.s.rows := by
   obtain ⟨-, -, -, ⟨tasks, ra, L, O, hs⟩, -, -⟩ := waitAttestation_withdraws st j
@@ -1160,6 +1163,9 @@ theorem roundsFrame_mergeAttested (x : Stepping) (j : Nat) :
   have hF : RoundsFrame x (finishAttested x) ∧ (finishAttested x).s.tasks = finishedTasks x.s :=
     ⟨roundsFrame_finishAttested x, finishAttested_tasks x⟩
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · exact hF
   refine ⟨hF.1.trans (roundsFrame_queue _ _ _), ?_⟩
   show (queueAttestationRead (finishAttested x) (finishAttested x).s
     ((finishAttested x).s.tasks.getD j default)).s.tasks = _
@@ -1192,6 +1198,7 @@ theorem passAttested_held_eq (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j de
   rw [passAttested_eq, recordThen_eq, passRecorded_waiting x j hw]
   dsimp only
   rw [passGate_eq, put_self]
+  generalize mergeAttested x j = M
   split
   · split
     · intro _
@@ -1363,6 +1370,9 @@ theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests =
 
 theorem mergeAttested_attests (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.attests = st.s.attests := by
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · exact finishAttested_attests st
   show (queueAttestationRead (finishAttested st) (finishAttested st).s
     ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
   rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
@@ -1719,6 +1729,9 @@ theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2.s.tasks = (finishAttested st).s.tasks := by
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · rfl
   show (queueAttestationRead (finishAttested st) (finishAttested st).s
     ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
   rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
@@ -1739,6 +1752,7 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
   dsimp only
   rw [passGate_eq, put_self]
   have hM := mergeAttested_tasks x j
+  generalize mergeAttested x j = M at hM ⊢
   split
   · rename_i hc
     have hR : GateRead (x.s.tasks.getD j default) := by
@@ -1749,12 +1763,12 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
     right
     refine ⟨hR, ?_⟩
     split
-    · show (waitAttestation (mergeAttested x j).2 j).s.tasks.getD k default = _
+    · show (waitAttestation M.2 j).s.tasks.getD k default = _
       rw [waitAttestation_other _ hk, hM]
     · split
-      · show (putTask (mergeAttested x j).2.s.tasks j _).getD k default = _
+      · show (putTask M.2.s.tasks j _).getD k default = _
         rw [putTask, getD_set_other hk, hM]
-      · show (mergeAttested x j).2.s.tasks.getD k default = _
+      · show M.2.s.tasks.getD k default = _
         rw [hM]
   · left
     split

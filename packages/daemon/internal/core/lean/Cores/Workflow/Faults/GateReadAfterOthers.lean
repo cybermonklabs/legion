@@ -105,11 +105,13 @@ theorem case_facts :
     ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } := by
   decide +kernel
 
-/-- The planted gate is not the gate's stepping doc.go:569-574 states (`mergeAttested_reads`): on `gateReadCase` the
-rounds then `m`'s ancestry read ask `m`'s read, and the planted gate, which `o` shuts before the read, asks none. -/
+/-- The planted gate is not the gate's stepping doc.go:569-574 states (`mergeAttested_reads`, which asks no read of a
+task whose work is on main, main's 22fa0ba1): on `gateReadCase`, `m` not on main, the rounds then `m`'s ancestry read
+ask `m`'s read, and the planted gate, which `o` shuts before the read, asks none. -/
 theorem refutes :
     ¬ ∀ (st : Stepping) (ti : Nat), (oldMergeAttested st ti).2 =
-      (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
+      (let F := finishAttested st; let t := F.s.tasks.getD ti default;
+        if onMain t then F else queueAttestationRead F F.s t) := by
   intro h
   have := congrArg (fun x : Stepping => x.effects.any (fun f => f.kind == EffectReadInputs && f.inputs.task == "m"))
     (h gateReadCase 0)

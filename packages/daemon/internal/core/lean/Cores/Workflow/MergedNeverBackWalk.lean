@@ -1,6 +1,7 @@
 import Cores.Workflow.C5
 import Cores.Workflow.ProofsAttest
 import Cores.Workflow.Rows.Inputs
+import Cores.Workflow.GateRules
 
 /-!
 # The walk: no function of the copy sends back a task whose work is on main
@@ -761,9 +762,14 @@ theorem KeepsMerged.finishAttested {a x : Stepping} (h : KeepsMerged a x) : Keep
 
 theorem KeepsMerged.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMergedP a (mergeAttested x ti) := by
-  show KeepsMergedP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' km_step
+  show KeepsMerged a (Workflow.mergeAttested x ti).2
+  -- main's #9982: the gate asks no read of a task on main, so its stepping is the rounds, or the rounds and the read.
+  rw [SettleAttest.mergeAttested_reads]
+  have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
+  dsimp only
+  split
+  · exact hF
+  · exact KeepsMerged.queueAttestationRead hF
 
 /-! ### The pass recorded and the merge's gate keep what `TaskOK` reads -/
 

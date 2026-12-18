@@ -4536,7 +4536,10 @@ theorem finishAttested_frame (st : Stepping) : AttestFrame st (finishAttested st
 
 theorem mergeAttested_frame (st : Stepping) (ti : Nat) : AttestFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
+  dsimp only
+  split
+  · exact finishAttested_frame st
+  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
 
 theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.length = a.s.tasks.length := by
   have := congrArg List.length h.2.2.2.2.1
@@ -4848,7 +4851,10 @@ theorem finishRounds_held : ∀ (fuel : Nat) (st : Stepping), HeldFrame st (fini
 
 theorem mergeAttested_held (st : Stepping) (ti : Nat) : HeldFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
+  dsimp only
+  split
+  · exact finishRounds_held _ st
+  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
 
 /-- `b`'s state is `a`'s but for its tasks, its told messages, its running agents, its last effect id and its owed
 tasks (the attestation wait withdraws the starts still owed at the held task's place). -/
@@ -5017,9 +5023,12 @@ theorem finishAttested_tasks (st : Stepping) : DoneEvery st.s.tasks (finishAttes
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (mergeAttested st ti).2.s.tasks := by
   rw [SettleAttest.mergeAttested_reads]
-  show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
-  rw [queueAttestationRead_tasks]
-  exact finishAttested_tasks st
+  dsimp only
+  split
+  · exact finishAttested_tasks st
+  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+    rw [queueAttestationRead_tasks]
+    exact finishAttested_tasks st
 
 /-! ### What a step function does to the tasks: one index, and tasks made done -/
 
