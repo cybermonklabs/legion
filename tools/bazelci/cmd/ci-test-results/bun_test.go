@@ -219,9 +219,9 @@ func (f *bunFixture) emptyLeg(key, commit string, run int64, extra ...string) so
 }
 
 // acquire writes each source's archive as a real zip, holding every entry the fixture says it holds
-// (a bound member's content, else a line of its own), sets the source's archive and member hashes
-// and lengths to those of the zip, and reads the sources back through acquireSources as diagnose
-// does, keeping the fixture's job listing.
+// (a bound member's content, else a line of its own; an entry ending in / is a directory), sets the
+// source's archive and member hashes and lengths to those of the zip, and reads the sources back
+// through acquireSources as diagnose does, keeping the fixture's job listing.
 func (f *bunFixture) acquire() {
 	f.t.Helper()
 	captures := make(map[string]string)
@@ -243,7 +243,7 @@ func (f *bunFixture) acquire() {
 				}
 			}
 			out, err := w.Create(entry)
-			if err == nil {
+			if err == nil && !strings.HasSuffix(entry, "/") {
 				_, err = out.Write(content)
 			}
 			if err != nil {
@@ -882,7 +882,17 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=1",
-		}, false, []string{"ordinary/test-results.jsonl"}, "UNSUPPORTED head head-empty: the manifest binds the artifact as the leg of an empty part, and it holds ordinary/test-results.jsonl"},
+		}, false, []string{"ordinary/test-results.jsonl"}, "UNSUPPORTED head head-empty: the manifest binds the artifact as the leg of an empty part, and it holds ordinary/test-results.jsonl beside empty-part"},
+		{"a leg bound as an empty part's whose archive also holds files at its root", []string{"ordinary"}, "", false, nil, 1, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=1",
+		}, false, []string{"testlogs/packages/pi-legion/bun_test/test.xml", "test-results.jsonl"}, "UNSUPPORTED head head-empty: the manifest binds the artifact as the leg of an empty part, and it holds testlogs/packages/pi-legion/bun_test/test.xml beside empty-part"},
+		{"a leg bound as an empty part's whose archive also holds a directory entry", []string{"ordinary"}, "", false, nil, 1, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=1",
+		}, false, []string{"ordinary/"}, "UNSUPPORTED head head-empty: the manifest binds the artifact as the leg of an empty part, and it holds ordinary/ beside empty-part"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newBunFixture(t)

@@ -253,14 +253,14 @@ func wrapperInput(files *sourceFiles, s sourceInput) bunArtifactRead {
 	return r
 }
 
-// emptyLegInput takes a leg of a validated empty part as the reader reads one (leg_lines): its
-// archive holds empty-part, and no bep.json or targets.txt at its root and no entry under a run
-// directory, so the reader reads no run of it and prints nothing for it. The store holds its
-// empty-part alone. An archive that holds a run beside it is refused, since the reader reads that run.
+// emptyLegInput takes a leg of a validated empty part as the reader reads one (empty_part_alone):
+// its archive holds empty-part and no other entry, a directory included, so the reader reads no run
+// of it and prints nothing for it, and the store holds that file alone. An archive that holds any
+// other entry beside it is refused, since the reader then reads its root as a run.
 func emptyLegInput(files *sourceFiles, s sourceInput) bunArtifactRead {
-	for _, name := range files.archived[s.Key] {
-		if name == bunStream || name == bunTargets || slices.ContainsFunc(bunRuns, func(run string) bool { return strings.HasPrefix(name, run+"/") }) {
-			return bunArtifactRead{refused: []bunRefusal{{Subject: s.Key, Reason: fmt.Sprintf("the manifest binds the artifact as the leg of an empty part, and it holds %s, so the reader reads a run of it", name)}}}
+	for _, name := range slices.Concat(files.archived[s.Key], files.directories[s.Key]) {
+		if name != bunEmptyPart {
+			return bunArtifactRead{refused: []bunRefusal{{Subject: s.Key, Reason: fmt.Sprintf("the manifest binds the artifact as the leg of an empty part, and it holds %s beside empty-part, so the reader reads its root as a run", name)}}}
 		}
 	}
 	in := bunInputOf(s)

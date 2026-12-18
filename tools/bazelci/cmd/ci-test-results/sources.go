@@ -79,8 +79,9 @@ type runKey struct {
 type sourceFiles struct {
 	paths map[inputRef]string
 	specs map[string]sourceInput
-	// archived names every entry of each artifact archive but its directories, declared or not.
-	archived map[string][]string
+	// archived names every entry of each artifact archive but its directories, declared or not;
+	// directories names each directory entry.
+	archived, directories map[string][]string
 	// runs and jobs are the live API's attempt and its job listing; a diagnostic has neither.
 	runs map[runKey]runObservation
 	jobs map[runKey][]jobObservation
@@ -126,7 +127,7 @@ func (r *invocation) inventory(kind, source, member, name string) error {
 
 // Live reads use the existing repository client. Diagnostics never construct a network client.
 func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
-	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), archived: make(map[string][]string), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
+	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), archived: make(map[string][]string), directories: make(map[string][]string), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
 	var client *gh.Client
 	if captures == nil {
 		client = gh.NewClient(gh.DefaultAPI(), m.Repository, os.Getenv("GITHUB_TOKEN"))
@@ -269,7 +270,9 @@ func extractMembers(z *zip.Reader, s sourceInput, index int, scratch string, fil
 			return fmt.Errorf("duplicate archive member %q", f.Name)
 		}
 		members[f.Name] = f
-		if !f.Mode().IsDir() {
+		if f.Mode().IsDir() {
+			files.directories[s.Key] = append(files.directories[s.Key], f.Name)
+		} else {
 			files.archived[s.Key] = append(files.archived[s.Key], f.Name)
 		}
 	}

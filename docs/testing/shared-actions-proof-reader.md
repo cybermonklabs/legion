@@ -529,9 +529,9 @@ A current leg uploads `bazel-bep-<job>-<leg>` (`.github/scripts/ci-leg.sh`, `.gi
 A run directory holds the run's build events `<run>/bep.json`, each target's `test.xml` and `test.log` under `<run>/testlogs/`, and the run's Go ledger, whose `<run>/go-test-events/bazel/<the artifact's name after bazel-bep->/targets.txt` lists the labels the run requests.
 The ledger also holds a copy of the run's build events, which the reader never reads.
 An older leg uploaded `bazel-bep-<job>-<unit>-<leg>`, with one run's `bep.json`, `targets.txt` and `testlogs/` at its root.
-The reader reads the artifact's root as a run where the archive holds a `bep.json` or a `targets.txt` there, or no entry under `ordinary/` or `fresh/`, and reads each of `ordinary/` and `fresh/` that holds an entry as a run of its own.
-A leg of a validated empty part runs no test and uploads only `empty-part` (`.github/scripts/ci-leg.sh`), so the reader reads no run of it and prints nothing for it.
-A manifest that binds every `bazel-bep-*` artifact of a run binds such a leg by its `empty-part`: the store holds that file alone, the leg gives a `REPORT` line and no test row or `UNSUPPORTED` row, and one whose archive also holds a `bep.json` or `targets.txt` at its root or an entry under `ordinary/` or `fresh/` is refused, since the reader reads that run.
+The reader reads the artifact's root as a run where the archive holds a `bep.json` or a `targets.txt` there, or no entry under `ordinary/` or `fresh/` and is no empty part's leg, and reads each of `ordinary/` and `fresh/` that holds an entry as a run of its own.
+A leg of a validated empty part runs no test and uploads only `empty-part` (`.github/scripts/ci-leg.sh`): an archive that holds that file and no other entry gives the reader no run, and it prints nothing for it.
+A manifest that binds every `bazel-bep-*` artifact of a run binds such a leg by its `empty-part`: the store holds that file alone, the leg gives a `REPORT` line and no test row or `UNSUPPORTED` row, and one whose archive also holds any other entry, a directory included, is refused, since the reader then reads its root as a run.
 No current job uploads a wrapper artifact, but the profile still reads one of an older run, whole.
 
 A `bun-junit` report binds one result of one run of its leg.
