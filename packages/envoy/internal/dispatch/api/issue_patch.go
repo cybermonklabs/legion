@@ -105,7 +105,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if call.fields.Labels != nil {

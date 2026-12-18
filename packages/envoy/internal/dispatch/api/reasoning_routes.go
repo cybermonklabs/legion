@@ -93,9 +93,10 @@ func writtenAuthor(node graphstore.Node) *reasoningAuthor {
 }
 
 // reasoningCaller is who one reasoning write is made by: proving is the credential that proved
-// the caller (optionalActor's actor), which decides whether the write may reserve a node for its
-// author and is who an author-only node is made by, and recorded is the actor the write records
-// (actorFrom's), the session the body names on a bearer that proves none, as a comment's is.
+// the caller (the caller the route's caller gate admitted, admittedCaller), which decides whether
+// the write may reserve a node for its author and is who an author-only node is made by, and
+// recorded is the actor the write records (requireActor's), the session the body names on a
+// bearer that proves none, as a comment's is.
 type reasoningCaller struct {
 	proving, recorded model.Actor
 }
@@ -104,33 +105,20 @@ type reasoningCaller struct {
 // binds the visibility predicate for, as GET /api/v1/references reads as the caller.
 func (c reasoningCaller) reader() model.Actor { return c.proving.Recorded() }
 
-// reasoningCallerOf resolves the caller of a reasoning write, answering the refusal itself and
-// false where it does not resolve: a caller with no credential is 401, and a bearer that names
-// no session in actor is 400 ACTOR_KIND, as every write that records its actor answers. The
-// credential is verified once (resolveCaller), and the recorded actor read off that resolution.
+// reasoningCallerOf is the caller of a reasoning write, answering the refusal itself and false
+// where the actor its body names is refused: a bearer that names no session in actor is 400
+// ACTOR_KIND, as every write that records its actor answers. Both actors are read off the caller
+// the route's caller gate admitted (admittedCaller, requireActor).
 func (s *server) reasoningCallerOf(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (reasoningCaller, bool) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	recorded, ok := s.requireActor(w, resolved, supplied)
+	recorded, ok := s.requireActor(w, r, supplied)
 	if !ok {
 		return reasoningCaller{}, false
 	}
 	return reasoningCaller{proving: proving, recorded: recorded}, true
-}
-
-// resolveCaller resolves the request's caller once and answers it with the request that carries
-// it (resolvedCallerKey), so requireActor and actingPerson read that caller off the request rather
-// than verify the credential again: a personal token costs a read and an update each time it is
-// verified. A caller that does not resolve is answered here, and false.
-func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
-	}
-	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
 }
 
 // storedEnd is a node as one end of a tuple names it: a kind and an id.

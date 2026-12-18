@@ -87,7 +87,7 @@ The exception: on a broker that serves the approve capability, `grantApprove`'s 
 There, such a process can approve a machine login or a `dispatch login` sign-in.
 The broker spends the approve-only token through its proxy and never releases it to the box.
 
-The scope gate (`gateRouteScopes`) runs before the handler and before Dispatch relays anything to the broker.
+Each route declares its caller rule (`callerRule` in `internal/dispatch/api/route_callers.go`), and the router's caller gate (`gateCallerRule`) enforces it before the handler and before Dispatch relays anything to the broker.
 For a route that needs both `person` and `approve`, it refuses a token holding only `person` with `403 OAUTH_SCOPE_REQUIRED` naming `approve`.
 It names `person` instead when the token lacks that scope, for example a Dispatch sign-in's token holding `p0` alone.
 A read-only token is refused first with `403 READ_ONLY_TOKEN` (below).
@@ -232,7 +232,7 @@ Personal-token mint and update (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/m
 Each route on the list is an `/api/v1` route.
 On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
-Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
+Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's caller gate, which holds its scopes and the session its path names, and the login and project checks, and before the authority gate's rules, the late part of the caller rule, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
 The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree and of the test hooks, which list no refusal codes.
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
@@ -268,7 +268,7 @@ Its project scope is one of two:
 A `named` job's token sets `Actor.Project`, so the project check below judges its writes as it judges a person's named token for the same project: both write another project's objects as a credential that names no project does, except an object of a private project that the token does not name, which gets the answer of a target that does not exist, and both are refused a write that belongs to the deployment with `403 PROJECT_SCOPE_DEPLOYMENT`.
 A `public` job's token names no one project, so the project check holds it to none: it writes wherever Dispatch's own rules let a token that names no project write, a write that belongs to the deployment included.
 The private projects of its list limit no write at this release.
-It holds no OAuth scope, so every route whose `scopes` name `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` at its scope gate.
+It holds no OAuth scope, so every route whose `scopes` name `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` at the route's caller gate (`gateCallerRule`).
 The sign-in check below lets it write, and Dispatch records each write under the token's session, for its service, and under no person.
 `GET /api/v1/whoami` answers it with `owner` null, `service` its identity, `session` its session, `scopes` `[]`, `project` its one project for a `named` token and null for a `public` one, and `project_scope` `named` or `public`, which tells it from a machine's token, whose `project_scope` is `person` and whose every write the sign-in check refuses.
 `GET /api/v2/me` answers `person` null where whoami answers `owner` null.
@@ -293,7 +293,7 @@ a `GET` route declares nothing), in four classes:
 *a project the body names* — the issue create and the question of an answer run (`POST /api/v1/going/requests`), whose project the address does not name, so `createIssue` and `createGoingRequest` each make the same check once that project is settled;
 *the calling session's* — an agent conversation's own artifact and messages, the two routes a session answers its own delivery on (or, for a delivery sent for a `role:` route, one sent for a role the listener's role lookup names it the live holder of, which a session that took the role from the one the delivery went to answers it by, and, for a delivery sent to a `session:` route, one sent to a session the listener names it a successor of, which a session that replaced that session answers it by), and the caller-private `me` rows;
 and *the deployment's* — the project create, a project's default repository, the delivery settings and session groups, the broadcast, and the credential and machine-login decisions.
-`Register` wraps every mutating route in three checks (`internal/dispatch/api/project_scope.go`), which run after the caller is resolved and before the handler, so no route is left to check any of them for itself.
+Three checks stand before the handler of the mutating routes, so no route is left to check any of them for itself: the session check, which the route's caller gate makes on the rows it holds (`gateCallerRule`, `internal/dispatch/api/route_callers.go`), and the sign-in check and the project check, which `Register` wraps every mutating route in after the caller is resolved (`internal/dispatch/api/project_scope.go`).
 
 The project check resolves the project the addressed object belongs to
 — an issue key, a project key, an artifact id, an ask id, a comment id or a message id, each by one read
@@ -389,16 +389,19 @@ A deployment that holds no private project and no restricted member answers ever
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 A kept comment list or event feed is keyed by the projects its caller sees.
 
-The session check holds the rows classed *the calling session's* whose path names a session
-— the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
+The session check holds each row classed *the calling session's* whose path names a session and whose caller rule is `callerOwnSession`
+— the upload into an agent's conversation, `POST /api/v1/agents/{session_id}/artifacts` and `POST /api/v2/agents/{session_id}/artifacts` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
+The route's caller gate makes it, from the path value as sent, before any layer reads the request's query, body or path ids (`gateCallerRule`), and `register` refuses a row whose path names a session and whose rule holds no session (`callerRuleRefusals`).
+A row whose rule is `callerPerson` or `callerPersonApprove`, such as `POST /api/v1/agents/{session_id}/messages` and `PUT /api/v1/me/agents/{session_id}/state`, is a person's own write into another session's conversation, and the check passes it whatever session the credential proved.
 Only a broker-issued token proves a session;
 a cookie, a personal token, a Kubernetes service-account token and the shared token prove none and are untouched, so a person still uploads into the conversation they name.
 
 The sign-in check refuses every write by a broker-issued credential that names a service and no person, unless its project scope is `named` or `public`: the two shapes of a job's token (above), and under `named` an exchange account entry's token that names no person (below).
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it.
-It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
+It stands in front of every mutating route whatever its class, after the route's caller gate, which makes the session check, and the Dispatch-Login check, and before the project check, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
+On an upload into another session's conversation the session check, which runs first, answers it `403 SESSION_SCOPE`.
 Its reads are untouched: the machine reads everything its session may read, and what it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
 A broker token that names a person, a job's token and every other credential pass this check.
 A broker token that names a service, no person and no project under the project scope `named` passes it too, where before this release it was refused `401 BROKER_TOKEN_NOT_A_SESSION`: the broker mints it from a `BROKER_EXCHANGE_ACCOUNTS` entry that names no person and no project (`<service account>==`), its service is that account, and each of its writes is recorded as the token's session acting for the account and for no person.

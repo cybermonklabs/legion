@@ -204,9 +204,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	// The credential itself, whose projects decide which documents the Define reads
 	// (defineSubject, referenceNames): actingPerson's actor carries none.
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	input := v2Body[defineInput](r)

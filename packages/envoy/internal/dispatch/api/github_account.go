@@ -53,18 +53,17 @@ func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request)
 }
 
 // githubAccount reads, or with disconnect ends, the connection of the request's verified browser
-// principal. The caller is the one the request's own resolution signed in (optionalActor: once a
-// request, and a keyed write's before its key is claimed, resolvedCallerKey), and the principal is
-// what that browser's own credential verifies for that person (identity.PrincipalIdentity's
-// Principal), which signs nobody in again.
+// principal. The caller is the person at a browser the route's caller gate admitted (callerBrowser,
+// admittedCaller), and the principal is what that browser's own credential verifies for that
+// person (identity.PrincipalIdentity's Principal), which signs nobody in again. A deployment whose
+// sign-in verifies no principal links no account to any browser.
 func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnect bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
-	if !human || !browser {
+	if !browser {
 		writeError(w, r, apicode.BrowserSignInRequired,
 			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
 		return

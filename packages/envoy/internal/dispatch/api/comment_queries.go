@@ -26,9 +26,6 @@ import (
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
 // applies to the root so the page keeps its replies.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerCommentList(
 		w, r,
 		issueOwner(r.PathValue("key")),
@@ -342,7 +339,7 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -354,7 +351,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -364,7 +361,10 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 
 // commentDeliveryPredecessor reads the authority for one accepted attempt at the current time.
 // The attempt keeps its original recipient. Holding its role now is not proof of a handover.
-func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+// caller is the request's caller as actingReader read it from the caller gate: the predecessor is
+// read only for the session the request's delivery_session names, and only where the caller's
+// credential proved that session.
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -381,9 +381,8 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
-		return "", err
+	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
+		return "", nil
 	}
 	principal := s.callerPrincipal(r)
 	if principal == "" {
@@ -400,7 +399,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
 		if err != nil {
 			return "", err
 		}

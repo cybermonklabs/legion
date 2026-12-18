@@ -402,9 +402,6 @@ type resolveAskInput struct {
 }
 
 func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}

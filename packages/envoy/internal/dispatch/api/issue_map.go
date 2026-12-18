@@ -73,9 +73,6 @@ type issueMapRows struct {
 }
 
 func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx, key := r.Context(), r.PathValue("key")
 	rows, err := s.readIssueMap(ctx, key)
 	if err != nil {

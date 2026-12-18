@@ -188,7 +188,7 @@ func shapeRules() []shapeRule {
 	type widgetQuery struct{ pageQuery }
 	row := func(method, pattern, resource string, kind resourceKind) routeRow {
 		made := routeRow{
-			Method: method, Pattern: pattern, Auth: authAny, Description: "A made-up row.", Handler: noop,
+			Method: method, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Description: "A made-up row.", Handler: noop,
 			Versions: onlyV2, Resource: resource, Kind: kind,
 			Shape: routeShape{Status: http.StatusOK, Response: struct {
 				Name string `json:"name"`

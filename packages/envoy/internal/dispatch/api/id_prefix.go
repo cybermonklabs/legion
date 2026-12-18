@@ -53,7 +53,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 // canonicalizeUUIDPath rewrites the path value `name`, where it is a whole uuid written in one
 // of the other spellings uuid.Parse reads - `urn:uuid:<uuid>`, the braced one, and 32 hex
 // digits - to the canonical spelling. It is the one place the spelling of a path id is decided:
-// the prefix layer runs it for every route that takes an id, ahead of the scope checks, and
+// the prefix layer runs it for every route that takes an id, ahead of the project check, and
 // every reader behind it parses the value as it stands (requireUUIDPath, getBroadcast,
 // sessionGroupID, documentRefKey), so the check that decides whether a write is the caller's to
 // make and the handler that then makes it cannot disagree about which object the path named
@@ -78,7 +78,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 
 // resolveIDPrefixes rewrites a route's {id}, and the {block_id} of a document block, from an id
 // written short to the whole id it names, before anything behind it reads that value: register
-// wraps it around every route outside the two scope checks, so the check that decides whether a
+// wraps it around every route outside the project check, so the check that decides whether a
 // write is the caller's to make and the handler that then makes it read one value and cannot
 // disagree about which object the path named (project_scope.go). What each route's wildcards
 // name, which routes name none of the five kinds, and what 404 each route answers for an id it
@@ -92,7 +92,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // rewrite is a whole uuid an {id} spells another of uuid.Parse's ways, which is rewritten to the
 // canonical spelling for every route that takes an id, one that resolves no prefix included:
 // that rewrite is the whole of this layer's work there, a parse and at most one SetPathValue
-// before the scope checks, with no query and no actor resolved (canonicalizeUUIDPath).
+// before the project check, with no query and no actor resolved (canonicalizeUUIDPath).
 //
 // A value that is one is looked for among the items of its kind, within the owner the route
 // names — the issue of /issues/{key}/messages/{id}, the document of
@@ -108,9 +108,9 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // malformed besides: the whole id would reach the handler and be refused for that other reason
 // first, and the prefix is refused here.
 //
-// Nothing is read for a caller that did not authenticate: every route with an id in its path is
-// an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
-// write and by the handler for any other.
+// Nothing is read for a caller that did not authenticate: the caller gate outside this layer
+// refuses such a caller on every route with an id in its path (gateCallerRule), and the caller
+// this reads is the one that gate admitted (admittedCaller).
 func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil {
 		return handler
@@ -136,17 +136,15 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request, and so is what it sees, carried on the request
-		// (requestViewerOf, withRequestViewer), which the sight gate behind and every read below
-		// read from this one: a prefix of a row the caller does not see is no candidate, so it
+		// What the caller sees is resolved once a request, as the caller is, and carried on the
+		// request (requestViewerOf, withRequestViewer), which the sight gate behind and every read
+		// below read from this one: a prefix of a row the caller does not see is no candidate, so it
 		// matches nothing, as an id nobody holds does, and a prefix that row shares with one the
 		// caller sees names that one.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		r, seen, resolved, err := s.requestViewerOf(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)

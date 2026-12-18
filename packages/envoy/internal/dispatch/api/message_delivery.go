@@ -37,9 +37,8 @@ type createDeliveryInput struct {
 }
 
 func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createDeliveryInput
@@ -48,6 +47,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -201,10 +201,6 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 // naming another session can spend that session's one acceptance of a fresh attempt: the real
 // session is then refused and shows a card, and nothing is injected.
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
-		return
-	}
 	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1250,10 +1246,6 @@ func (s *server) planMessageReply(
 }
 
 func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input messageReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1266,10 +1258,11 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // answerMessageDelivery is the targeted session's answer to one delivery attempt of the message
 // the path's {id} names - a reply's body, or the error the session met - once the route has read
 // its body and its follow_up: the work of POST /api/v1/messages/{id}/reply and POST
-// /api/v2/messages/{id}/replies, whose caller has already shown a bearer credential. followUpErr
-// is the refusal of a follow_up that is neither true nor false, which /api/v1 reads off the raw
-// query and answers after the body's own checks, as it always has; /api/v2's decoder refuses such
-// a value before the handler runs, so it passes nil. It answers the reply, an answered attempt's
+// /api/v2/messages/{id}/replies, whose caller rule, callerBearer, has already refused a person at
+// a browser (gateCallerRule), so the caller has shown a bearer credential. followUpErr is the
+// refusal of a follow_up that is neither true nor false, which /api/v1 reads off the raw query and
+// answers after the body's own checks, as it always has; /api/v2's decoder refuses such a value
+// before the handler runs, so it passes nil. It answers the reply, an answered attempt's
 // stored reply, the failed attempt, or the refusal.
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)

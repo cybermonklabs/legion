@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/tree-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/merge-bot/tree-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		// The merge queue's own report, as every other merge-bot read is (groups, shadow): a
 		// restricted member reads none of them. Its rows are pull-request numbers, heads and
 		// queue positions, which no project holds.

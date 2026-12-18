@@ -92,24 +92,14 @@ type projectRepositories struct {
 // does not admit.
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
-// getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories. A caller that
-// does not resolve is answered as every route answers it
+// getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories. Its caller rule
+// (callerProjectRepositoryReader) answers a caller that does not resolve as every route answers it
 // (writeAuthenticationError: 401 NO_IDENTITY for a request with no credential), and one that
-// resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED; neither refusal
-// reads anything, and neither names the project. A listed reader is answered 404
-// PROJECT_NOT_FOUND for a key no project has, else the list, read in the snapshot that found the
+// resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED, before this
+// runs; neither refusal reads anything, and neither names the project. A listed reader is answered
+// 404 PROJECT_NOT_FOUND for a key no project has, else the list, read in the snapshot that found the
 // project.
 func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if !readsProjectRepositories(caller, s.deps.ProjectRepositoryReaders) {
-		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject "+
-			"DISPATCH_PROJECT_REPOSITORY_READERS lists reads a project's repositories")
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

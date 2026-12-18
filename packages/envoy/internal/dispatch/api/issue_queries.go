@@ -1321,13 +1321,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
-	} else if !s.requireAuthenticated(w, r) {
-		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])

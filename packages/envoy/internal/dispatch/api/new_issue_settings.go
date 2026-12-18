@@ -53,9 +53,6 @@ func (s *server) configuredNewIssue() newIssueSettings {
 
 // getNewIssueSettings is GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue.
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, s.configuredNewIssue())
 }
 
@@ -78,9 +75,6 @@ type newIssueSettingsInput struct {
 // server runs. It acts on the process the call lands on, as the slow-write hook does. Test-only:
 // mounted only under Deps.TestHooksEnabled.
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input newIssueSettingsInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -73,8 +73,9 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 // no Successor (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer: both of
 // a project's results routes (GET and POST /api/v1/projects/{key}/results), the read's 200 and
 // its 400, and the write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results
-// token, which the handler writes after the Link's wrapper is in place. The router adds
-// Deprecation to each (routes/api_v1_end_test.go).
+// token, which the late part of the route's caller rule writes inside the Link's wrapper
+// (gateCallerRuleLate, linkSuccessor). The router adds Deprecation to each
+// (routes/api_v1_end_test.go).
 func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

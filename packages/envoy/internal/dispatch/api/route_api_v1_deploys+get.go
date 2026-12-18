@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/deploys",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	// Each deploy names its writer, which can be a session of a private project: held until a
 	// slice masks that writer by what the caller sees.
 	Sight: sightUntilPrivate,

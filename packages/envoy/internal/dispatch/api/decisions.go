@@ -228,7 +228,8 @@ type keepDecisionInput struct {
 // exists to prevent, as `409 ASK_EDITED` holds an answer to the wording it was given on. Any other
 // block - one that is neither, a heading of a retired decisions document, or a decision marked
 // replaced, which is no longer the design - is 404 TARGET_NOT_FOUND. The route needs both the
-// `person` and the `approve` scope (its route file's OAuthScopes): a Keep is a person's.
+// `person` and the `approve` scope (its route's caller rule, callerPersonApprove): a Keep is a
+// person's.
 func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

@@ -40,7 +40,7 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // claim and whether it works the step, is the new route putIssueRoleHolderSessionSet answers, which
 // the release before does not serve.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
@@ -55,7 +55,7 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 // once per session, so two sessions of one role are taken. putIssueRoleHoldersFrom checks its body
 // unchanged (roleHolderSetUnchanged) and answers the set by session.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHolderSetInput](r)

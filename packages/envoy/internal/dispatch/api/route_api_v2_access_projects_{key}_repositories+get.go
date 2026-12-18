@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Caller: callerRule{Kind: callerProjectRepositoryReader, Refusal: apicode.ProjectRepositoryReaderRequired}, Versions: onlyV2,
 		// A listed reader's alone, as the access answers are an access account's: every person is
 		// refused before anything is read, so the gate holds it as the other service callers' rows.
 		Sight: sightOpenOnly,

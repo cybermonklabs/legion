@@ -16,8 +16,8 @@ import (
 // Each route writes the first step of that expression, asks.asked_of. The ask keeps everything else -
 // its question, its thread, its followers - and stays open; only whose Inbox it sits in moves.
 //
-// It is a person's act, so it needs the person scope (its declaration's OAuthScopes at /api/v1,
-// askAskedOfAuthority at /api/v2) and nobody else may make it: a credential the deployment
+// It is a person's act, so it needs the person scope (its route's caller rule, callerPerson, at
+// /api/v1, askAskedOfAuthority at /api/v2) and nobody else may make it: a credential the deployment
 // configured holds no person to hand a question from, and handing a question to somebody is how one
 // person asks another. The row records who handed it on and when (asked_of_by, asked_of_at)
 // whatever else the write leaves, so the ask card can say it.

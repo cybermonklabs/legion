@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		// Each deploy names its writer, which can be a session of a private project: held until a
 		// slice masks that writer by what the caller sees.
 		Sight: sightUntilPrivate,

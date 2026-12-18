@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: callerRule{Kind: callerSignedIn},
 		// The handler holds the repository to a project the caller sees before it reads anything
 		// (projectsNameRepositoryQuery over the viewer's Sees), so a repository only a hidden
 		// project names answers snippet null, as one no project names.

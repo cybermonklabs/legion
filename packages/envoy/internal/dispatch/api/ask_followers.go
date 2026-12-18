@@ -23,8 +23,9 @@ import (
 // write is recorded as that session acting for its owner: its own act is no person's. Acting on
 // any other session is the person's act, which needs the `person` scope: a person's browser
 // cookie, or a token of theirs that holds it, may add or remove any session and sends no body
-// of its own, and the write is recorded as the person with the agent beside them. Every other
-// credential is refused that, 403 FOLLOWER_FORBIDDEN.
+// of its own, and the write is recorded as the person with the agent beside them. The route's
+// caller rule, callerFollower, refuses every other credential a write to another session, 403
+// FOLLOWER_FORBIDDEN, before the handler runs (gateCallerRuleLate).
 
 func parseAskID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
@@ -70,9 +71,6 @@ type askFollowersRead struct {
 
 // GET /api/v1/asks/{id}/followers  (any authenticated actor)
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -139,8 +137,10 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is
 // recorded as, from the actor it resolved to and the session its body names: the addressed session
-// itself, or a person holding the person scope acting on another session, or nobody, which it
-// refuses itself and answers false. person is whether the credential holds the person scope. The
+// itself, or a person holding the person scope acting on another session. A body that names no
+// session it refuses itself (bearerSessionActor) and answers false. person is whether the
+// credential holds the person scope. A credential that acts as another session without it never
+// reaches here: the follower rule of the route's caller gate refuses it (gateCallerRuleLate). The
 // follower routes of an ask and of a comment thread take it through followerActor, and /api/v2's
 // ask follower routes call it themselves (changeAskFollowerV2).
 func (s *server) askFollowerActor(
@@ -152,10 +152,7 @@ func (s *server) askFollowerActor(
 	// recorded as that session, since that is its own act and no person's; nothing of what a
 	// session reads back changes.
 	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case person:
+	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		// Putting another session on an ask or a thread is the person's act, so it is recorded as
 		// the person with the agent beside them. actingPerson cannot refuse the scope here, which
 		// the caller has just read; it still refuses a `?session=` naming a session other than the
@@ -165,17 +162,16 @@ func (s *server) askFollowerActor(
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
-	default:
-		// The body still has to name a session, so a bearer that names none is told that first,
-		// as it always was (400 ACTOR_KIND).
-		if sessionErr != nil {
-			s.writeHandlerError(w, r, sessionErr)
-			return model.Actor{}, false
-		}
-		writeError(w, r, apicode.FollowerForbidden,
-			"a session may follow or unfollow only itself; acting for another session needs the person scope")
+	}
+	// Every other credential acts as the session bearerSessionActor answers, which the follower
+	// rule of the route's caller gate has held to the path's session before the handler ran
+	// (gateCallerRuleLate). The body still has to name a session, so a bearer that names none is
+	// told that, as it always was (400 ACTOR_KIND).
+	if sessionErr != nil {
+		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false
 	}
+	return asTheSession, true
 }
 
 // writeAskFollower puts sessionID on the ask askID's followers, or with follow false takes it off,
@@ -268,14 +264,14 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 // followerActor is who follows or unfollows sessionID, an ask's follower or a comment thread's
 // (thread_followers.go), and ok is false once it has written the refusal. A credential acting as
 // sessionID itself acts as that session; acting on any other session is the person's act, which
-// needs the `person` scope; every other credential is refused 403 FOLLOWER_FORBIDDEN.
+// needs the `person` scope; the route's caller gate refuses every other credential, 403
+// FOLLOWER_FORBIDDEN (the follower rule, gateCallerRuleLate).
 func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
-	// A person at a browser writes as themselves: the credential optionalActor resolved is the
+	// A person at a browser writes as themselves: the credential the caller gate admitted is the
 	// request's, not the record's, and the bearer paths below take their actor from
 	// bearerSessionActor and actingPerson, which record none either.
 	actor = actor.Recorded()

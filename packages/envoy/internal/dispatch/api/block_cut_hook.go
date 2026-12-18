@@ -55,9 +55,6 @@ var errNoRecordedText = errors.New("no text of the block is recorded for the bod
 // is 400 INVALID_BODY, and so is a text for a block of which no text is recorded, as after
 // text_gone; none of them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
 func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

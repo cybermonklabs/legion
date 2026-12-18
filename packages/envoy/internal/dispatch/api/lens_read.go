@@ -989,14 +989,14 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 	s.answerLenses(w, r, address, chain != "", "name exactly one of on (a node's address) and chain (a lens's address)")
 }
 
-// answerLenses is either version's lens read of address for the caller (readLenses), of the whole
-// chain where wholeChain says so. The caller is read first, so a credential that does not read is
-// refused before the query is; then an empty address, which each route passes where its query
-// names no one read, is 400 INVALID_QUERY in the route's own words, missing.
+// answerLenses is either version's lens read of address for the caller the route's caller gate
+// admitted (admittedCaller, readLenses), of the whole chain where wholeChain says so. The gate has
+// refused a caller that does not resolve before the query is read; an empty address, which each
+// route passes where its query names no one read, is 400 INVALID_QUERY in the route's own words,
+// missing.
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if address == "" {

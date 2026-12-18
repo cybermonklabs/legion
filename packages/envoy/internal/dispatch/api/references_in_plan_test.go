@@ -250,15 +250,15 @@ func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T
 
 // recordedClosure runs the references read of seed's issue, refs.Closure, as the server builds and
 // binds it, for the acting reader of the route's test request (issueReferencesQueryRequest's
-// X-Dispatch-User: alice) as the server's actingReader resolves it, on seed's store through
-// explaintest.RecordedTx, in a transaction it rolls back. It answers the recorder, which holds
-// every statement the read sent.
+// X-Dispatch-User: alice) as the server's actingReader reads it, from the caller the route's caller
+// gate carries (withAdmittedCaller), on seed's store through explaintest.RecordedTx, in a
+// transaction it rolls back. It answers the recorder, which holds every statement the read sent.
 func recordedClosure(t *testing.T, ctx context.Context, seed linkedIntoIssue) *explaintest.RecordedTx {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	refused := httptest.NewRecorder()
-	who, ok := seed.server.actingReader(refused, request)
+	who, ok := seed.server.actingReader(refused, withAdmittedCaller(t, seed.server, request))
 	if !ok {
 		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
 	}

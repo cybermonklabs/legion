@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: callerRule{Kind: callerSignedIn},
 		// Each member runs its single read's own layers, the sight gate among them
 		// (referenceReadsMux, routeLayers), so the batch is held member by member.
 		Sight: sightFiltered,

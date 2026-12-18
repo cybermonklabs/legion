@@ -53,9 +53,10 @@ var poolStatementReceivers = map[string]bool{
 // runs is no write of the request's.
 var keyedWriteGuardStops = map[string]string{
 	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
-	// token's last use, a sign-in's person and session rows). keyedWrites resolves a keyed
-	// request's caller before its key is claimed and hands the handler that resolution
-	// (resolvedCallerKey), so none of it runs under the key.
+	// token's last use, a sign-in's person and session rows). The route's caller gate
+	// (gateCallerRule) resolves a keyed request's caller before the keyed layer claims its key and
+	// hands every layer behind it that resolution (resolvedCallerKey), so none of it runs under the
+	// key.
 	"api.server.optionalActor": "the caller is resolved before the key is claimed",
 	// The pull requests GitHub names for a recorded result's commit, read and stored after that
 	// result's own transaction committed and marked the request's key. The rows are keyed

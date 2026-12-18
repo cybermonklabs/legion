@@ -71,11 +71,9 @@ type mergeBotStagingReads interface {
 	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 }
 
-// mergeBotDayViewer applies the day reads' common authentication and project visibility.
+// mergeBotDayViewer applies the day reads' common project visibility, to the caller the route's
+// caller gate admitted.
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, viewer model.Viewer, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -84,13 +82,13 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo
 	if !ok {
 		return
 	}
-	ok = false
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	if _, err := s.readyPool(); err != nil {
+	ok = false
+	var err error
+	if _, err = s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -17,9 +17,6 @@ import (
 // pass still running only while its process is live, the lease is held and it is the newest row
 // (cireconcile.RecentPasses), and this route decides none of that itself.
 func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	passes, err := cireconcile.RecentPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

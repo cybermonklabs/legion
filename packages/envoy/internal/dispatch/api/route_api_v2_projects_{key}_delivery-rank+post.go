@@ -17,7 +17,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: callerRule{Kind: callerSignedIn},
 		Sight:    sightPath,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
@@ -60,9 +60,6 @@ type deliveryRankUnread struct {
 }
 
 func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	caller, scoped := s.callerProject(r)
 	// The generic project gate covers public projects. This decision is for the caller's own line.

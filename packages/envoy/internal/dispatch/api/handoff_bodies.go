@@ -51,9 +51,6 @@ type handoffBody struct {
 // nothing: the trees are read where they stand (shapeBuilt), since they are values inside a
 // stored text, which no writer stores a tree of.
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)

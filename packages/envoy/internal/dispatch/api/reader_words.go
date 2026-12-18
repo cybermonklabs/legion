@@ -40,9 +40,8 @@ func readsWordsOf(caller model.Actor, human bool, login string) bool {
 // asked first, and how many words they asked about. It serves the caller readsWordsOf lets read the
 // reader's words, and refuses every other person, 403 READER_WORDS_FORBIDDEN.
 func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[readerWordsQuery](r)
