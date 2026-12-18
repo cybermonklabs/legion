@@ -250,7 +250,6 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 		spanBudget:     maxSpanCells,
 		bareEmptyCode:  bare,
 		breakLineHTML:  context.breakLineHTML,
-		runEnds:        context.runEnds,
 		scopes:         slices.Clone(context.scopes),
 	}
 	if context.footnoteLabels.longestRuneCount > 0 {

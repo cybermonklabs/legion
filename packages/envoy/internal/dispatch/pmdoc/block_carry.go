@@ -353,7 +353,7 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 		FlipOpaque: r.carryOpaque,
 	}
 	if leading {
-		variant := renderCarryVariant(block, r.footnoteLabels, r.breakLineHTML, r.runEnds, r.otherListMarker, r.bareEmptyCode, index != 0)
+		variant := renderCarryVariant(block, r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, index != 0)
 		unit.leading = &variant
 		for _, escape := range variant.escapes {
 			unit.Refs = appendUniqueRef(unit.Refs, escape.label)
@@ -387,7 +387,7 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 			if !took {
 				continue
 			}
-			variant := renderCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.runEnds, r.otherListMarker, r.bareEmptyCode, false)
+			variant := renderCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, false)
 			unit.Err[slot], unit.blank[slot] = variant.err, variant.blank
 			if !bytes.Equal(variant.text, own) {
 				unit.V[slot] = variant.text
@@ -401,7 +401,6 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 		ctx := &renderer{
 			footnoteLabels: r.footnoteLabels,
 			breakLineHTML:  r.breakLineHTML,
-			runEnds:        r.runEnds,
 			bareEmptyCode:  r.bareEmptyCode,
 			spanBudget:     maxSpanCells,
 		}
@@ -414,13 +413,12 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 // renderCarryVariant renders a static carry variant at layout recording time: a changed
 // simple typed block, or a paragraph whose leading content U+FEFF changes spelling at byte zero.
 // CarryStream never calls it. first selects the document's start rather than a later block.
-func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, ends runEnds, other, bare, first bool) (variant carryVariant) {
+func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare, first bool) (variant carryVariant) {
 	defer recoverPanic(&variant, &variant.err, "rendering an approval carry block")
 	var escapes []carryEscape
 	r := &renderer{
 		footnoteLabels:  labels,
 		breakLineHTML:   breakLineHTML,
-		runEnds:         ends,
 		otherListMarker: other,
 		spanBudget:      maxSpanCells,
 		bareEmptyCode:   bare,
