@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,7 +124,9 @@ func TestARewriteOfAnAsksOptionsWritesNoID(t *testing.T) {
 // The schema of each kind Rewrite takes, an ask's and a decision block's question with its
 // options, lies inside the structured-output subset agentloop holds every schema to, which it
 // refuses before any call: the rewrite makes its one call on each protocol and reads the reply
-// back, and on openai-chat the schema rides in OpenAI's strict mode.
+// back, and on openai-chat the schema rides in OpenAI's strict mode. On each protocol the schema
+// asks for the question, then its options, then the choice, and for each option's label before
+// its description, the order the prompt names them in.
 func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 	for _, kind := range []Kind{KindAsk, KindDecisionBlock} {
 		for protocol, newModel := range map[string]func(url, id string) Model{modeltest.Chat: chatModel, modeltest.Anthropic: anthropicModel} {
@@ -146,6 +149,18 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 				requests := stand.Requests()
 				if len(requests) != 1 {
 					t.Fatalf("%d requests, want the rewrite's one", len(requests))
+				}
+				schema := sentSchema(t, requests[0])
+				for _, check := range []struct {
+					path []string
+					want []string
+				}{
+					{want: []string{"body", "options", "multiple"}},
+					{path: []string{"options", "items"}, want: []string{"label", "description"}},
+				} {
+					if got := propertyOrder(t, schema, check.path...); !slices.Equal(got, check.want) {
+						t.Errorf("the request asks for %v at %v in that order, want %v: %s", got, check.path, check.want, schema)
+					}
 				}
 				if protocol != modeltest.Chat {
 					return
@@ -183,7 +198,7 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// An issue's rewrite is its title and its spec.
+// An issue's rewrite is its title and its spec, asked for in that order.
 func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"title":"Review agent texts before a person reads them","body":"The server reviews each agent text."}`}})
 	record := Record{Text: Text{Kind: KindIssue, Title: "Land the reviewer", Body: "This names the problem."}}
@@ -197,6 +212,9 @@ func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	}
 	if body := string(stand.Requests()[0].Body); !strings.Contains(body, `"required":["title","body"]`) {
 		t.Errorf("an issue's rewrite does not ask for a title and a spec: %s", body)
+	}
+	if got, want := propertyOrder(t, sentSchema(t, stand.Requests()[0])), []string{"title", "body"}; !slices.Equal(got, want) {
+		t.Errorf("an issue's rewrite asks for its %v in that order, want %v", got, want)
 	}
 }
 

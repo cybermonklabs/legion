@@ -44,8 +44,8 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
-  buildShfmtIn,
   controlPlantMark,
+  fetchShfmtIn,
   parseShellFile,
   parseShellText,
   type ShellNode,
@@ -55,11 +55,11 @@ import {
 
 rowWaits(libRowBoundMs);
 
-// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
-// `exit` handler, so a directory of the scan's own would outlive the run.
+// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
+// no `exit` handler, so a directory of the scan's own would outlive the run.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => buildShfmtIn(shfmtHome));
-afterAll(() => buildShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome));
+afterAll(() => fetchShfmtIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */
@@ -2250,6 +2250,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1081-1094 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_decode's callers name only pg_url_split_password or key (pg-url.sh:114, :167-168); its printf -v at :199 fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
+        refused: [
+          'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
         ],
       },
       {
