@@ -161,7 +161,9 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] {
 			target := maintenanceTargetFrom(t, module)
 			recordRuntimeTarget(t, e, target, module)
-			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, module, binary, target, e, selected["runner-lock-order"]) })
+			t.Run("two-real-commands", func(t *testing.T) {
+				runTwoMigrationCommands(t, module, binary, target, e, selected["runner-lock-order"])
+			})
 		}
 		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
 			var got interruptedBuild
