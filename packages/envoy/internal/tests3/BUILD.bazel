@@ -54,7 +54,8 @@ go_test_part(
     ],
     data = ["//bazel/seaweedfs:weed"],
     env = {"TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)"},
-    tags = ["block-network"],
+    services = ["postgres"],
+    tags = ["no-sandbox"],
 )
 
 # The browser targets reuse the same file-store preparation and check as tests3.Start.
