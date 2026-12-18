@@ -21,21 +21,22 @@ import { stubbed } from "./stub/stub-test";
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** The click helpers' bounds for these rows, about a tenth of the suite's (`clickBounds`): a
- *  tenth of its state read and probe, a fifteenth of its click and judgment bounds, and a 3.3 s
- *  deadline. They keep the suite's relations: the deadline leaves more than one probe window after
- *  two click bounds and a state read (2.6 s), so a probe still starts after a retry, and it ends
- *  before two click bounds and a whole probe would (3.5 s), so that probe is cut to the deadline,
- *  as the suite's 40 s cuts its 15 s probe after two 15 s clicks. The deadline stands near the top
- *  of that span, since a loaded leg only reports the clicks later, which shortens what is left
- *  after them. The probe window is half the suite's 1 s: it is the least time a probe measures
- *  silence in, and it outlasts the 250 ms Playwright takes to report a click the deadline cuts, so
- *  no probe starts after such a click. */
+/** The click helpers' bounds for these rows, a tenth to a twentieth of the suite's (`clickBounds`):
+ *  a tenth of its state read and probe, a fifteenth of its click bound, a twentieth of its
+ *  judgment bound, and a 3.1 s deadline. They keep the suite's relations: the deadline leaves more
+ *  than one probe window after two click bounds and a state read (2.6 s), so a probe still starts
+ *  after a retry, and it ends before two click bounds and a whole probe would (3.5 s), so that
+ *  probe is cut to the deadline, as the suite's 40 s cuts its 15 s probe after two 15 s clicks. The
+ *  deadline stands near the top of that span, since a loaded leg only reports the clicks later,
+ *  which shortens what is left after them. The click bound stays a second, so a retry still finds
+ *  the control enabled half a second after the first click's bound. The probe window is half the
+ *  suite's 1 s: it is the least time a probe measures silence in, and it outlasts the 250 ms
+ *  Playwright takes to report a click the deadline cuts, so no probe starts after such a click. */
 const fast: ClickBounds = {
   clickActionTimeoutMs: 1_000,
-  judgmentTimeoutMs: 1_000,
+  judgmentTimeoutMs: 750,
   landingTimeoutMs: 100,
-  postTrialTimeoutMs: 3_300,
+  postTrialTimeoutMs: 3_100,
   preflightWindowMs: 500,
   rendererProbeTimeoutMs: 1_500,
 };
@@ -167,10 +168,10 @@ test("Details probes a renderer that stops while verifying a completed click @pr
         (holdMs) => {
           const until = performance.now() + holdMs;
           while (performance.now() < until) {
-            // Deliberately block the subsequent state read and renderer probe, and a second more.
+            // Deliberately block the subsequent state read and probe, and half a second more.
           }
         },
-        fast.landingTimeoutMs + fast.rendererProbeTimeoutMs + 1_000
+        fast.landingTimeoutMs + fast.rendererProbeTimeoutMs + 500
       )
       .catch(() => undefined);
   };
@@ -308,7 +309,7 @@ test("Details opens when its state arrives seconds after a completed click @pr",
 }) => {
   await drawDetails(page, { opens: false });
   const button = page.getByRole("button", { exact: true, name: "Details" });
-  // The panel opens five of `fast`'s state reads after a click that returned, inside its
+  // The panel opens three of `fast`'s state reads after a click that returned, inside its
   // judgment bound, while the renderer answers.
   await button.evaluate((element, delay) => {
     element.addEventListener("click", () => {
@@ -318,7 +319,7 @@ test("Details opens when its state arrives seconds after a completed click @pr",
         if (panel !== null) panel.hidden = false;
       }, delay);
     });
-  }, fast.landingTimeoutMs * 5);
+  }, fast.landingTimeoutMs * 3);
 
   await expect(await openIssueDetails(page, fast)).toBeVisible();
   await expect(button).toHaveAttribute("data-clicks", "1");
