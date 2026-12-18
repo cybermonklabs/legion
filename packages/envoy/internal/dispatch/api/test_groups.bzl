@@ -1907,7 +1907,6 @@ GROUPS = [
         "TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded",
         "TestARewriteRefusesWhatItDoesNotRewrite",
         "TestARewriteSendsNoSideQuestionToAHostWithoutBtw",
-        "TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt",
         "TestARewriteThatStartsARunAnswersAnUnknownAudience",
         "TestARewriteThatWaitedOutAnAnswerStartsNoRun",
         "TestARisksPreventedByIsACheckOfAnyIssueOfItsProject",

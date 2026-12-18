@@ -439,7 +439,10 @@ export function AskBody({
     rewrite,
     root,
   });
-  const { original } = rewriting;
+  const { draft, original } = rewriting;
+  // The card's own wording, which it draws in place of the question: the model's draft while a
+  // rewrite runs, else the agent's wording while the reader views it. The options keep theirs.
+  const ownWording = draft ?? original?.body;
   // A decision block's question as its document holds it, with the marks the ask's own plain
   // question leaves out; the body draws it wherever it is not the block itself.
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
@@ -913,8 +916,8 @@ export function AskBody({
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const rest = (
     <>
-      {/* In a decision block the original wording replaces the document's text while the reader
-          views it (`data-ask-original`). */}
+      {/* In a decision block the card's own wording, the original or the model's draft, replaces
+          the document's text while the card draws it (`data-ask-original`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}
@@ -934,10 +937,10 @@ export function AskBody({
         place="card"
       >
         {inBlock ? (
-          original === undefined ? null : (
+          ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
               {renderText({
-                markdown: original.body,
+                markdown: ownWording,
                 source,
                 surface: "ask-card-question",
                 tree: undefined,
@@ -951,11 +954,11 @@ export function AskBody({
             data-ask-question=""
           >
             {renderText({
-              markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
               source,
               surface: "ask-card-question",
               tree:
-                original === undefined && blockQuestion === undefined
+                ownWording === undefined && blockQuestion === undefined
                   ? displayedAsk.question_tree
                   : undefined,
             })}

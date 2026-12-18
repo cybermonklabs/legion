@@ -451,12 +451,17 @@ async function recordedQuestion(
 }
 
 /** The stand-in's answer to a Rewrite whose request holds `contains` (any rewrite where it is
- *  the prompt's own sentence). */
+ *  the prompt's own sentence), sent in pieces `chunkMs` apart where that is given, as a model
+ *  writes its reply. */
 export function rewriteRule(
   text: string,
-  { contains = REWRITE_PROMPT, delayMs }: { contains?: string; delayMs?: number } = {}
+  {
+    chunkMs,
+    contains = REWRITE_PROMPT,
+    delayMs,
+  }: { chunkMs?: number; contains?: string; delayMs?: number } = {}
 ): FakeModelRule {
-  return { contains, model: REWRITE_DEFINE_MODEL, reply: { delayMs, text } };
+  return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, text } };
 }
 
 /** The stand-in's definition of `words` for any Define, citing `links`. */
