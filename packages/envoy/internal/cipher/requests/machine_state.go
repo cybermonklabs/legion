@@ -37,11 +37,14 @@
 // it, the session's (Values) or the proxy's (AirlockValues), a retry after an answer its caller
 // lost included, reads each stored value from the store again, mints each minted value again, and
 // writes its own grant.used row (auditGrantUsed). No release answers from a value kept from an
-// earlier release of the grant. A release whose grant is not live at its last live check answers
-// ErrGrantNotLive, writes no grant.used row, and gives back each value it minted to its type's
-// GiveBack (Machine.GiveBacks; a type with none leaves the value to lapse). That check runs in the
-// transaction that writes the grant.used row, under a share lock on the grant's row, just before
-// the row is written. release_retry_test.go holds the rule.
+// earlier release of the grant, with one exception: an airlock release of a GitHub value-token
+// profile is served the installation token this process holds for its scope while at least
+// MintAgainBefore of that token is left (scope_tokens.go); it still runs its grant's own checks,
+// reads the stored value and writes its own grant.used row. A release whose grant is not live at
+// its last live check answers ErrGrantNotLive, writes no grant.used row, and gives back each value
+// it minted to its type's GiveBack (Machine.GiveBacks; a type with none leaves the value to
+// lapse). That check runs in the transaction that writes the grant.used row, under a share lock on
+// the grant's row, just before the row is written. release_retry_test.go holds the rule.
 //
 // Package requests is the one writer of credential_requests, credential_request_events and
 // credential_request_dismissals. machine and enroll, which this package imports and so cannot
@@ -554,7 +557,8 @@ type Machine struct {
 	// (projectrepos.Client, BROKER_PROJECT_REPOSITORIES_URL), fresh on every call. Create, an
 	// approval and every release of a GitHub profile in the project form
 	// (policy.RepositoriesProject) ask it about each project the requesting credential names, on
-	// the pool and before any transaction or mint (readProjectRepositories). nil on a broker that
+	// the pool and before any mint (readProjectRepositories): Create and an approval before any
+	// transaction, a release after its fenced preflight transaction commits. nil on a broker that
 	// reads none, which refuses every request and release of such a profile
 	// ErrProjectAccessUnavailable.
 	ProjectRepositories ProjectRepositoriesReader
