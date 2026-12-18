@@ -18,7 +18,7 @@ try() {
   "$@" > "$out/$name.out" 2>&1
   status=$?
   log "== $name status=$status seconds=$((SECONDS - start))"
-  head -n 40 "$out/$name.out" | sed 's/^/   /' | tee -a "$report" > /dev/null
+  head -n 60 "$out/$name.out" | sed 's/^/   /' | tee -a "$report"
   return 0
 }
 containers=()
@@ -78,7 +78,7 @@ cp "$tree"/shot-*.png "$out/" 2>/dev/null
 
 # Other mounts: the runfiles tree itself (links into the execroot) and a directory under the
 # sandbox's /tmp.
-try mount-runfiles docker run --rm -v "$TEST_SRCDIR/_main/scratch/spike/site:/site:ro" "$SPIKE_BUSYBOX" sh -c 'ls -la /site; cat /site/index.html | head -c 40'
+try mount-runfiles docker run --rm -v "$TEST_SRCDIR/_main/scratch/spike/site:/site:ro" "$SPIKE_BUSYBOX" sh -c 'ls -la /site; head -c 40 /site/index.html'
 mkdir -p /tmp/spike-tmp && echo from-the-test > /tmp/spike-tmp/marker
 try mount-tmp docker run --rm -v /tmp/spike-tmp:/x:ro "$SPIKE_BUSYBOX" sh -c 'ls -la /x; cat /x/marker'
 
@@ -96,7 +96,7 @@ try hostnet-inspect docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig
 try egress-test curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://1.1.1.1/
 try egress-hostnet docker run --rm --network host "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://1.1.1.1/
 try egress-bridge docker run --rm "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://1.1.1.1/
-try loopback-out-of-range docker run --rm --network host "$SPIKE_BUSYBOX" sh -c "wget -T 5 -q -O /dev/null http://127.0.0.1:80/ ; echo wget=\$?"
+try loopback-out-of-range docker run --rm --network host "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://127.0.0.1:80/
 
 # The e2e harness's Postgres: bridged, --user postgres, its socket directory a bind mount of a
 # directory under TEST_TMPDIR, no TCP address.
@@ -115,7 +115,11 @@ log "pg ready after $((SECONDS - start)) s"
 try pg-isready pg_isready -h "$sock" -p 5432
 try pg-socket ls -ln "$sock"
 try pg-query psql -h "$sock" -p 5432 -U postgres -d spike -Atc 'select version()'
-try pg-logs docker logs --tail 20 spike-pg
+try pg-state docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}} oom={{.State.OOMKilled}}' spike-pg
+try pg-logs docker logs --tail 60 spike-pg
+try pg-socket-in-container docker exec spike-pg ls -la /var/run/postgresql
+try pg-ready-in-container docker exec spike-pg pg_isready
+try pg-path command -v pg_isready psql
 
 log "done"
 exit 0

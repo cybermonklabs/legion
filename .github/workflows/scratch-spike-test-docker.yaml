@@ -26,6 +26,8 @@ jobs:
           bazel test --config=ci --lockfile_mode=update --nozip_undeclared_test_outputs \
             --test_output=all //scratch/spike:spike_test_docker
           echo "bazel status=$? seconds=$((SECONDS - start))"
+          mkdir -p "$RUNNER_TEMP/spike-out"
+          cp -RL "$(bazel info --config=ci --lockfile_mode=update bazel-testlogs)/scratch/spike/spike_test_docker/." "$RUNNER_TEMP/spike-out/"
           exit 0
       - name: The same screenshot on the job's own Docker
         run: |
@@ -54,7 +56,7 @@ jobs:
         with:
           name: spike-test-docker
           path: |
-            bazel-testlogs/scratch/spike/spike_test_docker/
+            ${{ runner.temp }}/spike-out/
             ${{ runner.temp }}/shot-job.png
           if-no-files-found: warn
           retention-days: 7
