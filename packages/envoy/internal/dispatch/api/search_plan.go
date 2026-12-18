@@ -56,11 +56,11 @@ var errSearchPlanNoStatement = errors.New("explain a search: its words give Post
 // process, such as a production check, that reads the plan of what a search ran: the statement's
 // text and its arguments are built here by the search's own code, so the reader copies neither.
 //
-// In one REPEATABLE READ transaction on db, as the search's own is (presentSearchTx), rolled back
-// at the end, it makes the reads the search makes before its statement, Postgres's reading of the
-// words (readSearchEngine) and the issues they name by key (searchOwnIssueKeys), then sets the
-// settings the search's transaction sets, runs the search's BM25 read and explains the statement
-// with that read's answer bound; a read-only login serves.
+// In one REPEATABLE READ, READ ONLY transaction on db, as the search's own is (presentSearchTx),
+// rolled back at the end, it makes the reads the search makes before its statement, Postgres's
+// reading of the words (readSearchEngine) and the issues they name by key (searchOwnIssueKeys),
+// then sets the settings the search's transaction sets, runs the search's BM25 read and its capped
+// count (countBM25), and explains the statement with their answers bound; a read-only login serves.
 // Words that give Postgres no lexeme and name no issue are refused, since the search answers them
 // with no statement. A search of documents, of comments or of both, kinds whose meaning arm the
 // present leaves out (searchMeaningUnindexedKinds), sends the meaning statement explained here
@@ -130,6 +130,9 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: run its BM25 read: %w", err)
+	}
+	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		return SearchPlan{}, fmt.Errorf("explain a search: run its capped count: %w", err)
 	}
 	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read)
 	if len(walked) > 0 {

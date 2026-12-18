@@ -30,9 +30,9 @@ import (
 // arrays. For each, the statement ExplainSearch answers is the one the search's transaction ran
 // last, the settings it answers are the ones that transaction opened with, its shape is the one the
 // search's record names, and its plan is an executed one. Its arguments are the ones the search
-// bound, the BM25 read's answer and the walked projects among them, but for the credential and the
-// viewer: the search's caller is a person, alice, and ExplainSearch reads as a caller who sees
-// every project.
+// bound, the BM25 read's answer, the capped count's and the walked projects among them, but for
+// the credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads
+// as a caller who sees every project.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -91,24 +91,30 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q", opened, settings)
 			}
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
-			// The BM25 read's answer is four arrays (searchBM25StatementArguments): the statement's
-			// last four, or, where the search walks a graph, the four before the walked projects. A
-			// read that found nothing binds four empty arrays, which would hold neither read to the
-			// other.
-			read := plan.Arguments
+			// The BM25 read's answer is four arrays after the statement's own arguments, the capped
+			// count's answer follows them where the count ran (countBM25,
+			// searchBM25StatementArguments), and the walked projects come last where the search walks
+			// a graph. A read that found nothing binds four empty arrays, which would hold neither
+			// read to the other.
+			answer := plan.Arguments
 			if row.walked {
-				if len(read) == 0 {
+				if len(answer) == 0 {
 					t.Fatal("ExplainSearch binds no argument, so not the walked projects")
 				}
-				if walked, _ := read[len(read)-1].([]string); !slices.Equal(walked, []string{"PLAN"}) {
-					t.Fatalf("ExplainSearch binds %s last, want the walked projects [PLAN]", searchPlanValue(read[len(read)-1]))
+				if walked, _ := answer[len(answer)-1].([]string); !slices.Equal(walked, []string{"PLAN"}) {
+					t.Fatalf("ExplainSearch binds %s last, want the walked projects [PLAN]", searchPlanValue(answer[len(answer)-1]))
 				}
-				read = read[:len(read)-1]
+				answer = answer[:len(answer)-1]
 			}
-			if len(read) < 4 {
+			if len(answer) > 0 {
+				if _, counted := answer[len(answer)-1].(int64); counted {
+					answer = answer[:len(answer)-1]
+				}
+			}
+			if len(answer) < 4 {
 				t.Fatalf("ExplainSearch binds %d arguments, fewer than the BM25 read's answer alone", len(plan.Arguments))
 			}
-			if ids, _ := read[len(read)-2].([]string); len(ids) == 0 {
+			if ids, _ := answer[len(answer)-2].([]string); len(ids) == 0 {
 				t.Fatalf("the BM25 read found no candidate for %q, so no read's answer is compared", words)
 			}
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {

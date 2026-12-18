@@ -272,7 +272,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      # The quality report reads its own job's wait for a runner.
+      # The quality report reads its own job's start, which its job limit counts from.
       actions: read
     steps:
       - name: Refuse a re-run attempt of a merge-group run

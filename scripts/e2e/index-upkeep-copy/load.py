@@ -98,7 +98,7 @@ def reembed_picks(model, kind, o, nb, frac):
     return rr, rr.random(nb) < frac
 
 
-def rows_gen(model, owners, part, parts, counter):
+def rows_gen(model, owners, part, parts, counter, tally):
     yield HDR
     now_us = int(time.time() * 1e6) - corpus.PG_EPOCH_US
     batch = []
@@ -111,16 +111,20 @@ def rows_gen(model, owners, part, parts, counter):
                    f_text(proj.encode()), f_null() if covers is None else f_textarr([c.encode() for c in covers])]
             batch.append(b"".join(rec))
         if len(batch) >= 2000:
+            tally[0] += len(batch)
             counter.value += len(batch)
             yield b"".join(batch)
             batch = []
     if batch:
+        tally[0] += len(batch)
         counter.value += len(batch)
         yield b"".join(batch)
     yield TRL
 
 
 def load_part(args):
+    """Copies one part's rows and answers how many it copied: its own count, since the shared
+    counter is progress only (run)."""
     live, dele, part, parts, dsn, params, counter = args
     model = corpus.Model(corpus.Params(**params))
     owners = corpus.Owners(live, dele)
@@ -129,13 +133,14 @@ def load_part(args):
     conn.autocommit = True
     cur = conn.cursor()
     cur.execute("set synchronous_commit = off")
+    tally = [0]
     cur.copy_expert(f"copy embeddings {COLS} from stdin with (format binary)",
-                    io.BufferedReader(Stream(rows_gen(model, owners, part, parts, counter)), 1 << 20))
+                    io.BufferedReader(Stream(rows_gen(model, owners, part, parts, counter, tally)), 1 << 20))
     conn.close()
-    return part
+    return tally[0]
 
 
-def reembed_gen(model, owners, part, parts, frac, counter):
+def reembed_gen(model, owners, part, parts, frac, counter, tally):
     yield HDR
     batch = []
     for kind, o, nb, to_delete in owners.iter_owners(part, parts):
@@ -150,16 +155,19 @@ def reembed_gen(model, owners, part, parts, frac, counter):
             v = model.reembed(X[i], rr)
             batch.append(struct.pack(">h", 3) + f_text(kind.encode()) + f_text(ids[i].encode()) + f_vec(v))
         if len(batch) >= 2000:
+            tally[0] += len(batch)
             counter.value += len(batch)
             yield b"".join(batch)
             batch = []
     if batch:
+        tally[0] += len(batch)
         counter.value += len(batch)
         yield b"".join(batch)
     yield TRL
 
 
 def reembed_part(args):
+    """Stages one part's re-embedded vectors and answers how many it staged."""
     live, dele, frac, part, parts, dsn, params, counter = args
     model = corpus.Model(corpus.Params(**params))
     owners = corpus.Owners(live, dele)
@@ -168,21 +176,26 @@ def reembed_part(args):
     conn.autocommit = True
     cur = conn.cursor()
     cur.execute("set synchronous_commit = off")
+    tally = [0]
     cur.copy_expert("copy reembed_stage (kind, id, embedding) from stdin with (format binary)",
-                    io.BufferedReader(Stream(reembed_gen(model, owners, part, parts, frac, counter)), 1 << 20))
+                    io.BufferedReader(Stream(reembed_gen(model, owners, part, parts, frac, counter, tally)), 1 << 20))
     conn.close()
-    return part
+    return tally[0]
 
 
 def run(fn, argsl, counter, label):
+    """Runs fn over argsl in one process each and answers the sum of the counts they return, and
+    the seconds taken. counter is progress only: parts increment it with `counter.value += n`, a
+    read-modify-write across processes that loses updates, so it may read low (a production-scale
+    load's counter read 7,287,301 of the 7,309,372 rows it copied)."""
     t0 = time.time()
     with mp.Pool(len(argsl)) as pool:
         res = pool.map_async(fn, argsl)
         while not res.ready():
             res.wait(30)
-            print(f"{label}: {counter.value} rows, {time.time() - t0:.0f}s", flush=True)
-        res.get()
-    return counter.value, time.time() - t0
+            print(f"{label}: about {counter.value} rows, {time.time() - t0:.0f}s", flush=True)
+        counts = res.get()
+    return sum(counts), time.time() - t0
 
 
 if __name__ == "__main__":
