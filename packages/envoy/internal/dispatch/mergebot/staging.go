@@ -124,7 +124,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 
 // advanceChain makes the first move chain allows, in chain order: it discards each follower whose
 // group ahead can no longer merge as tested, ends a discarded follower whose run ended, and
-// advances each live staging. ended is that a live staging it moved ended.
+// advances each live staging. A follower whose group ahead ended moves only once main has that
+// group's tested tree. ended is that a live staging it moved ended.
 func (b *Bot) advanceChain(ctx context.Context, repo string, chain []Staging, dbNow time.Time, cache *causeCache) (moved, ended bool, err error) {
 	if slices.ContainsFunc(chain, func(s Staging) bool { return s.Ahead != uuid.Nil && s.DiscardedAt.IsZero() }) {
 		discarded, err := b.Stagings.DiscardFollowers(ctx, repo)
@@ -139,16 +140,36 @@ func (b *Bot) advanceChain(ctx context.Context, repo string, chain []Staging, db
 			}
 			continue
 		}
+		if s.Ahead != uuid.Nil && s.Verdict == "" && !slices.ContainsFunc(chain, func(c Staging) bool { return c.ID == s.Ahead }) {
+			// Its group ahead ended landed (DiscardFollowers discarded it otherwise): a result on a
+			// tree that main did not merge judges, restarts and blames nothing.
+			merged, discarded, err := b.aheadMergedAsTested(ctx, s)
+			if err != nil || discarded {
+				return discarded, false, err
+			}
+			if !merged {
+				continue
+			}
+		}
 		moved, err := b.advanceStaging(ctx, s, dbNow, cache)
 		if err != nil {
 			return false, false, err
 		}
-		if !moved {
+		landing := s.Verdict == StagingPassed || s.Verdict == StagingLands
+		if !moved && !landing {
 			continue
 		}
 		after, found, err := b.Stagings.Staging(ctx, repo, s.ID)
 		if err != nil {
-			return true, false, fmt.Errorf("read ended staging: %w", err)
+			return true, false, fmt.Errorf("read moved staging: %w", err)
+		}
+		if !moved {
+			// A landing reports no move, yet it can fail or finish under its lease: no follower
+			// moves on the chain read from before that.
+			if found && after.EndedAt.IsZero() && (after.DiscardedAt.IsZero() || !s.DiscardedAt.IsZero()) {
+				continue
+			}
+			return true, false, nil
 		}
 		return true, found && !after.EndedAt.IsZero(), nil
 	}
