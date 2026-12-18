@@ -72,7 +72,7 @@ theorem copy_withdraws :
     failedOf base (Case.index leftover failsA2) = ["a"] ∧ base.s.owed = [leftoverOwe] ∧
     leftoverOut.2.any (fun f => f.kind == EffectMoot && f.moot.episode == 1) = true ∧
     leftoverOut.1.owed.all (fun o => o.task != "t") = true ∧
-    (taskIn leftoverOut.1 "t").wait = WaitAttestation ∧ (taskIn leftoverOut.1 "a").state = TaskRunning ∧
+    (taskIn leftoverOut.1 "t").wait = WaitReturned ∧ (taskIn leftoverOut.1 "a").state = TaskRunning ∧
     (taskIn leftoverOut.1 "a").«at» = 1 ∧ owedAt leftoverOut.2 "a" 1 = (true, false) ∧
     owedAt leftoverOut.2 "t" 1 = (false, false) := by
   decide +kernel
@@ -82,7 +82,7 @@ theorem base_facts :
     Rows.Contract base.s ∧ 2 < base.s.tasks.length ∧ base.s.attests = true ∧
     implements (base.s.tasks.getD 2 default) = false ∧
     attestedInputs base.s (base.s.tasks.getD 2 default) (base.s.tasks.getD 2 default).«at» ≠ [] ∧
-    failedFor base 2 ≠ [] ∧ (base.s.tasks.getD 2 default).wait ≠ WaitAttestation := by
+    failedFor base 2 ≠ [] ∧ (base.s.tasks.getD 2 default).wait ≠ WaitReturned := by
   refine ⟨?_, ?_⟩
   · unfold Rows.Contract Rows.ImplementsAtSteps
     decide +kernel

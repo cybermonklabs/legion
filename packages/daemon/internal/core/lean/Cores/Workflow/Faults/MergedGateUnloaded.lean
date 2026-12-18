@@ -20,6 +20,11 @@ lacking `a`; `a` done) with `m`'s work on main, no pull request of its own, and 
 `control` is the loaded case, `loadedCase` (the same with `m`'s own pull request loaded): the move takes the merge.
 `refutes`: the merged gate's statement over the work on main alone (`TakesMergeOnMain`), with no reading of the task's
 own pull request, is false, so that reading is a hypothesis the theorem needs, not a decoration.
+
+On the #10082 line, where that reading is already the take's rule (`takesMergeAtMove` of the moving task's own pull
+request), this fault fires no longer: its case takes the task's own merge. That line carries the same case as a
+witness, `Witnesses.MergedGateUnloaded.unloaded_takes_merge` with its control; on the rebase onto it, that witness
+replaces this file.
 -/
 
 namespace Workflow.Faults.MergedGateUnloaded

@@ -539,8 +539,8 @@ theorem KeepsDone.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kd_step
 
-theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
-    KeepsDone a (waitAttestation x ti) := by
+theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} {w : String} (h : KeepsDone a x) :
+    KeepsDone a (waitAttestation x ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' kd_step
 

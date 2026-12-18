@@ -326,14 +326,15 @@ theorem owedAt_filter {S B : State} {x : String} {m : Owed → Bool} (hm : ∀ o
 
 /-- The state the wait for an attestation leaves, where the task did not wait for it already: the task waits for it,
 its first occupant is forgotten, and the starts owed at its place and role are withdrawn. -/
-theorem waitAttestation_state (st : Stepping) (ti : Nat) (hk : st.s.runningAgentsKnown = true)
-    (hw : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true) :
-    (waitAttestation st ti).s.tasks =
-        st.s.tasks.set ti { st.s.tasks.getD ti default with wait := WaitAttestation } ∧
-      (waitAttestation st ti).s.runningAgents = forgotten st.s.runningAgents (st.s.tasks.getD ti default).id ∧
-      (waitAttestation st ti).s.runningAgentsKnown = st.s.runningAgentsKnown ∧
-      (waitAttestation st ti).s.ownArchitect = st.s.ownArchitect ∧
-      (waitAttestation st ti).s.owed = st.s.owed.filter (fun o => !(o.task == (st.s.tasks.getD ti default).id &&
+theorem waitAttestation_state (st : Stepping) (ti : Nat) (w : String := WaitAttestation)
+    (hk : st.s.runningAgentsKnown = true)
+    (hw : ((st.s.tasks.getD ti default).wait != w) = true) :
+    (waitAttestation st ti w).s.tasks =
+        st.s.tasks.set ti { st.s.tasks.getD ti default with wait := w } ∧
+      (waitAttestation st ti w).s.runningAgents = forgotten st.s.runningAgents (st.s.tasks.getD ti default).id ∧
+      (waitAttestation st ti w).s.runningAgentsKnown = st.s.runningAgentsKnown ∧
+      (waitAttestation st ti w).s.ownArchitect = st.s.ownArchitect ∧
+      (waitAttestation st ti w).s.owed = st.s.owed.filter (fun o => !(o.task == (st.s.tasks.getD ti default).id &&
         o.place == (st.s.tasks.getD ti default).«at» &&
         o.role == (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)) := by
   have hq := forget_runningAgents (mootOwed st (fun o => o.task == (st.s.tasks.getD ti default).id &&
@@ -345,11 +346,11 @@ theorem waitAttestation_state (st : Stepping) (ti : Nat) (hk : st.s.runningAgent
     o.role == (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) Core.EntrySuperseded)
     (st.s.tasks.getD ti default).id
   rw [hra, mootOwed_eq] at hq
-  have e : waitAttestation st ti = { { (mootOwed st (fun o => o.task == (st.s.tasks.getD ti default).id &&
+  have e : waitAttestation st ti w = { { (mootOwed st (fun o => o.task == (st.s.tasks.getD ti default).id &&
       o.place == (st.s.tasks.getD ti default).«at» &&
       o.role == (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)
         Core.EntrySuperseded) with s.runningAgents := ra } with
-      s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitAttestation } } := by
+      s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := w } } := by
     unfold waitAttestation
     dsimp only
     rw [ite_eq_left_of_eq_true _ _ (eq_true hw), hra, mootOwed_eq]
@@ -363,17 +364,18 @@ open StartAgentMove
 
 /-- The wait for an attestation keeps the invariant: the task it makes wait is no live start (its owed starts at its
 place and role are withdrawn), and its occupant is forgotten. -/
-theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
-    AgentInv (waitAttestation st ti).s := by
-  by_cases hw : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true
-  · obtain ⟨ht, hr, hk, ha, ho⟩ := StartAgentMove.waitAttestation_state st ti h.1.1 hw
-    have hF : EntryFrame st.s (waitAttestation st ti).s ti (st.s.tasks.getD ti default).id
-        { st.s.tasks.getD ti default with wait := WaitAttestation } :=
+theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s)
+    (w : String := WaitAttestation) (hw0 : w ≠ "" := by decide) :
+    AgentInv (waitAttestation st ti w).s := by
+  by_cases hw : ((st.s.tasks.getD ti default).wait != w) = true
+  · obtain ⟨ht, hr, hk, ha, ho⟩ := StartAgentMove.waitAttestation_state st ti w h.1.1 hw
+    have hF : EntryFrame st.s (waitAttestation st ti w).s ti (st.s.tasks.getD ti default).id
+        { st.s.tasks.getD ti default with wait := w } :=
       ⟨h.2.2, hti, rfl, rfl, ht, hk, ha, owedAt_filter (fun o hm => by
         simp only [Bool.and_eq_true, beq_iff_eq] at hm; exact hm.1.1) ho⟩
     obtain ⟨h1, h2⟩ := entered_quiet hF (Or.inl hr) (snapshotBut_of h.1 _) (apartBut_of' h.2.1 _) (by
       rintro ⟨⟨-, -, hwait | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
-      · exact absurd hwait (by show WaitAttestation ≠ ""; unfold WaitAttestation; decide)
+      · exact absurd hwait hw0
       · rw [ho, List.mem_filter] at ho'
         have hm : (o.task == (st.s.tasks.getD ti default).id && o.place == (st.s.tasks.getD ti default).«at» &&
             o.role == (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) = true := by
@@ -384,9 +386,9 @@ theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.
     refine ⟨h1, h2, ?_⟩
     unfold C5Frames.DistinctTasks
     rw [ht, map_id_set (show (st.s.tasks.getD ti default).id =
-      ({ st.s.tasks.getD ti default with wait := WaitAttestation } : Task).id from rfl)]
+      ({ st.s.tasks.getD ti default with wait := w } : Task).id from rfl)]
     exact h.2.2
-  · have e : waitAttestation st ti = st := by
+  · have e : waitAttestation st ti w = st := by
       unfold waitAttestation
       dsimp only
       rw [ite_eq_right_of_eq_false _ _ (eq_false hw)]
@@ -674,9 +676,11 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   by_cases hf : failedFor st ti = []
   · rw [hA.2.2 ha himp hin hf]; exact h
   rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop]
-  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s := by
+  have hW : AgentInv (failedTells (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default)
+      (failedFor st ti)).s := by
     unfold failedTells
-    refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
+    refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s)
+      (waitAttestation_keeps st ti hti h WaitReturned) ?_
     intro _ _ q hq
     exact (fixed_tellInputHead _ _ _ _ _).keeps hq
   refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_

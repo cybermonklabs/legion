@@ -84,7 +84,7 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   obtain ⟨-, hI⟩ := hI
   obtain ⟨s1, entered, hE, -, last', ws, hs'⟩ := hI (by decide +kernel) (by decide +kernel)
   have hk : (taskIndex ((failBase w1 200 w1Report).s.tasks.set (Case.index w1 w1Report)
-      { (failBase w1 200 w1Report).s.tasks.getD (Case.index w1 w1Report) default with wait := WaitAttestation })
+      { (failBase w1 200 w1Report).s.tasks.getD (Case.index w1 w1Report) default with wait := WaitReturned })
       "a").1 = 0 := by
     decide +kernel
   have hkept := entry_keeps hE (by rw [hF, hk]; dsimp only; decide +kernel)
@@ -94,7 +94,8 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   obtain ⟨hp, hline, hwait⟩ := hkept
   have himpA : implements (pre.s.tasks.getD 0 default) = true := by
     unfold implements; rw [hpt, hline]; decide +kernel
-  have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
+  have hwA : waitsAttestation (pre.s.tasks.getD 0 default) = false := by
+    unfold waitsAttestation
     rw [hpt]
     rcases hwait with hw | hw <;> rw [hw] <;> decide +kernel
   have hkeep := settle_keeps_pass pre hN 0 himpA hwA

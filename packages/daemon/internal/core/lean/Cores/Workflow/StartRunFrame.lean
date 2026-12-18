@@ -384,7 +384,8 @@ theorem Rf.tellLateReview {st : Stepping} {ti : Nat} {entry : Int64} {c : Handof
   ok_unfold [Workflow.tellLateReview]
   repeat' rf_step
 
-theorem Rf.waitAttestation {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitAttestation st ti) := by
+theorem Rf.waitAttestation {st : Stepping} {ti : Nat} {w : String} (h : Rf X G st) :
+    Rf X G (waitAttestation st ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' rf_step
 

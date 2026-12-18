@@ -331,7 +331,8 @@ theorem Kept.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : K
   kept_unfold [Workflow.queueAttestationRead]
   repeat' kept_step
 
-theorem Kept.waitAttestation {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitAttestation st ti) := by
+theorem Kept.waitAttestation {st : Stepping} {ti : Nat} {w : String} (h : Kept a st) :
+    Kept a (waitAttestation st ti w) := by
   kept_unfold [Workflow.waitAttestation]
   repeat' kept_step
 

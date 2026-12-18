@@ -89,7 +89,8 @@ def AttestationsSettled (st A : Stepping) : Prop :=
   ∃ m, A.effects = st.effects ++ m ∧
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-         (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+         ((waitsAttestation (st.s.tasks.getD j default) = true ∨
+           implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
@@ -575,17 +576,17 @@ implementation input, or it neither passed nor waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ joinedCurrent st.s.tasks t = true ∧
       implementationInputs st.s.tasks t = []) ∨
-      t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
+      t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ waitsAttestation t ≠ true)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
   rcases h t ht with ⟨hc, hj, hi⟩ | ⟨hp, hw⟩
   · exact returnsLacking_read hc hj hi
   · have h1 : (t.state == TaskPassed) = false := by simpa using hp
-    have h2 : (t.state == TaskRunning && t.wait == WaitAttestation) = false := by
+    have h2 : (t.state == TaskRunning && waitsAttestation t) = false := by
       rcases hw with hw | hw
       · simp [show (t.state == TaskRunning) = false by simpa using hw]
-      · simp [show (t.wait == WaitAttestation) = false by simpa using hw]
-    have h3 : (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = false := by
+      · simp [show (waitsAttestation t) = false by simpa using hw]
+    have h3 : (t.state == TaskRunning && waitsAttestation t && merges t) = false := by
       rw [h2, Bool.false_and]
     constructor
     · unfold returnsLacking

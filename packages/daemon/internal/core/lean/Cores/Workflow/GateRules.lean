@@ -192,7 +192,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
-  if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+  if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
@@ -256,10 +256,11 @@ def RejoinsIdle (s : State) (t : Task) : Prop :=
   implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
 
-/-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
+/-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation, at its merge's gate or for the
+inputs it returned (`waitsAttestation`, LEGION's decision of 2026-12-18 03:18Z), at a place of its line whose work
 stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
+  t.state = TaskRunning ∧ waitsAttestation t = true ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
 /-- doc.go lines 657-658: such a task that implements nothing, its work failed or requested changes or its join no
 longer current. -/

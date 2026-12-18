@@ -74,9 +74,9 @@ theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.merger
   rw [h]
 
 /-- Where no task waits for its attestation, the copy's settle moves no task on, so MergerOwed stays. -/
-theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, waitsAttestation u = false) :
     (settleAttestations st).s.mergerOwed = st.s.mergerOwed := by
-  have hW : ∀ u ∈ (finishAttested st).s.tasks, u.wait ≠ WaitAttestation := by
+  have hW : ∀ u ∈ (finishAttested st).s.tasks, waitsAttestation u = false := by
     intro u hu
     obtain ⟨hlen, -, hd⟩ := finishAttested_tasks st
     obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hu
@@ -88,7 +88,7 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
     rcases hd i with e | e <;> rw [e]
     · exact h _ hmem
-    · simp [WaitAttestation]
+    · simp [waitsAttestation, WaitAttestation, WaitReturned]
   unfold settleAttestations
   dsimp only [Id.run, pure, bind]
   split
@@ -112,7 +112,7 @@ theorem stays_refuted :
     rw [hpre]
     show joinedTasks s1 stillB = s1.tasks
     decide +kernel
-  have hW : ∀ u ∈ pre.s.tasks, u.wait ≠ WaitAttestation := by
+  have hW : ∀ u ∈ pre.s.tasks, waitsAttestation u = false := by
     rw [hT]
     decide +kernel
   have hm : pre.s.mergerOwed = ["a"] := by

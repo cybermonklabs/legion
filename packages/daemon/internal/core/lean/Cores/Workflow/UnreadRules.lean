@@ -58,9 +58,9 @@ def UnreadCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskPassed ∧ implements t = true
 
 /-- LEGION's first case of 2026-12-17 08:05Z: `t` is `Unread`, implements, merges, and waits for attestation at the
-merge's gate (running, its wait `attestation`). -/
+merge's gate or for the inputs it returned (`waitsAttestation`, LEGION's decision of 2026-12-18 03:18Z). -/
 def UnreadGateCase (s : State) (t : Task) : Prop :=
-  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = true
+  Unread s t ∧ t.state = TaskRunning ∧ waitsAttestation t = true ∧ merges t = true ∧ implements t = true
 
 /-- LEGION's second case of 2026-12-17 08:05Z: `t` is `Unread`, passed, implements nothing, and its first attesting
 place is on its line (the place `rejoinAttester` sends it back to). -/
@@ -137,12 +137,12 @@ task's own head's read stands and lacks an input, its work is not on main (`onMa
 decisions of 2026-12-16 22:36Z and 22:53Z). -/
 def lackingCase (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && readLacksInput s t && !onMain t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+    (t.state == TaskPassed || t.state == TaskRunning && waitsAttestation t && merges t)
 
 /-- The return cases the decisions add (06:33Z passed, 08:05Z at the merge's gate), as the copy reads them. -/
 def unreadCase (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    (t.state == TaskPassed || t.state == TaskRunning && waitsAttestation t && merges t) &&
     implements t && unreadable s t
 
 /-- The settle's last pass before the decisions: the copy's `returnLacking` at 953bf344, whose case is `lackingCase`,
@@ -168,7 +168,7 @@ theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackin
   generalize implements t = i
   generalize onMain t = m
   generalize (t.state == TaskPassed) = p
-  generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+  generalize (t.state == TaskRunning && waitsAttestation t && merges t) = g
   revert a l r u i m p g
   decide
 

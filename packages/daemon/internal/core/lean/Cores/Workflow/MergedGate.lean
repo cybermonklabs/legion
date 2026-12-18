@@ -127,7 +127,7 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     (passAttested x j).1 = false ∧
       (passAttested x j).2.s.tasks.getD j default = { x.s.tasks.getD j default with wait := "" } ∧
       MovesFrom x.s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
-  obtain ⟨h1, h2⟩ := passAttested_waiting x j hj ha hw hs
+  obtain ⟨h1, h2⟩ := passAttested_waiting x j hj ha (by unfold waitsAttestation; rw [hw]; rfl) hs
   obtain ⟨hid, hpull⟩ := finishAttested_pull x j
   have hg : GateOpensAt x j := by
     unfold GateOpensAt GateOpen
@@ -210,9 +210,13 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
     unfold onMainByOwnPullRequest at hm
     simpa using hm
+  have hwx : waitsAttestation (x.s.tasks.getD j default) = true := by
+    unfold waitsAttestation
+    rw [hT, hw]
+    rfl
   obtain ⟨hf, hB, hMF⟩ := merged_never_waits x j c n w hj hN ha (hT ▸ hw) (hT ▸ hs) (hT ▸ hom) (hT ▸ ho)
   rw [hT] at hB
-  have hpf := passAttested_passedFrom x j ha (hT ▸ hw) hf
+  have hpf := passAttested_passedFrom x j ha hwx hf
   have hP := (roundsFrame_gateRead x j).1.1
   unfold Keeps4 at hP
   have hBdef : (passAttested x j).2.s = { (gateRead x j).s with

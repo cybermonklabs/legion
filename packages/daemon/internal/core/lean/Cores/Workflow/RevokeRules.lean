@@ -154,14 +154,14 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
 it leaves it as it was, or makes it done (`settle_moves_frame`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
     (himp : implements (st.s.tasks.getD j default) = true)
-    (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
+    (hw : waitsAttestation (st.s.tasks.getD j default) = false) :
     ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
   obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
   rcases hj j with h1 | h1 | ⟨hp, -⟩
   · rw [h1]
   · rw [h1]
   · rcases hp with hp | hp
-    · exact absurd hp hw
+    · rw [hp] at hw; exact absurd hw (by decide)
     · rw [himp] at hp; exact absurd hp (by decide)
 
 /-! ## Where the revoke meets the attestation wait
@@ -301,10 +301,10 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
 
 /-- The attestation wait of a task that did not wait for it already leaves it owed no start at its place and role. -/
 theorem waitAttestation_owed (st : Stepping) (ti : Nat)
-    (hw : (st.s.tasks.getD ti default).wait ≠ WaitAttestation) :
-    ¬ OwedAt (waitAttestation st ti).s (st.s.tasks.getD ti default) := by
-  obtain ⟨ra, h⟩ := waitAttestation_spec st ti
-  have hw' : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true := by simpa using hw
+    (hw : (st.s.tasks.getD ti default).wait ≠ WaitReturned) :
+    ¬ OwedAt (waitAttestation st ti WaitReturned).s (st.s.tasks.getD ti default) := by
+  obtain ⟨ra, h⟩ := waitAttestation_spec st ti WaitReturned
+  have hw' : ((st.s.tasks.getD ti default).wait != WaitReturned) = true := by simpa using hw
   rw [ite_eq_left hw'] at h
   rw [h]
   unfold OwedAt
@@ -328,17 +328,18 @@ def RevokeInv (st W : Stepping) (T : Task) (done : List String) (q : Stepping) :
     lastImplementation (W.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
     Started (W.s.tasks.getD (taskIndex st.s.tasks id).1 default) q.s
       (q.s.tasks.getD (taskIndex st.s.tasks id).1 default)) ∧
-  (T.wait ≠ WaitAttestation → ¬ OwedAt q.s T)
+  (T.wait ≠ WaitReturned → ¬ OwedAt q.s T)
 
 /-- Before any input returns: the wait, then the tells of the failed inputs' heads. -/
 theorem revokeInv_base (st : Stepping) (ti : Nat) (l : List String) :
-    RevokeInv st (waitAttestation st ti) (st.s.tasks.getD ti default) []
-      (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) l) := by
-  obtain ⟨⟨told, L, hFs⟩, -⟩ := failedTells_state (waitAttestation st ti) (st.s.tasks.getD ti default) l
-  obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti
+    RevokeInv st (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default) []
+      (failedTells (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default) l) := by
+  obtain ⟨⟨told, L, hFs⟩, -⟩ :=
+    failedTells_state (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default) l
+  obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti WaitReturned
   refine ⟨?_, fun j => Or.inl (by rw [hFs]), fun id hid => absurd hid List.not_mem_nil, fun hw => ?_⟩
   · rw [hFs]
-    show (waitAttestation st ti).s.tasks.map (·.id) = _
+    show (waitAttestation st ti WaitReturned).s.tasks.map (·.id) = _
     rw [hWt]
     exact Workflow.map_id_set rfl
   · rw [hFs]
@@ -349,7 +350,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     {c : Handoff} (hN : (st.s.tasks.map (·.id)).Nodup) (hsteps : ∀ u ∈ st.s.tasks, Rows.ImplementsAtSteps u)
     (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62) (hti : ti < st.s.tasks.length)
     (hT : st.s.tasks.getD ti default = T) (himp : implements T = false)
-    (hWt : W.s.tasks = st.s.tasks.set ti { T with wait := WaitAttestation })
+    (hWt : W.s.tasks = st.s.tasks.set ti { T with wait := WaitReturned })
     (ha : a ∈ st.s.tasks.map (·.id)) (hdone : ∀ id ∈ done, id ∈ st.s.tasks.map (·.id))
     (hq : RevokeInv st W T done q) :
     RevokeInv st W T (done ++ [a]) (returnInputStep q T row c a) := by
@@ -396,8 +397,8 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
       lastImplementation (W.s.tasks.getD (taskIndex q.s.tasks a).1 default) ≠ 0 := by
     rw [hqk] at hc'
     simpa using hc'
-  have h0 : lastImplementation { T with wait := WaitAttestation } = 0 :=
-    (lastImplementation_line (a := { T with wait := WaitAttestation }) (b := T) rfl).trans
+  have h0 : lastImplementation { T with wait := WaitReturned } = 0 :=
+    (lastImplementation_line (a := { T with wait := WaitReturned }) (b := T) rfl).trans
       (lastImplementation_of_implements himp)
   have hkti : (taskIndex q.s.tasks a).1 ≠ ti := by
     intro he
@@ -510,23 +511,23 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
-    ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
+    ((st.s.tasks.getD ti default).wait ≠ WaitReturned →
       ¬ OwedAt (returnAttested st ti c).2.s (st.s.tasks.getD ti default)) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (returnAttested st ti c).2.s
         ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
   obtain ⟨hN, hsteps, hlen⟩ := hC
-  obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti
+  obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti WaitReturned
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
   have key := Rows.forIn_prefix (failedFor st ti)
-    (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti))
+    (failedTells (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default) (failedFor st ti))
     (fun id p => pure (ForInStep.yield (returnInputStep p (st.s.tasks.getD ti default)
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c id)))
-    (RevokeInv st (waitAttestation st ti) (st.s.tasks.getD ti default)) (revokeInv_base st ti _)
+    (RevokeInv st (waitAttestation st ti WaitReturned) (st.s.tasks.getD ti default)) (revokeInv_base st ti _)
     (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl himp hWt
       (hfound a (show a ∈ failedFor st ti by rw [hl]; simp))
       (fun id hid => hfound id (show id ∈ failedFor st ti by rw [hl]; simp [hid])) hb⟩)
@@ -536,7 +537,7 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     intro he
     rw [he, lastImplementation_of_implements himp] at hl
     exact hl rfl
-  have hWk : (waitAttestation st ti).s.tasks.getD (taskIndex st.s.tasks id).1 default =
+  have hWk : (waitAttestation st ti WaitReturned).s.tasks.getD (taskIndex st.s.tasks id).1 default =
       st.s.tasks.getD (taskIndex st.s.tasks id).1 default := by
     rw [hWt]
     exact Workflow.getD_set_ne (Ne.symm hne)
@@ -552,7 +553,7 @@ def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : 
   ∀ st ti c, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
     implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
-    failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
+    failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitReturned →
     ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
@@ -624,14 +625,14 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
     (hfailed : failedOf (failBase s t r) (Case.index s r) ≠ []) :
     ∃ pre : Stepping, Settles pre (report s t r) ∧
-      (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
+      (pre.s.tasks.getD (Case.index s r) default).wait = WaitReturned ∧
       (pre.s.tasks.getD (Case.index s r) default).«at» = (s.tasks.getD (Case.index s r) default).«at» ∧
       (∀ id ∈ failedOf (failBase s t r) (Case.index s r),
         revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
         lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
         (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default).«at» =
           lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) ∧
-      (Rows.Contract s → (failTask s t r).wait ≠ WaitAttestation → ¬ OwedAt pre.s (failTask s t r)) ∧
+      (Rows.Contract s → (failTask s t r).wait ≠ WaitReturned → ¬ OwedAt pre.s (failTask s t r)) ∧
       (Rows.Contract s → ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
         revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
         lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →

@@ -723,8 +723,8 @@ theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
   ok_unfold [Workflow.enter]
   repeat' keeps_step
 
-theorem KeepsStarts.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (waitAttestation x ti) := by
+theorem KeepsStarts.waitAttestation {a x : Stepping} {ti : Nat} {w : String} (h : KeepsStarts a x) :
+    KeepsStarts a (waitAttestation x ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' keeps_step
 

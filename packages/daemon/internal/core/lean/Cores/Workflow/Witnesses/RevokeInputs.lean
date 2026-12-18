@@ -50,7 +50,7 @@ theorem done_input_revoked :
       ["a"] ∧
     (taskIn doneOut.1 "a").state = TaskRunning ∧ (taskIn doneOut.1 "a").«at» = 1 ∧ (taskIn doneOut.1 "a").pass = 1 ∧
     (taskIn doneOut.1 "c").state = TaskDone ∧ (taskIn doneOut.1 "c").pass = 0 ∧
-    (taskIn doneOut.1 "t").wait = WaitAttestation ∧ (taskIn doneOut.1 "t").«at» = 1 ∧ (taskIn doneOut.1 "t").pass = 0 ∧
+    (taskIn doneOut.1 "t").wait = WaitReturned ∧ (taskIn doneOut.1 "t").«at» = 1 ∧ (taskIn doneOut.1 "t").pass = 0 ∧
     owedAt doneOut.2 "a" 1 = (true, false) ∧ owedAt doneOut.2 "t" 1 = (false, false) ∧
     doneOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     (doneOut.2.getD 0 default).owe.failed.input = "a" ∧ (doneOut.2.getD 0 default).owe.failed.task = "t" ∧
@@ -64,7 +64,7 @@ theorem verifying_input_revoked :
     Valid (inputs TaskVerifying TaskDone "" "") failsA ∧ FailedAttest (inputs TaskVerifying TaskDone "" "") 200 failsA ∧
     (taskIn verifyingOut.1 "a").state = TaskRunning ∧ (taskIn verifyingOut.1 "a").«at» = 1 ∧
     (taskIn verifyingOut.1 "a").pass = 1 ∧ (taskIn verifyingOut.1 "c").state = TaskDone ∧
-    (taskIn verifyingOut.1 "t").wait = WaitAttestation ∧ owedAt verifyingOut.2 "a" 1 = (true, false) ∧
+    (taskIn verifyingOut.1 "t").wait = WaitReturned ∧ owedAt verifyingOut.2 "a" 1 = (true, false) ∧
     owedAt verifyingOut.2 "t" 1 = (false, false) ∧
     verifyingOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] := by
   decide +kernel
@@ -80,7 +80,7 @@ theorem on_main_input_skipped :
     revocable (taskIn (inputs TaskDone TaskDone PullRequestMerged "") "c") = true ∧
     taskIn onMainOut.1 "a" = taskIn (inputs TaskDone TaskDone PullRequestMerged "") "a" ∧
     (taskIn onMainOut.1 "c").state = TaskRunning ∧ (taskIn onMainOut.1 "c").«at» = 1 ∧
-    (taskIn onMainOut.1 "c").pass = 1 ∧ (taskIn onMainOut.1 "t").wait = WaitAttestation ∧
+    (taskIn onMainOut.1 "c").pass = 1 ∧ (taskIn onMainOut.1 "t").wait = WaitReturned ∧
     owedAt onMainOut.2 "a" 1 = (false, false) ∧ owedAt onMainOut.2 "c" 1 = (true, false) ∧
     owedAt onMainOut.2 "t" 1 = (false, false) ∧
     onMainOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧

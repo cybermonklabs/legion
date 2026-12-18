@@ -432,8 +432,8 @@ theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried :
   ok_unfold [Workflow.enter]
   repeat' adds_step
 
-theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (waitAttestation x ti) := by
+theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} {w : String} (h : AddsOwes a x) :
+    AddsOwes a (waitAttestation x ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' adds_step
 
