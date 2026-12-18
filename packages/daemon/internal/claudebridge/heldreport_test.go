@@ -576,13 +576,11 @@ func TestHeldCloseSendsTheSessionsCountWaitingToBeMadeAgainAtOnce(t *testing.T) 
 
 // heldAttemptOf reads no attempt from a line that breaks a rule of the bridge's own beside those
 // claude-envoy's row ids hold (TestInboxRowIDsReadTheContractsFixture): a legacy uuid that is not
-// the message's tag, low bits in uppercase, which claude-envoy never writes, and the line of
-// claude-envoy 7.3.0, which names its message alone.
+// the message's tag, and the line of claude-envoy 7.3.0, which names its message alone.
 func TestHeldAttemptOfRefusesALineOfNoAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, uuid, legacy, message string }{
 		{"a legacy uuid that is not the message's tag", "aabbccdd-1234-4567-89ab-123456789abd", "aabbccdd-1234-4567-89ab-123456789abc", "event:held-vector"},
-		{"a row whose low bits are uppercase", "aabbccdd-1234-4567-89ab-123456789ABD", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc"},
 		{"a v7.3.0 line: its message id alone", "", "", "aabbccdd-1234-4567-89ab-123456789abc"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

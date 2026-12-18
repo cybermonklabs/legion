@@ -979,12 +979,14 @@ func heldTag(message string) string {
 const inboxAttemptMax = 0x7fffffff
 
 // heldAttemptOf is the Dispatch attempt a guarded inbox line names, read back from the row ids
-// inboxAttemptUUID and inboxUserUUID give it: uuid is legacyUUID, its message's tag, with the low
-// 32 bits XORed with the attempt, 1 to inboxAttemptMax, and every other character the same. A
-// line without both, or whose legacy is not its message's tag, names no attempt, and nothing is
-// reported for it as an attempt.
+// inboxAttemptUUID and inboxUserUUID give it: uuid, in either case as claude-envoy's
+// attemptOfInboxRow reads a row, is legacyUUID, its message's tag, with the low 32 bits XORed with
+// the attempt, 1 to inboxAttemptMax, and every other character the same. A line without both, or
+// whose legacy is not its message's tag, names no attempt, and nothing is reported for it as an
+// attempt.
 func heldAttemptOf(uuid, legacyUUID, message string) (HeldAttempt, bool) {
 	const low = 28 // the last 8 hex digits of a 36-character UUID
+	uuid = strings.ToLower(uuid)
 	if message == "" || legacyUUID != heldTag(message) || len(uuid) != len(legacyUUID) || uuid[:low] != legacyUUID[:low] {
 		return HeldAttempt{}, false
 	}

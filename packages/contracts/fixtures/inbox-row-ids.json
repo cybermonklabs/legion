@@ -1,5 +1,5 @@
 {
-  "description": "The native row ids of the Legion inbox's lines (claude-envoy's src/inbox-uuid.ts, their owner): for each row, the message's tag (inboxUserUUID) and the row of the message's attempt (inboxAttemptUUID), which attemptOfInboxRow reads back; each refused row, a row id of the message that names no attempt; and attempt_max, ATTEMPT_MAX, the most attempts a row id holds in its low bits. claude-envoy's tests/inbox-row-ids.test.ts computes every tag and row (UPDATE_FIXTURES=1 writes them again) and reads every refused row as no attempt; the daemon's Claude Code bridge reads them with heldTag, heldAttemptOf and familyOf in TestInboxRowIDsReadTheContractsFixture.",
+  "description": "The native row ids of the Legion inbox's lines (claude-envoy's src/inbox-uuid.ts, their owner): for each row, the message's tag (inboxUserUUID) and the row of the message's attempt (inboxAttemptUUID), which attemptOfInboxRow reads back; each uppercase row, a row of the message's attempt in uppercase hex, which claude-envoy never writes and attemptOfInboxRow reads as that attempt all the same; each refused row, a row id of the message that names no attempt; and attempt_max, ATTEMPT_MAX, the most attempts a row id holds in its low bits. claude-envoy's tests/inbox-row-ids.test.ts computes every tag and row (UPDATE_FIXTURES=1 writes them again), reads every uppercase row as its attempt and every refused row as no attempt; the daemon's Claude Code bridge reads them with heldTag, heldAttemptOf and familyOf in TestInboxRowIDsReadTheContractsFixture.",
   "attempt_max": 2147483647,
   "rows": [
     {
@@ -43,6 +43,20 @@
       "attempt": 3,
       "tag": "9d4803bd-9b3f-5900-906f-52a23a7624ed",
       "row": "9d4803bd-9b3f-5900-906f-52a23a7624ee"
+    }
+  ],
+  "uppercase": [
+    {
+      "name": "a row in uppercase",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "attempt": 1,
+      "row": "AABBCCDD-1234-4567-89AB-123456789ABD"
+    },
+    {
+      "name": "a row whose low bits alone are uppercase",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "attempt": 1,
+      "row": "aabbccdd-1234-4567-89ab-123456789ABD"
     }
   ],
   "refused": [

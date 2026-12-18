@@ -482,9 +482,10 @@ func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
 // that pair leaves the Send undecided and its line unanswered.
 //
 // Where the hook blocks every redelivery too, each is refused not taken, naming the hook's drop,
-// under a new row id each time, and the relay gives the frame up at its third failed delivery
-// (RELAY_ATTEMPTS_BEFORE_FAILED in packages/envoy-client/src/consumer-delivery.ts): the plugin
-// posts the Send's error reply that names that drop (reportFailed in
+// under a new row id each time, and the relay gives the frame up at its last failed delivery
+// (RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts/src/dispatch-api-constants.ts, which the
+// relay of packages/envoy-client/src/consumer-delivery.ts counts to): the plugin posts the Send's
+// error reply that names that drop (reportFailed in
 // packages/claude-envoy/src/envoy-channel-server.ts); the transcript holds the hook's block notice
 // of each line.
 func TestASendAHookBlocksAtItsTurnsStartIsNotTakenAndRunsUnderARowOfItsOwn(t *testing.T) {

@@ -151,8 +151,9 @@ func TestHeldSendRepliesReadTheContractsFixture(t *testing.T) {
 // TestInboxRowIDsReadTheContractsFixture holds heldTag, heldAttemptOf, inboxAttemptMax and
 // familyOf to claude-envoy's row ids (src/inbox-uuid.ts) in fixtures/inbox-row-ids.json, whose
 // tags and rows claude-envoy's tests/inbox-row-ids.test.ts computes: each tag is heldTag's, each
-// row reads back as its attempt and is of its tag's family, each refused row reads as no attempt,
-// and a family spans exactly the low bits that attempt_max fills.
+// row reads back as its attempt and is of its tag's family, each uppercase row reads as its
+// attempt, each refused row reads as no attempt, and a family spans exactly the low bits that
+// attempt_max fills.
 func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		AttemptMax uint32 `json:"attempt_max"`
@@ -163,6 +164,12 @@ func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 			Tag     string `json:"tag"`
 			Row     string `json:"row"`
 		} `json:"rows"`
+		Uppercase []struct {
+			Name    string `json:"name"`
+			Message string `json:"message"`
+			Attempt int    `json:"attempt"`
+			Row     string `json:"row"`
+		} `json:"uppercase"`
 		Refused []struct {
 			Name    string `json:"name"`
 			Message string `json:"message"`
@@ -170,8 +177,8 @@ func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 		} `json:"refused"`
 	}
 	readContractsFixture(t, "inbox-row-ids.json", &fixture)
-	if len(fixture.Rows) == 0 || len(fixture.Refused) == 0 {
-		t.Fatal("inbox-row-ids.json holds no row or no refused row")
+	if len(fixture.Rows) == 0 || len(fixture.Uppercase) == 0 || len(fixture.Refused) == 0 {
+		t.Fatal("inbox-row-ids.json holds no row, no uppercase row or no refused row")
 	}
 	if inboxAttemptMax != fixture.AttemptMax {
 		t.Errorf("inboxAttemptMax = %#x, claude-envoy's ATTEMPT_MAX %#x", inboxAttemptMax, fixture.AttemptMax)
@@ -194,6 +201,12 @@ func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 		}
 		if family(row.Row) != family(row.Tag) {
 			t.Errorf("%s: familyOf puts row %s outside its tag %s's family", row.Name, row.Row, row.Tag)
+		}
+	}
+	for _, row := range fixture.Uppercase {
+		want := HeldAttempt{MessageID: row.Message, Attempt: row.Attempt}
+		if got, ok := heldAttemptOf(row.Row, heldTag(row.Message), row.Message); !ok || got != want {
+			t.Errorf("%s: heldAttemptOf(%q) = %+v, %t; want %+v", row.Name, row.Row, got, ok, want)
 		}
 	}
 	for _, row := range fixture.Refused {

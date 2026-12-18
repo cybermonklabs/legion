@@ -18,6 +18,12 @@ interface RowIDs {
     readonly tag: string
     readonly row: string
   }[]
+  readonly uppercase: readonly {
+    readonly name: string
+    readonly message: string
+    readonly attempt: number
+    readonly row: string
+  }[]
   readonly refused: readonly {
     readonly name: string
     readonly message: string
@@ -50,6 +56,12 @@ test("each row's tag and row are what this plugin makes of its message and attem
 
 for (const { name, message, attempt, row } of fixture.rows) {
   test(`the row of ${name} reads back as its attempt`, () => {
+    expect(attemptOfInboxRow(message, row)).toEqual({ messageId: message, attempt })
+  })
+}
+
+for (const { name, message, attempt, row } of fixture.uppercase) {
+  test(`${name} reads as its attempt`, () => {
     expect(attemptOfInboxRow(message, row)).toEqual({ messageId: message, attempt })
   })
 }
