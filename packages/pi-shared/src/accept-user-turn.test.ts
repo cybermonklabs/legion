@@ -29,6 +29,7 @@ import {
   UserTurnAcceptanceUnresolvedError,
   type UserTurnRefusal,
   type UserTurnReservations,
+  UserTurnUndecidedError,
   type UserTurnWithdrawals,
 } from "./accept-user-turn";
 
@@ -2051,26 +2052,21 @@ const noRowOfWords = async (): Promise<HandledSendWords> => "absent";
 
 /** Holds what a frame of MESSAGE's attempt 1 came to, `accepted`, and what its host did, `order`,
  *  to the rule for a handled attempt an earlier release accepted where the host's record of its
- *  words answered `words`: no row of them makes the person's turn, from recovery alone; a row of
- *  them makes it one that cannot be told, with no turn and no card; and a record that cannot be
- *  read keeps the card. */
-function expectHandledOutcome(words: HandledSendWords, accepted: unknown, order: string[]): void {
+ *  words answered `words`: no row of them makes the person's turn, from recovery alone, and a row
+ *  of them makes it one that cannot be told, with no turn and no card. */
+function expectHandledOutcome(words: "absent" | "row", accepted: unknown, order: string[]): void {
   if (words === "absent") {
     expect(accepted).toMatchObject({
       receipt: "legacy",
       turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
     });
-    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-  } else if (words === "row") {
-    expect(accepted).toBe("cannot-tell");
-    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
   } else {
-    expect(accepted).toBeUndefined();
-    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+    expect(accepted).toBe("cannot-tell");
   }
+  expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
 }
 
-const HANDLED_WORDS: readonly HandledSendWords[] = ["absent", "row", "unread"];
+const HANDLED_WORDS = ["absent", "row"] as const;
 
 // An earlier release, beside a bridge that kept no journal, records each attempt handled before
 // it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
@@ -2080,7 +2076,7 @@ const HANDLED_WORDS: readonly HandledSendWords[] = ["absent", "row", "unread"];
 // record of the words decides too, from Dispatch's time of the message. A row of the words is
 // tied to the Send by nothing but its words, so it can be another input that said the same: the
 // Send is then one that cannot be told, and goes neither as the turn nor as the card.
-test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, where the host holds no row of its words, cannot be told where a row holds them, and keeps its card where the host cannot read them", async () => {
+test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of HANDLED_WORDS) {
     const asked: unknown[] = [];
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -2108,7 +2104,7 @@ test("a handled attempt an earlier release accepted and answered only with this 
 
 // With no answer at all, the earlier process may have handed the Send over before it died, so the
 // host's own record decides, from Dispatch's time of the message.
-test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn where the host holds no row of its words, cannot be told where a row holds them, and keeps its card where the host cannot read them", async () => {
+test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of HANDLED_WORDS) {
     const asked: unknown[] = [];
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -2127,6 +2123,49 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
 
     expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
     expectHandledOutcome(words, accepted, session.order);
+  }
+});
+
+// Where the host's record of the words cannot be read, a card could show the Send a second time,
+// since a later process of the earlier release may have shown it, or the process that accepted it
+// handed it over before it died, and nothing yet tells whether it never reached the host.
+// So the frame stays unresolved, with no card and no turn, and the listener brings it again. The
+// first read that succeeds decides it: no row of the words makes the person's turn, from recovery
+// alone, and a row of them makes it one that cannot be told.
+test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply, or not at all, stays unresolved while the host cannot read its record of the words, and the first good read decides it", async () => {
+  for (const answer of [
+    { attempt: { reply_id: movedReply.id }, replies: [movedReply] },
+    { attempt: {}, replies: [] },
+  ]) {
+    for (const decided of ["absent", "row"] as const) {
+      const reads: HandledSendWords[] = ["unread", decided];
+      const session = host({ handledAlready: [`${MESSAGE}#1`] });
+      const frame = () =>
+        acceptUserTurn({
+          rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+          ...session,
+          dispatch: handledDispatch(session.order, { acceptance: "legacy", ...answer }),
+          handledSends: {
+            handledBeforeReceipts,
+            words: async () => reads.shift() ?? "unread",
+          },
+        });
+
+      const undecided = await frame().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(undecided).toBeInstanceOf(UserTurnUndecidedError);
+      expect((undecided as Error).message).toContain(
+        "this session's record of the Send's words cannot be read"
+      );
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+      expect(session.refusals).toEqual([]);
+
+      session.order.splice(0);
+      expectHandledOutcome(decided, await frame(), session.order);
+      expect(reads).toEqual([]);
+    }
   }
 });
 

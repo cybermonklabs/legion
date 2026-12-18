@@ -205,11 +205,15 @@ function sameSizeAndTimes(left: Stats, right: Stats): boolean {
 
 /** Where a file stands against a version indexed earlier.
  * `current`: unchanged, or grown by appends that kept the anchored bytes.
- * `stale`: proven rewritten, replaced or truncated, which no later look can clear.
+ * `replaced`, `truncated`, `rewritten` (`Stale`): proven so, which no later look can clear.
  * `changing`: the same size as at the last look, with moved times and anchors that still match,
  * as an append leaves it between its time update and its size update, and as a same-size rewrite
  * in place that kept the anchored bytes does; only growth tells the two apart. */
-type VersionState = "current" | "changing" | "stale"
+type VersionState = "current" | "changing" | Stale
+
+/** A file another file took the path of, one shorter than at the last look, or one whose anchored
+ * bytes changed. */
+type Stale = "replaced" | "truncated" | "rewritten"
 
 async function versionState(
   path: string,
@@ -218,16 +222,20 @@ async function versionState(
   previous?: FileVersion,
 ): Promise<VersionState> {
   const current = await stat(path)
-  if (!sameFile(current, stamp) || current.size < stamp.size) return "stale"
+  if (!sameFile(current, stamp)) return "replaced"
+  if (current.size < stamp.size) return "truncated"
   if (sameSizeAndTimes(current, stamp)) return "current"
   const handle = file ?? (await open(path, READ_FLAGS))
   try {
-    if (file === undefined && !sameFile(await handle.stat(), stamp)) return "stale"
-    if (!(await matchesAnchors(handle, anchors))) return "stale"
-    if (previous !== undefined && !(await matchesAnchors(handle, previous.anchors))) return "stale"
+    if (file === undefined && !sameFile(await handle.stat(), stamp)) return "replaced"
+    if (!(await matchesAnchors(handle, anchors))) return "rewritten"
+    if (previous !== undefined && !(await matchesAnchors(handle, previous.anchors))) {
+      return "rewritten"
+    }
     const after = await stat(path)
     // The anchors are within the captured cutoff, so growth during the check is fine.
-    if (!sameFile(after, current) || after.size < current.size) return "stale"
+    if (!sameFile(after, current)) return "replaced"
+    if (after.size < current.size) return "truncated"
     if (current.size === stamp.size) return "changing"
     return after.size > current.size || sameSizeAndTimes(after, current) ? "current" : "changing"
   } finally {
@@ -247,22 +255,38 @@ function parseRow(line: string): JsonObject | undefined {
 
 /** The file was `changing` during a read: an append in progress, or a rewrite in place that kept
  * the anchored bytes. */
-class TranscriptChanged extends Error {
-  constructor(message = "the transcript changed during indexing") {
-    super(message)
-  }
-}
+class TranscriptChanged extends Error {}
 
-/** What an index pass throws for a file it did not find `current`. Only a `changing` file may
- * settle on a later pass; a stale one is proven rewritten, replaced or truncated. */
-function indexingFailure(state: Exclude<VersionState, "current">): Error {
-  return state === "changing"
-    ? new TranscriptChanged()
-    : new Error("the transcript changed during indexing")
+/** What an index pass of the file `label` names throws for a file it did not find `current`, in
+ * words of what the pass saw. Only a `changing` file may settle on a later pass; a stale one is
+ * proven replaced, truncated or rewritten, and a pass whose reads ended short of the size it began
+ * with (`short`) found the file shorter. */
+function indexingFailure(label: string, state: Exclude<VersionState, "current"> | "short"): Error {
+  switch (state) {
+    case "changing":
+      return new TranscriptChanged(
+        `${label}'s times moved during indexing while its size did not grow`,
+      )
+    case "replaced":
+      return new Error(`${label} was replaced during indexing: its path names another file`)
+    case "truncated":
+      return new Error(
+        `${label} was truncated during indexing: it is shorter than at the last look`,
+      )
+    case "rewritten":
+      return new Error(
+        `${label} was rewritten in place during indexing: its anchored bytes changed`,
+      )
+    case "short":
+      return new Error(
+        `${label}'s reads ended during indexing short of the size the pass began with`,
+      )
+  }
 }
 
 async function refreshIndex<Row>(
   path: string,
+  label: string,
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
   strict = false,
@@ -278,7 +302,7 @@ async function refreshIndex<Row>(
       if (sameSizeAndTimes(stamp, cached.stamp)) {
         const state = await versionState(path, cached, file)
         if (state === "current") return cached
-        throw indexingFailure(state)
+        throw indexingFailure(label, state)
       }
       if (stamp.size > cached.stamp.size && (await matchesAnchors(file, cached.anchors))) {
         previous = cached
@@ -326,8 +350,8 @@ async function refreshIndex<Row>(
     const version = { anchors, stamp }
     // A read that ends short of the size the pass began with found the file truncated.
     const state =
-      offset === stamp.size ? await versionState(path, version, file, previous) : "stale"
-    if (state !== "current") throw indexingFailure(state)
+      offset === stamp.size ? await versionState(path, version, file, previous) : "short"
+    if (state !== "current") throw indexingFailure(label, state)
     // Readers take their own message metadata before an await; no reader keeps this map.
     const rows = previous?.rows
     if (rows === undefined) return { ...version, checkpoint, complete, leaf, rows: updates }
@@ -369,8 +393,8 @@ function changeWait(clock: TranscriptClock): ChangeWait {
   }
 }
 
-/** `refreshIndex`, read again while it finds the file `changing`, until the read's wait expires,
- * where the error names the file by `label`. A failed pass leaves `cached` as it was, so each pass
+/** `refreshIndex`, read again while it finds the file `changing`, until the read's wait expires;
+ * its errors name the file by `label`. A failed pass leaves `cached` as it was, so each pass
  * starts from the same index. A proven rewrite, replacement, truncation or short read fails the
  * read at once: no later look clears it, and a pass from that `cached` could join rows of two
  * versions. */
@@ -384,13 +408,13 @@ async function refreshIndexAcrossAppends<Row>(
 ): Promise<JsonlIndex<Row>> {
   for (;;) {
     try {
-      return await refreshIndex(path, cached, describe, false, fold)
+      return await refreshIndex(path, label, cached, describe, false, fold)
     } catch (error) {
       if (!(error instanceof TranscriptChanged)) throw error
     }
     if (wait.expired()) {
       throw new TranscriptChanged(
-        `${label} changed during indexing and stayed changed past the read's ${CHANGE_WAIT_MS} ms wait`,
+        `${label}'s times kept moving during indexing while its size did not grow, past the read's ${CHANGE_WAIT_MS} ms wait`,
       )
     }
     await wait.pause()
@@ -1546,7 +1570,8 @@ export async function readClaudeNativeSendTexts(
 
 /** The rows `describe` reads of each project copy of this session's transcript, with the JSONL
  *  reader's complete-row cutoff and file-change checks and without the display's branch or
- *  visibility filters. A missing transcript or a failed read rejects. */
+ *  visibility filters. A copy found changing in place is read once more. A missing transcript or
+ *  a failed read rejects. */
 async function readNativeCopies<Row>(
   configDir: string,
   sessionId: string,
@@ -1559,13 +1584,16 @@ async function readNativeCopies<Row>(
   const copies: ReadonlyMap<string, Row>[] = []
   for (const entry of entries) {
     const reading = readClaudeProject(projects, entry, async (project) => {
-      const index = await refreshIndex(
-        join(project, `${sessionId}.jsonl`),
-        undefined,
-        describe,
-        true,
-      )
-      return index.rows
+      const path = join(project, `${sessionId}.jsonl`)
+      // A stat inside Claude Code's append finds the file changing (`refreshIndexAcrossAppends`).
+      // A second pass stamps the file after that append began, so only another append caught the
+      // same way fails it, and a file still changing then may be rewritten in place.
+      try {
+        return (await refreshIndex(path, "the transcript", undefined, describe, true)).rows
+      } catch (error) {
+        if (!(error instanceof TranscriptChanged)) throw error
+      }
+      return (await refreshIndex(path, "the transcript", undefined, describe, true)).rows
     })
     if (reading === undefined) continue
     try {
@@ -2113,7 +2141,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     // file stayed changing past the wait is refused with the reason.
     const refuseSnapshot = (state: Exclude<SettledState, "current">): undefined => {
       rejectSnapshot()
-      if (state === "stale") return undefined
+      if (state !== "unsettled") return undefined
       return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
     }
     // A later read adds to the rows map this snapshot shares, so the places are its own.
@@ -2147,10 +2175,10 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
             const result = await use(indexedBodies(file, options, tagOf))
             if (annotations !== undefined) {
               const state = await stateAcrossAppends(index, annotations, wait)
-              if (state === "stale") return undefined
               if (state === "unsettled") {
                 return warnRead(new TranscriptChanged(unsettledReason("the row-identity index")))
               }
+              if (state !== "current") return undefined
             }
             const after = await stateAcrossAppends(source, snapshot, wait, file)
             return after === "current" ? result : refuseSnapshot(after)

@@ -103,11 +103,12 @@ export class UserTurnAcceptanceUnresolvedError extends Error {
   }
 }
 
-/** A frame of a Send a release before write receipts recorded handled, of which Dispatch holds no
- *  acceptance by this session, where Dispatch's thread of the Send, or the host's record of its
- *  words (`HandledSendWords`, "unread"), cannot be read: whether the host has the Send stays
- *  undecided until both can, so the frame stays unresolved, with no card and no turn, and each
- *  redelivery reads again. A host that reports held Sends reports it held while it stays so. */
+/** A frame of a Send a release before write receipts recorded handled, where the host's record of
+ *  its words (`HandledSendWords`, "unread") cannot be read, or, where Dispatch holds no acceptance
+ *  of the attempt by this session, Dispatch's thread of the Send cannot: whether the host has the
+ *  Send stays undecided until a read can tell, so the frame stays unresolved, with no card and no
+ *  turn, and each redelivery reads again. A host that reports held Sends reports it held while it
+ *  stays so. */
 export class UserTurnUndecidedError extends UserTurnAcceptanceUnresolvedError {}
 
 /** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
@@ -921,18 +922,17 @@ async function recoveryStep(
  * receipts handled, whose words a row of the host's record holds or whose attempt Dispatch holds
  * answered with the cannot-tell reason, returns "cannot-tell": whether the host has the Send
  * cannot be told, so no turn, card or handoff follows, and the host answers the attempt with its
- * cannot-tell reply (`handledTurn`); one whose words the host's record cannot read where Dispatch
- * holds the attempt never accepted rejects with UserTurnUndecidedError, a kind of unresolved
- * acceptance. Unresolved
- * acceptance rejects with UserTurnAcceptanceUnresolvedError: no card or native action, and no
- * wait beyond this call but the attempt's turn at its owner (`actOnAttempt`), which the accept
- * holds throughout. A frame of an attempt this session holds a reservation of recovers it
- * (`recoveredUserTurn`); any other frame of an attempt not yet handled makes a fresh accept
- * (`freshUserTurn`), which states the host's bridge's hold where that hold covers the frame's
- * wait (`waitedBehindBridge`). An accepted turn comes with the frame's claim on the attempt's
- * handoff, taken before the owner lets go, which ends with the frame (`handoffEnds`); a frame
- * whose turn finds another frame's claim leaves the attempt to that frame and rejects as
- * unresolved, saying nothing, so the listener sends it again once that frame is done.
+ * cannot-tell reply (`handledTurn`); one whose words the host's record cannot read rejects with
+ * UserTurnUndecidedError, a kind of unresolved acceptance. Unresolved acceptance rejects with
+ * UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call but
+ * the attempt's turn at its owner (`actOnAttempt`), which the accept holds throughout. A frame of
+ * an attempt this session holds a reservation of recovers it (`recoveredUserTurn`); any other
+ * frame of an attempt not yet handled makes a fresh accept (`freshUserTurn`), which states the
+ * host's bridge's hold where that hold covers the frame's wait (`waitedBehindBridge`). An accepted
+ * turn comes with the frame's claim on the attempt's handoff, taken before the owner lets go, which
+ * ends with the frame (`handoffEnds`); a frame whose turn finds another frame's claim leaves the
+ * attempt to that frame and rejects as unresolved, saying nothing, so the listener sends it again
+ * once that frame is done.
  */
 export function acceptUserTurn(
   options: UserTurnAcceptOptions & {
@@ -1152,12 +1152,13 @@ async function freshUserTurn(
  * handed over, or of one a stop ended it on before it accepted it. Where Dispatch holds this
  * session's acceptance of the attempt made without a write receipt, which only such a release
  * makes, it is the person's turn where Dispatch and the host's record of the words show the Send
- * never reached the host, and "cannot-tell" where they show that whether it did cannot be told
- * (`handledSendOutcome`). Where Dispatch holds no acceptance of it, the unaccepted path decides
- * (`unacceptedHandledTurn`). Else undefined, and the frame keeps its card. The Send becomes the
- * turn however long ago Dispatch opened its attempt: the listener's stream brings a frame back only
- * within its duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), and the
- * host holds it to no bound of its own. A failure to read Dispatch keeps the card.
+ * never reached the host, "cannot-tell" where they show that whether it did cannot be told, and it
+ * stays unresolved where the host's record cannot be read (`handledSendOutcome`). Where Dispatch
+ * holds no acceptance of it, the unaccepted path decides (`unacceptedHandledTurn`). Else
+ * undefined, and the frame keeps its card. The Send becomes the turn however long ago Dispatch
+ * opened its attempt: the listener's stream brings a frame back only within its duplicate window
+ * (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), and the host holds it to no bound of its
+ * own. A failure to read Dispatch keeps the card.
  */
 async function handledTurn(
   options: UserTurnAcceptOptions,
@@ -1206,7 +1207,8 @@ async function handledTurn(
     );
     if (outcome === "turn") return { delivery, turn, receipt: "legacy" };
     return outcome;
-  } catch {
+  } catch (error) {
+    if (error instanceof UserTurnUndecidedError) throw error;
     return undefined;
   }
 }
@@ -1266,10 +1268,7 @@ async function unacceptedHandledTurn(
     case "row":
       return "cannot-tell";
     case "unread":
-      throw new UserTurnUndecidedError(
-        delivery,
-        new Error("this session's record of the Send's words cannot be read")
-      );
+      throw wordsUnread(delivery);
     case "unmatchable":
       return undefined;
   }
@@ -1322,7 +1321,10 @@ export function handledAttemptOutcome(
  * attempt with no answer at all may have reached the host before its process died, so for either
  * the host's own record decides (`HandledSendRecovery.words`): no row of the words makes the turn,
  * and a row of them, which nothing ties to the Send, makes it one that cannot be told. A record
- * that cannot be read, or can match nothing of the Send, keeps the card.
+ * that cannot be read leaves the frame unresolved (`UserTurnUndecidedError`), as on the
+ * unaccepted path: a card could show the Send a second time, and nothing yet tells whether it
+ * never reached the host, so each redelivery reads again until a read decides it. A Send the
+ * record can match nothing of keeps the card.
  */
 async function handledSendOutcome(
   thread: MessageRead,
@@ -1344,9 +1346,19 @@ async function handledSendOutcome(
     case "row":
       return "cannot-tell";
     case "unread":
+      throw wordsUnread(delivery);
     case "unmatchable":
       return undefined;
   }
+}
+
+/** The frame of `delivery` stays undecided: the host's record of the Send's words cannot be read
+ *  (`HandledSendWords`, "unread"). */
+function wordsUnread(delivery: DispatchDelivery): UserTurnUndecidedError {
+  return new UserTurnUndecidedError(
+    delivery,
+    new Error("this session's record of the Send's words cannot be read")
+  );
 }
 
 /**

@@ -1617,7 +1617,7 @@ test("a read whose transcript's times keep moving without growth is refused at t
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
   expect(warnings[0]).toBe(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's 1500 ms wait`,
+    `${TRANSCRIPT_READ_FAILED} — the transcript's times kept moving during indexing while its size did not grow, past the read's 1500 ms wait`,
   )
   expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
   expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -1639,8 +1639,8 @@ test("a read whose transcript is replaced while it indexes is refused at once wi
   expect(await source.read()).toBeUndefined()
   expect(calls).toBe(1)
   expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toStartWith(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  expect(warnings[0]).toBe(
+    `${TRANSCRIPT_READ_FAILED} — the transcript was replaced during indexing: its path names another file`,
   )
   const next = await source.read()
   expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
@@ -1678,8 +1678,8 @@ test("a read whose cached transcript is replaced after it is opened is refused a
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript was replaced during indexing: its path names another file`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -1733,12 +1733,34 @@ test("a read whose transcript is truncated while it indexes is refused at once w
   expect(await source.read()).toBeUndefined()
   expect(calls).toBe(1)
   expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toStartWith(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  expect(warnings[0]).toBe(
+    `${TRANSCRIPT_READ_FAILED} — the transcript was truncated during indexing: it is shorter than at the last look`,
   )
   const next = await source.read()
   if (next === undefined) throw new Error("Expected the truncated transcript")
   expect([...next.messages]).toEqual([])
+  expect(warnings).toHaveLength(1)
+})
+
+// A rewrite in place that keeps the file's size moves its times and changes its anchored bytes,
+// which no later look can clear, so the read fails at once with a warning that says so, and the
+// next read indexes the rewritten file from its start.
+test("a read whose transcript is rewritten in place while it indexes is refused at once with a warning, and the next read indexes the rewritten file", async () => {
+  const rows = [user("u1", null, "FIRST"), user("u2", "u1", "SECOND")]
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls !== 1) return
+    writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+    moveTimes(path)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toEqual([
+    `${TRANSCRIPT_READ_FAILED} — the transcript was rewritten in place during indexing: its anchored bytes changed`,
+  ])
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
   expect(warnings).toHaveLength(1)
 })
 
@@ -1782,8 +1804,8 @@ test("a read whose transcript shrinks between the end check's two stats is refus
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript was truncated during indexing: it is shorter than at the last look`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -1823,8 +1845,8 @@ test("a read whose index pass ends short of the size it began with is refused at
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript's reads ended during indexing short of the size the pass began with`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -2008,8 +2030,8 @@ test("a read whose row-identity index's times keep moving without growth while i
     const read = await source.read()
     expect(read).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the row-identity index's times kept moving during indexing while its size did not grow, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
     )
     expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
     expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -2059,7 +2081,7 @@ test("a read whose row-identity index changes for a second before it settles and
     expect(firstPassAt).toBe(1_000)
     expect(passes).toBe(51)
     expect(warnings).toEqual([
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+      `${TRANSCRIPT_READ_FAILED} — the transcript's times kept moving during indexing while its size did not grow, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
     ])
     expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
     expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -3308,6 +3330,76 @@ test("a session's person words are its user rows' text and each input taken mid-
   await expect(
     transcript.readClaudeNativeSendTexts(configDir, "0c3b6f6e-0000-4000-8000-000000000002"),
   ).rejects.toThrow("could not be found")
+})
+
+/** A transcript of one user row, "before the append", for a read of the person's words. */
+async function oneRowTranscript() {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, `${JSON.stringify(user("u1", null, "before the append"))}\n`)
+  return { configDir, path }
+}
+
+const appendedWords = `${JSON.stringify(user("u2", "u1", "the appended row"))}\n`
+
+// Claude Code appends its rows while the plugin reads a Send's words. A stat inside an append
+// finds the file's times moved at the size the pass began with, which the pass cannot tell from a
+// rewrite in place; the read indexes the file once more, and that pass finds the append done.
+test("a read of the person's words whose end check lands inside an append reads the transcript once more and answers the appended row too", async () => {
+  const { configDir, path } = await oneRowTranscript()
+  const realStat = fs.stat
+  let stats = 0
+  const spy = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (args[0] === path) {
+      stats += 1
+      // The first pass's end check stats the file as the append starts, and again once it is done.
+      if (stats === 1) moveTimes(path)
+      if (stats === 2) appendFileSync(path, appendedWords)
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  try {
+    expect(await transcript.readClaudeNativeSendTexts(configDir, SESSION)).toEqual([
+      { at: AT, text: "before the append" },
+      { at: AT, text: "the appended row" },
+    ])
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+// A file whose times move without growth at each pass's end check may be rewritten in place, which
+// no look clears: the read fails after its one re-read, and never looks a third time.
+test("a read of the person's words whose transcript keeps changing in place fails after one re-read", async () => {
+  const { configDir, path } = await oneRowTranscript()
+  const realStat = fs.stat
+  const realOpen = fs.open
+  let stats = 0
+  let opens = 0
+  const stated = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    // Each pass's end check stats the file twice, and finds its times moved at the first.
+    if (args[0] === path && ++stats % 2 === 1) moveTimes(path)
+    return realStat(...args)
+  }) as typeof fs.stat)
+  const opened = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path) opens += 1
+    return realOpen(...args)
+  })
+  try {
+    await expect(transcript.readClaudeNativeSendTexts(configDir, SESSION)).rejects.toThrow(
+      "the transcript's times moved during indexing while its size did not grow",
+    )
+    expect(opens).toBe(2)
+  } finally {
+    stated.mockRestore()
+    opened.mockRestore()
+  }
 })
 
 // The one rule the transcript follower and the reader both place a row by, given the chain's last
