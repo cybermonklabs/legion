@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # no-user-config.test.sh: holds bazel/bun/no-user-config.sh, which every Bun command of the
-# repository rules of bazel/bun/repositories.bzl runs under, to a planted user configuration. It is
-# run by //bazel/bun:no_user_config_test under with-tools.sh: in the sandbox with no network, with
-# the declared Bun first on PATH, and with BUN_INSTALL_CACHE_DIR naming a writable copy of the
-# install cache of tools/moves/internal/tsbridge's bun.lock (the carry_typescript tool).
+# repository rules of bazel/bun/repositories.bzl runs through, to a planted user. It is run by
+# //bazel/bun:no_user_config_test under with-tools.sh: in the sandbox with no network, with the
+# declared Bun first on PATH, and with BUN_INSTALL_CACHE_DIR naming a writable copy of the install
+# cache of tools/moves/internal/tsbridge's bun.lock (the carry_typescript tool).
 #
-# The planted user has a .bunfig.toml in both $HOME and $XDG_CONFIG_HOME that turns Bun's install
-# cache off. A frozen install of tsbridge's bun.lock can then only fetch, and the sandbox reaches no
-# registry. Each case runs that install, as the repository rules run it, in fresh copies of the
-# project and of the cache:
-# - control: as the planted user, it fails and installs no TypeScript. Were it to pass, the planted
-#   file would have no effect and the other cases would show nothing, so the test fails;
-# - with HOME alone pointed away from the planted user, the file in XDG_CONFIG_HOME still reaches
-#   the install, which fails: a no-user-config.sh that set HOME alone would fail the next case;
-# - under no-user-config.sh, the planted user's environment around it, the install passes and
-#   installs TypeScript from the cache.
+# Each case is the frozen install of tsbridge's bun.lock that the repository rules run, in fresh
+# copies of the project and of the cache. With the cache it passes offline; a setting that turns the
+# cache off or moves it makes it fetch, and the sandbox reaches no registry, so it fails. The planted
+# user holds one such setting on each route a caller's environment can carry one to Bun:
+# - bunfig: a .bunfig.toml in $HOME and in $XDG_CONFIG_HOME, [install.cache] disable = true;
+# - bun-options: BUN_OPTIONS=--config=<a .bunfig.toml that disables the cache>;
+# - npmrc: NPM_CONFIG_USERCONFIG and npm_config_userconfig naming an .npmrc with cache=false;
+# - bash-env: BASH_ENV naming a startup file that moves BUN_INSTALL_CACHE_DIR to an empty directory,
+#   which a bash that starts the install reads first.
+# For each route alone, its control runs the install as the planted user (through `bash -c` for
+# bash-env) and must fail, or the route had no effect and the test shows nothing. Then the install
+# runs as the repository rules run it, no-user-config.sh executed directly with the cache named
+# after its directory, inside the planted user's whole environment, and must pass and install
+# TypeScript: so a no-user-config.sh that let any route through fails here.
 set -euo pipefail
 
 fail() {
@@ -25,51 +29,68 @@ fail() {
 script=$PWD/bazel/bun/no-user-config.sh
 project=tools/moves/internal/tsbridge
 cache=${BUN_INSTALL_CACHE_DIR:?the carry_typescript tool names the install cache in BUN_INSTALL_CACHE_DIR}
-command -v bun >/dev/null || fail "no bun on PATH"
+bun=$(command -v bun) || fail "no bun on PATH"
 [ -x "$script" ] || fail "no executable $script"
 
 user=$TEST_TMPDIR/user
-mkdir -p "$user/config"
-for planted in "$user/.bunfig.toml" "$user/config/.bunfig.toml"; do
-  printf '[install.cache]\ndisable = true\n' >"$planted"
-done
+mkdir -p "$user/config" "$user/empty-cache"
+disabled='[install.cache]
+disable = true
+'
+printf '%s' "$disabled" >"$user/.bunfig.toml"
+printf '%s' "$disabled" >"$user/config/.bunfig.toml"
+printf '%s' "$disabled" >"$user/options.bunfig.toml"
+printf 'cache=false\n' >"$user/.npmrc"
+printf 'export BUN_INSTALL_CACHE_DIR=%q\n' "$user/empty-cache" >"$user/bash-env.sh"
 
-# run <name> <command...>: runs the frozen install in a fresh copy of the project, with a fresh copy
-# of the cache as BUN_INSTALL_CACHE_DIR and the planted user's HOME and XDG_CONFIG_HOME, through
-# <command...> (none, `env HOME=...`, or no-user-config.sh), and prints the copy's directory. Its
-# own status is the install's.
-run() {
-  local name=$1 dir
-  shift
-  dir=$TEST_TMPDIR/$name
+# copy <name>: fresh copies of the project and of the cache under $TEST_TMPDIR/<name>, printed.
+copy() {
+  local dir=$TEST_TMPDIR/$1
   mkdir -p "$dir/project"
   cp "$project/package.json" "$project/bun.lock" "$dir/project/"
   cp -R "$cache" "$dir/cache"
   printf '%s\n' "$dir"
-  (
-    cd "$dir/project"
-    HOME=$user XDG_CONFIG_HOME=$user/config XDG_CACHE_HOME=$user/cache BUN_INSTALL_CACHE_DIR=$dir/cache \
-      "$@" bun install --frozen-lockfile --ignore-scripts >"$dir/out" 2>&1
-  )
 }
 
 installed() {
   [ -f "$1/project/node_modules/typescript/lib/typescript.js" ]
 }
 
-if dir=$(run control); then
-  fail "the frozen install as the planted user passed, so its .bunfig.toml had no effect and this test shows nothing: $(cat "$dir/out")"
-fi
-! installed "$dir" || fail "the frozen install as the planted user failed but installed TypeScript"
-echo "control: as the planted user, the frozen install fails: $(tail -n 1 "$dir/out")"
+# control <route> <NAME=value...> -- <launcher...>: the install as the planted user with that
+# route's variables, through <launcher...> (none, or `bash -c`), must fail.
+control() {
+  local route=$1 dir
+  shift
+  local variables=()
+  while [ "$1" != -- ]; do
+    variables+=("$1")
+    shift
+  done
+  shift
+  dir=$(copy "control-$route")
+  if (cd "$dir/project" && env BUN_INSTALL_CACHE_DIR="$dir/cache" "${variables[@]}" "$@" \
+    "$bun" install --frozen-lockfile --ignore-scripts >"$dir/out" 2>&1); then
+    fail "$route: the install as the planted user passed, so this route had no effect and the test shows nothing: $(cat "$dir/out")"
+  fi
+  ! installed "$dir" || fail "$route: the install as the planted user failed but installed TypeScript"
+  echo "control $route: as the planted user, the install fails: $(tail -n 1 "$dir/out")"
+}
 
-if dir=$(run home-only env HOME="$TEST_TMPDIR/home-only/home"); then
-  fail "with HOME alone pointed away, the planted XDG_CONFIG_HOME/.bunfig.toml did not reach the install, so this test cannot tell a script that sets HOME alone: $(cat "$dir/out")"
-fi
-echo "home-only: with HOME alone pointed away, the planted XDG_CONFIG_HOME file still fails the install"
+control bunfig HOME="$user" XDG_CONFIG_HOME="$user/config" --
+control bun-options HOME="$TEST_TMPDIR/control-home" BUN_OPTIONS="--config=$user/options.bunfig.toml" --
+control npmrc HOME="$TEST_TMPDIR/control-home" NPM_CONFIG_USERCONFIG="$user/.npmrc" npm_config_userconfig="$user/.npmrc" --
+control bash-env HOME="$TEST_TMPDIR/control-home" BASH_ENV="$user/bash-env.sh" -- bash -c 'exec "$@"' bash
 
-dir=$(run isolated bash "$script" "$TEST_TMPDIR/isolated/home") ||
-  fail "under no-user-config.sh the frozen install failed, so the planted user's configuration reached it: $(cat "$TEST_TMPDIR/isolated/out")"
-installed "$dir" || fail "under no-user-config.sh the install passed and installed no TypeScript"
-echo "isolated: under no-user-config.sh the frozen install passes from the cache"
+dir=$(copy isolated)
+(
+  cd "$dir/project"
+  env HOME="$user" XDG_CONFIG_HOME="$user/config" XDG_CACHE_HOME="$user/cache" \
+    BUN_OPTIONS="--config=$user/options.bunfig.toml" \
+    NPM_CONFIG_USERCONFIG="$user/.npmrc" npm_config_userconfig="$user/.npmrc" \
+    BASH_ENV="$user/bash-env.sh" BUN_INSTALL_CACHE_DIR="$user/empty-cache" \
+    "$script" "$dir/home" "BUN_INSTALL_CACHE_DIR=$dir/cache" DO_NOT_TRACK=1 -- \
+    "$bun" install --frozen-lockfile --ignore-scripts >"$dir/out" 2>&1
+) || fail "through no-user-config.sh the install failed, so a planted user's setting reached it: $(cat "$dir/out")"
+installed "$dir" || fail "through no-user-config.sh the install passed and installed no TypeScript: $(cat "$dir/out")"
+echo "isolated: through no-user-config.sh, inside the planted user's whole environment, the install passes from the cache"
 echo "no-user-config.test.sh: passed"
