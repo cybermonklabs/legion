@@ -305,6 +305,7 @@ go_test(
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
+        "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
@@ -856,4 +857,15 @@ go_test(
 go_srcs(
     name = "guards_go_srcs",
     deps = [":listener"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
 )
