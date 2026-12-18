@@ -34,7 +34,7 @@ import (
 // under, with an acknowledgement reply of `$JS.ACK.`, which nats.go reads the record's metadata
 // from, and sends its heartbeats and flow control on the consumer's deliver subject, an inbox
 // nats.go made for it, `_INBOX.<id>`; nats.go takes the replies to its requests on
-// `_INBOX.<id>.<token>` (nats.go v1.56.1-0.20261214110948-3817e088bf1f nats.go, NewInbox and initNewResp). So the relay drops a
+// `_INBOX.<id>.<token>` (nats.go v1.55.0 nats.go, NewInbox and initNewResp). So the relay drops a
 // MSG or an HMSG whose reply is a `$JS.ACK.` subject or whose subject is an `_INBOX.` subject of two
 // tokens. It returns the URL a client connects to it on, which is target's with the relay's
 // address.
