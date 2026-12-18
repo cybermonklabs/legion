@@ -1,10 +1,7 @@
 kind: Changed
 body: |-
-  The waiting line follows Dispatch's delivery rank. Without a current decision, the daemon asks
-  Dispatch for a new decision. It still starts the issues that the last decision ranks, in that
-  decision's order. It starts no issue that the last decision does not rank. `legion state`
-  reports the last decision. While that decision is not current, it also reports why and since
-  when, in `admission.rank.unread`.
+  The waiting line follows Dispatch's delivery rank. The daemon starts nothing from the line
+  without a current decision. `legion state` reports the last decision and why it cannot be used.
   The slots summary counts holders below the first slot waiter using that decision, and without
   a current decision it says that the count waits for Dispatch's delivery rank decision, and
   `admission.slots` and the tick notice carry no `belowFirstWaiting`. The daemon contract entry
