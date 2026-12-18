@@ -135,26 +135,53 @@ type editCostRendering struct {
 	layout   *Layout
 }
 
-// renderingOf is doc's whole render, failing t where it does not render.
+// renderingOf is doc's whole render, failing t where it does not render, with its layout's records
+// measured (measureRendering).
 func renderingOf(t testing.TB, doc *Node) editCostRendering {
 	t.Helper()
 	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	return editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+	r := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+	measureRendering(t, r, doc)
+	return r
+}
+
+// measureRendering measures the records of r's layout from doc, the document r renders, where the
+// tree's layout measures them on the first read that needs them (the probe's MeasureBlocks), so
+// every primitive reads them; a tree whose render records them needs nothing.
+func measureRendering(t testing.TB, r editCostRendering, doc *Node) {
+	t.Helper()
+	measure := primitive(t, editCostProbe(t), "MeasureBlocks", func(string, *Layout, func(int) (*Node, error)) error { return nil })
+	if err := measure(r.markdown, r.layout, func(index int) (*Node, error) { return doc.Children[index], nil }); err != nil {
+		t.Fatalf("measure the layout's blocks: %v", err)
+	}
+}
+
+// layoutsAlike reports whether two layouts record one document alike, markdown being its
+// rendering and doc its tree: reflect.DeepEqual where the render records every value, sameLayout
+// where the tree's layouts measure their records on the first read (layout_records_test.go).
+var layoutsAlike = func(_ testing.TB, got, want *Layout, _ string, _ *Node) bool {
+	return reflect.DeepEqual(got, want)
 }
 
 // renderingAfter is the rendering of change.next, a change to the document r renders: the room's
-// Layout.Splice of the change where it splices, the whole render where it declines; false where
-// the new document does not render (a change that deletes its only block).
-func renderingAfter(r editCostRendering, change blockChange) (editCostRendering, bool) {
+// Layout.Splice of the change where it splices, the whole render where it declines, its records
+// measured either way; false where the new document does not render (a change that deletes its
+// only block).
+func renderingAfter(t testing.TB, r editCostRendering, change blockChange) (editCostRendering, bool) {
+	t.Helper()
 	markdown, offsets, layout, ok := r.layout.Splice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
-	if ok {
-		return editCostRendering{markdown: markdown, offsets: offsets, layout: layout}, true
+	if !ok {
+		var err error
+		if markdown, offsets, layout, err = RenderWithLayout(change.next); err != nil {
+			return editCostRendering{}, false
+		}
 	}
-	markdown, offsets, layout, err := RenderWithLayout(change.next)
-	return editCostRendering{markdown: markdown, offsets: offsets, layout: layout}, err == nil
+	next := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+	measureRendering(t, next, change.next)
+	return next, true
 }
 
 // touchedBlocks is the indexes in change.next of the blocks change changed or inserted.
@@ -286,7 +313,7 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 		}
 		measures(t, name, r)
 		for _, change := range editCostChanges(t, doc, mint) {
-			next, ok := renderingAfter(r, change)
+			next, ok := renderingAfter(t, r, change)
 			if !ok {
 				continue
 			}
@@ -408,7 +435,7 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 			t.Fatalf("16,385 headings measure %+v; want counted above %d", size, MaxDocumentElements)
 		}
 		measures(t, "16,385 headings", r)
-		next, ok := renderingAfter(r, newBlockChanger(doc, "changed", "heading 8,000 changed").keep(8_000).replace(edited(doc.Children[8_000])).done())
+		next, ok := renderingAfter(t, r, newBlockChanger(doc, "changed", "heading 8,000 changed").keep(8_000).replace(edited(doc.Children[8_000])).done())
 		if !ok {
 			t.Fatal("the document with one heading edited does not render")
 		}
@@ -1267,7 +1294,7 @@ func TestSpliceEqualsTheWholeRender(t *testing.T) {
 			}
 			t.Errorf("%s: (spliced %v) differs from the whole render at byte %d:\n  got: %q\n whole: %q", name, ok, at, excerpt(markdown, at), excerpt(want, at))
 		}
-		if !reflect.DeepEqual(layout, wantLayout) {
+		if !layoutsAlike(t, layout, wantLayout, want, change.next) {
 			t.Errorf("%s: (spliced %v) layout %+v; the whole render records %+v", name, ok, layout, wantLayout)
 		}
 		if !reflect.DeepEqual(offsets, wantOffsets) {
@@ -1324,7 +1351,7 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 			continue
 		}
 		want, wantOffsets, wantLayout, err := RenderWithLayout(row.change.next)
-		if err != nil || markdown != want || !reflect.DeepEqual(layout, wantLayout) || !reflect.DeepEqual(offsets, wantOffsets) {
+		if err != nil || markdown != want || !layoutsAlike(t, layout, wantLayout, want, row.change.next) || !reflect.DeepEqual(offsets, wantOffsets) {
 			t.Errorf("%s: the splice answers %q, %+v, %+v; the whole render %q, %+v, %+v (%v)", row.name, markdown, layout, offsets, want, wantLayout, wantOffsets, err)
 			continue
 		}
@@ -1396,7 +1423,7 @@ func checkRoomCommit(t *testing.T, row string, doc *Node, change blockChange, de
 	if markdown != want {
 		t.Errorf("the room's splice answers %q; the whole render %q", markdown, want)
 	}
-	if !reflect.DeepEqual(layout, wantLayout) {
+	if !layoutsAlike(t, layout, wantLayout, want, change.next) {
 		t.Errorf("the room's splice records %+v; the whole render %+v", layout, wantLayout)
 	}
 	if !reflect.DeepEqual(offsets, wantOffsets) {
@@ -2012,7 +2039,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 			doc := identified(row.doc)
 			r := renderingOf(t, doc)
 			before := check(t, row.name+", before the write", r)
-			next, ok := renderingAfter(r, row.change(doc))
+			next, ok := renderingAfter(t, r, row.change(doc))
 			if !ok {
 				t.Fatal("the written document does not render")
 			}
@@ -2114,7 +2141,7 @@ func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
 			doc := identified(row.doc)
 			r := renderingOf(t, doc)
 			check(t, row.name+", before the write", r)
-			next, ok := renderingAfter(r, row.change(doc))
+			next, ok := renderingAfter(t, r, row.change(doc))
 			if !ok {
 				t.Fatal("the written document does not render")
 			}
@@ -2520,7 +2547,7 @@ func TestTheBlocksSinceEqualsDocumentSince(t *testing.T) {
 		r := renderingOf(t, shape.tree)
 		check(t, shape.name, shape.tree, r.layout)
 		for _, change := range editCostChanges(t, shape.tree, mint) {
-			if next, ok := renderingAfter(r, change); ok {
+			if next, ok := renderingAfter(t, r, change); ok {
 				check(t, shape.name+": "+change.name, change.next, next.layout)
 			}
 		}

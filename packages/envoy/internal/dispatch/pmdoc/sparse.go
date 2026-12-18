@@ -238,7 +238,8 @@ func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent
 
 // heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout
 // describes their original live indexes, which stand-ins keep when an operation moves them;
-// a replacement has no live index and a deletion leaves no stand-in to consult.
+// a replacement has no live index and a deletion leaves no stand-in to consult. A layout whose
+// records are not measured (MeasureBlocks) cannot say, so an unfilled stand-in is refused.
 func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {
 	for _, block := range doc.Children {
 		if !block.Unfilled() {
@@ -247,12 +248,16 @@ func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {
 		if l == nil {
 			return fmt.Errorf("%w: the staged elements of an unread block need its layout", ErrStandIn)
 		}
+		records := l.measuredRecords()
+		if records == nil {
+			return fmt.Errorf("%w: the staged elements of an unread block need its layout's measured blocks", ErrStandIn)
+		}
 		index, _ := block.LiveIndex()
-		at, found := slices.BinarySearchFunc(l.uncreatable, int32(index), func(record blockElements, index int32) int {
+		at, found := slices.BinarySearchFunc(records.uncreatable, int32(index), func(record blockElements, index int32) int {
 			return int(record.block - index)
 		})
 		if found {
-			for _, element := range l.uncreatable[at].elements {
+			for _, element := range records.uncreatable[at].elements {
 				present[element] = true
 			}
 		}

@@ -168,7 +168,7 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := validateRemoval(doc, out, target); err != nil {
+	if err := validateChanged(out, target[0]); err != nil {
 		return nil, err
 	}
 	return out, nil

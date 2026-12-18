@@ -109,6 +109,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 		var written, back []*Node
 		layout := newLayout(32)
 		layout.measuredBlocks, layout.emptyRootAttrs = true, true
+		records := &blockRecords{}
 		for index := range rng.IntN(24) + 1 {
 			want := cloneNode(palette[rng.IntN(len(palette))])
 			EnsureBlockIDs(want)
@@ -123,11 +124,12 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 			back = append(back, nodes...)
 			record := blockRecord{flags: blockReadsBack}
 			stored := recordStored(want, nodes, &record)
-			layout.blocks = append(layout.blocks, record)
+			records.blocks = append(records.blocks, record)
 			layout.ends = append(layout.ends, uint32(index+1))
 			layout.flags = append(layout.flags, 0)
-			layout.appendStored(index, stored)
+			records.appendStored(index, stored)
 		}
+		layout.records = heldRecords(records)
 		wh, rh, _, _, _, readBlocks := layout.storedSequence()
 		for _, aside := range []bool{false, true} {
 			ignore := skip{}
@@ -180,6 +182,8 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s after render: %v", name, err)
 		}
+		measureLayout(t, previous, from, before)
+		measureLayout(t, markdown, now, after)
 		base, err := RefuseMisreadStored(before, previous, after, markdown)
 		if err != nil {
 			t.Fatalf("%s base: %v", name, err)
@@ -209,7 +213,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 		if !ok {
 			return
 		}
-		if spliced != markdown || !reflect.DeepEqual(next, now) {
+		if spliced != markdown || !sameLayout(t, next, now, markdown, after) {
 			t.Fatalf("%s: splice records differ from fresh render", name)
 		}
 		compare("spliced records", next, before, after)
@@ -299,6 +303,7 @@ func TestStoredReadbackZeroNodeInventory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		measureLayout(t, markdown, layout, shape.tree)
 		written := asWritten(shape.tree)
 		for index, block := range written.Children {
 			own := layout.blockMarkdown(markdown, index)

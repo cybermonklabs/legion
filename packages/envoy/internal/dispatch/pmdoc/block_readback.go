@@ -65,8 +65,9 @@ func tablePads(block *Node) bool {
 // readBackPadding is the cells the parser pads reading each top-level block's own rendering,
 // spanless and as written, as the render that recorded l counted them (blockPaddingCounts).
 func (l *Layout) readBackPadding() (spanless, written []int) {
-	spanless, written = make([]int, len(l.blocks)), make([]int, len(l.blocks))
-	for index, record := range l.blocks {
+	blocks := l.recorded().blocks
+	spanless, written = make([]int, len(blocks)), make([]int, len(blocks))
+	for index, record := range blocks {
 		spanless[index], written[index] = int(record.spanless), int(record.written)
 	}
 	return spanless, written
@@ -111,7 +112,7 @@ func (l *Layout) keptPadding(runs []BlockRun) (spanless, written int, ok bool) {
 			continue
 		}
 		for index := old; index < old+run.Blocks; index++ {
-			record := l.blocks[index]
+			record := l.recorded().blocks[index]
 			if record.spanless < 0 || record.written < 0 {
 				return 0, 0, false
 			}
@@ -184,7 +185,7 @@ func (l *Layout) RefuseMisreadWrite(before, after *Node, runs []BlockRun) error 
 // caller holding only those blocks runs on a whole read of its own. before and after need hold
 // only the blocks runs touched; their other entries are counted, never read.
 func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) bool {
-	if l == nil || len(l.ends) != len(before.Children) || len(l.blocks) != len(l.ends) {
+	if l == nil || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
 		return false
 	}
 	if len(runs) == 0 || runs[0].Edit != BlockKept && runs[0].Edit != BlockChanged {
@@ -205,7 +206,7 @@ func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) 
 	// read-back may, and that refusal is the verdict, so the whole check answers it. Include the
 	// parse's recorded padding: literal HTML can emit a table absent from the node-level count.
 	padding := 0
-	for _, record := range l.blocks {
+	for _, record := range l.recorded().blocks {
 		if record.spanless < 0 {
 			return false
 		}
@@ -252,7 +253,7 @@ func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
 // whole read-back: where decided is false, Layout.ReadsBack reads after back whole, which a caller
 // holding only the blocks runs touched does on a whole read of its own.
 func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (readsBack, decided bool) {
-	if l == nil || len(l.ends) != len(before.Children) || len(l.blocks) != len(l.ends) {
+	if l == nil || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
 		return false, false
 	}
 	touched, ok := l.touchedBlocks(runs)
@@ -268,7 +269,7 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 	for _, run := range runs {
 		if run.Edit == BlockKept {
 			for index := old; index < old+run.Blocks; index++ {
-				kept = kept && l.blocks[index].flags&blockReadsBack != 0
+				kept = kept && l.recorded().blocks[index].flags&blockReadsBack != 0
 			}
 		}
 		if run.Edit != BlockInserted {
@@ -320,7 +321,7 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 // copied into no new node and dropped by no half, as AgreeWithReadBack leaves one: the read-back
 // of such a block refuses, so the answer is doc as it was.
 func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
-	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) || len(l.blocks) != len(l.ends) {
+	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
 		return nil, false
 	}
 	if first < 0 || last >= len(doc.Children) || last < first {
@@ -389,12 +390,13 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 // every block outside the window is read from; the two windows differ by what the write added to
 // the document's block count, and beforeLast is first-1 where the write changed no block of it.
 func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*Node, bool) {
-	if first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(l.blocks) {
+	blocks := l.recorded().blocks
+	if first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(blocks) {
 		return nil, false
 	}
 	labels := l.footnoteKeys()
 	padding := 0
-	for index, record := range l.blocks {
+	for index, record := range blocks {
 		if index >= first && index <= beforeLast {
 			continue
 		}
@@ -427,7 +429,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 // markdown's and these are top-level blocks. known is whether before reads back at all, as
 // ReadBack of the whole document answers it.
 func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
-	if l == nil || !l.measuredBlocks {
+	if l == nil || !l.measuredBlocks || !l.BlocksMeasured() {
 		return staleSpreads(before)
 	}
 	return l.staleSpreadsIn(before, 0, len(before.Children)-1)

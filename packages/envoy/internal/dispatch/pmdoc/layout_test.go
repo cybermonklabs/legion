@@ -109,7 +109,7 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 			name, runs, at, excerpt(got, at), excerpt(want, at))
 		return true
 	}
-	if !reflect.DeepEqual(gotLayout, wantLayout) || layoutSize(gotLayout) != layoutSize(wantLayout) {
+	if !sameLayout(t, gotLayout, wantLayout, got, next) || layoutSize(gotLayout) != layoutSize(wantLayout) {
 		t.Errorf("%s: Splice of %v answered layout %+v (%d bytes), the whole render records %+v (%d bytes)",
 			name, runs, gotLayout, layoutSize(gotLayout), wantLayout, layoutSize(wantLayout))
 	}
@@ -945,7 +945,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), func(index int) (*Node, error) { return next.Children[index], nil })
-		if !ok || got != want || !reflect.DeepEqual(gotLayout, wantLayout) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
+		if !ok || got != want || !sameLayout(t, gotLayout, wantLayout, want, next) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
 			t.Errorf("Splice with no offsets answered %q, %+v, offsets %+v (%v); want %q, %+v, offsets %+v", got, gotLayout, gotOffsets, ok, want, wantLayout, wantOffsets[1:2])
 		}
 	})
@@ -986,11 +986,18 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	// The layout holds each block's end, flags, measure and required schema
-	// version it needs (layoutBlockBytes), the ask attributes of each of the two blocks holding
-	// an ask block, and the layout's own fields, beside the few bytes it keeps for the blocks
-	// that define a footnote label, charge span cells or hold an element this build cannot
-	// create yet, which this fixture's typed blocks do.
+	// Before a read measures its records, the layout holds each block's end and flags and its own
+	// fields, beside the few bytes it keeps for the blocks that define a footnote label, charge span
+	// cells or hold text the renderer writes as it stands: what a room keeps of it.
+	unmeasured := 5*(int(unsafe.Sizeof(uint32(0)))+1) + int(unsafe.Sizeof(Layout{}))
+	if size := layoutSize(layout); size < unmeasured || size > unmeasured+256 {
+		t.Errorf("the unmeasured layoutSize = %d, want %d and at most 256 bytes more: each block's end and flags and the layout's own fields", size, unmeasured)
+	}
+	// Measured, it also holds each block's measure and the schema version it needs
+	// (layoutBlockBytes) and the ask attributes of each of the two blocks holding an ask block,
+	// beside the few bytes it keeps for the blocks that hold an element this build cannot create
+	// yet, which this fixture's typed blocks do.
+	measureLayout(t, markdown, layout, doc)
 	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{}))
 	if size := layoutSize(layout); size < want || size > want+256 {
 		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)

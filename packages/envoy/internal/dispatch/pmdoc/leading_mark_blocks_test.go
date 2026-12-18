@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +85,8 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	measureLayout(t, previous, from, before)
+	measureLayout(t, markdown, now, after)
 	if !from.measuredBlocks || !now.measuredBlocks || from.wholeParseRefuses() || now.wholeParseRefuses() {
 		t.Fatal("ordinary content marks require a whole parse")
 	}
@@ -105,7 +106,7 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 	}
 	runs := []BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockChanged, Blocks: 1}}
 	spliced, _, next, ok, cause, _ := from.AgentSplice(previous, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
-	if !ok || cause != "" || spliced != markdown || !reflect.DeepEqual(next, now) {
+	if !ok || cause != "" || spliced != markdown || !sameLayout(t, next, now, markdown, after) {
 		t.Fatalf("splice differs from whole rendering: ok=%v cause=%q", ok, cause)
 	}
 	whole, err := RefuseMisreadStored(before, previous, after, markdown)
@@ -141,23 +142,26 @@ func TestBlockScansRespectTheLeadingMarkPosition(t *testing.T) {
 		{"\ufeff\ufeff---", ask, "\ufeff:::ask{#hidden}\nQuestion?\n:::"},
 	} {
 		markdown := strings.Join(chunks, "\n\n") + "\n"
-		layout := &Layout{}
+		records := &blockRecords{}
 		carry := blockCarry{}
 		end := 0
+		var ends []uint32
 		for index, own := range chunks {
 			if index > 0 {
 				end += 2
 			}
 			end += len(own)
-			layout.ends = append(layout.ends, uint32(end))
-			carry = layout.recordCarry(index, carry, own)
+			ends = append(ends, uint32(end))
+			carry = records.recordCarry(index, carry, own)
 		}
+		layout := &Layout{ends: ends, records: heldRecords(records)}
 		got, err := layout.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		want, wholeErr := mentions.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		if err != nil || wholeErr != nil || !slices.Equal(got, want) {
 			t.Fatalf("%q: block mentions %+v (%v), whole %+v (%v)", markdown, got, err, want, wholeErr)
 		}
-		if got, want := layout.QuestionBlocks(), QuestionBlocks(markdown); !slices.Equal(got, want) {
+		if got, ok := layout.QuestionBlocks(); !ok || !slices.Equal(got, QuestionBlocks(markdown)) {
+			want := QuestionBlocks(markdown)
 			t.Fatalf("%q: block questions %+v, whole %+v", markdown, got, want)
 		}
 	}

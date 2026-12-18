@@ -393,12 +393,22 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if keepIndexes {
 		next.sources = l.sources
 	}
-	keptStored := keepIndexes && len(l.stored) > 0 && !runsTouchSorted(runs, l.stored, func(r blockStored) int32 { return r.block })
-	switch {
-	case keptStored:
-		next.stored = l.stored
-	case len(l.stored) > 0:
-		next.stored = make([]blockStored, 0, len(l.stored))
+	// A splice of a layout whose records are measured carries them into the new layout and
+	// measures the blocks it renders; a splice of one whose records are not reads none of them and
+	// answers a layout whose records are not measured either (MeasureBlocks), so a room's
+	// keystrokes pay nothing for them.
+	oldRecords := l.measuredRecords()
+	var records *blockRecords
+	keptStored := false
+	if oldRecords != nil {
+		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
+		keptStored = keepIndexes && len(oldRecords.stored) > 0 && !runsTouchSorted(runs, oldRecords.stored, func(r blockStored) int32 { return r.block })
+		switch {
+		case keptStored:
+			records.stored = oldRecords.stored
+		case len(oldRecords.stored) > 0:
+			records.stored = make([]blockStored, 0, len(oldRecords.stored))
+		}
 	}
 	s := &splicer{
 		l:           l,
@@ -407,6 +417,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		read:        read,
 		r:           &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
 		next:        next,
+		old:         oldRecords,
+		records:     records,
 		touched:     change.touched,
 		moved:       change.moved,
 		agent:       agent,
@@ -465,7 +477,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if !keptLabels {
 		next.labelsFold = foldedLabels(next.FootnoteLabels())
 	}
-	// The new document's measure is its own (Layout.measure), and an agent edit's splice
+	// The new document's flags are its own (Layout.recordStructure), and an agent edit's splice
 	// declines a document whose blocks read otherwise than their own bytes (AgentSplice).
 	next.measuredBlocks = !next.holdsFlaggedBlock()
 	if agent && !next.measuredBlocks {
@@ -481,8 +493,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.labels = exactLabelRecords(next.labels)
-	if len(next.stored) == 0 {
-		next.stored = nil
+	if records != nil {
+		if len(records.stored) == 0 {
+			records.stored = nil
+		}
+		next.records = heldRecords(records)
+	} else {
+		next.records = &layoutRecords{}
 	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into

@@ -9,17 +9,22 @@ var ErrUnknownBlockType = errors.New("unknown typed block")
 
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
+// RetypeBlock is a copy of doc in which the paragraph or typed block carrying blockID is a typed
+// block of typeName with attributes. doc is a plain tree its caller has validated none of, so the
+// whole copy is held to the schema and to the elements this build may create
+// (validateWholeTransform).
 func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
-	return retypeBlock(doc, nil, blockID, typeName, attributes)
+	return retypeBlock(doc, blockID, typeName, attributes, validateWholeTransform)
 }
 
-// RetypeBlock is RetypeBlock over d's validated tree, reading staged elements of unread stand-ins
-// from d's layout when d validates a sparse document.
+// RetypeBlock is RetypeBlock over d's validated tree, validating only the block it changes and
+// reading staged elements of unread stand-ins from d's layout when d validates a sparse document
+// (validateChangedTransform).
 func (d ValidDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*Node, error) {
-	return retypeBlock(d.doc, d.layout, blockID, typeName, attributes)
+	return retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
 }
 
-func retypeBlock(doc *Node, layout *Layout, blockID, typeName string, attributes map[string]any) (*Node, error) {
+func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any, validate transformCheck) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
 	}
@@ -56,10 +61,7 @@ func retypeBlock(doc *Node, layout *Layout, blockID, typeName string, attributes
 	}
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
 	replaceNodeAtPath(out, targetPath, retyped)
-	if err := validateChanged(out, targetPath[0]); err != nil {
-		return nil, err
-	}
-	if err := refuseUncreatableInLayout(out.Children[targetPath[0]:targetPath[0]+1], func() *Node { return doc }, layout); err != nil {
+	if err := validate(out, doc, targetPath[0]); err != nil {
 		return nil, err
 	}
 	return out, nil

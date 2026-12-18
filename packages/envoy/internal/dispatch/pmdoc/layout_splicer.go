@@ -20,7 +20,11 @@ type splicer struct {
 	read     func(index int) (*Node, error)
 	r        *renderer
 	next     *Layout
-	markers  listMarkers
+	// old is the old layout's records and records the new layout's, both nil where the old
+	// layout's records are not measured (MeasureBlocks): the splice then reads and writes none, and
+	// the new layout's are measured by the first read that needs them.
+	old, records *blockRecords
+	markers      listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -50,9 +54,9 @@ type splicer struct {
 	// keptSources says the new layout took the old one's source records whole, since the change
 	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them.
 	keptSources bool
-	// keptStored says the new layout shares the old layout's immutable stored slice while no
-	// rendered block adds to it and no block index moved. A rendered block that adds an entry or a
-	// list-marker rerender copies the prefix before writing (unshareStored).
+	// keptStored says the new layout's records share the old layout's immutable stored slice
+	// while no rendered block adds to it and no block index moved. A rendered block that adds an
+	// entry or a list-marker rerender copies the prefix before writing (unshareStored).
 	keptStored bool
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
@@ -229,7 +233,6 @@ func (s *splicer) keepRun(from, to int) bool {
 		}
 		s.next.ends = append(s.next.ends, uint32(int(s.l.ends[index])+shift))
 		s.next.flags = append(s.next.flags, flags)
-		s.next.since = append(s.next.since, s.l.since[index])
 		if charge := s.charge(index); charge > 0 {
 			s.next.charges = append(s.next.charges, blockCharge{block: int32(at), cells: int32(charge)})
 		}
@@ -293,12 +296,12 @@ func (s *splicer) unshareStored(before int) {
 		return
 	}
 	s.keptStored = false
-	at, _ := slices.BinarySearchFunc(s.l.stored, int32(before), func(record blockStored, target int32) int {
+	at, _ := slices.BinarySearchFunc(s.old.stored, int32(before), func(record blockStored, target int32) int {
 		return int(record.block - target)
 	})
-	dst := make([]blockStored, at, len(s.l.stored)+1)
-	copy(dst, s.l.stored[:at])
-	s.next.stored = dst
+	dst := make([]blockStored, at, len(s.old.stored)+1)
+	copy(dst, s.old.stored[:at])
+	s.records.stored = dst
 	s.atStored = at
 }
 
@@ -373,7 +376,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if cells > 0 {
 		s.next.spanCells += cells
 	}
-	s.next.appendRendered(written, flags, r.b.Len(), cells)
+	s.next.appendRendered(flags, r.b.Len(), cells)
 	own := s.measure(written, start)
 	// The block's own parse defines the labels the block it stands for defined, and none where it
 	// stands for none (G4).
@@ -393,35 +396,37 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 }
 
 // measure records what the splice measured of the block it has just written, whose bytes start at
-// start: the record, in the slot Layout.appendRendered left for it, the uncreatable elements, the
-// question blocks and the carried state a whole render records for it. It answers those bytes. The
+// start, where the old layout's records are measured: the record, the uncreatable elements, the
+// question blocks and the carried state MeasureBlocks records for it. It answers those bytes. The
 // labels a rendered block defines are recorded where it is rendered (splicer.render).
 func (s *splicer) measure(written *Node, start int) string {
-	index := len(s.next.ends) - 1
 	own := string(s.r.b.Bytes()[start:])
+	if s.records == nil {
+		return own
+	}
+	index := len(s.next.ends) - 1
 	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
-	s.next.blocks[index] = record
+	s.records.blocks = append(s.records.blocks, record)
+	s.records.since = append(s.records.since, int32(DocumentSince(written)))
 	if s.keptStored {
 		if stored.nonEmpty() {
 			s.unshareStored(index)
-			s.next.appendStored(index, stored)
+			s.records.appendStored(index, stored)
 		}
 	} else {
-		s.next.appendStored(index, stored)
+		s.records.appendStored(index, stored)
 	}
-	s.next.recordUncreatable(index, written)
-	s.next.recordApproval(index, written)
-	s.scan = s.next.recordCarry(index, s.scan, own)
+	s.records.recordUncreatable(index, written)
+	s.records.recordApproval(index, written)
+	s.scan = s.records.recordCarry(index, s.scan, own)
 	return own
 }
 
-// carry takes old block old's record, labels, uncreatable elements, question blocks and carried
-// state into the new layout, under the index the new document gives the block, markdown being the
-// block's own bytes. A block the change made the document's first, or left no longer first, is
-// measured again: front matter is recognised there and nowhere else, so its bytes read otherwise.
-// A kept block the writer rule marks keeps its node as written (blockMarked), and its narrowed
-// flag is decided again where the block after it changed (splicer.follow) or its place as the
-// document's first did.
+// carry takes old block old's labels and narrowed-rule node into the new layout, and its records
+// where the old layout's are measured (carryRecords), under the index the new document gives the
+// block, markdown being the block's own bytes. A kept block the writer rule marks keeps its node
+// as written (blockMarked), and its narrowed flag is decided again where the block after it
+// changed (splicer.follow) or its place as the document's first did.
 //
 // The labels are read through a cursor (atLabels) rather than a scan of every definition block:
 // a splice carries its kept blocks in document order, and the layout keeps the labels in that
@@ -429,23 +434,8 @@ func (s *splicer) measure(written *Node, start int) string {
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	s.follow(old, markdown == "")
-	var stored blockStored
-	if !s.keptStored {
-		if taken := takeBlock(s.l.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
-			stored = taken[0]
-		}
-	}
-	if old < len(s.l.blocks) {
-		record := s.l.blocks[old]
-		if (old == 0) != (index == 0) {
-			if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == int(index) {
-				record, stored = measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
-			}
-		}
-		s.next.blocks = append(s.next.blocks, record)
-		if !s.keptStored {
-			s.next.appendStored(int(index), stored)
-		}
+	if s.records != nil {
+		s.carryRecords(old, index, markdown)
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
@@ -467,8 +457,34 @@ func (s *splicer) carry(old int, markdown string) {
 			s.pending, s.pendingOld, s.pendingNode = int(index), old, marked.node
 		}
 	}
-	for _, elements := range takeBlock(s.l.uncreatable, &s.atElements, func(record blockElements) int32 { return record.block }, old) {
-		s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
+}
+
+// carryRecords takes old block old's record, stored readings, uncreatable elements, question
+// blocks, carried state and approval readings into the new layout's records, under index. A block
+// the change made the document's first, or left no longer first, is measured again: front matter
+// is recognised there and nowhere else, so its bytes read otherwise.
+func (s *splicer) carryRecords(old int, index int32, markdown string) {
+	var stored blockStored
+	if !s.keptStored {
+		if taken := takeBlock(s.old.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
+			stored = taken[0]
+		}
+	}
+	if old < len(s.old.blocks) {
+		record := s.old.blocks[old]
+		if (old == 0) != (index == 0) {
+			if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == int(index) {
+				record, stored = measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
+			}
+		}
+		s.records.blocks = append(s.records.blocks, record)
+		s.records.since = append(s.records.since, s.old.since[old])
+		if !s.keptStored {
+			s.records.appendStored(int(index), stored)
+		}
+	}
+	for _, elements := range takeBlock(s.old.uncreatable, &s.atElements, func(record blockElements) int32 { return record.block }, old) {
+		s.records.uncreatable = append(s.records.uncreatable, blockElements{block: index, elements: elements.elements})
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))

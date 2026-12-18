@@ -52,7 +52,7 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 		got := renderingOf(t, original)
 		want := renderingOf(t, normalized)
 		renders++
-		if got.markdown != want.markdown || !reflect.DeepEqual(got.offsets, want.offsets) || !reflect.DeepEqual(got.layout, want.layout) {
+		if got.markdown != want.markdown || !reflect.DeepEqual(got.offsets, want.offsets) || !layoutsAlike(t, got.layout, want.layout, got.markdown, original) {
 			t.Fatalf("original and normalized whole renders differ: %q, %+v, %+v; want %q, %+v, %+v",
 				got.markdown, got.offsets, got.layout, want.markdown, want.offsets, want.layout)
 		}

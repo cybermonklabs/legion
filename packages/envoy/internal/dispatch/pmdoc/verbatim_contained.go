@@ -27,7 +27,7 @@ import (
 // byte.
 //
 // The layout decides the flag where it renders a block: a whole render for every block it marks
-// (Layout.measure), a splice for each marked block it renders, for each kept marked block whose
+// (Layout.recordStructure), a splice for each marked block it renders, for each kept marked block whose
 // follower the splice changed, which it reads again from its retained rendering and its retained
 // node as written, and for a kept block whose place as the document's first the splice changed
 // (splicer.decide). Two places keep the writer rule alone, since the parse of a block alone cannot
@@ -281,27 +281,4 @@ func foldedLabels(labels []string) bool {
 		held[key] = label
 	}
 	return false
-}
-
-// storedBlockBytes is the bytes of the top-level block index in markdown, a stored rendering,
-// from the start of the line its block starts on to the start of the next block's line, the
-// blank line between them included, which SameRendering takes off. starts are the source starts
-// of markdown's own parse; a block that starts at no byte of it is held by none.
-func storedBlockBytes(markdown string, starts []int, index int) (string, bool) {
-	if index >= len(starts) || starts[index] < 0 {
-		return "", false
-	}
-	to := len(markdown)
-	if index+1 < len(starts) && starts[index+1] >= 0 {
-		to = startOfLine(markdown, starts[index+1])
-	}
-	return markdown[startOfLine(markdown, starts[index]):to], true
-}
-
-// startOfLine is the first byte of the line position stands on.
-func startOfLine(markdown string, position int) int {
-	for position > 0 && markdown[position-1] != '\n' {
-		position--
-	}
-	return position
 }

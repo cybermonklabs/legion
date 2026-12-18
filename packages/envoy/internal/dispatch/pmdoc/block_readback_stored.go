@@ -82,12 +82,12 @@ func (s blockStored) nonEmpty() bool {
 	return len(s.found) > 0 || len(s.spreads) > 0 || len(s.read) > 0 || len(s.writtenSpreads) > 0
 }
 
-func (l *Layout) appendStored(index int, stored blockStored) {
+func (records *blockRecords) appendStored(index int, stored blockStored) {
 	if !stored.nonEmpty() {
 		return
 	}
 	stored.block = int32(index)
-	l.stored = append(l.stored, stored)
+	records.stored = append(records.stored, stored)
 }
 
 // StoredVerdictFromBlocks accepts exactly the stale differences RefuseMisreadStored excuses,
@@ -119,8 +119,8 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 				// A carried found slice belongs to the same unchanged block, including its ids and
 				// unwritten attributes. Written fingerprints alone cannot prove Node.Equal here.
 				if len(known.spreads) > 0 {
-					carried = make(map[*misread]bool, len(from.stored))
-					for _, record := range from.stored {
+					carried = make(map[*misread]bool, len(from.recorded().stored))
+					for _, record := range from.recorded().stored {
 						if len(record.found) > 0 {
 							carried[&record.found[0]] = true
 						}
@@ -130,7 +130,7 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 		}
 		excused := entry.id != "" && (known.same[sameMisread{entry.id, entry.differs}] || known.keptSpread(entry, before, after))
 		if !excused && entry.id != "" && entry.spreadAlone && known.spreads[entry.id] {
-			for _, record := range l.stored {
+			for _, record := range l.recorded().stored {
 				if len(record.found) > 0 && carried[&record.found[0]] {
 					for _, kept := range record.found {
 						if kept.id == entry.id && kept.differs == entry.differs {
@@ -158,7 +158,7 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 }
 
 func (l *Layout) storedGuard() string {
-	if l == nil || !l.measuredBlocks || len(l.blocks) != len(l.ends) {
+	if l == nil || !l.measuredBlocks || len(l.recorded().blocks) != len(l.ends) {
 		return "unmeasured blocks"
 	}
 	if !l.emptyRootAttrs {
@@ -169,7 +169,7 @@ func (l *Layout) storedGuard() string {
 	}
 	var padding, reads, written int64
 	unaligned := false
-	for index, block := range l.blocks {
+	for index, block := range l.recorded().blocks {
 		if block.flags&blockPaddingRefused != 0 {
 			return "spans past budget"
 		}
@@ -193,11 +193,11 @@ func (l *Layout) storedGuard() string {
 }
 
 func (l *Layout) writtenBlock(index int) bool {
-	return len(l.blocks) == 1 || l.flags[index]&blockEmptyParagraph == 0
+	return len(l.recorded().blocks) == 1 || l.flags[index]&blockEmptyParagraph == 0
 }
 
 func (l *Layout) storedAligned() bool {
-	for index, block := range l.blocks {
+	for index, block := range l.recorded().blocks {
 		if l.writtenBlock(index) && block.c != 1 {
 			return false
 		}
@@ -207,7 +207,7 @@ func (l *Layout) storedAligned() bool {
 
 func (l *Layout) storedMisreadHint() int {
 	total := 0
-	for _, record := range l.stored {
+	for _, record := range l.recorded().stored {
 		if l.writtenBlock(int(record.block)) {
 			total += len(record.found)
 		}
@@ -217,7 +217,7 @@ func (l *Layout) storedMisreadHint() int {
 
 func (l *Layout) eachStoredMisread(yield func(misread) bool) {
 	if l.storedAligned() {
-		for _, record := range l.stored {
+		for _, record := range l.recorded().stored {
 			if l.writtenBlock(int(record.block)) {
 				for _, entry := range record.found {
 					if !yield(entry) {
@@ -231,7 +231,7 @@ func (l *Layout) eachStoredMisread(yield func(misread) bool) {
 	written, back, indexes, _, _, _ := l.storedSequence()
 	_, unpaired := fingerprintAlignment(written, back, false)
 	for _, index := range unpaired {
-		record := l.blocks[indexes[index]]
+		record := l.recorded().blocks[indexes[index]]
 		kind := record.typ + " unpaired"
 		if !yield(misread{id: record.id, differs: kind, kind: kind}) {
 			return
@@ -243,10 +243,11 @@ func (l *Layout) eachStoredMisread(yield func(misread) bool) {
 // fingerprint and spread slots are its written ones, so they need no second retained copy.
 func (l *Layout) storedSequence() (written, back []storedFingerprint, indexes []int, slots, readSlots [][]storedSpread, readBlocks []int) {
 	at := 0
-	for index, block := range l.blocks {
+	records := l.recorded()
+	for index, block := range records.blocks {
 		var stored blockStored
-		if at < len(l.stored) && int(l.stored[at].block) == index {
-			stored = l.stored[at]
+		if at < len(records.stored) && int(records.stored[at].block) == index {
+			stored = records.stored[at]
 			at++
 		}
 		if l.writtenBlock(index) {
@@ -272,7 +273,7 @@ func (l *Layout) storedSequence() (written, back []storedFingerprint, indexes []
 func (l *Layout) storedSpreadIDs() map[string]bool {
 	ids := make(map[string]bool)
 	if l.storedAligned() {
-		for _, stored := range l.stored {
+		for _, stored := range l.recorded().stored {
 			for _, id := range stored.spreads {
 				ids[id] = true
 			}
@@ -286,8 +287,8 @@ func (l *Layout) storedSpreadIDs() map[string]bool {
 		if written[i].hv == back[j].hv {
 			continue
 		}
-		if indexes[i] == readBlocks[j] && l.blocks[indexes[i]].c == 1 {
-			for _, record := range l.stored {
+		if indexes[i] == readBlocks[j] && l.recorded().blocks[indexes[i]].c == 1 {
+			for _, record := range l.recorded().stored {
 				if int(record.block) == indexes[i] {
 					for _, id := range record.spreads {
 						ids[id] = true

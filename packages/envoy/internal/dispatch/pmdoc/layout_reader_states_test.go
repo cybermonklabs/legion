@@ -40,13 +40,14 @@ func TestALayoutKeepsEachTextReadersStateApart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		measureLayout(t, markdown, layout, before)
 		checkReaderStates(t, step.name+", before", markdown, layout)
 		spliced, _, splicedLayout, ok := layout.Splice(markdown, offsets, changedRuns(3, []int{0}), func(index int) (*Node, error) { return after.Children[index], nil })
 		if !ok {
 			t.Fatalf("%s: the commit declined", step.name)
 		}
 		checkReaderStates(t, step.name+", after", spliced, splicedLayout)
-		if want, _, wantLayout, err := RenderWithLayout(after); err != nil || spliced != want || !reflect.DeepEqual(splicedLayout, wantLayout) {
+		if want, _, wantLayout, err := RenderWithLayout(after); err != nil || spliced != want || !sameLayout(t, splicedLayout, wantLayout, want, after) {
 			t.Errorf("%s: the splice answers %q; the whole render %q (%v)", step.name, spliced, want, err)
 		}
 	}
@@ -57,7 +58,8 @@ func TestALayoutKeepsEachTextReadersStateApart(t *testing.T) {
 // front matter stands before it.
 func checkReaderStates(t *testing.T, name, markdown string, layout *Layout) {
 	t.Helper()
-	if got, want := layout.QuestionBlocks(), QuestionBlocks(markdown); !slices.Equal(got, want) || len(want) != 1 || want[0].ID != "q1" {
+	if got, ok := layout.QuestionBlocks(); !ok || !slices.Equal(got, QuestionBlocks(markdown)) || len(got) != 1 || got[0].ID != "q1" {
+		want := QuestionBlocks(markdown)
 		t.Errorf("%s: the blocks declare %+v; the whole read %+v, want the ask block q1 alone", name, got, want)
 	}
 	origins := text.NewOrigins("https://dispatch.example.com")

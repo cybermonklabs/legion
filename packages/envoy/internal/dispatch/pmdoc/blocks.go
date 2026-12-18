@@ -171,7 +171,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := validateRemoval(d.doc, out, path); err != nil {
+	if err := validateRemoval(d.doc, out, path, len(kept)); err != nil {
 		if len(kept) > 0 {
 			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, err)
 		}
@@ -681,7 +681,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := validateRemoval(doc, out, removePath); err != nil {
+	if err := validateRemoval(doc, out, removePath, 0); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -916,14 +916,15 @@ func typeHoldsBlocks(typeName string) bool {
 // (typedContentError), since the caller wrote its new end, so a reading the insert leaves before
 // another block, or a block the type does not hold, is refused (ErrSchema). A block whose type
 // holds no blocks is ErrHoldsNoBlocks, naming it, and an id the tree does not carry
-// ErrTargetNotFound. The zero ValidDocument wants a document.
+// ErrTargetNotFound, or ErrStandIn over a sparse document (missingBlock). The zero ValidDocument
+// wants a document.
 func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*Node, error)) (out, fragment *Node, err error) {
 	if d.doc == nil {
 		return nil, nil, wantsDocument("InsertInto")
 	}
 	path, _, ok := findBlock(d.doc, blockID)
 	if !ok {
-		return nil, nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return nil, nil, missingBlock(d.doc, blockID)
 	}
 	holder := nodeAtPath(d.doc, path)
 	if !typeHoldsBlocks(holder.Type) {

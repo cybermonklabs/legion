@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"fmt"
 	"slices"
 )
 
@@ -19,7 +18,7 @@ func (d ValidDocument) BlockRemoval(blockID string, held map[string]struct{}) ([
 	}
 	path, _, ok := findBlock(d.doc, blockID)
 	if !ok {
-		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return nil, missingBlock(d.doc, blockID)
 	}
 	if block := nodeAtPath(d.doc, path); len(keptBlocks(block, held)) > 0 {
 		return path, nil

@@ -201,12 +201,13 @@ func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 // (measuredBlocks): one holding a block of text the renderer writes as it stands that does not
 // read back at its place (blockVerbatimText) - an unterminated `<!--` takes the blocks after it
 // into its HTML block, a front-matter node holding `- one` joins the list after it - and one
-// whose first block opens front matter its own bytes leave open.
+// whose first block opens front matter its own bytes leave open. So is one whose records are not
+// measured (MeasureBlocks), which say nothing yet of where its whole parse refuses.
 func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
 	if l == nil || len(l.ends) == 0 {
 		return nil, fmt.Errorf("%w: the layout records no block", ErrSchema)
 	}
-	if !l.measuredBlocks || l.wholeParseRefuses() {
+	if !l.measuredBlocks || !l.BlocksMeasured() || l.wholeParseRefuses() {
 		return parseRenderingWhole(markdown, l, touched)
 	}
 	keys := l.footnoteKeys()
@@ -243,7 +244,7 @@ func (l *Layout) wholeParseRefuses() bool {
 		return true
 	}
 	var padding int64
-	for _, record := range l.blocks {
+	for _, record := range l.recorded().blocks {
 		if record.flags&blockReadsBack == 0 {
 			return true
 		}

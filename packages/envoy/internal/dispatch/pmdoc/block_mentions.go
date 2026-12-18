@@ -238,12 +238,12 @@ type blockQuestion struct {
 
 // recordCarry records what the scan carries into top-level block index, whose own bytes are own,
 // and the question blocks the block declares there, and answers what the scan carries out of it.
-func (l *Layout) recordCarry(index int, carry blockCarry, own string) blockCarry {
+func (records *blockRecords) recordCarry(index int, carry blockCarry, own string) blockCarry {
 	if carry.carries() {
-		l.carried = append(l.carried, blockCarried{block: int32(index), carry: carry})
+		records.carried = append(records.carried, blockCarried{block: int32(index), carry: carry})
 	}
 	for _, question := range QuestionBlocks(carry.questionText(own, index == 0)) {
-		l.questions = append(l.questions, blockQuestion{block: int32(index), question: question})
+		records.questions = append(records.questions, blockQuestion{block: int32(index), question: question})
 	}
 	return carry.after(own, index == 0)
 }
@@ -258,10 +258,10 @@ func (l *Layout) recordCarry(index int, carry blockCarry, own string) blockCarry
 func (s *splicer) carryScan(old, index int, markdown string) {
 	if s.scan == s.carriedAt(old) && (old == 0) == (index == 0) {
 		if s.scan.carries() {
-			s.next.carried = append(s.next.carried, blockCarried{block: int32(index), carry: s.scan})
+			s.records.carried = append(s.records.carried, blockCarried{block: int32(index), carry: s.scan})
 		}
-		for _, declared := range takeBlock(s.l.questions, &s.atQuestions, func(record blockQuestion) int32 { return record.block }, old) {
-			s.next.questions = append(s.next.questions, blockQuestion{block: int32(index), question: declared.question})
+		for _, declared := range takeBlock(s.old.questions, &s.atQuestions, func(record blockQuestion) int32 { return record.block }, old) {
+			s.records.questions = append(s.records.questions, blockQuestion{block: int32(index), question: declared.question})
 		}
 		if old+1 < len(s.l.ends) {
 			s.scan = s.carriedAt(old + 1)
@@ -270,51 +270,58 @@ func (s *splicer) carryScan(old, index int, markdown string) {
 		}
 		return
 	}
-	s.scan = s.next.recordCarry(index, s.scan, markdown)
+	s.scan = s.records.recordCarry(index, s.scan, markdown)
 }
 
 // carriedAt walks the sparse records in old-block order, including the next block
 // whose starting state carryScan reads after carrying a kept block.
 func (s *splicer) carriedAt(index int) blockCarry {
-	for s.atCarried < len(s.l.carried) && s.l.carried[s.atCarried].block < int32(index) {
+	for s.atCarried < len(s.old.carried) && s.old.carried[s.atCarried].block < int32(index) {
 		s.atCarried++
 	}
-	if s.atCarried < len(s.l.carried) && s.l.carried[s.atCarried].block == int32(index) {
-		return s.l.carried[s.atCarried].carry
+	if s.atCarried < len(s.old.carried) && s.old.carried[s.atCarried].block == int32(index) {
+		return s.old.carried[s.atCarried].carry
 	}
 	return blockCarry{}
 }
 
 // carriedAt is what the scan carries into top-level block index, as the render that wrote the
-// block recorded it: nothing for the blocks the render carried nothing into (carried).
+// block recorded it: nothing for the blocks the render carried nothing into (carried). A scan
+// reads it only where l's records are measured (scanFrom).
 func (l *Layout) carriedAt(index int) blockCarry {
-	at, found := slices.BinarySearchFunc(l.carried, int32(index), func(held blockCarried, block int32) int {
+	carried := l.recorded().carried
+	at, found := slices.BinarySearchFunc(carried, int32(index), func(held blockCarried, block int32) int {
 		return int(held.block - block)
 	})
 	if !found {
 		return blockCarry{}
 	}
-	return l.carried[at].carry
+	return carried[at].carry
 }
 
 // QuestionBlocks is every question block the document l was recorded with declares, in document
 // order and the first of each id, which is QuestionBlocks of the whole markdown: the union of the
-// declarations the render that wrote each top-level block read of that block's bytes, with no
-// block read again.
-func (l *Layout) QuestionBlocks() []QuestionBlock {
-	if l == nil || len(l.questions) == 0 {
-		return nil
+// declarations the measure of each top-level block read of that block's bytes, with no block read
+// again. ok is false where l is nil or its records are not measured (MeasureBlocks), and the
+// caller reads the markdown itself.
+func (l *Layout) QuestionBlocks() (blocks []QuestionBlock, ok bool) {
+	records := l.measuredRecords()
+	if records == nil {
+		return nil, false
 	}
-	blocks := make([]QuestionBlock, 0, len(l.questions))
-	seen := make(map[string]struct{}, len(l.questions))
-	for _, declared := range l.questions {
+	if len(records.questions) == 0 {
+		return nil, true
+	}
+	blocks = make([]QuestionBlock, 0, len(records.questions))
+	seen := make(map[string]struct{}, len(records.questions))
+	for _, declared := range records.questions {
 		if _, found := seen[declared.question.ID]; found {
 			continue
 		}
 		seen[declared.question.ID] = struct{}{}
 		blocks = append(blocks, declared.question)
 	}
-	return blocks
+	return blocks, true
 }
 
 // Mentions is every mention markdown holds, the rendering l was recorded with, as
@@ -323,10 +330,11 @@ func (l *Layout) QuestionBlocks() []QuestionBlock {
 // block alone from the state the render recorded at the block's start, with their offsets in the
 // document, in document order. The resolver is asked by each block's scan for what that block
 // holds, which is at most what one scan of the whole markdown asks it for, and every error of its
-// is returned. A nil or empty layout, or markdown shorter than its recorded blocks, is scanned
-// whole. Otherwise the caller must supply the rendering this layout describes.
+// is returned. A nil or empty layout, one whose records are not measured (MeasureBlocks), or
+// markdown shorter than its recorded blocks, is scanned whole. Otherwise the caller must supply
+// the rendering this layout describes.
 func (l *Layout) Mentions(markdown string, origins text.Origins, resolver mentions.Resolver) ([]text.Located, error) {
-	if l == nil || len(l.ends) == 0 || int(l.ends[len(l.ends)-1]) > len(markdown) {
+	if l == nil || len(l.ends) == 0 || !l.BlocksMeasured() || int(l.ends[len(l.ends)-1]) > len(markdown) {
 		return mentions.Mentions(markdown, origins, resolver)
 	}
 	located, _, err := l.MentionsIn(markdown, 0, len(l.ends)-1, origins, resolver)
@@ -403,9 +411,10 @@ func (l *Layout) QuestionBlocksIn(markdown string, first, last int) ([]QuestionB
 
 // scanFrom is where a scan of the top-level blocks first to last begins: that block, the state
 // the render recorded at its start, and false where l reads no such range - it records no block,
-// markdown is not the rendering it was recorded with, or the range is not one of its blocks.
+// its records are not measured (MeasureBlocks), markdown is not the rendering it was recorded
+// with, or the range is not one of its blocks.
 func (l *Layout) scanFrom(markdown string, first, last int) (int, blockCarry, bool) {
-	if l == nil || len(l.ends) == 0 || int(l.ends[len(l.ends)-1]) > len(markdown) ||
+	if l == nil || len(l.ends) == 0 || !l.BlocksMeasured() || int(l.ends[len(l.ends)-1]) > len(markdown) ||
 		first < 0 || last < first || last >= len(l.ends) {
 		return 0, blockCarry{}, false
 	}

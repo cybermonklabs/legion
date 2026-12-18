@@ -45,6 +45,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render the 1 MiB document: %v", err)
 	}
+	measureRendering(t, editCostRendering{markdown: markdown, layout: layout}, million)
 
 	// The measured block is one whose children are all text and hold more than 400 bytes, so
 	// its own bytes are a small part of the document around it.
@@ -152,6 +153,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render the 1 MiB document's spliceable blocks: %v", err)
 	}
+	measureRendering(t, editCostRendering{markdown: spliceMarkdown, layout: spliceLayout}, spliceable)
 	at, spliceChanged := -1, (*Node)(nil)
 	for index, block := range spliceable.Children {
 		if spliceChanged = edited(block); spliceChanged != nil {
