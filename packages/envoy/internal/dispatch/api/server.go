@@ -62,10 +62,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
-// Postgres's read it alike, so issueKeyPattern and the near-copy gate's title rule
-// (duplicateTitleKeyPattern) take the same shape from it.
-const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
+// issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored: the shared rule
+// (text.IssueKeyShape), whose number starts at 1 with no leading zero, as Dispatch numbers its
+// issues. Go's regular expressions and Postgres's read it alike, so issueKeyPattern and the
+// near-copy gate's title rule (duplicateTitleKeyPattern) take the same shape from it.
+const issueKeyShape = text.IssueKeyShape
 
 var (
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)

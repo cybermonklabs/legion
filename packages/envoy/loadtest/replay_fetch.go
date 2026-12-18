@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -21,7 +22,12 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+// replayIssueKey is a whole issue key as Dispatch writes one (text.IssueKeyShape).
+var replayIssueKey = regexp.MustCompile(`^` + text.IssueKeyShape + `$`)
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
 // a Dispatch read-only and writes a replay bundle (replay_bundle.go). Every response it needs is
@@ -536,10 +542,11 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
 }
 
-// issueNumber is the integer after the dash of a project's issue key.
+// issueNumber is the integer after the dash of a project's issue key, and an error where key is
+// no issue key of project (replayIssueKey): INFRA-007, infra-1 and legion/INFRA-1 among them.
 func issueNumber(project, key string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimPrefix(key, project+"-"))
-	if err != nil || !strings.HasPrefix(key, project+"-") || n < 1 {
+	if err != nil || !strings.HasPrefix(key, project+"-") || !replayIssueKey.MatchString(key) {
 		return 0, fmt.Errorf("issue key %q is not %s-<number>", key, project)
 	}
 	return n, nil

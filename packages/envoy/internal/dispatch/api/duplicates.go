@@ -94,9 +94,9 @@ const (
 	duplicateMinTerms = 3
 )
 
-// duplicateIssueKeyLexeme matches a lexeme shaped like a Dispatch issue key, lower-cased as a
-// vector holds it.
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^[a-z][a-z0-9_]*-[0-9]+$`)
+// duplicateIssueKeyLexeme matches a lexeme that is a Dispatch issue key (text.IssueKeyShape),
+// lower-cased as a vector holds it.
+var duplicateIssueKeyLexeme = regexp.MustCompile(`^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$`)
 
 // duplicateTitleKeyPattern is an issue key as a title writes it, `ACME-431`, in Postgres's
 // regular expression syntax: the server's issue key shape (issueKeyShape) between word bounds.
