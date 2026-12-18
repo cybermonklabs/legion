@@ -9,8 +9,10 @@ run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.m
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
+  # labeled, unlabeled: merge-window:held gates the tests; another label's run starts no job.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -72,13 +74,12 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
-# run before them; a merge group, the merge bot's dispatch, the daily run and a dispatch of main
-# are never cancelled.
+# A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
+# ref, job and release cancels the one before; groups, the bot, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
 
 permissions:
   contents: read
@@ -88,10 +89,42 @@ env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
+  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
+  gate:
+    if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    outputs:
+      tests: ${{ steps.gate.outputs.tests }}
+      decision: ${{ steps.gate.outputs.decision }}
+      check: ${{ steps.gate.outputs.check }}
+      why: ${{ steps.gate.outputs.why }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/gate.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-gate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-gate-record/gate.json
+          if-no-files-found: error
+          retention-days: 90
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
   # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
   targets:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -99,11 +132,11 @@ jobs:
     permissions:
       contents: read
     outputs:
-      # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
-      # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
+      # Each test job's leg numbers (its strategy.matrix) and each leg's timeout-minutes, by
+      # `<job>-<leg>`. No if: reads either.
       legs: ${{ steps.select.outputs.legs }}
-      # Each leg's timeout-minutes, and its test step's (its limit less setup and the steps after),
-      # by `<job>-<leg>`; read by timeout-minutes alone. No if: reads any output.
+      # And by `<job>-<leg>` each leg's test step limit and, on a run that owes the daily pair, its
+      # daily step's; read by those steps' timeout-minutes alone.
       timeouts: ${{ steps.select.outputs.timeouts }}
       ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
       daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
@@ -221,17 +254,11 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # The pull request's text, then its quality report. The text check keeps its own admission: no
-  # draft or schedule. The report runs on every pull request, a draft too, after the text check
-  # whatever its result, and nothing it does decides this job's result. A dispatch (a named job,
-  # a release comparison, the train or main) starts no pr-title: none of its steps checks anything
-  # there, so such a run starts only its route's jobs. Its name keeps the dispatch's own, so no
-  # check run of a dispatch carries the plain pr-title whether GitHub names the skipped job or not.
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, history fetch 2, base
     # writer 1, which reads git and fetches nothing, report 14, post-report margin 3), plus 5 for
@@ -398,19 +425,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # The arm64 class: every test with neither the x86_64 nor the browser tag. Each leg's steps run
-  # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
-  # other two test jobs, which name them by their anchors. Its matrix is the legs targets says the
-  # selection needs (at most 12, at least one). Step conditions read the part, through
-  # `ci-leg.sh restores`, this job's own step: a leg whose part is empty and whose entry says no
-  # docker (empty=true, a class that selected nothing) skips every restore, install and setup and
-  # runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose
-  # part holds one of that entry's two host-go readers. Where a leg's part needs nothing else a
-  # step provides, the script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64' }}
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -529,14 +547,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-infra, for the infra module's tests that build with the host go:
-      # //packages/envoy/infra:go_vet_darwin here, and host_pulumilive_test's build of the provider
-      # in the x86_64 legs, which compiles the module's Pulumi SDKs. ci-caches.yaml's envoy-infra
-      # fill builds that vet on arm64 and the module's test binaries on x86_64. Without the entry a
-      # host-go build of the same provider (plugin_schema's, which Bazel builds now) compiled the
-      # SDKs from nothing and passed its 900 s timeout in run 49317923722. The key is the fill's and
-      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds one
-      # of those two tests restores it (ci-leg.sh restores).
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
@@ -730,17 +740,10 @@ jobs:
         if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
-  # release-comparison population and the eight Dispatch Playwright targets that run on the host
-  # (tagged leg-prepare:dispatch-host). Its
-  # matrix is the legs targets says the selection needs (at most 15, at least one). Where the
-  # selection holds a test that reads the listener image, its last leg, the image leg, holds every
-  # such test and builds that image for them in its prepare step, so no other leg, nor any job,
-  # waits for the build. A leg whose part is empty skips its setup, as on the arm64 legs.
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -933,8 +936,8 @@ jobs:
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser' }}
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -985,21 +988,16 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
-  # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
-  # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
-  # every route that starts every job, and on no dispatch that names a job or a release; after a
-  # failed job too. It does not run on a cancelled run (`!cancelled()`), except a merge group's
-  # (`always()`): main's queue builds one entry at a time and waits up to 180 minutes for this
-  # check, so a merge group cancelled by hand must still post ci-ok's failure. A re-run attempt of
-  # a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs
-  # attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
-  # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
+  # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
+  # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
+  # still post ci-ok's failure.
+  # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
-    name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1019,7 +1017,7 @@ jobs:
       - *checkout
       - uses: ./.github/actions/setup-bun
       - name: Account for every browser target's rows
-        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+        if: needs.gate.outputs.tests != 'none' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
@@ -1050,4 +1048,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
+          DECISION: ${{ needs.gate.outputs.decision }}
+          CHECK: ${{ needs.gate.outputs.check }}
+          WHY: ${{ needs.gate.outputs.why }}
         run: .github/scripts/ci-ok-judge.sh
