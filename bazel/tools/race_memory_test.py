@@ -1,0 +1,100 @@
+"""The branches of race_memory.py that race-memory-cap.test.sh cannot reach from outside it.
+
+That harness runs the sampler under with-tools.sh around real commands: a peak over the cap, a
+peak under it, a test's own status, a bad cap and a TERM. Two of its fail-closed rules need a walk
+of the process tree that cannot read the tree, which no real command gives, so these cases call
+run() in this process with the walk replaced. The functions the sampling loop reads its numbers
+with are called alone over fixture `/proc/<pid>/status` texts, because a kernel reports `VmHWM` or
+does not (gVisor), and so one of choose_peak's branches cannot be reached on any one kernel.
+"""
+
+import contextlib
+import io
+import signal
+import unittest
+from unittest import mock
+
+import race_memory
+
+
+def run_sampler(argv: list[str], limit_kb: int) -> tuple[int, str]:
+    """run() over argv in this process, sampling every 0.1 s: its status and what it wrote."""
+    out = io.StringIO()
+    with mock.patch.object(race_memory, "SAMPLE_SECONDS", 0.1), contextlib.redirect_stdout(out):
+        status = race_memory.run(argv, limit_kb)
+    return status, out.getvalue()
+
+
+def status_text(name: str, rss: int | None, hwm: int | None, pid: int = 7) -> str:
+    lines = [f"Name:\t{name}", f"Tgid:\t{pid}", f"Pid:\t{pid}"]
+    if hwm is not None:
+        lines.append(f"VmHWM:\t{hwm} kB")
+    if rss is not None:
+        lines.append(f"VmRSS:\t{rss} kB")
+    return "\n".join(lines) + "\n"
+
+
+class UnreadTreeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # run() installs a TERM handler of its own; leave this process's as it found it.
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+    def test_a_run_whose_process_no_walk_read_fails(self) -> None:
+        with mock.patch.object(race_memory, "tree_statuses", return_value=[]):
+            status, out = run_sampler(["sh", "-c", "sleep 0.3"], 8388608)
+        self.assertEqual(status, 1, out)
+        self.assertIn("no walk read the command's process, so the limit was not checked", out)
+
+    def test_a_walk_that_missed_part_of_the_tree_fails_a_passing_run(self) -> None:
+        def unread(pid: int) -> list[int]:
+            raise race_memory.ChildrenUnread(f"pgrep -P {pid} exited 2")
+
+        with (
+            mock.patch.object(race_memory, "children_listed", return_value=False),
+            mock.patch.object(race_memory, "pgrep_children", unread),
+        ):
+            status, out = run_sampler(["sh", "-c", "sleep 0.3"], 8388608)
+        self.assertEqual(status, 1, out)
+        self.assertIn("could not read the command's descendants", out)
+
+
+class ReadingTest(unittest.TestCase):
+    def test_a_name_cannot_forge_a_field(self) -> None:
+        # gVisor writes a name's newline unescaped, so a field can follow it before the real ones.
+        text = "Name:\tevil\nVmHWM:\t99999999 kB\nTgid:\t7\nVmRSS:\t100 kB\n"
+        self.assertIsNone(race_memory.status_kb(text, "VmHWM"))
+        self.assertEqual(race_memory.status_kb(text, "VmRSS"), 100)
+
+    def test_the_peak_is_vmhwm_where_the_kernel_reports_it_and_vmrss_where_it_does_not(self) -> None:
+        self.assertEqual(race_memory.choose_peak(500, 300), (500, "VmHWM"))
+        self.assertEqual(race_memory.choose_peak(None, 300), (300, "VmRSS"))
+
+    def test_a_walk_takes_the_largest_process_not_the_sum(self) -> None:
+        sample = race_memory.summarize(
+            [status_text("go", 100, 900, 7), status_text("docs.test", 400, 600, 8)], 5.0, "TestA"
+        )
+        assert sample is not None
+        self.assertEqual((sample.rss_kb, sample.hwm_kb, sample.comm), (400, 900, "docs.test"))
+
+    def test_a_walk_of_exited_processes_is_no_sample(self) -> None:
+        self.assertIsNone(race_memory.summarize([status_text("zombie", None, None)], 5.0, "none"))
+
+    def test_only_a_vmhwm_peak_warns_of_another_moment(self) -> None:
+        highest = race_memory.Sample(seconds=5.0, rss_kb=400, hwm_kb=None, comm="x", tests="TestA")
+        hwm = race_memory.decision_line(900, "VmHWM", 512, highest)
+        rss = race_memory.decision_line(400, "VmRSS", 256, highest)
+        self.assertIn("another moment", hwm)
+        self.assertNotIn("another moment", rss)
+        self.assertIn("the peak of 400 kB passed the limit of 256 kB", rss)
+
+    def test_a_line_names_tests_up_to_its_cap_and_counts_the_rest(self) -> None:
+        tests = [f"Test{i:04d}" + "x" * 90 for i in range(40)]
+        line = race_memory.named(tests)
+        self.assertLessEqual(len(line.encode()), race_memory.NAMES_BYTES + 64)
+        self.assertRegex(line, r", and \d+ more \(40 in all\)$")
+        self.assertEqual(race_memory.named([]), "none")
+
+
+if __name__ == "__main__":
+    unittest.main()

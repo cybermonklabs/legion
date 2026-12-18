@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Harness for the memory cap of a with_tools_test (race_memory_limit_kb, bazel/tools/defs.bzl):
+# with-tools.sh runs the wrapped test under race_memory.py when LEGION_RACE_MEMORY names it, with
+# the cap RACE_MEM_LIMIT_KB, over stand-in wrapped tests:
+#   over the cap    a test that passes but whose process grows past a low cap fails, naming the cap,
+#                   its peak and the test its framing lines said was running;
+#   under the cap   the same test under a higher cap passes, with its arguments and environment as
+#                   the wrapper was given them, and its output whole, and names its peak;
+#   failing test    a test that fails keeps its own status, under the cap or over it, and a
+#                   signalled one reports as a shell does;
+#   no cap          without LEGION_RACE_MEMORY the test runs alone, unsampled;
+#   bad cap         a cap that is not a number of kB above 0 fails with status 2, and the test
+#                   never runs;
+#   TERM            a deadline's TERM to the whole group leaves the sampler reading: what the test
+#                   writes after it, as a Go test binary's own failure under a deadline, reaches the
+#                   output, and the test's status is the target's.
+#
+# Each case runs the real with-tools.sh and race_memory.py, from a runfiles tree of this harness's
+# own, so with-tools.sh resolves the stand-in as it resolves a target's inner test.
+#
+# Run from anywhere: bash bazel/tools/race-memory-cap.test.sh
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
+PASS=0
+FAIL=0
+check() {
+  if [ "$2" = true ]; then
+    echo "  PASS: $1"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $1"
+    FAIL=$((FAIL + 1))
+  fi
+}
+is() { [ "$1" = "$2" ] && echo true || echo false; }
+contains() { grep -q -- "$2" <<< "$1" && echo true || echo false; }
+summary() {
+  echo
+  echo "Results: $PASS passed, $FAIL failed"
+  [ "$FAIL" -eq 0 ] || exit 1
+  echo "PASS: $1"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+runfiles=$work/runfiles
+mkdir -p "$runfiles/_main/bazel/tools"
+cp "$script_dir/with-tools.sh" "$script_dir/race_memory.py" "$runfiles/_main/bazel/tools/"
+
+# The stand-in wrapped test: a framing line naming a running test, as a rules_go test binary
+# writes one; its arguments and GODEBUG; a line with no newline; then it holds $GROW_MIB MiB written
+# (so resident) for $HOLD seconds, 6 by default, past the sampler's second walk 5 s after its first,
+# and exits $STATUS.
+cat > "$runfiles/_main/grower" <<'SH'
+#!/usr/bin/env bash
+exec python3 -B -c '
+import os, sys, time
+sys.stdout.write("\x16=== RUN   TestNamed\n")
+for arg in sys.argv[1:]:
+    sys.stdout.write("arg: %s\n" % arg)
+sys.stdout.write("GODEBUG: %s\n" % os.environ.get("GODEBUG", "unset"))
+sys.stdout.write("no newline")
+sys.stdout.flush()
+block = b"x" * (int(os.environ["GROW_MIB"]) << 20)
+time.sleep(float(os.environ.get("HOLD", "6")))
+sys.exit(int(os.environ.get("STATUS", "0")))
+' "$@"
+SH
+# The stand-in of a test binary under a deadline: it outlives the TERM and writes its own failure.
+cat > "$runfiles/_main/late" <<'SH'
+#!/usr/bin/env bash
+trap 'echo "written after the TERM"; exit 5' TERM
+echo ready
+while :; do sleep 0.1; done
+SH
+chmod +x "$runfiles/_main/grower" "$runfiles/_main/late"
+
+# capped <wrapped> <cap, or '' for none> <arguments...>: with-tools.sh over the runfile <wrapped>,
+# its merged output in $out and its status in $status.
+capped() {
+  local wrapped=$1 cap=$2
+  shift 2
+  local sampler=()
+  [ -z "$cap" ] || sampler=(LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py "RACE_MEM_LIMIT_KB=$cap")
+  set +e
+  out=$(env -u LEGION_RACE_MEMORY -u RACE_MEM_LIMIT_KB TEST_SRCDIR="$runfiles" \
+    LEGION_WRAPPED_TEST="_main/$wrapped" GODEBUG=checkfinalizers=1 "${sampler[@]}" \
+    bash "$runfiles/_main/bazel/tools/with-tools.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: over the cap"
+GROW_MIB=64 capped grower 32768 -test.run '^TestNamed$$'
+check "a passing test over the cap fails" "$(is "$status" 1)"
+check "names the cap" "$(contains "$out" 'race memory: the limit is 32768 kB (RACE_MEM_LIMIT_KB)')"
+check "names its peak over the cap" "$(contains "$out" 'race memory: the peak of [0-9]* kB passed the limit of 32768 kB')"
+check "names the test running at the highest sample" "$(contains "$out" 'had these tests running: TestNamed\.')"
+
+echo "case: under the cap"
+GROW_MIB=64 capped grower 8388608 -test.run '^TestNamed$$'
+check "the same test under a higher cap passes" "$(is "$status" 0)"
+check "keeps the wrapper's arguments" "$(contains "$out" '^arg: -test.run$')"
+check "keeps the environment" "$(contains "$out" '^GODEBUG: checkfinalizers=1$')"
+check "keeps a line with no newline whole" "$(contains "$out" '^no newline$')"
+check "names its peak" "$(contains "$out" 'race memory: the peak was [0-9]* kB (Vm\(HWM\|RSS\)), the limit 8388608 kB')"
+check "names no breach" "$(is "$(contains "$out" 'passed the limit')" false)"
+
+echo "case: failing test"
+GROW_MIB=1 HOLD=0 STATUS=3 capped grower 8388608
+check "a failing test under the cap keeps its status" "$(is "$status" 3)"
+GROW_MIB=64 HOLD=0 STATUS=3 capped grower 32768
+check "a failing test over the cap keeps its status" "$(is "$status" 3)"
+printf '#!/usr/bin/env bash\nkill -KILL $$\n' > "$runfiles/_main/killed"
+chmod +x "$runfiles/_main/killed"
+capped killed 8388608
+check "a signalled test reports 128 and its signal" "$(is "$status" 137)"
+
+echo "case: no cap"
+GROW_MIB=1 HOLD=0 capped grower '' -test.v
+check "the test passes" "$(is "$status" 0)"
+check "the test ran" "$(contains "$out" '^arg: -test.v$')"
+check "no sampler ran" "$(is "$(contains "$out" 'race memory:')" false)"
+
+echo "case: bad cap"
+for cap in 0 -1 '8 GiB'; do
+  GROW_MIB=1 HOLD=0 capped grower "$cap"
+  check "cap '$cap' fails with status 2" "$(is "$status" 2)"
+  check "cap '$cap' names the variable" "$(contains "$out" 'RACE_MEM_LIMIT_KB is')"
+  check "cap '$cap' runs no test" "$(is "$(contains "$out" '=== RUN')" false)"
+done
+
+echo "case: TERM"
+# The wrapper in a session of its own, as deadline.sh's timeout runs a test in a group of its own,
+# so the TERM to that group reaches the sampler and the test and not this harness.
+setsid env TEST_SRCDIR="$runfiles" LEGION_WRAPPED_TEST=_main/late \
+  LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py RACE_MEM_LIMIT_KB=8388608 \
+  bash -c 'echo "$$" > "$0"; exec bash "$1"' "$work/term.group" "$runfiles/_main/bazel/tools/with-tools.sh" \
+  > "$work/term.out" 2>&1 &
+session=$!
+for _ in $(seq 300); do
+  ! grep -qx ready "$work/term.out" || break
+  sleep 0.1
+done
+kill -TERM -- "-$(cat "$work/term.group")"
+set +e
+wait "$session"
+status=$?
+set -e
+term_out=$(cat "$work/term.out")
+check "the test's output after the TERM reaches the log" "$(contains "$term_out" '^written after the TERM$')"
+check "the sampler reports once the test ends" "$(contains "$term_out" '^race memory: the peak was')"
+check "the target takes the test's status" "$(is "$status" 5)"
+
+summary "race memory cap"
