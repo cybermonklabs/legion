@@ -27,6 +27,8 @@ CI_DOC = yaml.safe_load(CI_TEXT)
 
 OLD_SHA = "1111111111111111111111111111111111111111"
 NEW_SHA = "2222222222222222222222222222222222222222"
+HEAD_SHA = "3333333333333333333333333333333333333333"
+HELD = "merge-window:held"
 EVENT_BASE = "4444444444444444444444444444444444444444"
 NAMED_BASE = "5555555555555555555555555555555555555555"
 GROUP_AHEAD = "6666666666666666666666666666666666666666"
@@ -55,7 +57,8 @@ def dispatch_inputs(document, event, given=None):
 
 
 def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001", pr_number=1,
-                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None):
+                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None, head_sha=HEAD_SHA,
+                 label=None):
     if ref is None:
         ref = {"pull_request": f"refs/pull/{pr_number}/merge",
                "merge_group": f"refs/heads/gh-readonly-queue/main/pr-{pr_number}-{sha}",
@@ -68,9 +71,12 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "sha": sha,
             "run_id": str(run_id),
             "run_attempt": "1",
+            # An event that carries no label reads github.event.label.name as null, as GitHub does.
             "event": {
-                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}},
+                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base},
+                                 "head": {"sha": head_sha}},
                 "merge_group": {"base_sha": group_base},
+                "label": {"name": label},
             },
         },
         "inputs": dispatch_inputs(document, event, inputs),
@@ -87,6 +93,7 @@ def eval_concurrency(document, event, **kwargs):
 
 
 BASE_STEP = "Find the commit this run's change is measured against"
+HISTORY_STEP = "Fetch HEAD's and main's history, without their files"
 
 
 def targets_steps(document):
@@ -201,10 +208,60 @@ class Expressions(unittest.TestCase):
         with self.assertRaises(Refused):
             Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
+    def test_the_pull_request_gate_contexts_are_read(self):
+        context = {"github": {"event": {"action": "labeled", "label": {"name": HELD},
+                                        "pull_request": {"head": {"sha": HEAD_SHA}}}}}
+        evaluator = Evaluator(context)
+        self.assertEqual(evaluator.evaluate("github.event.action"), "labeled")
+        self.assertIs(evaluator.evaluate(f"github.event.label.name == '{HELD}'"), True)
+        self.assertEqual(evaluator.evaluate("github.event.pull_request.head.sha"), HEAD_SHA)
+        self.assertIsNone(Evaluator({"github": {"event": {"label": {"name": None}}}}).evaluate("github.event.label.name"))
+        # The contexts are modelled: a fixture that leaves one out is unresolved, not empty.
+        for expression in ("github.event.action", "github.event.label.name", "github.event.pull_request.head.sha"):
+            with self.assertRaises(Refused):
+                Evaluator({"github": {"event": {"pull_request": {}}}}).evaluate(expression)
+        # Their neighbours stay outside the modelled contexts.
+        with self.assertRaises(Refused):
+            Evaluator(context).evaluate("github.event.label.color")
+
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
+    def test_run_name_titles_a_merge_bot_a_keyed_and_a_plain_dispatch(self):
+        # The merge bot finds its staging run by the exact title `merge-bot check <intent>`
+        # (packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go), and `legion gh`
+        # finds a keyed dispatch's run by the request_id its title holds (recoverDispatch in
+        # packages/daemon/cmd/legion/gh_relay_dispatch.go). The two are either/or: a merge-bot
+        # dispatch's title carries no request_id suffix, even where one is sent.
+        intent, request = "019404f0-0000-7000-8000-000000000001", "0123456789abcdef"
+        ref = "refs/heads/automation/merge-bot/example/1"
+        def title(inputs):
+            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)))
+        for name, inputs, want in (
+            ("a merge-bot dispatch", {"merge-bot-staging": "true", "merge-bot-intent": intent}, "merge-bot check " + intent),
+            ("a merge-bot dispatch that carries a request_id too",
+             {"merge-bot-staging": "true", "merge-bot-intent": intent, "request_id": request}, "merge-bot check " + intent),
+            ("a keyed agent dispatch", {"request_id": request}, "CI · " + request),
+            ("a plain dispatch", {}, ""),
+        ):
+            with self.subTest(name):
+                self.assertEqual(want, title(inputs))
+        # recoverDispatch binds a run whose title holds the attempt's id, and ghDeclaresRequestID
+        # keys a workflow only where request_id is a string input its run-name carries.
+        self.assertIn(request, title({"request_id": request}))
+        self.assertIn("inputs.request_id", CI_DOC["run-name"])
+        self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
+
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))
+        # A pull request's runs group by head, so a newer head's run never waits on an older head's,
+        # and a run of the hold's labeled or unlabeled event joins its head's group as `-held`. Any
+        # other label's run has a group of its own and cancels nothing: it starts no job.
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
+                         (f"ci-42-{NEW_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label=HELD),
+                         (f"ci-42-{HEAD_SHA}-held", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="priority"),
+                         ("ci-42-label-46000000001", False))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
@@ -238,6 +295,14 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                               inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
+        other_label_joins_head = mutate_ci(("format('label-{0}', github.run_id)", "github.event.pull_request.head.sha"))
+        self.assertEqual(eval_concurrency(other_label_joins_head, "pull_request", pr_number=42, label="priority")[0],
+                         f"ci-42-{HEAD_SHA}")
+        other_label_cancels = mutate_ci((
+            "github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != "
+            "'merge-window:held') || github.event_name == 'workflow_dispatch'",
+            "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"))
+        self.assertIs(eval_concurrency(other_label_cancels, "pull_request", pr_number=42, label="priority")[1], True)
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
@@ -302,6 +367,46 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
         self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
 
+        # Every job that reads history runs the one history step after its checkout and before
+        # the reader: the base writer in targets, the text check and the report's base writer in
+        # pr-title, and `ci-leg.sh validate` in each test job, which reads the base in the leg's
+        # own checkout. The scripts refuse a shallow repository, so a job that lost this step
+        # would fail rather than fetch history of its own.
+        def step_index(steps, matches, what):
+            found = [at for at, step in enumerate(steps) if matches(step)]
+            self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
+            return found[0]
+
+        def named(name):
+            return lambda step: step.get("name") == name
+
+        def runs_text(text):
+            return lambda step: text in str(step.get("run", ""))
+
+        def uses_checkout(step):
+            return str(step.get("uses", "")).startswith("actions/checkout@")
+
+        history_readers = {
+            "targets": [runs_text("edited-migrations-base.sh")],
+            "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "test-arm64": [runs_text("ci-leg.sh validate")],
+            "test-x86_64": [runs_text("ci-leg.sh validate")],
+            "test-browser": [runs_text("ci-leg.sh validate")],
+        }
+        for job, readers in history_readers.items():
+            steps = CI_DOC["jobs"][job]["steps"]
+            fetch_at = step_index(steps, named(HISTORY_STEP), f"{job}: the history step")
+            self.assertEqual(steps[fetch_at]["run"], ".github/scripts/fetch-main-history.sh", job)
+            self.assertGreater(fetch_at, step_index(steps, uses_checkout, f"{job}: its checkout"), job)
+            for reader in readers:
+                self.assertLess(fetch_at, step_index(steps, reader, f"{job}: a history reader"), job)
+        # No other job fetches history, and no step of a run runs that script under another name:
+        # ci-ok and private-names read the head's files alone.
+        ran_by = [(job, step.get("name")) for job, document in CI_DOC["jobs"].items()
+                  for step in document.get("steps", []) or []
+                  if "fetch-main-history.sh" in str(step.get("run", ""))]
+        self.assertEqual(sorted(ran_by), sorted((job, HISTORY_STEP) for job in history_readers))
+
         # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
         no_mig_doc = mutate_ci((
             "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
@@ -311,11 +416,21 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             root = Path(tmp)
             env = clean_git_env(root / "home")
             (root / "home").mkdir()
+            # The history step's own pkill and pgrep, after a fetch that does not complete, would
+            # kill every git process of the machine the harness runs on
+            # (fetch-main-history.test.sh), so stand-ins that find no process come first on its PATH.
+            stubs = root / "history-stubs"
+            stubs.mkdir()
+            for tool in ("pkill", "pgrep"):
+                (stubs / tool).write_text("#!/usr/bin/env bash\nexit 1\n")
+                (stubs / tool).chmod(0o755)
+            history_env = {**env, "PATH": f"{stubs}:{env.get('PATH', os.environ.get('PATH', ''))}"}
             origin = root / "origin.git"
             builder = root / "builder"
             subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(origin), "config", "uploadpack.allowAnySHA1InWant", "true"],
-                           env=env, check=True, capture_output=True)
+            for setting in ("uploadpack.allowAnySHA1InWant", "uploadpack.allowFilter"):
+                subprocess.run(["git", "-C", str(origin), "config", setting, "true"],
+                               env=env, check=True, capture_output=True)
             subprocess.run(["git", "clone", str(origin), str(builder)], env=env, check=True, capture_output=True)
             subprocess.run(["git", "-C", str(builder), "checkout", "-B", "main"], env=env, check=True, capture_output=True)
 
@@ -350,7 +465,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             subprocess.run(["git", "-C", str(builder), "push", "origin", f"{mg_head}:refs/heads/gh-readonly-queue/main/pr-1"],
                            env=env, check=True, capture_output=True)
 
-            def run_base_script(doc, name, event, ref, sha, *, inputs=None, step=None):
+            def run_base_script(doc, name, event, ref, sha, *, inputs=None, step=None, history=True):
+                """The base script in the repository its job runs it in: a checkout one commit
+                deep, with the history step run in it unless a case drops that step."""
                 if step is None:
                     ran, step_env = base_step_env(doc, event, ref=ref, sha=sha, inputs=inputs)
                 else:
@@ -365,6 +482,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                env=env, check=True, capture_output=True)
                 subprocess.run(["git", "-C", str(clone), "checkout", "--detach", "FETCH_HEAD"],
                                env=env, check=True, capture_output=True)
+                if history:
+                    subprocess.run(["bash", str(SCRIPTS / "fetch-main-history.sh")],
+                                   cwd=str(clone), env=history_env, check=True, capture_output=True)
                 run_env = {**env, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_SHA": sha, **step_env}
                 return subprocess.run(["bash", str(SCRIPTS / "edited-migrations-base.sh")],
                                       cwd=str(clone), env=run_env, capture_output=True, text=True)
@@ -398,6 +518,15 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
+
+            # A job that lost its history step leaves actions/checkout's one-commit tree, and
+            # the writer refuses it by name rather than fetching the history itself.
+            no_history = run_base_script(CI_DOC, "pr-no-history", "pull_request", "refs/pull/1/merge",
+                                         pr_merge, history=False)
+            self.assertEqual(no_history.returncode, 2, no_history.stdout)
+            self.assertIn("this repository is shallow", no_history.stderr)
+            self.assertIn("fetch-main-history.sh", no_history.stderr)
+            self.assertEqual(no_history.stdout.strip(), "")
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

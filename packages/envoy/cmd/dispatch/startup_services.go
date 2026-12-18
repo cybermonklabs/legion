@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -43,7 +44,7 @@ func (startup *startupState) prepareServices() {
 		os.Exit(1)
 	}
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
@@ -151,8 +152,7 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) and the BM25 counts fill (api.RunBM25CountsFill, in
-	// startStoreLoops) pause on them, so they share this one Latency.
+	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -230,9 +230,9 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The fills that pause on answersLatency take nothing and write nothing before, since
-	// a process that does not serve times no answers read, so it is made here, before
-	// startStoreLoops and prepareServer start them.
+	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
+	// before, since a process that does not serve times no answers read, so it is made here, before
+	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
@@ -261,7 +261,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
-	built.TaskProgressMaintenance = boot.TaskProgressMaintenance
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -366,9 +365,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
+	// which the App's own client id then is, and app.json's where only that file names the App.
+	built.GitHubLink = boot.GitHubLink
+	if built.GitHubLink.ClientID == "" && built.App != nil {
+		built.GitHubLink.ClientID = built.App.ClientID
+	}
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).

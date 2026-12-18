@@ -160,7 +160,8 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  median because the table has no entry for their file - the share of the placement that is an
  *  estimate. Below it, a `::warning::` for a table older than the step's guard allows for, or one
  *  whose estimates are a tenth of the leg (`tableWarnings`), which the runner shows on the run's
- *  summary.
+ *  summary. A run of one shard (`--shard=1/1`, each browser spec group's target) keeps every row:
+ *  it places nothing, so it neither reads the table nor prints either.
  *
  *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard job's, which the leg uploads
  *  beside its blob report - it writes two lists there, one row a line (`rowId`, e2e/leg-rows.ts):
@@ -194,7 +195,6 @@ export default class ShardReporter implements Reporter {
     const shard = config.shard;
     if (!shard) return;
     testRun.skipSharding();
-    const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
     const setups = dependencyProjects(
       suite.suites.map((projectSuite) => projectSuite.project() ?? {})
     );
@@ -204,6 +204,8 @@ export default class ShardReporter implements Reporter {
       this.lists = { dir, leg, setups };
       this.writeList("selection", suite);
     }
+    if (shard.total === 1) return;
+    const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
     // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
     // keeps are read off the units placed on it and never looked up by a key two units can share.
     const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();

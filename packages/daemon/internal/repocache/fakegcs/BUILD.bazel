@@ -25,13 +25,12 @@ go_test(
         "LEGION_STORAGE_SERVICE_ACCOUNT": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:service-account)",
         "LEGION_STORAGE_V4_SIGNATURES": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json)",
     },  # keep
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # The signing fixtures are declared inputs from the pinned Storage module and the double
     # serves on a loopback listener of the test's own, so the test reads nothing outside its
     # runfiles and runs in the sandbox.
     tags = ["x86_64"],  # keep
     deps = [
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",

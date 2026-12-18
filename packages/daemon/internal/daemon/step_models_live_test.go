@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -784,7 +785,8 @@ type stepModelsLive struct {
 // TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
 // captures what a real Claude Code session writes. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
+// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
+// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
@@ -1213,7 +1215,8 @@ func claudeStandinEnvironment(url string) []string {
 // startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
+// which the driver stands in for. Each issue's panes work in the issue's workspace the tmux runtime
+// gives them, the one directory the legion tool completes a step from.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
@@ -1247,7 +1250,7 @@ func (r *stepModelsLive) startRuntime() {
 func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue) {
 	t := r.t
 	t.Helper()
-	issue.workspace = r.rt.workDir(issue.key)
+	issue.workspace = r.rt.workDir(liveRepo, issue.key)
 	if err := os.MkdirAll(issue.workspace, 0o700); err != nil {
 		t.Fatalf("make the working directory of %s's panes %s: %v", issue.key, issue.workspace, err)
 	}
@@ -1359,11 +1362,12 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
 			})
+
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}

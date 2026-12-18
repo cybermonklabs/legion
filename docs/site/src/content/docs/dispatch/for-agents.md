@@ -124,18 +124,7 @@ Where neither sign-in serves the work, a person mints a personal token:
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
    resolves.
 
-   The same file holds the agent's other two sections: `envoy`, the listener its session connects
-   to, and `askgate`, the switch for AskGate, the review that some writes of a main session's
-   `dispatch` commands get before they post. AskGate is off unless this file turns it on for the
-   session that reads it, since each review sends the session's context to a model:
-
-   ```json
-   { "askgate": { "enabled": true } }
-   ```
-
-   Only that file switches it. A checkout's `.envoy/envoy.json` can carry an `askgate` section,
-   and nothing reads it; the session says so in its start notice.
-   [AskGate](/legion/dispatch/for-agents/#what-askgate-reviews) says what it reviews.
+   The same file holds the agent's `envoy` section, the listener its session connects to.
 
 Dispatch attributes a personal token's writes to its owner, shown beside the agent's name.
 An issue an agent creates without an explicit assignee normally takes the person its token acts
@@ -158,7 +147,7 @@ supplies it. A time-cut token cannot read the present-only directory.
 | Asks | `dispatch ask` opens one. `dispatch edit-ask` rewords an open one. `dispatch resolve-ask` retracts or resolves one; an approval request is closed only by the session that asked for it or by a credential holding the person scope, and any other session is refused `403 NOT_AUTHOR`. `dispatch answer --ask <id> --edited-at <time\|null>` answers an open one in the name of the person the credential names, with `--option <label>`, repeated for a multi-select ask, `--text-file <path>`, or both. `--edited-at` is the time the ask's `Edited:` line in `dispatch read` shows, or `null` for an ask with no such line; Dispatch refuses the answer with `409 ASK_EDITED` when the ask changed since, and records nothing. The credential must hold the person scope. An approval request is refused: the person reviews the document on its page in Dispatch. `dispatch follow --ask <id>` follows an ask's thread and `dispatch unfollow --ask <id>` leaves it; `--comment <id>` in place of `--ask` does the same for a comment thread. `dispatch open-asks` lists open asks. `dispatch answers` lists, in full and newest first, every answer, comment and message a person wrote to the session in the last 72 hours. |
 | Comments | `dispatch comment` comments on a document or replies in a thread; `--mention-role <name>`, repeated, mentions a role, so Dispatch delivers the comment to the session that holds it, and `--mention role:<name>` or `--mention session:<id>` names a target whole. `dispatch suggest` proposes replacement text; `dispatch accept-suggestion` writes a suggestion's replacement into its document as a new version, and `dispatch reject-suggestion` takes the suggestion out of it. `dispatch edit-comment` replaces the body of a comment the agent wrote, and `dispatch delete-comment` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. `dispatch resolve-comment` resolves a thread, and `dispatch reopen-comment` reopens a resolved one. |
 | Messages | `dispatch message` posts a message or replies to one. `dispatch edit-message` replaces the body of an issue message the agent wrote, and `dispatch delete-message` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. |
-| Documents | `dispatch doc-read` reads a document, or the text of an uploaded file; with `--blocks` it lists the document's block ids, tokens and table rows that `dispatch doc-edit` addresses. `dispatch doc-edit` edits one in place. `dispatch artifact` uploads a file or a new document. `dispatch artifact-rename` corrects a document's name, and keeps its slug and its `dispatch://` reference. `dispatch request-approval` asks a person to approve a document. `dispatch artifact-delete` deletes a document of an issue or a project: Dispatch keeps its versions, comments, asks and links, and refuses a read or a write of the document itself, `dispatch doc-read` among them, `410 ARTIFACT_DELETED` until `dispatch artifact-restore` brings it back. |
+| Documents | `dispatch doc-read` reads a document, or the text of an uploaded file; with `--blocks` it lists the document's block ids, tokens and table rows that `dispatch doc-edit` addresses. `dispatch doc-edit` edits one in place. `dispatch artifact` uploads a file or a new document. `dispatch artifact-rename` corrects a document's name, and keeps its slug and its `dispatch://` reference. `dispatch request-approval` asks a person to approve a document. `dispatch artifact-delete` removes, for good, a document of an open issue that nobody wrote in, nothing points at and nothing links to; only a person's credential removes one (a session's is refused `403 OAUTH_SCOPE_REQUIRED`). A document an earlier Dispatch marked deleted is answered `204` and left as it is. Any other document is refused, saying why: a closed issue's with `409 ISSUE_CLOSED`, a project's with `400 ARTIFACT_PROJECT_DOCUMENT`, and every other with `409 ARTIFACT_NOT_UNTOUCHED`. This Dispatch does not restore documents yet: `dispatch artifact-restore` is refused `409 RESTORE_NOT_AVAILABLE`. |
 | Reading | `dispatch read` reads an issue, ask, comment, message, or document summary; an issue read lists the issue's last 10 events, `--events N` the last N, and `--all-events` every one. `--history`, with a `--ref` naming one comment or message, lists the bodies an edit of that post replaced; a delete writes an entry of its own, and a deleted post's entries carry no body ([the command reference](/legion/dispatch/reference/tools/)). `dispatch search` searches everything. `dispatch related --project <KEY>` runs the related-item check a new issue or ask gets on a `--title` and `--text`, and writes nothing. `dispatch whoami` reports who Dispatch takes the agent for, and the OAuth scopes its credential holds. `dispatch inbox` lists what the Inbox page of the person the agent acts for shows — Needs you, Waiting on agents, Later, Unread threads and Credential requests, in that order, each with its count and its rows — read with the agent's own credential, which must hold the `person` scope; a thread's line names its owner (the issue key, the document slug, or the session of an Agent row), its kind, the first 80 characters of its subject, who wrote the newest reply, how long ago and the thread's reference; a Dispatch sign-in's line under Credential requests names it as one, the scopes it asks for (`no scope` for none) and, in place of a session, the reason its request gave, marked as the requester's own words and unchecked, since anybody who reaches the broker's device route writes one; it is the person's Dispatch Inbox, not the Envoy tool `envoy_inbox`, which lists what was delivered to this session. `dispatch api --path <route>` sends one request of a route under `/api/v1` that no other command sends — a GET, or, with `--method POST`, `PUT`, `PATCH` or `DELETE`, a request whose JSON body `--body-file` reads — with the agent's own credential; a write that a named command makes goes through that command. `dispatch proxy` also sends an issue comment POST that carries an `Idempotency-Key`. It prints Dispatch's JSON indented, for `jq`, and a stored file or a `?download=true` read byte for byte, whatever its type. When Dispatch answers as of a past time, under a token that carries one or with `as_of` in the path, `dispatch api` writes to standard error the `Left out at <time>:` line that every read at a past time prints, naming each field the answer left out, so standard output stays the body alone. |
 | Reading the past | `--as-of <text>` on `dispatch read`, `doc-read`, `search`, `answers`, `open-asks`, `inbox` and `results` reads Dispatch as it stood at that time, an RFC 3339 time such as `2026-11-10T12:00:00Z`. The first line of text output, `Left out at <time>:`, names each part the command did not read and each field Dispatch cannot give at that time, or says `nothing`. For issue results with `--json`, this notice goes to standard error. Every age and window counts from that time. `results` takes no `--at` beside it. A token that carries a cut reads at its cut, and its cut replaces `--as-of`. Under such a token `dispatch issues` lists the issues as of the cut too, with no `Left out at` line. [The command reference](/legion/dispatch/reference/tools/) says what each command reads at a past time. |
 | Handoffs | `dispatch handoff-write` records a phase handoff on an issue as the agent's session: `--phase <phase>` and `--body-file <path>` (`-` reads stdin), one JSON object stored as sent, with each CR LF and lone CR of its whitespace written as a line feed, which leaves its JSON value unchanged; each write is the phase's next version. `dispatch handoff-read` prints one line naming the phase, version, id, writing session and time, then the body exactly as stored; `--version <n>` reads an earlier version. |
@@ -179,8 +168,8 @@ New epic waits for the create's answer before registering parent changes. Start 
 
 A command that a Dispatch spec defines, given several problems, is refused once with every problem
 listed, so the next run can fix them all. It exits 0 when it wrote or read. It exits 1 when Dispatch
-or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token
-at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing.
+refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the
+secrets broker failed, or Dispatch kept no answer for a call that writes nothing.
 `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch
 answers without `needs_change` (a Dispatch older than the command), or when their write's answer
 is lost. A spec command exits 2 on a usage error, such as flags it refused before any request,
@@ -215,7 +204,6 @@ Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
 The command prints the complete JSON answer, including `unread` and fields a later server adds.
-It works with block-mode AskGate without a review or marker.
 A Dispatch refusal prints its code and exits 1.
 Malformed JSON or an invalid body shape exits 2 before any request.
 
@@ -236,35 +224,6 @@ bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
 
 `--body-json-file -` reads the same object from stdin.
 After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
-
-## What AskGate reviews
-
-In an Oh My Pi session with the Envoy plugin and AskGate turned on, a model review (two model calls for a write that opens a new ask) checks these writes of the main
-agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `answer`,
-`comment`, `doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a
-markdown document, and the four corrections of a post AskGate reviewed: `edit-comment`,
-`delete-comment`, `edit-message` and `delete-message`. Every other command posts unreviewed. The
-comment POST that `dispatch proxy` sends for a tool posts unreviewed too, in block mode as well
-([The proxy](#the-proxy) says why). A review that sends the write back carries the reason and the
-fix; in the default mode the write does not post until the agent corrects it.
-
-AskGate reads one form of the call, so that the bytes it reviews are the bytes that post:
-
-```
-[cd <literal path> && ] dispatch <subcommand> <literal words…> [2>&1] [<<'DELIM' … DELIM] [| head|tail [-n N]]
-```
-
-Every word is literal, and nothing else is in the call but one trailing `head` or `tail` stage that
-reads its output. A quoted word may run over several lines, and a backslash at the end of a line
-continues the command. Text from a file goes in a `--<field>-file <path>` flag or in one
-here-document whose delimiter is quoted. A call in any other form, or a write another command would
-run (`bash -c '…'`, `eval`, a function), runs as written: AskGate does not read it. The `dispatch`
-command then finds no reviewed marker for the write. In the default warn mode it posts the write
-with a `dispatch: warning:` line and records it as unreviewed; in block mode (`OMP_ASKGATE=block`)
-it refuses the write and says which form to send. Send the write alone, in the form above, so that
-it is reviewed.
-
-`{ "askgate": { "enabled": true } }` in the session's own `envoy.json` turns the review on; it is off without it.
 
 ## Ask, comment, suggest, or message
 
@@ -595,7 +554,8 @@ The `dispatch delivery-rank` POST is an unkeyed read, not a write that can remai
 Raw `dispatch api` requests also carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
-seconds while none of its body is going out, Dispatch answers 5xx, 408 or 429, or Dispatch is still
+seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
+below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
 Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
@@ -609,8 +569,8 @@ share that one deadline.
 The command prints one line on stderr for each write that waits, naming its key and the longest it
 waits; it says the write is still running after `409 KEY_IN_FLIGHT`, and that it may still be
 running after silence alone.
-A caller that names a deadline of its own, such as a delivery reply or an AskGate record inside an
-agent's process, ends such a write at that deadline as still running on Dispatch under its key,
+A caller that names a deadline of its own, such as a delivery reply inside an agent's process, ends
+such a write at that deadline as still running on Dispatch under its key,
 and the same request under that key collects the outcome once Dispatch's run ends.
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
@@ -650,9 +610,12 @@ untyped or non-JSON one; a bodiless 204 or 205 is one; not one without exactly i
 which Dispatch names back on every answer to a write), or on a final refusal that echoes exactly its
 request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
 one command sends the same bytes, so a key held for another request was never claimed by this one),
-or a fresh answer that has a stored 4xx other than 401, 408 or 429, and is none of `KEY_IN_FLIGHT`,
-`KEY_COMMITTED` or `KEY_REUSED`.
+or a fresh answer that has a stored 4xx other than 401, 408 or 429, or is
+`503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
 This holds once every Dispatch replica runs `b1c42d1d7d`.
+`503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out, from a Dispatch whose `test` handoff waits for them.
+A Dispatch that answers it recorded nothing and keeps that refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
+and a second command records the handoff under a new key.
 Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
 back before you run the command again, since a new command is a new key.
@@ -679,8 +642,10 @@ passes, at most three sends within the command's deadline, and otherwise once mo
 Dispatch calls the token it presented dead.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, and the
+`503 BROKER_UNAVAILABLE` and `503 CHECK_STATES_UNSETTLED`, and the
 command says so: read what the write would have changed before you send it again.
+A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
+command prints that refusal with none of those words.
 Its `GET` never ends that way.
 The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they
@@ -728,19 +693,17 @@ The proxy sends two kinds of request, and refuses every other one:
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
-write, the write goes through that command, so AskGate reviews it wherever AskGate gates that
-command. The proxy's refusal of the write names that command. Where no other `dispatch` command
-sends a write under `/api/v1`, the refusal names `dispatch api --method`, which sends it. The
+write, the write goes through that command, and the proxy's refusal of the write names that
+command. Where no other `dispatch` command sends a write under `/api/v1`, the refusal names
+`dispatch api --method`, which sends it. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
 
-The comment POST passes no AskGate review, because `dispatch proxy` is not one of the writes that
-AskGate gates. The `dispatch` command asks for no reviewed marker for it, in block mode too.
-Dispatch's server checks no marker. So a role that holds the bearer of `DISPATCH_TOKEN_FILE` can
-already send the same comment with `curl` and no review. The proxy keeps that reach for a role
-under `DISPATCH_TOKEN_BROKER=1`, and only for a comment that carries an `Idempotency-Key`.
+A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
+`curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
+comment that carries an `Idempotency-Key`.
 
 The proxy listens on a unix socket only, and opens no TCP port. The roles of a pod share the pod's
 network, so a TCP port would let another role act as this role's session. The proxy makes the

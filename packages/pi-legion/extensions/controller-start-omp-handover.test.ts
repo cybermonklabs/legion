@@ -4,11 +4,8 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { legionControllerNoticeSubject, slackMentionTopic } from "@legion/contracts";
 import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
-import {
-  dispatchStackEnabled,
-  useDispatchServerBuild,
-} from "@legion/envoy-client/test/dispatch-stack";
-import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
+import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
+import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import { REQUEST_LABEL, SUMMARY_LIMIT } from "../src/controller-open-records";
@@ -19,6 +16,7 @@ import {
   RELAY_FAILURES_BEFORE_NOTICE,
   recordProof,
   rereadIn,
+  useControllerDispatchServer,
 } from "../test/controller-start-omp-records-support";
 import {
   answerTurnsUntil,
@@ -51,7 +49,7 @@ afterEach(async () => {
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
-const dispatchServer = useDispatchServerBuild();
+const dispatchServer = useControllerDispatchServer();
 
 // A person writes to the controller just before its process dies, and the daemon starts a new
 // session in its place. The new session's registration names the session it replaces
@@ -283,12 +281,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
 );
 
 // An RPC abort stops the daemon's start turn. The startup card that reached the session while its
-// ready was held is owed a wake after the start turn, and that wake would start the turn the abort
-// stopped: the card stays in the context for the next turn instead. So the session settles with no
-// model request after the start turn's, and the next deliberate prompt is the next request,
-// carrying the card and no wake.
+// ready was held is owed a wake after the start turn, which the abort does not hold back: the next
+// model request after the start turn's is the wake's, carrying the card, with no prompt after the
+// abort.
 test.skipIf(skip)(
-  "an RPC abort stops the daemon-launched controller's start turn without starting another, and its startup card waits for the next prompt",
+  "an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
@@ -316,29 +313,10 @@ test.skipIf(skip)(
     expect(conversation(start.request)).toContain(card.summary);
     await session.abort();
 
-    const noRequestAfterStart = (): undefined => {
-      const extra = session.turns[1];
-      if (extra !== undefined) {
-        throw new Error(
-          `a model request came before the probe, on ${newestMessage(extra.request.body)}`
-        );
-      }
-      return undefined;
-    };
-    await session.until("the interrupted session to settle", async () => {
-      noRequestAfterStart();
-      return (await session.state()).isSettled ? true : undefined;
-    });
-    await session.state();
-    noRequestAfterStart();
-
-    const prompt = `PROBE-${randomUUID().slice(0, 8)}`;
-    session.deliver(prompt);
-    const probe = await session.nextTurn("the probe's model request");
-    expect(conversation(probe.request)).toContain(prompt);
-    expect(conversation(probe.request)).toContain(card.summary);
-    expect(conversation(probe.request)).not.toMatch(WAKE_TEXT);
-    probe.reply("Probe answered.");
+    const wake = await session.nextTurn("the startup card's wake after the abort");
+    expect(conversation(wake.request)).toContain(card.summary);
+    expect(conversation(wake.request)).toMatch(WAKE_TEXT);
+    wake.reply("Read the startup card.");
     await session.until("the session to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
