@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1340,7 +1340,6 @@
+   useInboxOpenResult(
+     decision?.open,
+     decision !== undefined &&
+-      !unreadable &&
+       (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
+       ? decision.ask
+       : undefined,
