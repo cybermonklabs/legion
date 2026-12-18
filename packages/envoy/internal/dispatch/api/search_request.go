@@ -111,6 +111,11 @@ func (p searchParameters) projectScope() searchProjectScope {
 	return searchOneProject
 }
 
+// namesProjects is whether the search names a project or several, rather than every project.
+func (p searchParameters) namesProjects() bool {
+	return p.project != "" || p.projectScope() == searchSeveralProjects
+}
+
 // projectArgument is what $2 binds: the list of projects a search of several names, and
 // otherwise the one project, empty for every project. A list is cut to the projects the caller may
 // read (readableProjects), where any of them is one: a project the caller may not read answers no

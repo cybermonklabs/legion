@@ -40,7 +40,8 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s (status %d, error code %d)", e.Description, e.Code, e.ErrCode)
 }
 
-// The error codes of nats-server v2.15.1's answers that Apply and Check read (server/errors.json).
+// The error codes of nats-server v2.15.1's answers that Apply, Check and CreateOnly read
+// (server/errors.json).
 const (
 	// errCodeStreamNotFound is JSStreamNotFoundErr, the answer for a stream the hub lacks.
 	errCodeStreamNotFound = 10059
@@ -49,6 +50,19 @@ const (
 	// errCodeConsumerDoesNotExist is JSConsumerDoesNotExist, the answer to an update of a consumer
 	// the hub lacks.
 	errCodeConsumerDoesNotExist = 10149
+	// errCodeStreamNameExists is JSStreamNameExistErr, the answer to a create of a stream the hub
+	// holds at other settings.
+	errCodeStreamNameExists = 10058
+	// errCodeConsumerExists is JSConsumerAlreadyExists, the answer to a create of a consumer the
+	// hub holds at other settings.
+	errCodeConsumerExists = 10148
+	// ErrCodeTemporarilyUnavailable is JSClusterNotAvailErr, "JetStream system temporarily
+	// unavailable": the answer a member gives while the store it is asked about has no leader, an
+	// answer that a later request can find changed.
+	ErrCodeTemporarilyUnavailable = 10008
+	// ErrCodeNoSuitablePeers is JSClusterNoPeersErrF, "no suitable peers for placement": the answer
+	// to a create of a store of more copies than the hub has servers up, as while one restarts.
+	ErrCodeNoSuitablePeers = 10005
 )
 
 // isAPIError reports whether err is an answer of the JetStream API with the error code code.
