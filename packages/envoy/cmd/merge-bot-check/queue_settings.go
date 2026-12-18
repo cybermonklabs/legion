@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -207,7 +205,7 @@ func (c *apiClient) readingDocuments(ctx context.Context, repo string) ([]readin
 			Total *int `json:"total"`
 		}
 		query := url.Values{"include": {"text"}, "limit": {"20"}, "offset": {strconv.Itoa(offset)}}
-		if err := c.dispatchRead(ctx, "/api/v2/issues/"+queueReadingsIssue+"/artifacts?"+query.Encode(), &page); err != nil {
+		if err := c.dispatchRead(ctx, "issues/"+queueReadingsIssue+"/artifacts", query, &page); err != nil {
 			return nil, err
 		}
 		if page.Total == nil || page.Items == nil {
@@ -235,40 +233,6 @@ func (c *apiClient) readingDocuments(ctx context.Context, repo string) ([]readin
 			return nil, fmt.Errorf("Dispatch's documents of %s ended at %d of %d", queueReadingsIssue, offset, *page.Total)
 		}
 	}
-}
-
-func (c *apiClient) dispatchRead(ctx context.Context, path string, dst any) error {
-	if c.dispatch == "" {
-		return fmt.Errorf("DISPATCH_URL is unset for %s", path)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.dispatch+path, nil)
-	if err != nil {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch URL is invalid")
-	}
-	if c.dispatchToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.dispatchToken)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: request failed", req.URL.Path)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: HTTP %d", req.URL.Path, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: response unreadable", req.URL.Path)
-	}
-	if err := json.Unmarshal(b, dst); err != nil {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: invalid JSON", req.URL.Path)
-	}
-	return nil
 }
 
 func versionState(v rulesetVersion) (ruleset, error) {

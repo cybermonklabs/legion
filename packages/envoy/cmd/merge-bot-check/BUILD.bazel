@@ -39,6 +39,7 @@ go_binary(
 go_test(
     name = "merge-bot-check_test",
     srcs = [
+        "dispatch_test.go",
         "evidence_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
