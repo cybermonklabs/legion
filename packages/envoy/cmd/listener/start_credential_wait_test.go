@@ -1389,7 +1389,8 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
 		// every start waits on the process's clock. The walk must have found each option's own
 		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		// The target declares the module tree, so under Bazel this walks its runfiles.
+		// listener_credential_bound_test, the one target that runs this test, declares the module
+		// tree, so under Bazel this walks its runfiles.
 		root, err := filepath.Abs(filepath.Join("..", ".."))
 		if err != nil {
 			t.Fatal(err)
