@@ -17,7 +17,7 @@ Once the person's message waits in the inbox, it writes the second tool call, ru
 Each context is a developer item of its own, in the order the hook printed them: the card's row is the first item of the first context, and the person's row the first item of the second.
 For each delivery the driver keeps, without its words, what the plugin recorded: `sent/<sha256>.json` for a queued text, with the run's start and whose message it was, or the `contexts/<sha256>.json` of the one context that carried it, and for a queued user message its client id and the time that version-7 id names.
 
-`codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
+`codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes and the context of the plugin's own SessionStart hook, which the session's plugin writes itself, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
 Its cases are each event row of the fixture, with the id, sender and words of `conversation-kinds.frames.json`, and each delivery's row: a card under its sender with its message as its words, and a person's message as the person's row with its Dispatch tag.
 It then waits until the host has published the hook's person's message: it subscribes the session's agent view over Dispatch's live socket as the rig's person, as the live view does, and waits up to 60 seconds for a message frame that names the message's Dispatch id (`dispatchMessageId`), in the replay the host answers or published after it.
 Dispatch refuses a signed-in person's socket that names no page build, so the socket names `dev` in `web_build`, as [`lib/live-socket.ts`](live-socket.md#liblive-socketts) builds it.
@@ -28,14 +28,13 @@ It then writes 201 assistant rows and a turn whose card is queued at its end, wh
 A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission, while the opening must still draw rows of the session's replay.
 
 `codexOldPluginScenario` writes half the fixture and an assistant marker row, then opens the view and waits for that marker's exact words.
-Each marker uses the timestamp of the fixture line before it, not the wall clock.
-The old host ignores `payload.id` and allocates row IDs from timestamps, so both comparison runs use the same old host and fixture timeline.
+Each marker uses the timestamp of the fixture line before it, not the wall clock, so it stands after its half on the fixture's timeline, and both comparison runs use the same old host and fixture timeline.
 The driver writes the other half and a second marker, which must arrive as a live frame.
 After reload, the replay must contain both markers' captured wire IDs.
 Neither marker counts as the required live fixture frame.
 
 It records the host's version, the revision the stack built it from, the merge base the driver derived, and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, and what the transport carried by mode and kind.
-It fails unless that revision is the merge base, and unless frames in the shape the merge base's host writes and the head's does not crossed the transport (`OLD_HOST_FRAME_SHAPE`, `oldHostWitness`): message frames named by their row's time, `u<ms>`, `u<ms>:<tag>` or `a<ms>`, since the merge base's host hands the shared publisher no row id and the head's hands it each row's rollout id.
+It fails unless that revision is the merge base, and unless frames in the shape the merge base's host writes and the head's does not crossed the transport (`OLD_HOST_FRAME_SHAPE`, `oldHostWitness`): a message frame with a tool-call part that names no `kind`, or a tool-result frame that names no `status`, since the head's host names each call's kind and each result's status through the shared publisher's `describeTools` and the merge base's names neither.
 It reads `dispatch.log` only from the byte offset recorded at the start of the step.
 It reads it, and the driver judges the browser's errors, only once the page's document has recorded an answer or a failure of every history probe it sent, and the console error of each of those probes answered 400 or more, within 60 s (`settledOldPluginRefusals`, `historyProbesOwed`): Dispatch logs a probe's 409 as it answers it, before the page records that answer and the console error after it.
 A probe still owed then fails the step and excuses nothing: a probe with no answer or failure by its address, and console errors still to come by their count.

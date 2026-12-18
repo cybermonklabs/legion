@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -37,6 +37,7 @@ import {
   takePlaceInversions,
 } from "./live-conversation-check";
 import {
+  codexFixtureFrames,
   codexMergeBase,
   driverMergeBase,
   earlierQueuedRecord,
@@ -1697,37 +1698,76 @@ test("The older Codex host's step reads Dispatch's log only once the page's docu
   ).toEqual({ refused: both, owed: [] });
 });
 
-test("The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base", () => {
-  const mergeBase = "0ba29150f1a6c816d40dc334862d9d62fc20564a";
-  const wire = (id: string, mode: Wire["mode"] = "frame"): Wire => ({
-    frame: frame(id, "CONVERSATION-CODEX-OLD-PLUGIN-OPENED"),
-    mode,
-  });
+test("The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base", () => {
+  const mergeBase = "41c4cb205bd10c29ca5af3219fbe3de985dc4195";
   const host = { revision: mergeBase, mergeBase };
-  // The merge base's host hands its publisher no row id, so each frame takes the row's time.
+  // Two frames of 41c4cb20's packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json,
+  // copied, since CI's checkout does not hold that commit.
+  const olderCall: Fields = {
+    kind: "message",
+    message: {
+      at: 1794614358668,
+      id: "fc_20",
+      parts: [
+        {
+          argsText: '{\n  "cmd": "echo step"\n}',
+          toolCallId: "call_20",
+          toolName: "exec_command",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1794614360000067,
+    v: 1,
+    publishedAt: 1794614360000,
+  };
+  const olderResult: Fields = {
+    kind: "tool-result",
+    result: {
+      at: 1794614358858,
+      isError: false,
+      output:
+        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      toolCallId: "call_20",
+      toolName: "exec_command",
+    },
+    seq: 1794614360000070,
+    v: 1,
+    publishedAt: 1794614360000,
+  };
   const older = oldHostWitness(
-    [wire("a1796614355037"), wire("u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c")],
-    [wire("u1796614355001", "replay")],
+    [{ frame: olderCall, mode: "frame" }],
+    [{ frame: olderResult, mode: "replay" }],
     host
   );
   expect(older.failures).toEqual([]);
-  expect(older.shaped).toEqual({
-    live: ["a1796614355037", "u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c"],
-    replay: ["u1796614355001"],
-  });
-  // The head's host names each row by the rollout's own id, so a run on it fails the step.
+  expect(older.shaped).toEqual({ live: ["fc_20"], replay: ["call_20"] });
+  // The head's host names every call's kind and every result's status in the frames its own test
+  // reads, which hold both.
+  const headFrames = blocks(JSON.parse(readFileSync(codexFixtureFrames, "utf8")));
+  const calls = headFrames.flatMap((frame) =>
+    frame.kind === "message"
+      ? blocks(fields(frame.message).parts).filter((part) => part.type === "tool-call")
+      : []
+  );
+  expect(calls.length).toBeGreaterThan(0);
+  expect(headFrames.filter((frame) => frame.kind === "tool-result").length).toBeGreaterThan(0);
   const head = oldHostWitness(
-    [wire("msg_0a1b2c"), wire("e:msg_0a1b2c:0")],
-    [wire("019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", "replay")],
+    headFrames.map((frame): Wire => ({ frame, mode: "frame" })),
+    headFrames.map((frame): Wire => ({ frame, mode: "replay" })),
     host
   );
+  expect(head.shaped).toEqual({ live: [], replay: [] });
   expect(head.failures).toEqual([
     `no frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE}) crossed the transport`,
   ]);
   // So does a host the stack built from another revision.
   const other = "bc78528942a7c1f03e2d5b6a4c8e9f0d1a2b3c4d";
   expect(
-    oldHostWitness([wire("a1796614355037")], [], { revision: other, mergeBase }).failures
+    oldHostWitness([{ frame: olderCall, mode: "frame" }], [], { revision: other, mergeBase })
+      .failures
   ).toEqual([`the Codex host was built from ${other}, not the merge base ${mergeBase}`]);
 });
 

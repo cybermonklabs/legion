@@ -44,16 +44,17 @@ export const codexFixture = join(
   "packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl"
 );
 /** The frames the head's Codex host publishes for that rollout, as its own test reads them. */
-const codexFixtureFrames = join(
+export const codexFixtureFrames = join(
   repository,
   "packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"
 );
-/** The fixture's three entries whose sender is a delivery of the plugin's: a run makes each of
+/** The fixture's entries whose sender is a delivery or a hook of the plugin's: a run makes each of
  *  them through the plugin itself rather than writing its line. */
 const fixtureDeliveries: Record<string, true> = {
   "idle-envoy": true,
   "idle-dispatch": true,
   "inbox-wrapper": true,
+  "session-start": true,
 };
 
 /** The session `envoy-session-delivery.sh --codex` started, which a Codex step needs. */
@@ -1023,17 +1024,15 @@ function wireId({ frame }: Wire): string {
 }
 
 /**
- * The shape of a frame the merge base's Codex host writes and the head's does not. The merge
- * base's host hands the shared publisher its rows with no id, so the publisher names each by the
- * row's time (`keyFor` in packages/pi-shared/src/agent-stream.ts); the head's hands it each row's
- * rollout id, and names an event `e:<id>`.
+ * The shape of a frame the merge base's Codex host writes and the head's does not. The head's
+ * host names each tool call's kind and each result's status through the shared publisher's
+ * `describeTools` (packages/pi-shared/src/agent-stream.ts); the merge base's names neither.
  */
 export const OLD_HOST_FRAME_SHAPE =
-  "a message frame whose id is its row's time, u<ms>, u<ms>:<tag> or a<ms>";
-const oldHostFrameId = /^[ua]\d+(?::|$)/;
+  "a message frame with a tool-call part that names no kind, or a tool-result frame that names no status";
 
-/** What one observation's capture says the transport carried, by mode and kind, and the message
- *  frames in `OLD_HOST_FRAME_SHAPE`. */
+/** What one observation's capture says the transport carried, by mode and kind, and the frames
+ *  in `OLD_HOST_FRAME_SHAPE`. */
 type Carried = { counts: Record<string, number>; shaped: string[] };
 
 function carried(wires: readonly Wire[]): Carried {
@@ -1042,9 +1041,14 @@ function carried(wires: readonly Wire[]): Carried {
   for (const wire of wires) {
     const key = `${wire.mode} ${text(wire.frame.kind)}`;
     counts[key] = (counts[key] ?? 0) + 1;
-    if (wire.frame.kind === "message" && oldHostFrameId.test(wireId(wire))) {
-      shaped.push(wireId(wire));
-    }
+    const shapedFrame =
+      wire.frame.kind === "tool-result"
+        ? fields(wire.frame.result).status === undefined
+        : wire.frame.kind === "message" &&
+          blocks(fields(wire.frame.message).parts).some(
+            (part) => part.type === "tool-call" && part.kind === undefined
+          );
+    if (shapedFrame) shaped.push(wireId(wire));
   }
   return { counts, shaped };
 }
@@ -1169,8 +1173,8 @@ export async function codexOldPluginScenario(
   const half = Math.floor(fixture.lines.length / 2);
   const opened = "CONVERSATION-CODEX-OLD-PLUGIN-OPENED";
   const ended = "CONVERSATION-CODEX-OLD-PLUGIN-ENDED";
-  // The older host allocates row IDs from timestamps, not payload.id. Keep the markers on
-  // the fixture's timeline so they cannot move later fixture IDs to the wall clock.
+  // Each marker takes the time of the fixture line before it, so it stands after its half on the
+  // fixture's timeline rather than at the wall clock's time, past every fixture row.
   const markerLine = (after: number, words: string) => {
     const timestamp = readObject(fixture.lines[after - 1] ?? "").timestamp;
     return JSON.stringify({

@@ -555,7 +555,7 @@ It passes a Send of the view whose stored message the page had not yet named, wh
 `Claude Code's pane holds case 2's Send once Dispatch has its accept, while the bridge logs only the peer's card ahead of it` (`paneHolds`, `bridgeWaiting`) takes a pane's log where the bridge logged the peer's card and no line of the accepted Send, refuses it before the accept and before the peer's line, and reads the Send's line after the peer's once the held call ends, and no waiting delivery in a started turn or in Claude Code's own stderr.
 `The task reminder case takes the queued turn's reminder, else the phase's first, says which, and fails only on a phase with none` (`taskReminder`) takes the phase's first reminder, as the phase's first, where Claude Code wrote none between the Bash result and the queued input, takes one written there over it, as the queued turn's, and finds none in a phase without one.
 `Each reply a held turn asked for and the session never gave is owed before the next case's hold` (`unansweredReplies`) finds case 1's held reply, which the session never gave, past the prompt that asked for it and a reply written before the call, and finds none owed once a later reply gives it.
-`The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base` (`oldHostWitness`) takes the merge base's `a<ms>`, `u<ms>` and `u<ms>:<tag>` frames, and refuses a run whose frames carry the head's ids (`msg_…`, `e:…`, a UserMessage uuid) and one whose host was built from another revision.
+`The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base` (`oldHostWitness`) takes a tool call and its result from the merge base's own committed frames, refuses a run of every frame the head's host publishes for the same rollout (`codexFixtureFrames`), and refuses one whose host was built from another revision.
 These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
 ### Local realtime backend
@@ -655,7 +655,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin \
 
 The head run refuses to start without `--codex-reference`, and the first prints `Conversation proof: reference recorded`.
 Both require, in `dispatch.log` from the step's start, no error, no warning that names an agent, a frame or a stream, and no request answered 4xx or 5xx (`dispatchLogRefusals`), and both require some fixture row as a live frame.
-Both also require frames in the shape the merge base's Codex host writes and the head's does not, which the report names as `shape`: a message frame whose id is its row's time, `u<ms>`, `u<ms>:<tag>` or `a<ms>`, since the merge base's host hands the shared publisher no row id, and the head's hands it each row's rollout id and names an event `e:<id>`.
+Both also require frames in the shape the merge base's Codex host writes and the head's does not, which the report names as `shape`: a message frame with a tool-call part that names no `kind`, or a tool-result frame that names no `status`, since the head's host names each call's kind and each result's status through the shared publisher's `describeTools` and the merge base's names neither.
 `transport` counts those frames of the live and the replay observations, and the run fails where none crossed.
 The driver derives the merge base for both runs, fetching `main` from `origin` even where `--plugins-from` names the revision, and each fails unless the stack built the host from it: the report records, as `host`, the revision the stack built the plugins from, the merge base, and the SHA-256 of the host's `dist/envoy-channel.js`.
 The head run requires no browser error.
@@ -684,7 +684,7 @@ The reference exception requires all four conditions:
 A matching URL alone excuses nothing.
 HTTP 400, 403 and 500 responses, failed transfers, page errors and unrelated console errors invalidate the reference.
 Where all four hold, the reference run also excuses that Dispatch's log lines of the answers: Dispatch logs a request's path without its query, so as many lines of the session's `/stream/history` answered 409 as the probe's 409 answers are excused, and no other line; the head run excuses none.
-The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame in that shape, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
+The control is the second command against a Dispatch or a web app built to refuse or throw on a frame in that shape, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
 Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's revision, version and digests, the merge base, the fixture's digest, the shape, what the transport carried, the refusals and the rows drawn.
 
 ## Old clients

@@ -5,7 +5,7 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
-import type { BrowserType, Page, Request, Route } from "@playwright/test";
+import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
 import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -25,6 +25,9 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 /** `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as `Request.headers()` names it: lower-cased. */
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
+/** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
+ *  view: the window draws it on the scroll's next frame. */
+const WINDOWED_TURN_DRAW_MS = 5000;
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
@@ -1104,9 +1107,214 @@ export class ConversationPage {
     return true;
   }
 
+  /**
+   * The thread's rows in its order, each with its folds open. Once "Load earlier turns" has added
+   * pages to more than a replay of turns, the thread draws only the turns around the reader and
+   * holds every other one in its place undrawn; each such turn is scrolled into view, read once it
+   * has drawn there, and never read as a row while held. A held turn that does not draw fails the
+   * read with its id.
+   */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
-    // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
+    for (;;) {
+      await this.#openFolds(thread, budget, expandTools, eventIds);
+      const read = await thread.evaluate(
+        async (root, { drawMs, ms, openEvents, openTools }) => {
+          const visibleText = (element: Element | null) =>
+            element instanceof HTMLElement && element.getClientRects().length > 0
+              ? element.innerText
+              : "";
+          const exactText = (element: Element | null) =>
+            element !== null && element.getClientRects().length > 0 ? element.textContent : null;
+          const rowOf = (node: Element): Row => {
+            const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
+            const reasoning = '[data-testid="agent-reasoning"]';
+            return {
+              dispatchTurn: node.getAttribute("data-dispatch-turn"),
+              event: {
+                source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
+                body: exactText(node.querySelector('[data-testid="agent-event-body"]')),
+                expanded:
+                  node
+                    .querySelector('[data-testid="agent-event-toggle"]')
+                    ?.getAttribute("aria-expanded") ?? null,
+              },
+              id: node.getAttribute("data-message-id") ?? "",
+              model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
+              pending: node.querySelector("[data-markdown-pending]") !== null,
+              reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
+              testId: node.getAttribute("data-testid") ?? "",
+              text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
+              tools: Array.from(
+                node.querySelectorAll('[data-testid="agent-tool-call"]'),
+                (card) => {
+                  const header = card.querySelector('[data-testid="agent-tool-header"]');
+                  if (header === null) {
+                    return {
+                      callId: null,
+                      args: visibleText(card.querySelector("pre")),
+                      name: visibleText(card.querySelector("button > span:first-child")),
+                      output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                    };
+                  }
+                  return {
+                    callId: card.getAttribute("data-tool-call-id"),
+                    args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                    // What the call is: the header's first span, after the kind's glyph.
+                    name: visibleText(header.querySelector(":scope > span")),
+                    output: visibleText(
+                      card.querySelector('[data-testid="agent-tool-result"]') ??
+                        card.querySelector('[data-testid="agent-terminal"] pre')
+                    ),
+                  };
+                }
+              ),
+            };
+          };
+          // A turn the window holds undrawn (`ThreadWindow`, packages/dispatch/web/src/features/
+          // agent-view/thread-window.tsx): an empty element under the turn's key, at the height
+          // the turn takes, hidden from assistive technology.
+          const held = (node: Element) =>
+            node.getAttribute("aria-hidden") === "true" && node.childElementCount === 0;
+          // Each turn keyed by its id and the number of turns before it of the same id, so a
+          // turn drawn twice is read twice.
+          const turns = () => {
+            const seen = new Map<string, number>();
+            return Array.from(root.querySelectorAll("[data-message-id]"), (node) => {
+              const id = node.getAttribute("data-message-id") ?? "";
+              const nth = seen.get(id) ?? 0;
+              seen.set(id, nth + 1);
+              return { id, key: `${nth} ${id}`, node };
+            });
+          };
+          const opening = turns().filter(
+            ({ node }) => held(node) || node.getClientRects().length > 0
+          );
+          const order = opening.map(({ key }) => key);
+          const rows = new Map<string, Row>();
+          const pending = new Set<string>();
+          for (const { key, node } of opening) {
+            if (held(node)) pending.add(key);
+            else rows.set(key, rowOf(node));
+          }
+          const previews: [string, string][] = [];
+          if (pending.size === 0) {
+            return { kind: "read" as const, order, rows: [...rows], previews };
+          }
+          // A fold's state is its turn's own and goes when the window lets the turn go, so each
+          // read opens every held turn's folds again. They open here, in the page, the folds
+          // `#openFolds` opens with the browser's clicks, which on every held turn of a long
+          // thread would outlast an observation's bound.
+          const events = new Set(openEvents);
+          const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
+          const folds = [
+            '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
+            ...(openTools
+              ? [
+                  'button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]',
+                  '[data-testid="agent-tool-call"] button[aria-expanded="false"]',
+                ]
+              : []),
+          ].join(", ");
+          const end = performance.now() + ms;
+          const tick = () => {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 16);
+            return promise;
+          };
+          const find = (key: string) => turns().find((turn) => turn.key === key);
+          const top = root.scrollTop;
+          try {
+            for (const key of order) {
+              while (pending.has(key)) {
+                const turn = find(key);
+                if (turn === undefined) return { kind: "changed" as const };
+                if (held(turn.node)) {
+                  turn.node.scrollIntoView({ block: "start" });
+                  const asked = performance.now();
+                  for (let drawn = turn; held(drawn.node); ) {
+                    if (performance.now() >= end) return { kind: "late" as const, id: turn.id };
+                    if (performance.now() - asked >= drawMs) {
+                      return { kind: "undrawn" as const, id: turn.id };
+                    }
+                    await tick();
+                    const now = find(key);
+                    if (now === undefined) return { kind: "changed" as const };
+                    drawn = now;
+                  }
+                }
+                let opened = false;
+                for (const { id, key: drawnKey, node } of turns()) {
+                  if (!pending.has(drawnKey) || held(node)) continue;
+                  if (node.getClientRects().length === 0) {
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  const eventClosed = events.has(id) ? node.querySelector(eventFold) : null;
+                  const closed = [
+                    ...node.querySelectorAll(folds),
+                    ...(eventClosed === null ? [] : [eventClosed]),
+                  ];
+                  if (closed.length === 0) {
+                    rows.set(drawnKey, rowOf(node));
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  const preview = node.querySelector('[data-testid="agent-event-body"]');
+                  if (eventClosed !== null && preview !== null) {
+                    previews.push([id, preview.textContent ?? ""]);
+                  }
+                  for (const fold of closed) if (fold instanceof HTMLElement) fold.click();
+                  opened = true;
+                }
+                if (opened) {
+                  if (performance.now() >= end) return { kind: "late" as const, id: turn.id };
+                  await tick();
+                }
+              }
+            }
+          } finally {
+            root.scrollTop = top;
+          }
+          return { kind: "read" as const, order, rows: [...rows], previews };
+        },
+        {
+          drawMs: WINDOWED_TURN_DRAW_MS,
+          ms: budget.remaining(),
+          openEvents: [...eventIds],
+          openTools: expandTools,
+        },
+        { timeout: budget.remaining() }
+      );
+      // The thread lost a turn under the read: read it again as it stands now.
+      if (read.kind === "changed") continue;
+      if (read.kind === "late") {
+        throw new WaitTimeout(`Timed out waiting for the thread's turn ${read.id} to draw`);
+      }
+      if (read.kind === "undrawn") {
+        throw new Error(
+          `The thread's turn ${read.id} did not draw within ${WINDOWED_TURN_DRAW_MS} ms of being scrolled into view`
+        );
+      }
+      for (const [id, preview] of read.previews) {
+        if (!this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+      }
+      const rows = new Map(read.rows);
+      return read.order.flatMap((key) => {
+        const row = rows.get(key);
+        return row === undefined ? [] : [{ ...row, foldedBody: this.foldedBodies.get(row.id) }];
+      });
+    }
+  }
+
+  /** Open the collapsed cards of the turns the thread draws, each with the browser's click, all
+   *  on one deadline. */
+  async #openFolds(
+    thread: Locator,
+    budget: Budget,
+    expandTools: boolean,
+    eventIds: ReadonlySet<string>
+  ): Promise<void> {
     if (expandTools) {
       // A run of calls of one kind hides each call, and its own fold, until the run opens.
       const runs = thread
@@ -1156,67 +1364,6 @@ export class ConversationPage {
     while ((await foldedReasoning.count()) > 0) {
       await foldedReasoning.first().click({ timeout: budget.remaining() });
     }
-    const rows = await thread.evaluate(
-      (root) => {
-        const visibleText = (element: Element | null) =>
-          element instanceof HTMLElement && element.getClientRects().length > 0
-            ? element.innerText
-            : "";
-        const exactText = (element: Element | null) =>
-          element !== null && element.getClientRects().length > 0 ? element.textContent : null;
-        return Array.from(root.querySelectorAll("[data-message-id]")).flatMap((node) => {
-          if (node.getClientRects().length === 0) return [];
-          const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
-          const reasoning = '[data-testid="agent-reasoning"]';
-          return [
-            {
-              dispatchTurn: node.getAttribute("data-dispatch-turn"),
-              event: {
-                source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
-                body: exactText(node.querySelector('[data-testid="agent-event-body"]')),
-                expanded:
-                  node
-                    .querySelector('[data-testid="agent-event-toggle"]')
-                    ?.getAttribute("aria-expanded") ?? null,
-              },
-              id: node.getAttribute("data-message-id") ?? "",
-              model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
-              pending: node.querySelector("[data-markdown-pending]") !== null,
-              reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
-              testId: node.getAttribute("data-testid") ?? "",
-              text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
-              tools: Array.from(
-                node.querySelectorAll('[data-testid="agent-tool-call"]'),
-                (card) => {
-                  const header = card.querySelector('[data-testid="agent-tool-header"]');
-                  if (header === null) {
-                    return {
-                      callId: null,
-                      args: visibleText(card.querySelector("pre")),
-                      name: visibleText(card.querySelector("button > span:first-child")),
-                      output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
-                    };
-                  }
-                  return {
-                    callId: card.getAttribute("data-tool-call-id"),
-                    args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
-                    // What the call is: the header's first span, after the kind's glyph.
-                    name: visibleText(header.querySelector(":scope > span")),
-                    output: visibleText(
-                      card.querySelector('[data-testid="agent-tool-result"]') ??
-                        card.querySelector('[data-testid="agent-terminal"] pre')
-                    ),
-                  };
-                }
-              ),
-            },
-          ];
-        });
-      },
-      undefined,
-      { timeout: budget.remaining() }
-    );
-    return rows.map((row) => ({ ...row, foldedBody: this.foldedBodies.get(row.id) }));
   }
 }
 
