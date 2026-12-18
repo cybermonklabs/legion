@@ -1582,11 +1582,13 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // head does not change and only the record's content arrives sooner, and it re-arms the record as
 // any other change does, so the summary loop settles each record it changed.
 //
-// It answers only once the copy has read the bucket whole (kvwatch.Watcher.Servable), waiting
-// for that within RecordWait: from the listener's start until its copy's first read completes,
-// the commit index names no record, and a delivery answered then would be answered as if its
-// commit had none, with a 200 that GitHub never redelivers. It answers kvwatch.ErrRefilling
-// instead, which the webhook route answers 503, and the redelivery sweep asks for it again.
+// It answers only while the copy can be served (kvwatch.Watcher.Servable), waiting within
+// RecordWait for its first read: from the listener's start until that read completes, the commit
+// index names no record, and a delivery answered then would be answered as if its commit had none,
+// with a 200 that GitHub never redelivers; a copy that has stopped following the bucket for longer
+// than its stale bound is refused for the same reason. It answers kvwatch.ErrRefilling instead,
+// which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
+// for the delivery again.
 //
 // A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
 // observation it has not seen: that is the record's own outcome, logged here, and the write goes

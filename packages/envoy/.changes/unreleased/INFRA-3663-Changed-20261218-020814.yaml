@@ -7,8 +7,11 @@ body: |-
   record and settles it again, and Dispatch keeps the merged head's new run. Each record it changes
   logs `github recorded` with `number` and `held="true"`; the delivery's outcome is `ci-recorded`
   with `records`, unless it published an envelope. The held write keeps each record's webhook mark
-  as it finds it, skips a record past its bounds, and answers 503 until the listener's copy of the
-  CI records has read them whole after a start. Commit statuses are still not recorded.
+  as it finds it, skips a record past its bounds, and answers 503, publishing nothing, while the
+  listener's copy of the CI records cannot be served: until it has read them whole after a start,
+  and whenever it has stopped following them for longer than its stale bound. A finished
+  default-branch job's envelope then goes out on the redelivery. Commit statuses are still not
+  recorded.
 time: 2026-12-18T02:08:14Z
 custom:
   Issue: INFRA-3663

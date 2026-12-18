@@ -156,8 +156,10 @@ names none) goes onto every record the listener already holds of that commit, un
 of the repository; it makes no record. Each record it changes logs one `github recorded` line with
 the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
 already holds the run changes nothing and logs no line, and a record past its bounds keeps none
-of it and logs a WARN. Until the listener's copy of the CI records has read them whole after a
-start, such a delivery is answered 503 (`github ci record failed`), so it is asked for again.
+of it and logs a WARN. While the listener's copy of the CI records cannot be served (until it has
+read them whole after a start, and whenever it has stopped following them for longer than its
+2-minute stale bound), such a delivery is answered 503 (`github ci record failed`) and publishes
+nothing, a finished default-branch job's envelope included, so it is asked for again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
