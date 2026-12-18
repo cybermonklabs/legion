@@ -713,7 +713,6 @@ for (const place of SHAPE_PLACES) {
     );
   });
 
-  // SLOW(>=2s): Opens a real spec, composes seven shapes, and reads the Markdown the server saves.
   test(`words with no line break an input method composes ${name} keep every character`, async ({
     page,
   }) => {
@@ -723,7 +722,6 @@ for (const place of SHAPE_PLACES) {
 
   // An input method updates its composition at each key, and the result is that of the
   // composition set once.
-  // SLOW(>=2s): Opens a real spec, composes seven shapes, and reads the Markdown the server saves.
   test(`words with no line break an input method composes one character more at each step ${name} keep every character`, async ({
     page,
   }) => {
@@ -734,12 +732,10 @@ for (const place of SHAPE_PLACES) {
   // This row and the next hold what keys typed one by one and a paste of plain text save, which
   // neither the patch of `@milkdown/prose` nor whole-text-input.ts changes, so a change that
   // alters either fails them.
-  // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
   test(`words typed key by key ${name} run the input rules at each key`, async ({ page }) => {
     await expectSaved(page, place, SHAPES, (words) => page.keyboard.type(words), KEYS[place]);
   });
 
-  // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
   test(`words pasted as plain text ${name} are read as Markdown`, async ({ page }) => {
     await expectSaved(
       page,
@@ -759,7 +755,6 @@ for (const place of BLOCK_PLACES) {
   const { name } = PLACES[place];
   const authored = BLOCK_AUTHORSHIP[place];
 
-  // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
   // @webkit: the edit the engine makes for a text inserted in one piece that holds a line
   // break, as the rows above, in a block where Markdown gives a line break another form.
   test(`words with a line break put in as one inserted text ${name} keep every word @webkit`, async ({
@@ -774,7 +769,6 @@ for (const place of BLOCK_PLACES) {
 
 // A text that holds a line break goes in with no input rule run, even where a rule's pattern could
 // cover the whole of it: a build that ran the rules on each line would make `Zed` bold here.
-// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("**Zed** and a line break put in as one inserted text keep the delimiters as typed text @webkit", async ({
   page,
@@ -795,7 +789,6 @@ test("**Zed** and a line break put in as one inserted text keep the delimiters a
 for (const shape of ["x **Zed**", "**Zed**More"]) {
   const expected = [`Alpha ${shape}Bravo`];
 
-  // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
   // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
   test(`${shape} put in as one inserted text keeps its delimiters as typed text @firefox @webkit`, async ({
     page,
@@ -810,13 +803,11 @@ for (const shape of ["x **Zed**", "**Zed**More"]) {
     );
   });
 
-  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
   test(`${shape} an input method composes keeps its delimiters as typed text`, async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, "paragraph", [shape], composed(cdp), expected, markedWords);
   });
 
-  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
   test(`${shape} an input method composes one character more at each step keeps its delimiters as typed text`, async ({
     page,
   }) => {
@@ -829,7 +820,6 @@ for (const suffix of ["", "y"]) {
   const selected = `x Old${suffix}`;
   const words = `x **Zed**${suffix}`;
   const paragraph = `Alpha ${words}Bravo`;
-  // SLOW(>=2s): Opens a real spec, replaces selected text, and reads live and saved documents.
   // @firefox @webkit: each engine's native one-piece replacement of shared selected text.
   test(`a whole input with a shared selected prefix${suffix ? " and suffix" : ""} keeps literal delimiters @firefox @webkit`, async ({
     page,
@@ -870,7 +860,6 @@ for (const suffix of ["", "y"]) {
   });
 }
 
-// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webkit", async ({
   page,
@@ -889,7 +878,6 @@ test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webk
 // another text block than it starts in. The text put in over it keeps its line break as a hard
 // break in the one paragraph the text lands in, as at a caret: left to the browser, Chromium and
 // WebKit split the paragraph at the line break.
-// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit: the edit the engine makes for a text inserted in one piece over a selection
 // that runs across text blocks.
 test("words with a line break put in as one inserted text over a selection across two paragraphs keep the line break @webkit", async ({
@@ -1122,8 +1110,6 @@ for (const selection of COMPOSED_SELECTIONS) {
     ["", ["Zed"]],
     [" one character more at each step", compositionSteps("Zed")],
   ] as const) {
-    // SLOW(>=2s): Opens a real spec, composes over a selection, and reads what the page draws and
-    // the server saves.
     test(`Zed an input method composes${how} ${selection.name} leaves one paragraph ${selection.paragraph}, each composed character typed`, async ({
       page,
     }) => {
@@ -1231,8 +1217,6 @@ async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
 // before the empty paragraph Enter makes. A build that runs the typed keys' input rules where a
 // line break does what Enter does makes `Zed` bold here, and one that leaves a character of the
 // words without the typist's authorship mark fails this row too.
-// SLOW(>=2s): Opens a real spec, puts the text in, and reads what the page draws and the server
-// saves.
 // @webkit: the edit the engine makes for a text inserted in one piece that ends in a line
 // break, which Chromium splits the paragraph for unless the editor puts the text in.
 test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @webkit", async ({
@@ -1505,8 +1489,6 @@ async function expectKeysThenDeletionAndUndo(
 // draw what the server saves. Each attaches what every step leaves, under a name that holds its
 // key, for a comparison with the same rows on a build without either.
 for (const key of TYPED_BREAKS) {
-  // SLOW(>=2s): Opens a spec in two pages, types the keys, deletes in the other page, undoes once,
-  // and reads what the server saves and both pages draw after each.
   test(`Zed, ${key} and More typed key by key inside a paragraph, then Bra deleted in another editor, then one undo, read in both editors after each step`, async ({
     context,
     page,
@@ -1792,8 +1774,6 @@ for (const [place, words] of [
     // A second page opens the spec and only watches. After each update both editors' documents
     // hold every composed character as the typist's, while the typing editor draws the composing
     // text without the mark; after the commit both editors draw it (`expectSelectionInput`).
-    // SLOW(>=2s): Opens a real spec in two pages, composes natively in one, reads both documents
-    // at each update, then both editors and the saved Markdown after the commit.
     test(`${words} composed ${name} ${place.name} leaves every composed character the typist's`, async ({
       page,
     }) => {
