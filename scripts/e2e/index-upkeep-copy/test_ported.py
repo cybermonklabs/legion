@@ -14,6 +14,7 @@ import numpy as np
 
 import calibrate
 import corpus
+import load
 import rates
 import summary
 import writer
@@ -124,6 +125,22 @@ def check_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp_path):
     assert not rates.judge(rows, "today", 1.0, 3600)["pass"]
 
 
+def _rows_of_a_part(args):
+    """A stand-in for load_part: copies nothing, touches no counter, answers its rows."""
+    rows, _counter = args
+    return rows
+
+
+def check_the_load_reports_the_rows_its_parts_copied():
+    # The shared counter is progress only: its increments from parallel parts race and lose
+    # updates (a production-scale load reported 7,287,301 of the 7,309,372 rows it copied, run
+    # 20261218T062551Z-0f0b825122d6-5b16). The reported total is the sum of each part's own count.
+    counter = load.mp.Manager().Value("q", 0)
+    n, _ = load.run(_rows_of_a_part, [(5, counter), (7, counter), (11, counter)], counter, "test")
+    assert n == 23, f"the load reported {n} rows, want the parts' 23"
+
+
+
 class TestPorted(unittest.TestCase):
     """Each check above as a test, each simulation in a directory of its own."""
 
@@ -146,3 +163,6 @@ class TestPorted(unittest.TestCase):
     def test_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(self):
         with tempfile.TemporaryDirectory() as tmp:
             check_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp)
+
+    def test_the_load_reports_the_rows_its_parts_copied(self):
+        check_the_load_reports_the_rows_its_parts_copied()
