@@ -530,9 +530,6 @@ describe("the scoring table", () => {
         return column === "candidate/base" ? "later+cap" : "excluded+cap";
     }
   };
-  const EXPECTED = Object.fromEntries(
-    PAIR_STATES.map((state) => [state, COLUMNS.map((column) => cellOf(state, column))])
-  ) as Record<PairState, readonly string[]>;
   const parse = (code: string) => {
     const [, outcome, step, cap, lag] =
       /^(later|not later|excluded|fail|no pass)(?:@(\w+))?(\+cap)?(?:~(.+))?$/.exec(code) ?? [];
@@ -678,17 +675,17 @@ describe("the scoring table", () => {
   };
 
   for (const state of PAIR_STATES)
-    for (const [at, column] of COLUMNS.entries())
-      test(`scores a pair that is ${state} in ${column} as ${EXPECTED[state][at]}`, () => {
+    for (const column of COLUMNS)
+      test(`scores a pair that is ${state} in ${column} as ${cellOf(state, column)}`, () => {
         const place = PLACES[column];
         const from = startOf(state, place);
-        const code = EXPECTED[state][at];
+        const code = cellOf(state, column);
         const expected = parse(code);
         const start = from === place.was ? baseline : placed(column, from).report;
         const { pair, report } = placed(column, state === place.was ? null : state);
         expect(pairState(pair, expectedHook(UNIFORM, column, place.kind))).toBe(state);
         expect((report.states[column][state] ?? 0) - (start.states[column][state] ?? 0)).toBe(1);
-        const was = contribution(EXPECTED[from][at]);
+        const was = contribution(cellOf(from, column));
         const now = contribution(code);
         const before = countsOf(start, place);
         const after = countsOf(report, place);
@@ -712,7 +709,7 @@ describe("the scoring table", () => {
         expect(report.verdict).toBe(
           expected.outcome === "fail" ? "fail" : expected.outcome === "no pass" ? "no pass" : "pass"
         );
-        const lagWas = column === "seeded chosen" ? parse(EXPECTED[from][at]).lag : undefined;
+        const lagWas = column === "seeded chosen" ? parse(cellOf(from, column)).lag : undefined;
         expect(report.seeded.exactLag - start.seeded.exactLag).toBe(
           (expected.lag === "exact" ? 1 : 0) - (lagWas === "exact" ? 1 : 0)
         );
