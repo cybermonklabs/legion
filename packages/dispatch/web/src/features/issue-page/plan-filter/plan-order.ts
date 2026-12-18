@@ -538,16 +538,37 @@ const FOUR_WEEKS = 28;
  *  a tick of its own where the clock skips midnight. Each candidate is the first local whole hour
  *  at or after one hour past the last: a change of part of an hour, such as Lord Howe's 30
  *  minutes, leaves every later step of one hour off the whole hour, so each step realigns to the
- *  local clock rather than keeping the offset it started with. */
+ *  local clock rather than keeping the offset it started with. A day start on a whole local hour
+ *  that this grid steps over is a candidate of its own, and the grid follows it: Singapore's move
+ *  from +07:30 to +08 at 23:30 makes the step after 23:00 read 00:30, past the 00:00 that starts
+ *  1 January 1982. A day start off the whole hour, such as Kathmandu's 00:15, gets no tick. */
 function hourTicks(from: number, to: number, hours: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
-  const wholeHourFrom = (at: number): number => {
+  const pastHour = (at: number): number => {
     const wall = clock.read(at);
-    const past = (wall.minute * 60 + wall.second) * 1000 + (at % 1000);
+    return (wall.minute * 60 + wall.second) * 1000 + (at % 1000);
+  };
+  const wholeHourFrom = (at: number): number => {
+    const past = pastHour(at);
     return past === 0 ? at : at - past + HOUR;
   };
+  // The first day start after the last candidate. Where the clock goes back over midnight, an
+  // instant past one day's start can read the date before it, so that start is passed already.
+  let following = Number.NEGATIVE_INFINITY;
+  const next = (after: number, grid: number): number => {
+    if (following <= after) {
+      const { day, month, year } = clock.read(after);
+      following = clock.dayStart(year, month, day + 1);
+      if (following <= after) following = clock.dayStart(year, month, day + 2);
+    }
+    return following < grid && pastHour(following) === 0 ? following : grid;
+  };
   let date: number | undefined;
-  for (let at = wholeHourFrom(from); at <= to; at = wholeHourFrom(at + HOUR)) {
+  for (
+    let at = next(from, wholeHourFrom(from));
+    at <= to;
+    at = next(at, wholeHourFrom(at + HOUR))
+  ) {
     const read = clock.read(at);
     const day = utcOf(read.year, read.month, read.day, 0);
     const starts = day !== date && at === clock.dayStart(read.year, read.month, read.day);

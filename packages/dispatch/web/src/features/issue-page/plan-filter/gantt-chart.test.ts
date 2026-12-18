@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StepTask } from "@legion/contracts";
 
-import type { ArtifactBlock, IssueDetails, IssueSteps, StepRecord } from "../../../api/types";
+import type {
+  ArtifactBlock,
+  BlockAttributeValue,
+  IssueDetails,
+  IssueSteps,
+  StepRecord,
+} from "../../../api/types";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
@@ -101,8 +107,10 @@ function needs(...ids: string[]): NodeChip[] {
 }
 
 /** A plan blocks read with the sizes written on the blocks, not on tree nodes, each `size` item
- *  of kind `minutes` as the server answers it. */
-function blocks(sizes: Readonly<Record<string, string>> = {}): ArtifactBlock[] {
+ *  of kind `minutes` as the server answers it: a JSON number of minutes. */
+function blocks(
+  sizes: Readonly<Record<string, BlockAttributeValue["value"]>> = {}
+): ArtifactBlock[] {
   return Object.entries(sizes).map(([id, size]) => ({
     attributes: [{ kind: "minutes", name: "size", value: size }],
     from: 0,
@@ -295,7 +303,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
     blocks: blocks(
       Object.fromEntries(
         sketches.flatMap((one) =>
-          one.estimate === undefined ? [] : [[blockOf(one.label), `${one.estimate}m`]]
+          one.estimate === undefined ? [] : [[blockOf(one.label), one.estimate]]
         )
       )
     ),
@@ -359,7 +367,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   expect(
     planTaskRows({
       issue: theIssue(),
-      blocks: blocks({ t2: "45m" }),
+      blocks: blocks({ t2: 45 }),
       steps: steps({
         needs: null,
         steps: [record("t2", "step", clock("17:00"), null, "")],
@@ -385,9 +393,11 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   ]);
 });
 
-test("plan task blocks whose size item, of kind minutes, reads 45m, 120m, 90m, 3d and 1h30m, and one with no size", () => {
+// The blocks read gives a `minutes` item as a JSON number. A string, as an older server gave the
+// size, is no estimate.
+test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the string 45m and the string 90, and one with no size", () => {
   const rows = planTaskRows({
-    blocks: blocks({ a: "45m", b: "120m", c: "90m", d: "3d", e: "1h30m" }),
+    blocks: blocks({ a: 45, b: 120, c: 90, d: "45m", e: "90" }),
     issue: theIssue(),
     steps: undefined,
     tasks: ["a", "b", "c", "d", "e", "f"].map((id) => task(id)),
@@ -409,14 +419,14 @@ test("plan task blocks whose size item, of kind minutes, reads 45m, 120m, 90m, 3
   }
 });
 
-// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as a Dispatch built from this
-// head answered them, for a plan written with the sizes 45m, 2h and 1h30m and a fourth task with
-// none (the pull request quotes that read).
+// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as `main`'s server answers
+// them (`model.BlockAttributeValue`'s MarshalJSON writes a `minutes` value as a JSON number), for
+// a plan written with the sizes 45m, 2h and 1h30m and a fourth task with none.
 test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m, and a task with none", () => {
   const answered: ArtifactBlock[] = [
-    { id: "t1", attributes: [{ name: "size", value: "45m", kind: "minutes" }] },
-    { id: "t2", attributes: [{ name: "size", value: "120m", kind: "minutes" }] },
-    { id: "t3", attributes: [{ name: "size", value: "90m", kind: "minutes" }] },
+    { id: "t1", attributes: [{ name: "size", value: 45, kind: "minutes" }] },
+    { id: "t2", attributes: [{ name: "size", value: 120, kind: "minutes" }] },
+    { id: "t3", attributes: [{ name: "size", value: 90, kind: "minutes" }] },
     { id: "t4" },
   ].map((block) => ({
     ...block,
@@ -437,9 +447,9 @@ test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m
 
 // The server stores sizes of 0 and above 10,000 minutes, up to the largest safe integer, which the
 // chart draws as no estimate.
-test("plan task blocks whose size item reads 0m, 10001m and 9007199254740991m", () => {
+test("plan task blocks whose size item reads 0, 10001 and 9007199254740991", () => {
   const rows = planTaskRows({
-    blocks: blocks({ a: "0m", b: "10001m", c: "9007199254740991m" }),
+    blocks: blocks({ a: 0, b: 10_001, c: Number.MAX_SAFE_INTEGER }),
     issue: theIssue(),
     steps: undefined,
     tasks: ["a", "b", "c"].map((id) => task(id)),
@@ -452,24 +462,25 @@ test("plan task blocks whose size item reads 0m, 10001m and 9007199254740991m", 
   }
 });
 
-test("an estimate is decimal digits followed by m, from 1 to 10,000 minutes", () => {
+test("an estimate is a whole number of minutes from 1 to 10,000, as the blocks read's JSON number", () => {
   for (const value of [
     undefined,
     "",
-    "-1m",
-    "1.5m",
-    "2h",
-    "166h40m",
-    "45m later",
-    "45m\n",
-    " 45m",
+    "1m",
+    "45m",
     "45",
-    "45M",
+    0,
+    -1,
+    1.5,
+    10_001,
+    Number.MAX_SAFE_INTEGER,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
   ]) {
     expect(estimateMinutes(value), String(value)).toBeUndefined();
   }
-  expect(estimateMinutes("1m")).toBe(1);
-  expect(estimateMinutes("10000m")).toBe(10_000);
+  expect(estimateMinutes(1)).toBe(1);
+  expect(estimateMinutes(10_000)).toBe(10_000);
   expect(estimateWords(10_000)).toBe("166h40m");
 });
 
@@ -1239,6 +1250,56 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
   expect(santiagoDay(10).axis.step).toBe(6 * HOUR);
 });
 
+// R4 where a clock change moves the hour grid off a midnight that exists: Singapore moved from
+// +07:30 to +08 at 23:30 on 31 December 1981, 16:00Z, so 1 January 1982 starts at 00:00 +08. A
+// step of one hour from 23:00 +07:30 reads 00:30, so without its own candidate the day start has
+// no tick. A day start on a whole local hour carries a dated tick at every hour step, and the
+// grid follows it. Kathmandu's 1 January 1986 starts at 00:15 +05:45 (18:30Z the day before),
+// off the whole hour, and gets none.
+test("a day start on a whole local hour that the hour grid steps over is a dated tick at every hour step", () => {
+  const across = (timeZone: string, from: string, to: string, ticks = 12) =>
+    chartOf(
+      [{ dependsOn: [], end: Date.parse(to), key: "A", label: "A", start: Date.parse(from) }],
+      { now: Date.parse(to), ticks, timeZone }
+    );
+  const hourly = across("Asia/Singapore", "1981-12-31T13:30:00Z", "1981-12-31T19:00:00Z");
+  expect(hourly.axis.step).toBe(HOUR);
+  expect(ticksOf(hourly)).toEqual([
+    "1981-12-31T13:30:00.000Z",
+    "1981-12-31T14:30:00.000Z",
+    "1981-12-31T15:30:00.000Z",
+    "1981-12-31T16:00:00.000Z day",
+    "1981-12-31T17:00:00.000Z",
+    "1981-12-31T18:00:00.000Z",
+    "1981-12-31T19:00:00.000Z",
+  ]);
+  const threeHours = across("Asia/Singapore", "1981-12-31T10:30:00Z", "1981-12-31T22:00:00Z", 6);
+  expect(threeHours.axis.step).toBe(3 * HOUR);
+  expect(ticksOf(threeHours)).toEqual([
+    "1981-12-31T10:30:00.000Z",
+    "1981-12-31T13:30:00.000Z",
+    "1981-12-31T16:00:00.000Z day",
+    "1981-12-31T19:00:00.000Z",
+    "1981-12-31T22:00:00.000Z",
+  ]);
+  // The axis starts a quarter hour before the change: the first whole hour after it is the day
+  // start itself.
+  const late = across("Asia/Singapore", "1981-12-31T15:45:00Z", "1981-12-31T18:00:00Z");
+  expect(ticksOf(late)).toEqual([
+    "1981-12-31T16:00:00.000Z day",
+    "1981-12-31T17:00:00.000Z",
+    "1981-12-31T18:00:00.000Z",
+  ]);
+  const kathmandu = across("Asia/Kathmandu", "1985-12-31T16:30:00Z", "1985-12-31T21:15:00Z");
+  expect(ticksOf(kathmandu)).toEqual([
+    "1985-12-31T16:30:00.000Z",
+    "1985-12-31T17:30:00.000Z",
+    "1985-12-31T19:15:00.000Z",
+    "1985-12-31T20:15:00.000Z",
+    "1985-12-31T21:15:00.000Z",
+  ]);
+});
+
 test("a due day before a midnight the clock repeats ends at the first midnight, and that midnight is a dated tick", () => {
   // On 29 October 2021 Amman's clock goes back from 01:00 +03 to 00:00 +02 at 22:00Z, so midnight
   // comes at 21:00Z and again at 22:00Z: the day starts at 21:00Z.
@@ -1302,7 +1363,7 @@ test("one task with two records, the second still running", () => {
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "600m" }),
+    blocks: blocks({ chart: 600 }),
     steps: steps(chart),
     tasks: [task("chart", { text: "Chart" })],
   });
@@ -1382,7 +1443,7 @@ test("one with no record", () => {
   const layout = chartOf(
     planTaskRows({
       issue: theIssue(),
-      blocks: blocks({ t1: "30m" }),
+      blocks: blocks({ t1: 30 }),
       steps: captured,
       tasks: [task("t1", { text: "T1" })],
     })
@@ -1391,7 +1452,7 @@ test("one with no record", () => {
   const empty = chartOf(
     planTaskRows({
       issue: theIssue(),
-      blocks: blocks({ t1: "30m" }),
+      blocks: blocks({ t1: 30 }),
       steps: steps({ needs: null, steps: [], task: "t1" }),
       tasks: [task("t1", { text: "T1" })],
     })
@@ -1445,7 +1506,7 @@ test("a task id that names no plan task", () => {
   const captured = capturedSteps("INFRA-4116");
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ t1: "30m" }),
+    blocks: blocks({ t1: 30 }),
     steps: captured,
     tasks: [task("t1", { text: "T1" })],
   });
@@ -1467,7 +1528,7 @@ test("the task default whose newest record ended with the result stopped, and a 
   const captured = capturedSteps("INFRA-5519");
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "600m" }),
+    blocks: blocks({ chart: 600 }),
     steps: captured,
     tasks: [task("chart", { text: "Chart" })],
   });
@@ -1492,7 +1553,7 @@ test("the task default whose newest record ended with the result stopped, and a 
 test("a replaced default carries no plan task: a second plan task with no Legion task plans from now and is open", () => {
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "600m", later: "60m" }),
+    blocks: blocks({ chart: 600, later: 60 }),
     steps: capturedSteps("INFRA-5519"),
     tasks: [task("chart", { text: "Chart" }), task("later", { text: "Later" })],
   });
@@ -1527,7 +1588,7 @@ test("a replaced default whose step passed before its stopped record ends at the
   );
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "600m", later: "60m" }),
+    blocks: blocks({ chart: 600, later: 60 }),
     steps: steps(
       { ...stopped, steps: [passed, ...(stopped.steps ?? [])] },
       capturedTask(captured, "chart")
@@ -1591,7 +1652,7 @@ test("a newest record that passed or failed is not ended by a later task's start
     };
     const rows = planTaskRows({
       issue: theIssue(),
-      blocks: blocks({ chart: "600m" }),
+      blocks: blocks({ chart: 600 }),
       steps: steps(held, capturedTask(captured, "chart")),
       tasks: [task("chart", { text: "Chart" })],
     });
@@ -1687,7 +1748,7 @@ test("a first record with no start: the actual start is the earliest start", () 
 test("a block of the spec with a Legion task's id matches nothing", () => {
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ t9: "45m" }),
+    blocks: blocks({ t9: 45 }),
     steps: steps({
       needs: null,
       steps: [record("t9", "step", clock("17:00"), null, "")],
@@ -1711,7 +1772,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
   const layout = chartOf(
     planTaskRows({
       issue: theIssue(),
-      blocks: blocks({ t1: "30m", t2: "30m" }),
+      blocks: blocks({ t1: 30, t2: 30 }),
       steps: steps({
         needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
@@ -1732,7 +1793,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
 test("the tasks Legion's run carries are ended when it ends by a passed merge record", () => {
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ t1: "30m", t2: "30m" }),
+    blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
       needs: null,
       steps: [
@@ -1763,7 +1824,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
   const layout = chartOf(
     planTaskRows({
       issue: theIssue(clock("18:30")),
-      blocks: blocks({ t1: "30m" }),
+      blocks: blocks({ t1: 30 }),
       steps: steps({
         needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
@@ -1786,7 +1847,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
 test("an own task of a closed issue with no Legion task is ended at the close", () => {
   const rows = planTaskRows({
     issue: theIssue(clock("18:00")),
-    blocks: blocks({ t1: "30m", t2: "30m" }),
+    blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
       needs: null,
       steps: [record("t1", "step", clock("17:00"), null, "")],

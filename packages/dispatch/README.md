@@ -52,6 +52,7 @@ The axis draws at most one tick for each 48 px, and never more than 12.
 Long spans use the smallest 28-day multiple that fits this bound.
 The bound holds for every accepted due date, from year 1 through year 9999.
 A day starts at its first instant: where the clock skips midnight, the due mark and that day's dated tick stand where the jump ends.
+On the hour axes, a day start that falls on a whole local hour has a dated tick at every step, also where a clock change of part of an hour moves the hour grid off it; a day start off the whole hour, such as Kathmandu's 00:15 on 1 January 1986, has none.
 
 In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
 Such rows include the ones a session writes above a waiting Send.

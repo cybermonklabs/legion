@@ -351,7 +351,7 @@ function renderBody(
     published?: PublishedReferences;
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
-    sizes?: Readonly<Record<string, string>>;
+    sizes?: Readonly<Record<string, number>>;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -497,7 +497,7 @@ function estimateOf(row: Element): string | undefined {
 }
 
 /** Every task of the three-task plans below holds a size of 30 minutes. */
-const HALF_HOURS = { t1: "30m", t2: "30m", t3: "30m" } as const;
+const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
 // The Plan filter opens on the chart, and its one control switches to the ordered steps: one row
 // per task, its planned bar starting where every task it needs ends, each row labelled with the
@@ -1131,8 +1131,8 @@ function issueRead(verification?: Artifact): IssueDetails {
 }
 
 /** A plan task's block, as the plan document's blocks read holds it, with its `size` item, of kind
- *  `minutes` as the server answers it, where a case gives one. */
-function taskBlock(id: string, size?: string): ArtifactBlock {
+ *  `minutes`, as the server answers it, a JSON number of minutes, where a case gives one. */
+function taskBlock(id: string, size?: number): ArtifactBlock {
   return {
     attributes: size === undefined ? [] : [{ kind: "minutes", name: "size", value: size }],
     from: 0,
@@ -1905,7 +1905,7 @@ test("tasks that need each other are one line at their place, and rows at that p
   // The address names the cycle's second task. Every task holds 30 minutes.
   const view = renderBody(root, {
     reveal: [root, second],
-    sizes: { t1: "30m", t4: "30m", t5: "30m", t6: "30m" },
+    sizes: { t1: 30, t4: 30, t5: 30, t6: 30 },
   });
   try {
     // The chart: the step the cycle needs, the cycle's line, and the step after it, whose bar
@@ -2024,7 +2024,7 @@ test("a task whose needs names a task the plan does not hold keeps the plan's ow
       task("t2", { needs: ["t9"], parentLine: serves("r1", "The page draws the conversation") }),
       task("t1"),
     ]),
-    { sizes: { t1: "30m", t2: "30m" } }
+    { sizes: { t1: 30, t2: 30 } }
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1")]);
@@ -2297,7 +2297,7 @@ test("ticks follow the reader's clock across local midnight", () => {
 test("a row with no planned bar says why in its track: Waits on and a label, or No estimate", () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
-    sizes: { t2: "30m" },
+    sizes: { t2: 30 },
   });
   try {
     expect(
@@ -2331,7 +2331,7 @@ test("the now line, the overrun and an open row's end move when a minute passes"
   await onFakeClock(async () => {
     setSystemTime(new Date(NOW));
     const view = renderBody(issue([task("t1")]), {
-      sizes: { t1: "30m" },
+      sizes: { t1: 30 },
       stepsRead: {
         issue: KEY,
         tasks: [
@@ -2382,7 +2382,7 @@ function stepFactsOf(row: HTMLElement): [string, string][] {
 // no size says "No estimate": a fact of the row's body, which the focused row draws.
 test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
   setViewport(1440);
-  const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: "45m" } });
+  const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: 45 } });
   try {
     await showSteps(view);
     act(() => rowOf(view, "t1").focus());
@@ -2401,7 +2401,7 @@ test("under Steps a task says its estimate, and a task with no size says No esti
 // and Escape.
 test("the chart registers its one tab stop and the outline's nine keys under the outline's ids", () => {
   setViewport(1440);
-  const view = renderBody(issue([task("t1")]), { sizes: { t1: "30m" } });
+  const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
     const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
@@ -2453,7 +2453,7 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
       { needs: null, steps: [running("spike-run", "spike")], task: "spike" },
     ],
   };
-  const sizes = { t1: "30m" };
+  const sizes = { t1: 30 };
   const view = renderBody(root, { sizes, stepsRead });
   try {
     const place = view.container.querySelector("[data-place]");
@@ -2531,9 +2531,9 @@ function spyNames() {
 }
 
 // Check v-reads: while the plan's blocks read is out, no row says "No estimate"; once it answers,
-// each task whose size is in the form the server answers (`main`'s encoder) shows its estimate as
-// `estimateWords` writes it, its planned bar as long, and the tasks with 1h30m, with 0m and with
-// no size say "No estimate" and draw no planned bar.
+// each task whose size is a number from 1 to 10,000 minutes, as the server answers it, shows its
+// estimate as `estimateWords` writes it, its planned bar as long, and the tasks with 0, with
+// 10,001 and with no size say "No estimate" and draw no planned bar.
 test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
   setViewport(1440);
   const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
@@ -2548,11 +2548,11 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
     expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
     await act(async () =>
       planAnswer.resolve([
-        taskBlock("t1", "45m"),
-        taskBlock("t2", "120m"),
-        taskBlock("t3", "90m"),
-        taskBlock("t4", "1h30m"),
-        taskBlock("t5", "0m"),
+        taskBlock("t1", 45),
+        taskBlock("t2", 120),
+        taskBlock("t3", 90),
+        taskBlock("t4", 0),
+        taskBlock("t5", 10_001),
         taskBlock("t6"),
       ])
     );

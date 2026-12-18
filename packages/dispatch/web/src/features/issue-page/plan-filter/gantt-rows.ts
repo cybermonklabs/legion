@@ -1,4 +1,5 @@
 import type { StepTask } from "@legion/contracts";
+import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 
 import { roleDocument } from "../../../api/issue-cache";
 import type {
@@ -21,18 +22,20 @@ import { type GanttRow, neededId } from "./plan-order";
  */
 
 /**
- * A `size` item's value as `main`'s encoder writes it, its total minutes followed by `m`
- * (`pmdoc/schema.go`'s `encodeTypedAttribute`), as whole minutes from 1 to 10,000, the bound of a
- * written estimate. The server also stores 0 and more than 10,000, which give no estimate.
+ * A `size` item's value as the blocks read gives a `minutes` item, a JSON number of minutes
+ * (`model.BlockAttributeValue`'s MarshalJSON), as whole minutes from 1 to `MINUTES_ATTRIBUTE_MAX`
+ * (10,000), the bound of a written estimate. The server also stores 0 and more than 10,000, up to
+ * the largest safe integer, which give no estimate, and so does any value that is not a number.
  */
 export function estimateMinutes(
   value: BlockAttributeValue["value"] | undefined
 ): number | undefined {
-  if (value === undefined) return undefined;
-  const match = /^(\d+)m$/u.exec(value);
-  if (match === null) return undefined;
-  const minutes = Number(match[1]);
-  return minutes >= 1 && minutes <= 10_000 ? minutes : undefined;
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MINUTES_ATTRIBUTE_MAX
+    ? value
+    : undefined;
 }
 
 /** The one written form for estimates: 45m, 2h, 1h30m. */
