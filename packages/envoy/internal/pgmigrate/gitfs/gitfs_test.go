@@ -36,23 +36,24 @@ func TestReadFetchesTheBlobsAPartialCloneLacksInOneFetch(t *testing.T) {
 	assertBaseFiles(t, files)
 }
 
-// git's own fetch of a missing object tries each remote whose promisor setting is true, as git
-// reads a boolean, in the order of the configuration, and extensions.partialClone's remote last.
-func TestReadFetchesFromThePromisorRemotesInTheOrderGitTriesThem(t *testing.T) {
+// git fetches a missing object from a remote that has a partial clone filter and no promisor
+// setting of its own, as it does from one whose promisor setting is true.
+func TestReadFetchesFromARemoteWithOnlyAPartialCloneFilter(t *testing.T) {
 	src, base := history(t)
 	clone := partialClone(t, src)
-	gitIn(t, clone, "remote", "add", "stale", "file://"+filepath.ToSlash(filepath.Join(t.TempDir(), "gone")))
-	gitIn(t, clone, "config", "extensions.partialClone", "stale")
-	gitIn(t, clone, "config", "remote.origin.promisor", "yes")
+	gitIn(t, clone, "config", "--unset", "remote.origin.promisor")
+	if got := gitIn(t, clone, "config", "remote.origin.partialclonefilter"); got != "blob:none" {
+		t.Fatalf("remote.origin.partialclonefilter = %q, want blob:none", got)
+	}
 	before := fetches(t, clone)
 
 	files, err := Read(clone, base, "migrations")
 	if err != nil {
-		t.Fatalf("Read with origin's promisor setting yes and extensions.partialClone naming a remote that is gone: %v", err)
+		t.Fatalf("Read with origin's partial clone filter and no promisor setting: %v", err)
 	}
 	assertBaseFiles(t, files)
 	if got := fetches(t, clone) - before; got != 1 {
-		t.Fatalf("Read made %d fetches, want 1, from origin", got)
+		t.Fatalf("Read made %d fetches, want 1", got)
 	}
 }
 
