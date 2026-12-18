@@ -49,6 +49,7 @@ import {
   sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
+import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
 import { taskReminder } from "./live-conversation-scenarios";
 import {
@@ -1317,7 +1318,7 @@ const otherWords = "drawn in other words than main's web draws";
 test("Against main's drawing, a case is drawn once in main's style and words", () => {
   const prompt = "CONVERSATION-CC-FG: run the held Bash call, then reply.";
   // The bridge prompt as `main`'s plugin sends it: the person's row of the native words, under a
-  // `u:` id that the case's baseline expectation does not name, so that expectation fails both.
+  // `u:` id for which this check names no person's id, so that expectation fails both.
   const bridge: Check = {
     baseline: "wrong source",
     eventBody: () => [prompt],
@@ -1376,6 +1377,48 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
   };
   expect(taskJudge(second)).toEqual([]);
   expect(taskJudge("<task-notification>")).toContain(otherWords);
+});
+
+test("On main, a picture is the person's row of its words and `[image]`, under its row's own id", () => {
+  const words = "CONVERSATION-CLAUDE-IMAGE: reply with OK only.";
+  const uuid = "1834d526-ce6f-4ff2-b63f-9d87eab08fc2";
+  const body = `${words}\n[image]`;
+  const picture: Check = {
+    baseline: "wrong source",
+    baselinePersonId: (row) => `u:${text(row.uuid)}`,
+    eventBody: () => [body],
+    id: (row) => `e:${text(row.uuid)}`,
+    kind: "user picture",
+    marker: words,
+    operation: "Claude Code image input",
+    role: "user",
+    source:
+      "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs",
+    testId: "agent-message-user",
+  };
+  const judged = (id: string, parts: string[]) => {
+    const sent = frame(id, "");
+    const message = {
+      ...fields(sent.message),
+      parts: parts.map((part) => ({ text: part, type: "text" })),
+    };
+    const observed = assess(
+      picture,
+      { row: { line: 184, type: "user", uuid }, body: [body] },
+      [{ ...row(id, ""), text: parts }],
+      { messages: new Map([[id, { ...sent, message }]]), results: new Map() },
+      "wrong source",
+      new Set(),
+      true,
+      true
+    );
+    return problems(observed, "wrong source");
+  };
+  const unattributed = "expected the exact native text under the old user attribution";
+  expect(judged(`u:${uuid}`, [words, "[image]"])).toEqual([]);
+  // The words without the picture are another row, and so is the same row under another id.
+  expect(judged(`u:${uuid}`, [words])).toContain(unattributed);
+  expect(judged(`u1794614355037:${uuid}`, [words, "[image]"])).toContain(unattributed);
 });
 
 test("Against main's drawing, a row not the person's may be an event row", () => {
@@ -2750,4 +2793,41 @@ test("The session's SessionStart contexts are a JSON hook's additionalContext wo
     { command: start, context: "This Codex session reaches Dispatch.\n\nNo asks." },
     { command: first, context: "<dispatch-first-skill>\nwords\n" },
   ]);
+});
+
+test("A native turn ends at its turn/completed, and at its rollout's task_complete only where the app server never started it", () => {
+  const thread = "thread-1";
+  const turn = "turn-1";
+  const started = { method: "turn/started", params: { threadId: thread, turn: { id: turn } } };
+  const finished = (status: string) => ({
+    method: "turn/completed",
+    params: { threadId: thread, turn: { id: turn, status } },
+  });
+  const taskComplete = (error: unknown = null) => ({
+    type: "event_msg",
+    payload: { type: "task_complete", turn_id: turn, error },
+  });
+  expect(nativeTurnEnd([started, finished("completed")], [], thread, turn)).toBe("completed");
+  expect(nativeTurnEnd([started, finished("failed")], [taskComplete()], thread, turn)).toBe(
+    "failed"
+  );
+  // A turn the app server started ends only at its notification, whatever the rollout holds.
+  expect(nativeTurnEnd([started], [taskComplete()], thread, turn)).toBeUndefined();
+  // A turn the app server never advertised, as the realtime transcript tail of an explicit stop.
+  expect(nativeTurnEnd([], [taskComplete()], thread, turn)).toBe("completed");
+  expect(nativeTurnEnd([], [taskComplete({ message: "x" })], thread, turn)).toBe("failed");
+  expect(nativeTurnEnd([], [], thread, turn)).toBeUndefined();
+  const otherThread = {
+    method: "turn/started",
+    params: { threadId: "thread-2", turn: { id: turn } },
+  };
+  expect(nativeTurnEnd([otherThread], [taskComplete()], thread, turn)).toBe("completed");
+  expect(
+    nativeTurnEnd(
+      [],
+      [{ type: "event_msg", payload: { type: "task_complete", turn_id: "turn-2" } }],
+      thread,
+      turn
+    )
+  ).toBeUndefined();
 });

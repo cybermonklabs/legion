@@ -151,7 +151,7 @@ The driver finds its `message.created` card in Claude's journal by the message I
 On head, the wire and the rendered row must show the exact source heading, live and after reload.
 Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
-It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
+No record of the plugin's names that inbox line, so on the head the case expects its whole event, its words and `[image]`, under `sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs`, and on the baseline the person's row of the same words.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
 The runner creates its synthetic skill in a private copy of the Claude Code fixture plugin for that run.
 It checks a `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
@@ -189,9 +189,9 @@ The exclusions are the synthetic raw metadata, complete system prompt, image byt
 On the head, the output of the bridge's seeded `/rename`, `/effort high`, `/usage` and `/compact` each shows under `Claude Code command output` with its words and no tags, after the command's echo; the baseline must omit each one.
 New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
-For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
+For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited: the first delivery the bridge logs after the send, which names the plugin's own inbox line rather than the event, and the case fails where the bridge logs another with it.
 Exit 1 proves the baseline: the expected omissions, old user attribution, ordering defect, and ordinary checks hold live and after reload.
-The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, and the followed-issue card.
+The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, the Claude picture, and the followed-issue card.
 The pinned release must show their native text as a person message, not omit it.
 For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
@@ -405,7 +405,7 @@ A baseline of `--copied-rows` with another focused step names `--plugins-from`, 
 
 ## A row's sender from its delivery
 
-`--sender-origin` runs the native Codex **0.154.0** producer, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.
+`--sender-origin` runs the native Codex producer of the release `.codex-pin` names, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.
 It owns separate terminal and app-server installations; it does not use `Rig.codex` as producer evidence.
 The stack still prepares its Codex marketplace and stand-in for the other scenarios, whose interfaces are unchanged.
 The regular stack's Oh My Pi and Claude Code startup still needs its normal model settings.
@@ -415,13 +415,13 @@ Codex's realtime auth prerequisite gets only a fixed synthetic local `experiment
 Select the unmodified native binary, or its npm launcher, explicitly:
 
 ```sh
-export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex-0.154.0"
+export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex"
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin             # expect exit 0
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin --baseline  # expect exit 1
 ```
 
 `--native-codex PATH` overrides `SESSION_DELIVERY_NATIVE_CODEX`; otherwise the driver tries `LEGION_TEST_CODEX`, then `codex` on `PATH`.
-It resolves an npm launcher to the actual Linux executable and refuses any version other than `codex-cli 0.154.0`.
+It resolves an npm launcher to the actual Linux executable and refuses any version other than the release `.codex-pin` names.
 Keep the existing loopback `LEGION_TEST_PG_DSN`, `TMPDIR`, `SESSION_DELIVERY_OMP`, stack model settings and optional five `SESSION_DELIVERY_*_BIN` inputs described above.
 `--web-dist` uses the supplied dashboard without rebuilding it.
 For a different plugin build, use `--plugins-from REV`; the default full head check has no case filter or assertion switch.
@@ -449,7 +449,8 @@ The first native prompt must produce the real SessionStart record and exactly on
   A separate native `exec` creates a thread, which the native app-server resumes for a later whole delegation block.
 
 - Native realtime covers an ordinary handoff, a handoff into a held running turn with the same native turn id, and an explicit stop after a completed input transcription with no handoff.
-  Codex itself must submit the last case's complete `transcript_tail_flush` delegation.
+  Codex itself must write the last case's complete `transcript_tail_flush` delegation.
+  Codex writes that turn to the rollout alone, with no `turn/started` or `turn/completed` (`codex-rs/core/src/realtime_conversation/transcript_tail.rs:83-84` at rust-v0.171.0), so the driver takes a turn the app server never started as ended at the rollout's `task_complete` (`nativeTurnEnd` in [`lib/live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts)).
   All unmatched whole delegation inputs without a client id or delivery signal require exactly `sender not recorded: a realtime delegation or an app-server input`.
   Session source, settings sequence, active realtime state and the words alone are never accepted as a separating signal.
 
@@ -513,6 +514,7 @@ On a head run it refuses the case's shell call sent as `other`, with no kind or 
 It passes `main`'s older card, which names no call, only on an `--older-dispatch` or `--baseline` run, and refuses it on an `--older-dispatch` run of the head's plugins whose call names no kind.
 `Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms` feeds the actual literal guard another row with the same tags and an intended row with an undeclared tag.
 It also checks multiline DOM whitespace against exact raw frame words, and bounds the forward text reader and assessor on at least 1,000,000 characters.
+`A native turn ends at its turn/completed, and at its rollout's task_complete only where the app server never started it` (`nativeTurnEnd`) takes a started turn as ended only at its notification, with its status, and a turn with no notification at its rollout's `task_complete`, failed where that names an error.
 `A frame's own literal words are its body part where it is a card that names its sender, and its one text part otherwise` (`frameBody`) takes a Send's words from the second part of the card it was taken as, under that card's `Envoy message from <sender>:` heading, and from a frame's one text part, finds none in a card under another heading, and still refuses the tags in a note of the card and in a frame of two parts that names no sender.
 `A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity` feeds the literal guard and the assessor a reloaded Send's row, keyed by its stored message, and the same words under another Send's key or `data-dispatch-turn`, under an undeclared key, beside an undeclared tag, in a frame claiming that key, and under the Send's own native id naming another stored message.
 `Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row` draws the native layout, the opening's stored Send copies above the replay's rows, and requires every paged case at its place, then refuses a case out of journal order and one drawn among the replay's rows.
@@ -587,7 +589,7 @@ Arm one action before each native `thread/realtime/appendText`:
 
 - `arm("tail")` sends `conversation.item.input_audio_transcription.completed` with that message's exact text and no handoff.
   Start this session with `flushTranscriptTailOnSessionEnd: true`, wait for Codex to observe the transcript, then call native `thread/realtime/stop`.
-  Codex submits the remaining transcript with `source: transcript_tail_flush` after the stop.
+  Codex records the remaining transcript with `source: transcript_tail_flush` after the stop, as a turn of the rollout alone.
 
 Only `[USER] ` messages consume an action; `[BACKEND] ` result messages, function-call outputs, and model-response requests do not.
 Unarmed input triggers no server action, and a second pending arm throws rather than replacing the first.

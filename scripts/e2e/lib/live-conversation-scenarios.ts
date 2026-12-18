@@ -58,10 +58,14 @@ const piPersonId = (row: TranscriptRow) => {
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
-// The old mod stamps its user row when it receives the append, not with the journal time.
-const oldClaudePersonId = (row: TranscriptRow, at: unknown) =>
-  typeof at === "number" && typeof row.uuid === "string" ? `u${at}:${row.uuid}` : "";
+// Main's publisher keys a person's row of Claude Code by the row's own uuid.
+const oldClaudePersonId = (row: TranscriptRow) =>
+  typeof row.uuid === "string" ? `u:${row.uuid}` : "";
 export const envoySource = "Envoy message from conversation-driver";
+// The label of a pane row no record names, written out so the check does not read it from the
+// plugin it judges.
+const paneSenderNotRecorded =
+  "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs";
 const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "irc:incoming": piIrcSender,
   "mid-run-todo-nudge": "Oh My Pi mid-run todo nudge",
@@ -429,6 +433,28 @@ function picture(operation: string, input: string): Check {
   };
 }
 
+/** A picture line the driver writes at the bridge's inbox itself, which no record of the plugin's
+ *  names: its whole event, words and `[image]`, under the stated unknown, where main drew it as
+ *  the person's row. */
+function unrecordedPicture(operation: string, input: string): Check {
+  return {
+    ...event(
+      "user picture",
+      operation,
+      paneSenderNotRecorded,
+      (row) =>
+        textFrom("user", input)(row) &&
+        blocks(fields(row.message).content).some((part) => part.type === "image"),
+      claudeMessageBody,
+      claudeSource
+    ),
+    baseline: "wrong source",
+    baselinePersonId: oldClaudePersonId,
+    marker: input,
+    role: "user",
+  };
+}
+
 export async function post(
   base: string,
   route: string,
@@ -488,6 +514,22 @@ export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   return blocks(fields(row.message).content).some((part) =>
     text(part.text).split("\n").includes(`  id: ${eventId}`)
   );
+}
+
+/** The deliveries the bridge's log `log` names, in its order: how the bridge took each, and its
+ *  log line, counted from 1 (`deliver` in packages/daemon/internal/claudebridge/bridge.go). */
+function bridgeDeliveries(
+  log: string
+): { form: "starts a turn" | "waits for the next step"; line: number }[] {
+  return log.split("\n").flatMap((entry, index) => {
+    const form =
+      /^\[claude-bridge\] Envoy delivery \S+ (starts a turn|waits for the next step)$/.exec(
+        entry
+      )?.[1];
+    return form === "starts a turn" || form === "waits for the next step"
+      ? [{ form, line: index + 1 }]
+      : [];
+  });
 }
 
 /** Send `message` to `runtime` as a `prompt` once it is idle, and wait for its `prompt_result`. */
@@ -1855,6 +1897,10 @@ export async function scenarios(
       const callId = bashCall(call, "cc", busyCommand);
       const callRow = text(call.uuid);
       if (!callRow) throw new Error("The active Claude Code Bash invocation has no journal ID");
+      // The bridge logs the delivery under the id of the inbox line claude-envoy wrote it in, the
+      // plugin's own, so the event's line is the first delivery it logs after the send; any other
+      // logged with it would leave the case unable to tell which line is the event's.
+      const before = bridgeDeliveries(await readFile(rig.cc.stderr, { encoding: "utf8", signal }));
       const { event_id } = await envoySend(rig, rig.cc, queuedMarker, signal);
       const eventId = text(event_id);
       if (!eventId) throw new Error("The listener did not return a delivery event ID");
@@ -1864,16 +1910,18 @@ export async function scenarios(
           // Read the journal after the bridge log, so a completed Bash cannot qualify
           // just because the bridge still has an assistant step open.
           const log = await readFile(rig.cc.stderr, { encoding: "utf8", signal: budget.signal });
-          const lines = log.split("\n");
-          const index = lines.indexOf(
-            `[claude-bridge] Envoy delivery ${eventId} waits for the next step`
-          );
+          const logged = bridgeDeliveries(log).slice(before.length);
           if ((await journal.read()).some((row) => bashResult(row, "cc", callId)))
             throw new Error("Claude Code Bash ended before its delivery was observed queued");
-          if (index >= 0) return index + 1;
-          if (lines.includes(`[claude-bridge] Envoy delivery ${eventId} starts a turn`))
+          const [delivery, other] = logged;
+          if (delivery === undefined) return undefined;
+          if (other !== undefined)
+            throw new Error(
+              `The Claude Code bridge logged ${logged.length} deliveries after the Envoy event, not one`
+            );
+          if (delivery.form === "starts a turn")
             throw new Error("The Claude Code bridge received the Envoy event while idle");
-          return undefined;
+          return delivery.line;
         },
         10000,
         signal
@@ -1962,7 +2010,7 @@ export async function scenarios(
       // The old person bubble renders Markdown, so its inline code has no delimiters.
       personText: ccFgInput.replaceAll("`", ""),
     },
-    picture("Claude Code image input", ccImage),
+    unrecordedPicture("Claude Code image input", ccImage),
     {
       ...words("answer", ccFg, "assistant", "CONVERSATION-CLAUDE-REPLY"),
       select: (rows) => answerTo(rows, ccFgInput, "CONVERSATION-CLAUDE-REPLY"),

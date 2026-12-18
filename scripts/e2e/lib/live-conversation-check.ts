@@ -111,7 +111,7 @@ export type Check = {
   select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
   hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
   id?: string | ((row: TranscriptRow) => string);
-  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
+  baselinePersonId?: (row: TranscriptRow) => string;
   eventBody?: (row: TranscriptRow) => string[] | undefined;
   attachment?: AttachmentExpectation;
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
@@ -621,7 +621,7 @@ export function assess(
     }
     const nativeMatch =
       (nativeId !== undefined && message.id === nativeId) ||
-      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row)) ||
       // Where the row is expected missing, any frame of it counts, whatever sender it names.
       ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
     // A typed terminal input is its own native row only: equal words elsewhere are another input.
@@ -806,16 +806,19 @@ export function assess(
       // the frame's source heading.
       source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
     } else if (baselinePersonId && row) {
+      // The person's row of the case's words: a text part for each line of the body, as main's
+      // publisher sends a person's text and the `[image]` a picture becomes.
+      const said = body?.join("\n");
       source =
         message.role === "user" &&
         message.dispatchMessageId === undefined &&
-        message.id === baselinePersonId(row, message.at) &&
+        message.id === baselinePersonId(row) &&
         dom.id === message.id &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        body?.length === 1 &&
-        first === body[0] &&
-        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
+        parts.length > 0 &&
+        parts.every((part) => part.type === "text") &&
+        said !== undefined &&
+        wireText.join("\n") === said &&
+        domText.join(" ") === normalize(check.personText ?? said);
     } else if (expected === "wrong source") {
       const actualFirst = parts[0]?.type === "text" ? first : undefined;
       source =
