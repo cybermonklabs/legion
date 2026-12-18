@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,17 +46,86 @@ func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 		t.Fatalf("after the merge into LEGION-209's branch: #%d into another issue's branch %t, issue in %s; want true and merging",
 			own.Number, merged.MergedIntoIssueBase, issueAt(t, f.pool, f.issue.Key))
 	}
+	outboxBefore := newPullOutboxTop(t, f.pool, f.issue.Key)
 	mustTake(t, "a new pull request of M's branch onto main", apply("opened-new", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
 		Base: "main", HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
+	// #60 is M's own pull request now: the row the take rule and the merge read of M
+	// (record.Store.PullRequestRowOfTask), not a setup that left M's own elsewhere.
+	var ownNow *record.PullRequest
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		stored, err := f.engine.store.Plan(t.Context(), tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		row, _ := stored.TaskOf("m")
+		ownNow, err = f.engine.store.PullRequestRowOfTask(t.Context(), tx, row.ID)
+		return err
+	})
+	if ownNow == nil || ownNow.Number != 60 || ownNow.State != record.PullRequestOpen {
+		t.Fatalf("M's own pull request after #60 opened = %+v; want #60, open", ownNow)
+	}
 	after, queuedAfter := newPullMergerRuns(t, f.pool, f.issue.Key), len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
 	m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
-	t.Logf("after the new pull request: issue in %s; M = state %s, place %+v, wait %q; merger runs open %v, starts queued %d",
-		issueAt(t, f.pool, f.issue.Key), m.State, m.Place, m.StepWait, after, queuedAfter)
+	t.Logf("after the new pull request: M's own pull request #%d (%s, head %s); issue in %s; M = state %s, place %+v, wait %q; merger runs open %v, starts queued %d",
+		ownNow.Number, ownNow.State, ownNow.HeadSHA, issueAt(t, f.pool, f.issue.Key), m.State, m.Place, m.StepWait, after, queuedAfter)
+	for _, run := range newPullMergerRunsWhole(t, f.pool, f.issue.Key) {
+		t.Logf("the open merger run: step %+v, entry %d, started %s, given pull request %+v, declared wait %+v, its task names #45 %t and #60 %t",
+			run.Ref, run.Entry.Entry, run.StartedAt.Format(time.RFC3339), run.PullRequest, run.Wait,
+			strings.Contains(run.Entry.Task, "#45"), strings.Contains(run.Entry.Task, "#60"))
+	}
+	for _, row := range newPullOutboxSince(t, f.pool, f.issue.Key, outboxBefore) {
+		t.Logf("outbox row queued by the open: %s, names #60 %t", row.kind, strings.Contains(row.payload, "#60") || strings.Contains(row.payload, `"number":60`))
+	}
 	begun := slices.ContainsFunc(after, func(entry int64) bool { return !slices.Contains(before, entry) })
 	if queuedAfter <= queuedBefore && !begun {
 		t.Fatalf("the new pull request #60 of M at its merge started no merger: merger runs open %v before and %v after, starts queued %d before and %d after",
 			before, after, queuedBefore, queuedAfter)
 	}
+}
+
+// newPullMergerRunsWhole is each open run of the merger on key the record holds, whole.
+func newPullMergerRunsWhole(t *testing.T, pool *pgxpool.Pool, key string) []record.Run {
+	t.Helper()
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		all, err := record.NewStore().OpenRuns(context.Background(), tx, []string{key})
+		for _, run := range all {
+			if string(run.Role) == string(claim.RoleMerger) {
+				runs = append(runs, run)
+			}
+		}
+		return err
+	})
+	return runs
+}
+
+// newPullOutboxTop is the id of key's newest outbox row, 0 for none.
+func newPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
+	t.Helper()
+	var top int64
+	if err := pool.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox where issue = $1", key).Scan(&top); err != nil {
+		t.Fatalf("read the newest outbox row of %s: %v", key, err)
+	}
+	return top
+}
+
+type newPullOutboxRow struct{ kind, payload string }
+
+// newPullOutboxSince is each outbox row of key queued after the row of id since, oldest first.
+func newPullOutboxSince(t *testing.T, pool *pgxpool.Pool, key string, since int64) []newPullOutboxRow {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "select kind, payload::text from outbox where issue = $1 and id > $2 order by id", key, since)
+	if err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (newPullOutboxRow, error) {
+		var r newPullOutboxRow
+		return r, row.Scan(&r.kind, &r.payload)
+	})
+	if err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	return got
 }
 
 // mergeTaskAtItsMerge is M in its merge with its merger's start queued: M merges and waits at its
