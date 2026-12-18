@@ -206,6 +206,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a peer that left before the check", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr632")
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		// The peer is named as a pod of the hub's that does not run (a fourth replica), not as one
@@ -226,6 +227,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
+		forcedLine("fr632", "the head as it is: the peer's reload and its route wait follow")
 		// The check names a route connection the window holds, which opens at the authorization
 		// reload's hangup; the routes the hub dialed to the peer before it stay through that reload.
 		// The peer's reload onto another pool size closes them, and the hub dials the peer again: a
@@ -399,11 +401,15 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a refused route login from another address", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr417")
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before the login; findings: %v", report.Findings)
 		require.Equal(t, "-ERR 'Authorization Violation'", refusedRouteLogin(t, "127.0.0.5", h.servers[0].route), "the credential refuses the login")
 		within(t, "the refusal in the log", func() error {
+			if forcedNotYet("fr417", "the refusal in the log", 11*time.Second) {
+				return fmt.Errorf("forcing: not yet")
+			}
 			if !strings.Contains(h.servers[0].proc.Output.String(), "] 127.0.0.5:") {
 				return fmt.Errorf("%s has not logged the login yet", h.servers[0].name)
 			}
@@ -417,6 +423,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a bare connection held open while the log is read", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr417")
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		bare := &bareOnLog{stagedHub: h, t: t, pod: s.name, from: "127.0.0.9"}
@@ -438,6 +445,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			`1 route connection(s) with "127.0.0.9" since it loaded authorization that were still open when the log was read`), "findings: %v", report.Findings)
 
 		within(t, "the auth timeout closing the bare connection", func() error {
+			if forcedNotYet("fr417", "the auth timeout closing the bare connection", 16*time.Second) {
+				return fmt.Errorf("forcing: not yet")
+			}
 			if !strings.Contains(s.proc.Output.String(), " - rid:"+rid+" - Router connection closed: Authentication Timeout") {
 				return fmt.Errorf("%s has not closed the bare connection yet", s.name)
 			}
