@@ -11,8 +11,7 @@
 -- to, so a writer that comes to take such a lock meets a move at the table, before the move holds
 -- an issue row. It takes the ROW EXCLUSIVE lock of artifacts and of each of its 25 tables, in one
 -- fixed order; ROW EXCLUSIVE does not conflict with itself, so an ordinary write of any of them
--- waits for nothing here. It is a trigger of its own rather than a change to
--- dispatch_issue_move_lock_order, which another key slice can be changing at the same time.
+-- waits for nothing here.
 --
 -- This makes a function and a trigger. Making the trigger takes SHARE ROW EXCLUSIVE on issues for
 -- its catalog write and reads no row. It rewrites and refuses no row, and the release before moves

@@ -38,8 +38,7 @@ type keyFill struct {
 	Census string
 }
 
-// keyFillBatch is the batch a fill of a narrow table starts at: each row of a batch is keyed from
-// its parent's primary key.
+// keyFillBatch is the batch a fill of a narrow table starts at.
 const keyFillBatch = 2000
 
 // keyFillWideBatch is the batch artifact_versions' fill starts at. A version's row carries its
@@ -271,25 +270,21 @@ func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn str
 	}
 }
 
-// documentKeySet is the set of a fill of a table a document owns: its key columns, the document's
-// key as documentKeyJoin reads it.
 const documentKeySet = `project_key = d.project_key, owner = d.owner, parties = d.parties`
 
-// documentKeyJoin is the parent read of a fill of a table a document owns, the read
-// dispatch_keys_from_artifact makes: each document of the batch's rows, once, with its key from its
-// own project_key and session_id (dispatch_document_owner), as d. A row whose document is gone
-// joins none, so the fill leaves it unkeyed and the census counts it.
+// documentKeyJoin reads each document of a batch's rows once, with the key its own project_key and
+// session_id give, as dispatch_keys_from_artifact reads it. A row whose document is gone joins
+// none, so the fill leaves it unkeyed and the census counts it.
 const documentKeyJoin = `join (select a.id, k.project_key, k.owner, k.parties from public.artifacts a
 			cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
 			where a.id in (select artifact_id from batch)) d on d.id = b.artifact_id`
 
-// documentKeyCensus is the census of a table a document owns: a row whose document is gone, which
-// holds no key and which the fill cannot key, a row whose key and owner are both null, and a row
-// whose key is not its document's. It compares each row with the document's stored key, which the
+// documentKeyCensus compares each row of table with its document's stored key, which the
 // artifacts census compares with the key the document's own columns give, so the two together read
-// every row against its document's true key. A row whose document is gone is possible only on the
-// five tables main gives no foreign key to artifacts (document_search, question_document_revisions,
-// question_version_revisions, reference_excerpt_freshness and reference_excerpt_owed).
+// every row against its true key. A row whose document is gone holds no key the fill can give, and
+// is possible only on the five tables main gives no foreign key to artifacts (document_search,
+// question_document_revisions, question_version_revisions, reference_excerpt_freshness and
+// reference_excerpt_owed).
 func documentKeyCensus(table string) string {
 	return `select count(*) from public.` + table + ` t
 			left join public.artifacts a on a.id = t.artifact_id
@@ -297,9 +292,8 @@ func documentKeyCensus(table string) string {
 				or (t.project_key, t.owner, t.parties) is distinct from (a.subject_project, a.owner, a.parties)`
 }
 
-// keyedFromDocument is the fill and the census of a table whose project_key, owner and parties are
-// its document's, the document its artifact_id names. keyset is the table's primary key as keyFills
-// writes it, and batch the batch its fill starts at.
+// keyedFromDocument is the fill and the census of a table a document owns. keyset is the table's
+// primary key as keyFills writes it, or the columns that make a row unique where it has none.
 func keyedFromDocument(table string, keyset []string, batch int) keyFill {
 	return keyFill{
 		Table:  table,
