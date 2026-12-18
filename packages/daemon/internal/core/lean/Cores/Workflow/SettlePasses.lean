@@ -417,6 +417,26 @@ end SettlePasses
 
 open SettleRules SettleKeeps SettlePasses
 
+/-- The start pass changes nothing where no task waits for its needs before its first step. -/
+theorem startReady_read {st : Stepping} (h : ∀ t ∈ st.s.tasks, t.«at» ≠ 0 ∨ t.needs = []) : startReady st = st := by
+  unfold startReady
+  split
+  · rfl
+  · have : ∀ (l : List Task), (∀ t ∈ l, t ∈ st.s.tasks) → l.foldl (startOne st.s) st = st := by
+      intro l
+      induction l with
+      | nil => intro _; rfl
+      | cons t l ih =>
+        intro hl
+        rw [List.foldl_cons]
+        have hn : startsReady st.s t = false := by
+          unfold startsReady
+          rcases h t (hl t List.mem_cons_self) with h0 | h0 <;> simp [h0]
+        have hb : startOne st.s st t = st := by unfold startOne; simp [hn]
+        rw [hb]
+        exact ih fun u hu => hl u (List.mem_cons_of_mem _ hu)
+    exact this _ fun _ hm => hm
+
 /-! ## A `Settle` -/
 
 /--
@@ -428,15 +448,16 @@ is made again where Lingers is false (`JoinedAgain`); then each task whose own h
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+states); then each task that waits for its needs and may start starts at its first step (`startReady`, LEGION's rule of
+2026-12-17 23:11Z, item 2, the spec's R7). Each pass works on the stepping the pass before it left, and the
+`Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ settle s t = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
@@ -449,20 +470,20 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ f s e = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧ f s (NewSettle t) = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by

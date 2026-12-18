@@ -2431,7 +2431,7 @@ theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.
       ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
     rcases hrep with hrep | hs
     · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr hE)⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr (Or.inl hE))⟩)))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -3586,36 +3586,49 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- A loop's invariant, where each pass reads that its element is one of the list's. -/
-theorem forIn_mem_inv {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
-    (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (match f a b with | .yield b => b | .done b => b)) :
-    P (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    have h1 := hs a List.mem_cons_self init h0
-    generalize f a init = m at h1 ⊢
-    cases m with
-    | yield y => exact ih y h1 fun b hb => hs b (List.mem_cons_of_mem _ hb)
-    | done y => exact h1
+/-- A task that may start has a line (`startsReady`). -/
+theorem startsReady_line {s0 : State} {u : Task} (h : startsReady s0 u = true) : u.line ≠ [] := by
+  unfold startsReady at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h
+  exact h.1.1.2
 
-/-- A `Settle`'s starts (LEGION's rule of 2026-12-17 23:11Z, item 2): each a quiet `start_task`, its task standing at
-its first place, a task of the input. -/
-theorem Ok.startReady {st : Stepping} (h : Ok s e A st) : Ok s e A (startReady st) := by
+/-- The task `taskIndex` finds stands at its index, which its id finds again. -/
+theorem taskIndex_found_self {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
+    taskIndex l (l.getD (taskIndex l id).1 default).id = ((taskIndex l id).1, true) := by
+  rw [(C5Frames.taskIndex_found h).2.2]
+  exact Prod.ext rfl h
+
+/-- A `Settle`'s starts (LEGION's rule of 2026-12-17 23:11Z, item 2): each a quiet `start_task`, then the entry of
+the task's first place, the task one of the input, entered by the `Settle` (`C5Frames.StartPlaceEntry`). -/
+theorem Ok.startReady {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) : Ok s e A (startReady st) := by
   unfold Workflow.startReady
-  simp only [Id.run]
   split
   · exact h
-  refine forIn_mem_inv _ _ _ (Ok s e A) h fun t ht b hb => ?_
-  by_cases hr : (!startsReady st.s t) = true
-  · simp only [hr, ↓reduceIte]
-    exact hb
-  · simp only [hr, Bool.false_eq_true, ↓reduceIte]
-    refine ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
-      (C5Frames.linked_of_fields (h.lines t ht) rfl rfl))) ?_
-    show quietKind EffectStartTask = true
-    decide
+  refine foldl_mem_inv _ _ _ (Ok s e A) h fun t ht b hb => ?_
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · rename_i hr
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hr
+    obtain ⟨hready, hf⟩ := hr
+    have hline := startsReady_line hready
+    have hfound := taskIndex_found_self hf
+    have hid := (C5Frames.taskIndex_found hf).2.2
+    generalize (taskIndex b.s.tasks t.id).1 = ti at hfound hid ⊢
+    generalize hu : b.s.tasks.getD ti default = u at hfound hid ⊢
+    have hlu : C5Frames.Linked s u := hu ▸ C5Frames.linked_getD hb.lines ti
+    have hb' := ok_emit' (f := startEffect st.s t) hb (by show quietKind EffectStartTask = true; decide)
+    refine Ok.enter (ok_update hb' (C5Frames.lines_putTask hb'.lines (C5Frames.linked_of_fields hlu rfl rfl)))
+      (C5Frames.linked_of_fields hlu rfl rfl) ?_ ?_
+    · intro _
+      rcases h.lines t ht with ⟨hl0, -⟩ | ⟨original, ho, hid', -⟩
+      · exact absurd hl0 hline
+      · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr (Or.inr ⟨rfl, original, ho, hid'.trans hid.symm⟩))⟩)))
+    · intro _
+      have hfound' : taskIndex (emit b (startEffect st.s t)).2.s.tasks ({ u with «at» := 1 } : Task).id = (ti, true) :=
+        hfound
+      exact ⟨ti, stands_put hfound' (by show (b.s.tasks.getD ti default).id = _; rw [hu])⟩
 
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
 made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
@@ -3627,7 +3640,7 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.startReady (Ok.returnLacking (Ok.joinCarried h3) he)).good
+  exact (Ok.startReady (Ok.returnLacking (Ok.joinCarried h3) he) he).good
 
 /-! ### A run's end, on the pass -/
 

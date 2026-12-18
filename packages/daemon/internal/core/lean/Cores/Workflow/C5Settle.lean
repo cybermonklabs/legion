@@ -586,19 +586,18 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.rejoinAttester hp
       · exact hp
 
-/-- The start pass of a `Settle` (LEGION's rule of 2026-12-17 23:11Z, item 2) emits only `start_task` and owes
-nothing. -/
+/-- The start pass of a `Settle` (LEGION's rule of 2026-12-17 23:11Z, item 2) emits `start_task` and enters each
+started task's first place, which owes a task only by an owe. -/
 theorem AddsOwes.startReady {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (startReady x) := by
   unfold Workflow.startReady
-  simp only [Id.run]
   split
   · exact h
-  refine forIn_mem_inv _ _ _ (AddsOwes a) h fun t _ b hb => ?_
-  by_cases hr : (!startsReady x.s t) = true
-  · simp only [hr, ↓reduceIte]
-    exact hb
-  · simp only [hr, Bool.false_eq_true, ↓reduceIte]
-    refine (AddsOwes.mk hb rfl rfl).emit ?_
+  refine foldl_mem_inv _ _ _ (AddsOwes a) h fun t _ b hb => ?_
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · refine AddsOwes.enter (AddsOwes.mk (AddsOwes.emit ?_ hb) rfl rfl)
     exact not_runEnd (Or.inl (by show EffectStartTask ≠ EffectMoot; decide))
       (Or.inl (by show EffectStartTask ≠ EffectEndStep; decide))
 

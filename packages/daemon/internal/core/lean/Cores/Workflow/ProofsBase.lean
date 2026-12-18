@@ -1133,6 +1133,15 @@ def ForInStep.run {β : Type} : ForInStep β → β
 def EvidenceOnly (st p : Stepping) : Prop :=
   p.effects = st.effects ∧ p.s = { st.s with evidence := p.s.evidence }
 
+/-- A fold's invariant, where each pass reads that its element is one of the list's. -/
+theorem foldl_mem_inv {α β : Type} (l : List α) (init : β) (f : β → α → β) (P : β → Prop)
+    (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (f b a)) : P (l.foldl f init) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.foldl_cons]
+    exact ih (f init a) (hs a List.mem_cons_self init h0) fun b hb => hs b (List.mem_cons_of_mem _ hb)
+
 theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
     (h0 : P init)
     (hs : ∀ a b, P b → P (ForInStep.run (f a b))) :

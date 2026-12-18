@@ -924,29 +924,35 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `EffectStartTask`: the runner starts `step`'s task at its first step (the engine's start of a ready task:
-its branch, its arrival at the step, and the start of the step's role). -/
+/-- Go's `EffectStartTask`: the runner prepares `step`'s task for its first step (the engine's start of a ready task:
+its branch), before the entry of that step, which the same step makes. -/
 def EffectStartTask : EffectKind := "start_task"
 
-/-- Go's `startReady` (`settle.go`), the settle's last pass: each task of the state the pass begins with (`s0`) that
-waits for its needs and may start (`startsReady`: each need ready as `needReady` reads it, LEGION's rule of
-2026-12-17 23:11Z, item 2, the spec's R7) stands at its first step, and `start_task` asks the runner to start it.
-Nothing starts while the issue is out of the workflow or its tree lingers. -/
-def startReady (st : Stepping) : Stepping := Id.run do
-  if st.s.outOfWorkflow || st.s.lingers then
-    return st
-  let s0 := st.s
-  let mut st := st
-  for t in s0.tasks do
-    if !startsReady s0 t then
-      continue
-    let (ti, _) := taskIndex st.s.tasks t.id
-    let step := (stepAt t 1).1
-    st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := 1 } }
-    st := (emit st { (default : Effect) with
-      kind := EffectStartTask
-      step := { (default : StepRecord) with task := t.id, place := 1, role := step.role, claim := claimOf s0 t 1 } }).2
-  return st
+/-- The `start_task` of `t`, its first place's role and claim read in `s0`. -/
+def startEffect (s0 : State) (t : Task) : Effect :=
+  { (default : Effect) with
+    kind := EffectStartTask
+    step := { (default : StepRecord) with
+      task := t.id, place := 1, role := (stepAt t 1).1.role, claim := claimOf s0 t 1 } }
+
+/-- Go's start of one task in `startReady`'s loop: where `t` may start in `s0`, the state the pass begins with
+(`startsReady`), the runner is asked to prepare it (`start_task`), and its task as the stepping holds it moves into its
+first place, which it enters as a move's next place is entered (`enter`): a core move, as LEGION's plan
+p-several-merges (v98, 2026-12-18 01:54Z) has it. -/
+def startOne (s0 : State) (st : Stepping) (t : Task) : Stepping :=
+  if !startsReady s0 t || !(taskIndex st.s.tasks t.id).2 then st
+  else
+    let ti := (taskIndex st.s.tasks t.id).1
+    let u := { st.s.tasks.getD ti default with «at» := 1 }
+    let st := (emit st (startEffect s0 t)).2
+    enter { st with s.tasks := putTask st.s.tasks ti u } u false default "" default
+
+/-- Go's `startReady` (`settle.go`), the settle's last pass: each task of the state the pass begins with that waits
+for its needs and may start (`startsReady`: each need ready as `needReady` reads it, LEGION's rule of 2026-12-17
+23:11Z, item 2, the spec's R7) starts at its first place (`startOne`). Nothing starts while the issue is out of the
+workflow or its tree lingers. -/
+def startReady (st : Stepping) : Stepping :=
+  if (st.s.outOfWorkflow || st.s.lingers) = true then st else st.s.tasks.foldl (startOne st.s) st
 
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=

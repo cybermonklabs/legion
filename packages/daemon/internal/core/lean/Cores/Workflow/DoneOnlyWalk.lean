@@ -778,6 +778,20 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
         · exact KeepsDone.rejoinAttester hp
         · exact hp
 
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2) enters each started task, not done, at its
+first place, and makes none done. -/
+theorem KeepsDone.startReady {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (startReady x) := by
+  unfold Workflow.startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (KeepsDone a) h fun t _ b hb => ?_
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · exact KeepsDone.enter (KeepsDone.put (KeepsDone.emit hb) rfl rfl rfl (TaskOK.congr ((KeepsDone.emit hb).task _) rfl rfl))
+      (EnterOK.congr (KeepsDone.fresh_id hb t.id) rfl rfl)
+
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
     KeepsDoneP a (returnAttested x ti c) := by

@@ -1153,7 +1153,7 @@ theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
     recoversByReceipt s r = true ↔ RepeatsReceipt s r := by
   obtain ⟨-, h0, hf⟩ := h
   simp only [recoversByReceipt, RepeatsReceipt, h0, hf, beq_self_eq_true, Bool.true_and, Bool.and_eq_true,
-    beq_iff_eq, bne_iff_ne, and_assoc, true_and]
+    Bool.or_eq_true, beq_iff_eq, bne_iff_ne, and_assoc, true_and]
 
 theorem clause3_repeats {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : RepeatsReceipt s r) :
     report s t r = (s, []) := by
@@ -3361,14 +3361,26 @@ theorem takenSt_left (hc : Case.current s r = false) : takenSt s t r = taken0 s 
   simp only [hc, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend, hr]
   rfl
 
+/-- Group 4's condition as `afterTaken` reads it: the merger's report at verifying, or at done, while MergerOwed holds
+its task. -/
+def mergerDue (s : State) (r : Report) : Bool :=
+  r.role == Merger && (Case.stands s r == Verifying || Case.stands s r == Done) &&
+    s.mergerOwed.contains (Case.task s r).id
+
+theorem mergerDue_iff : mergerDue s r = true ↔ MergerCompletes s r := by
+  unfold mergerDue MergerCompletes
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem, and_assoc]
+
 theorem afterTaken_left (hc : Case.current s r = false) :
     afterTaken s t r =
-      let st := if (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = true then
-        mergerCompleted { takenSt s t r with s.mergerOwed := false } r (Case.entry s r) else takenSt s t r
+      let st := if mergerDue s r = true then
+        mergerCompleted { takenSt s t r with s.mergerOwed := s.mergerOwed.erase (Case.task s r).id } r
+          (Case.entry s r) else takenSt s t r
       if ((completedRow s t r).record != "") = true then (emit st (reportStepEffect s t r)).2 else st := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken,
-    reportStepEffect]
+    reportStepEffect, mergerDue]
   simp only [hc, Bool.not_false, ↓reduceIte, Id.run_pure]
+  all_goals rfl
 
 
 /-- Group 4 and a report that left its phase, on a plan that does not attest. -/
@@ -3379,8 +3391,7 @@ theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = fa
   rw [report_afterTaken hT, afterTaken_left hc, takenSt_left hc]
   dsimp only
   refine ⟨fun hm => ?_, fun hm => ?_⟩
-  · have hm' : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = true := by
-      obtain ⟨h1, h2, h3⟩ := hm; simp [h1, h2, h3]
+  · have hm' : mergerDue s r = true := mergerDue_iff.2 hm
     simp only [hm', ↓reduceIte, mergerCompleted]
     by_cases hrec : ((completedRow s t r).record != "") = true
     · simp only [hrec, ↓reduceIte]
@@ -3391,11 +3402,7 @@ theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = fa
       rw [settleStep_off (by exact ha)]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, emit_eq, unId, taken0]
-  · have hm' : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = false := by
-      cases h : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed)
-      · rfl
-      · simp only [Bool.and_eq_true, beq_iff_eq] at h
-        exact absurd ⟨h.1.1, h.1.2, h.2⟩ hm
+  · have hm' : mergerDue s r = false := Bool.eq_false_iff.mpr fun h => hm (mergerDue_iff.1 h)
     simp only [hm', Bool.false_eq_true, ↓reduceIte]
     by_cases hrec : ((completedRow s t r).record != "") = true
     · simp only [hrec, ↓reduceIte]
@@ -6328,8 +6335,7 @@ theorem clause_left_any (hT : Taken s r) (hnc : ¬ Current s r) :
   rw [takenSt_left hc] at hm
   dsimp only at hm
   refine ⟨fun hmc => ⟨afterTaken s t r, hS, ?_⟩, fun hmc => ⟨afterTaken s t r, hS, ?_⟩⟩
-  · have hm' : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = true := by
-      obtain ⟨h1, h2, h3⟩ := hmc; simp [h1, h2, h3]
+  · have hm' : mergerDue s r = true := mergerDue_iff.2 hmc
     simp only [hm', ↓reduceIte, mergerCompleted] at hm
     rw [hm]
     by_cases hrec : ((completedRow s t r).record != "") = true
@@ -6339,11 +6345,7 @@ theorem clause_left_any (hT : Taken s r) (hnc : ¬ Current s r) :
     · simp only [hrec, Bool.false_eq_true, ↓reduceIte]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, emit_eq, unId, taken0]
-  · have hm' : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = false := by
-      cases h : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed)
-      · rfl
-      · simp only [Bool.and_eq_true, beq_iff_eq] at h
-        exact absurd ⟨h.1.1, h.1.2, h.2⟩ hmc
+  · have hm' : mergerDue s r = false := Bool.eq_false_iff.mpr fun h => hmc (mergerDue_iff.1 h)
     simp only [hm', Bool.false_eq_true, ↓reduceIte] at hm
     rw [hm]
     by_cases hrec : ((completedRow s t r).record != "") = true
@@ -7867,7 +7869,7 @@ def lastTester : Report := { tester VerdictPass with task := "c" }
 
 /-- Task `a` at verifying, waiting for its merger's completion. -/
 def verifying : State :=
-  { at_ 6 with mergerOwed := true, tasks := [{ task with «at» := 6, state := TaskVerifying }] }
+  { at_ 6 with mergerOwed := [task.id], tasks := [{ task with «at» := 6, state := TaskVerifying }] }
 
 /-- Task `a` at reviewing, whose owner works its retro, the owner's architect `own`. -/
 def ownersRetro : State :=
@@ -8133,7 +8135,7 @@ left. -/
 theorem valid_report_advances_coverage_10 :
     (Taken verifying merger ∧ ¬ Current verifying merger ∧ MergerCompletes verifying merger) ∧
     (Taken (at_ 3) implementer ∧ ¬ Current (at_ 3) implementer ∧ ¬ MergerCompletes (at_ 3) implementer) := by
-  decide
+  decide +kernel
 
 /-- Task `a` at reviewing, its reviewer's row already completed at the head `h2` with no decision. -/
 def stuckAgain : State :=
@@ -8414,15 +8416,14 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
       s'.generation = B.s.generation := by
   unfold StartFrom at h
   dsimp only at h
+  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h
+  generalize hW : (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+    else { T with wait := "" }) = W at h
   obtain ⟨h1, h2, h3, h4⟩ := h
-  rcases hr : (retroHoldOf B.s { B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
-      default with wait := "" }).2 with _ | _
-  · rcases ht : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
-        (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-        Merging && takesMergeAtMove B.s) with _ | _
-    · rcases hm : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
-          (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && B.s.pullRequest.state == PullRequestMerged && B.s.pullRequest.mergedIntoIssueBase) with _ | _
+  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
+  · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s W) with _ | _
+    · rcases hm : ((stepAt T T.«at»).1.phase == Merging && W.pullState == PullRequestMerged &&
+          W.pullMergedIntoIssueBase) with _ | _
       · obtain ⟨hs, -⟩ := h4 hr ht hm
         rw [hs]
         exact ⟨rfl, rfl, rfl⟩
@@ -8519,15 +8520,14 @@ theorem starts (B : Stepping) (j : Nat)
     · -- The task is owed from the wait.
       rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm] at hS
       rw [rememberRunningAgent_started, tellEnded_spec] at hS
-      by_cases hHP : HoldPoint { T with wait := "" }
+      simp only [w, ti, T, step, st2, st1, removeAgentWait, emit_eq] at hS hYti
+      cases hch : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+          (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
+          Merging && onMainByOwnPullRequest W)
+      all_goals simp only [hch, Bool.false_eq_true, ↓reduceIte] at hS ⊢
+      all_goals by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
       all_goals subst hW
-      all_goals simp only [w, ti, T, step, st2, st1, removeAgentWait, emit_eq] at hS hYti
-      all_goals
-        cases hch : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
-          (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && B.s.pullRequest.state == PullRequestMerged && !B.s.pullRequest.mergedIntoIssueBase)
-      all_goals simp only [hch, Bool.false_eq_true, ↓reduceIte] at hS ⊢
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.
@@ -9467,7 +9467,7 @@ theorem stuck_iff : Stuck s t r ↔ Workflow.Stuck s t r := by
 theorem still_iff : Still s t r ↔ Workflow.Still s t r := by
   simp only [Still, Workflow.Still, passing_iff, failed_iff, heldImplementation_iff, stuck_iff]
 theorem mergerCompletes_iff : MergerCompletes s r ↔ Workflow.MergerCompletes s r := by
-  simp only [MergerCompletes, Workflow.MergerCompletes, stands_eq]
+  simp only [MergerCompletes, Workflow.MergerCompletes, stands_eq, task_eq]
 theorem late_iff : Late s r ↔ Workflow.LateReviewed s r := by
   rw [← decide_eq_true_iff (p := Late s r), late_eq, Case.late, Bool.and_eq_true]
   rfl

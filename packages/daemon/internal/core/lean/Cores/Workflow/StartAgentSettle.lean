@@ -344,16 +344,33 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
+/-- The settle's start pass keeps the invariant: each task it starts is entered at its first place as a move's next
+place is entered (`enter_keeps`), after a `start_task`. -/
+theorem startReady_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (startReady st).s := by
+  unfold startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (fun q : Stepping => AgentInv q.s) h fun t _ b hb => ?_
+  show AgentInv (startOne st.s b t).s
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · rename_i hr
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hr
+    have hlt : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length := (C5Frames.taskIndex_found hr.2).1
+    exact (enter_keeps rfl hlt false default "" default (by rw [emit_eq]; exact hb)).1
+
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+release of held retros, the join of the carried joins, the return pass and the start pass, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+  show AgentInv (startReady (returnLacking
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none))))).s
+  exact startReady_keeps _ (returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
+    (settleAttestations_keeps_of hmove _ h)))))
 
 end StartAgentSettle
 

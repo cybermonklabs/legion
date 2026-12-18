@@ -193,11 +193,17 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
+/-- A `Settle` can start a task of the input at its first place (`startReady`, LEGION's rule of 2026-12-17 23:11Z,
+item 2, the spec's R7). It reads no need, so it is exact only together with the settle statement `SettlePassesAt`
+(`SettlePasses.lean`), which fixes which tasks a `Settle` starts. -/
+def StartPlaceEntry (s : State) (task : String) (place : Int64) : Prop :=
+  place = 1 ∧ ∃ t ∈ s.tasks, t.id = task
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, its returns of passed tasks
+whose own head's read lacks an input, and its starts of tasks at their first place. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -206,7 +212,7 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place)
+      InputReturnEntry s task place ∨ StartPlaceEntry s task place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

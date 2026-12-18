@@ -863,6 +863,19 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
       · exact KeepsStarts.rejoinAttester hp
       · exact hp
 
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2): a `start_task`, then the entry of the
+task's first place. -/
+theorem KeepsStarts.startReady {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (startReady x) := by
+  unfold Workflow.startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (KeepsStarts a) h fun t _ b hb => ?_
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · exact KeepsStarts.enter (KeepsStarts.mk (KeepsStarts.emit hb) rfl rfl rfl)
+
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
 own entry holds. -/
@@ -1068,8 +1081,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+    exact keptBy_of (KeepsStarts.startReady (KeepsStarts.returnLacking (KeepsStarts.joinCarried
+      (KeepsStarts.releaseHeldRetro (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))))
+      rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
