@@ -33,8 +33,10 @@ func searchItemsRefreshRecord(t *testing.T, store *Store) (kind, id string, done
 
 // search_token_words answers the words of each token Postgres's parser reads as a file path and
 // that holds a slash, and each URL that ends in punctuation without it, in order, one token's on a
-// line of their own, and nothing for a clean URL, a hyphenated word, a dotted name, a path of
-// numbers or a slash alone; a leading slash gives no empty word.
+// line of their own, and nothing of these for a clean URL, a hyphenated word, a dotted name, a path
+// of numbers or a slash alone; a leading slash gives no empty word. A run that holds a dot or a
+// colon between two letters or digits, a URL's or a dotted name's, adds its own line after them
+// (TestSearchTokenWordsAddTheWordsOfARunJoinedByDotsOrColons).
 //
 // Negative control: a split of the text at every slash, `regexp_split_to_table(body, '/')`, gives
 // the URL's and the hyphenated pair's pieces and fails those rows; one that keeps words without a
@@ -46,16 +48,15 @@ func TestSearchSlashWordsAreTheWordsOfTheParsersFileTokens(t *testing.T) {
 	for body, want := range map[string]string{
 		`Write "The Spec" for Dispatch/Legion/Envoy`:   "Dispatch Legion Envoy",
 		"cybermonklabs/legion and move/restore":        "cybermonklabs legion\nmove restore",
-		"read packages/envoy/internal/search.go first": "packages envoy internal search.go",
+		"read packages/envoy/internal/search.go first": "packages envoy internal search.go\nsearch go",
 		"/usr/bin":                 "usr bin",
 		"theorem-labs/agent-infra": "agent-infra",
-		"https://github.com/cybermonklabs/legion/pull/42": "",
-		"a well-known node.js note":                       "",
-		"half is 1/2":                                     "",
-		"a / b":                                           "",
-		"no slash at all":                                 "",
-		"see [the PR](https://github.com/x/y/pull/42).":   "github.com/x/y/pull/42",
-		"done: https://example.com/a/b; then (Spec/Plan)": "example.com/a/b\nSpec Plan",
+		"https://github.com/cybermonklabs/legion/pull/42": "https github com cybermonklabs legion pull 42",
+		"half is 1/2":     "",
+		"a / b":           "",
+		"no slash at all": "",
+		"see [the PR](https://github.com/x/y/pull/42).":   "github.com/x/y/pull/42\nPR https github com x y pull 42",
+		"done: https://example.com/a/b; then (Spec/Plan)": "example.com/a/b\nSpec Plan\nhttps example com a b",
 	} {
 		var got string
 		if err := store.Pool.QueryRow(context.Background(), `select search_token_words($1)`, body).Scan(&got); err != nil {
@@ -221,8 +222,9 @@ func TestSearchTableAddsTheWordsOfSlashJoinedTokens(t *testing.T) {
 		  from search_items where kind = 'comment' and id = $1`, comment).Scan(&commentText, &matchesEnvoy, &matchesURL); err != nil {
 		t.Fatalf("read the comment's row: %v", err)
 	}
-	if !strings.HasSuffix(commentText, "\npackages envoy internal search.go") || !matchesEnvoy || !matchesURL {
-		t.Errorf("the comment's text = %q, matches envoy %v and its URL %v; want the path's words alone added and both matched",
+	if !strings.HasSuffix(commentText, "\npackages envoy internal search.go\nhttps github com example orrery pull 42\nsearch go") ||
+		!matchesEnvoy || !matchesURL {
+		t.Errorf("the comment's text = %q, matches envoy %v and its URL %v; want the path's words, the URL's, then the split of the path's file name, added and both matched",
 			commentText, matchesEnvoy, matchesURL)
 	}
 
@@ -639,12 +641,13 @@ func TestSearchItemsWordsTriggerLeavesARowThatHoldsItsWordsAsItIs(t *testing.T) 
 		t.Fatalf("keep the stored rows: %v", err)
 	}
 	if err := tx.QueryRow(ctx, `
-		select count(*), count(*) filter (where position(E'\nDispatch Legion Envoy' in text) > 0 or text like '%' || E'\ngithub.com/example/orrery/pull/7')
+		select count(*), count(*) filter (where position(E'\nDispatch Legion Envoy' in text) > 0
+		                                     or position(E'\ngithub.com/example/orrery/pull/7' in text) > 0)
 		  from stored`).Scan(&stored, &withWords); err != nil {
 		t.Fatalf("count the stored rows: %v", err)
 	}
 	if withWords != 2 {
-		t.Fatalf("%d of the %d stored rows end with the words the test reads; want 2, so a second firing has words to double", withWords, stored)
+		t.Fatalf("%d of the %d stored rows hold the words the test reads; want 2, so a second firing has words to double", withWords, stored)
 	}
 	if _, err := tx.Exec(ctx, `delete from search_items`); err != nil {
 		t.Fatalf("delete the rows: %v", err)
