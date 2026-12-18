@@ -1265,6 +1265,7 @@ go_test(
         "deploys_contract_test.go",
         "deploys_generation_order_test.go",
         "deploys_generation_test.go",
+        "deploys_github_test.go",
         "deploys_test.go",
         "deploys_writer_test.go",
         "derived_test.go",
