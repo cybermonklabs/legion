@@ -831,6 +831,33 @@ passed=false
 [[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
 check "$passed"
 
+# --- k8_named's check of the malformed copy, read out of airlock-check.sh and run on its own
+# under set -euo pipefail, with a printf that writes its text's first line and stalls before the
+# rest, as a loaded runner can leave a writer: a parse position on the first line of several is
+# read as named. Piped from printf, grep -q left at that first line, the stalled writer's next
+# write met a pipe with no reader, and pipefail read the position as absent.
+stall_dir="$work/stalled-printf"
+mkdir -p "$stall_dir"
+cat >"$stall_dir/printf.sh" <<'EOF'
+printf() {
+  if [ "$#" -eq 2 ] && [ "$1" = '%s' ] && [[ $2 == *$'\n'* ]]; then
+    builtin printf '%s\n' "${2%%$'\n'*}" || return
+    sleep 0.3
+    builtin printf '%s' "${2#*$'\n'}"
+  else
+    builtin printf "$@"
+  fi
+}
+EOF
+definition="$(sed -n '/^k8_named() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_named()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_named.sh"
+status=0
+output="$(bash -c 'set -euo pipefail; source "$1"; source "$2"; k8_named malformed "$3"' _ \
+  "$stall_dir/printf.sh" "$stall_dir/k8_named.sh" $'parse error at line 3 column 7\nthe profiles file holds no kind' 2>&1)" || status=$?
+label="k8_named reads the malformed copy's parse position on its first line, however slowly the output is written"
+check test "$status" -eq 0
+
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.
 for function in pass fail unknown deferred report; do
