@@ -414,7 +414,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return err
 			}
 			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
+			// CONTROL c-reject/rejected: the reject's write recorded as an accept's, as before.
+			return recordInsertedText(ctx, artifactID, id, false, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
 					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
