@@ -98,7 +98,9 @@ def AttestationsSettled (st A : Stepping) : Prop :=
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                    ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                      f.owe.task = (st.s.tasks.getD j default).id)))) ∧
     (st.s.attests = true → st.s.lingers = false →
       (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleAttest.SettleChain st A)
@@ -643,12 +645,14 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
   unfold containsAttestationHeads
   simp [h, hfold]
 
-/-- The return pass takes a task whose own current head is read, whose join is current and that reads no
-implementation input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's
-decisions of 2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read
-is due and cannot be asked. -/
+/-- The return pass takes a task whose own current head is read, whose join is current, that reads no implementation
+input and whose own pull request did not move after its pass neither back nor to a rejoin: its read lacks nothing, it
+can be read, and its pull request stands at its joined head. Restated at LEGION's decisions of 2026-12-17 06:33Z and
+08:05Z, which return or rejoin a task no read of whose head stands where its read is due and cannot be asked, and of
+2026-12-18 08:34Z, which return or rejoin a task whose own pull request moved after its pass. -/
 theorem returnsLacking_read {s : State} {t : Task} (hc : ownHeadCovered t = true)
-    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
+    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = [])
+    (hm : pullMovedAfterPass t = false) :
     returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
@@ -657,7 +661,7 @@ theorem returnsLacking_read {s : State} {t : Task} (hc : ownHeadCovered t = true
     unfold unreadable
     simp [hc]
   unfold returnsLacking rejoinsUnread
-  simp [hl, hu]
+  simp [hl, hu, hm]
 
 /-- The return pass changes nothing where it returns and rejoins no task. -/
 theorem returnLacking_none {st : Stepping}
@@ -672,16 +676,17 @@ theorem returnLacking_none {st : Stepping}
     simp only [lackingStep, (h t ht).1, (h t ht).2, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     rfl
 
-/-- The return pass changes nothing where each task's own current head is read, its join current and it reads no
-implementation input, or it neither passed nor waits for attestation. -/
+/-- The return pass changes nothing where each task's own current head is read, its join current, it reads no
+implementation input and its own pull request did not move after its pass, or it neither passed nor waits for
+attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ joinedCurrent st.s.tasks t = true ∧
-      implementationInputs st.s.tasks t = []) ∨
+      implementationInputs st.s.tasks t = [] ∧ pullMovedAfterPass t = false) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
-  rcases h t ht with ⟨hc, hj, hi⟩ | ⟨hp, hw⟩
-  · exact returnsLacking_read hc hj hi
+  rcases h t ht with ⟨hc, hj, hi, hm⟩ | ⟨hp, hw⟩
+  · exact returnsLacking_read hc hj hi hm
   · have h1 : (t.state == TaskPassed) = false := by simpa using hp
     have h2 : (t.state == TaskRunning && t.wait == WaitAttestation) = false := by
       rcases hw with hw | hw

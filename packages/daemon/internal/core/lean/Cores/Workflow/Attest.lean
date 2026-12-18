@@ -740,6 +740,16 @@ a task that implements nothing, passed (`rejoinAttester`, 08:05Z) or waiting for
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
 
+/-- Go's `pullMovedAfterPass`: the read of `t`'s own head stands (`ownHeadCovered`, of its joined head, the head of its
+last own pass), and its own pull request stands at another head: no step passed the head the pull request now holds,
+and no read of the joined head can make `passedHeadCurrent` true, so the finish never makes `t` done and the merge's
+gate never opens on it. The settle's last pass returns such a task that implements, passed or waiting at the merge's
+gate, to its last implementation step through the ordinary start, and rejoins such a passed task that implements
+nothing (`rejoinAttester`, R13's stale-pass rerun), unless it stands as on main (`returnLacking`, `Step.lean`; LEGION's
+decision of 2026-12-18 08:34Z on #10082). -/
+def pullMovedAfterPass (t : Task) : Bool :=
+  ownHeadCovered t && t.pullState != "" && t.pullHead != t.joinedHead
+
 /-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
 current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether
 it found every input or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the

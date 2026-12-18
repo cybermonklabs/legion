@@ -199,7 +199,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
-    return .yield st
+    return .yield (reenterReview st ti)
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -275,6 +275,15 @@ def MovesOn (s : State) (t : Task) : Prop :=
     ¬ (implements t = false ∧ onMain t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
+/-- R13's stale-pass rerun of a review (LEGION's decision of 2026-12-18 08:34Z on #10082): such a task that the rejoin
+does not send back, waiting at a review, its own pull request not merged to main, whose row holds no approval of its
+pull request's head. An approval ends at a push (R13), so the task enters its review again (`reenterReview`): only a
+review of the new head can approve it. -/
+def ReentersReview (s : State) (t : Task) : Prop :=
+  WaitsSettled s t ∧
+    ¬ (implements t = false ∧ onMain t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ¬ ReviewLets s t
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -284,6 +293,7 @@ instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold Rejoi
 instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
+instance (s : State) (t : Task) : Decidable (ReentersReview s t) := by unfold ReentersReview; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/
