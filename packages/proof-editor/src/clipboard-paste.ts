@@ -5,6 +5,7 @@ import {
   DOMParser,
   DOMSerializer,
   Fragment,
+  Mark,
   type NodeType,
   type Node as ProseMirrorNode,
   type ResolvedPos,
@@ -27,6 +28,9 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
+import { prefersPlainText } from "./composition-paste";
+import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
 
 /**
@@ -48,6 +52,16 @@ import type { CellAlignment } from "./table-cell-alignment";
  *    block (`pasteKeepingIsolating`). It declines a paste into a code block, a copy from VS Code, an
  *    empty clipboard, and HTML without a slice, which Milkdown's clipboard plugin takes as before.
  *
+ * Both read a paste that prefers plain text - Shift+Ctrl+V, or the decision a paste put off to a
+ * later task carries (`prefersPlainText`, ./composition-paste.ts) - as a clipboard with no HTML, as
+ * prosemirror-view's own parse reads it: the table handler reads its tab-separated text and the
+ * other parses its markdown. The grid keeps the block ids its clipboard HTML carries, which the
+ * block-id plugin decided on that HTML (./editor/schema/block-ids-plugin.ts): the table handler
+ * reads the HTML through the view's `transformPastedHTML` props, as prosemirror-view reads it,
+ * and each cell and its paragraph keep the id the copy gave them. The marks of the record a copy
+ * does not keep leave the text a paste brings before it is inserted (./record-mark-copies.ts):
+ * the plain text's own parse and each grid's cells are decided here.
+ *
  * Every parse goes through what the editor installs after its plugins: plain text through
  * `parserCtx`, read again at each paste, so `installSelfHealingParser`, `withoutLeafMarks`,
  * `withoutRefusedMarks` and the creation gate of `src/lib.ts` read it; and HTML through
@@ -56,11 +70,27 @@ import type { CellAlignment } from "./table-cell-alignment";
  */
 
 /** `@milkdown/plugin-clipboard`'s own way to put a slice in the document, which that module does
- *  not export: an unmarked text alone takes the marks at the caret, anything else is the slice. */
+ *  not export: an unmarked text alone takes the marks at the caret, anything else is the slice.
+ *  A record mark the text takes there is arriving text too, which the copied-mark rule decides
+ *  (./record-mark-copies.ts), so a copy pasted over a comment's words does not take the comment.
+ *  A closed slice of whole blocks, which ProseMirror's copy of a selected block writes
+ *  (`data-pm-slice="0 0 …"`), goes in as its blocks, so a whole paragraph of one plain run is
+ *  pasted as that paragraph, with its id, and not as text inside the paragraph at the caret. */
 function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
-  const node = isTextOnlySlice(slice);
+  const closed =
+    slice.openStart === 0 && slice.openEnd === 0 && slice.content.firstChild?.isBlock === true;
+  const node = closed ? false : isTextOnlySlice(slice);
   if (node) {
-    view.dispatch(view.state.tr.replaceSelectionWith(node, true));
+    const tr = view.state.tr;
+    const { selection } = tr;
+    const marks =
+      tr.storedMarks ??
+      (selection.empty
+        ? selection.$from.marks()
+        : (selection.$from.marksAcross(selection.$to) ?? Mark.none));
+    const taken = new Slice(Fragment.from(node.mark(marks)), 0, 0);
+    const text = withoutCopiedMarks(view, taken, false).content.firstChild ?? node;
+    view.dispatch(tr.replaceSelectionWith(text, false));
     return true;
   }
   try {
@@ -114,15 +144,21 @@ function isLineBreak(node: ProseMirrorNode): boolean {
   return node.isLeaf && /\n/.test(node.type.spec.leafText?.(node) ?? "");
 }
 
-// A fragment's lines: each textblock's content, and each run of inline nodes beside blocks, which
-// parsed HTML leaves unwrapped (text before a list, a Gmail line before a div); any other block is
-// read for the lines inside it. A textblock or run holding only blank text or line breaks, such as
-// the empty header row ProseMirror's parse gives a pasted table, is not a line.
-function textLines(fragment: Fragment): Fragment[] {
-  const lines: Fragment[] = [];
-  const addLine = (nodes: readonly ProseMirrorNode[]) => {
+// A fragment's lines: each textblock's content, with the textblock, and each run of inline nodes
+// beside blocks, which parsed HTML leaves unwrapped (text before a list, a Gmail line before a
+// div), with none; any other block is read for the lines inside it. A textblock or run holding
+// only blank text or line breaks, such as the empty header row ProseMirror's parse gives a pasted
+// table, is not a line.
+interface TextLine {
+  block: ProseMirrorNode | null;
+  content: Fragment;
+}
+
+function textLines(fragment: Fragment): TextLine[] {
+  const lines: TextLine[] = [];
+  const addLine = (nodes: readonly ProseMirrorNode[], block: ProseMirrorNode | null) => {
     if (nodes.some((node) => (node.isText ? /\S/.test(node.text ?? "") : !isLineBreak(node)))) {
-      lines.push(Fragment.from(nodes));
+      lines.push({ block, content: Fragment.from(nodes) });
     }
   };
   let run: ProseMirrorNode[] = [];
@@ -131,20 +167,27 @@ function textLines(fragment: Fragment): Fragment[] {
       run.push(node);
       return;
     }
-    addLine(run);
+    addLine(run, null);
     run = [];
-    if (node.isTextblock) addLine(node.content.content);
+    if (node.isTextblock) addLine(node.content.content, node);
     else lines.push(...textLines(node.content));
   });
-  addLine(run);
+  addLine(run, null);
   return lines;
+}
+
+/** The block id of the textblock the first line of `fragment` stands in, which the one line a
+ *  cell is flattened to keeps; null where that line is a run of inline nodes beside blocks. */
+function firstLineId(fragment: Fragment): string | null {
+  const block = textLines(fragment)[0]?.block;
+  return block ? blockIdOf(block) : null;
 }
 
 function inlineSlice(fragment: Fragment, schema: Schema): Slice {
   const inline: ProseMirrorNode[] = [];
   for (const line of textLines(fragment)) {
     if (inline.length > 0) inline.push(schema.text(" "));
-    line.forEach((child) => {
+    line.content.forEach((child) => {
       if (child.isText)
         inline.push(schema.text((child.text ?? "").replace(/\s*\n\s*/g, " "), child.marks));
       else if (isLineBreak(child)) inline.push(schema.text(" ", child.marks));
@@ -198,10 +241,28 @@ function gridCells(rows: ProseMirrorNode[]): __Area | null {
   return __pastedCells(new Slice(Fragment.from(rows), 0, 0));
 }
 
-function fitCell(cellType: NodeType, slice: Slice, attrs?: Attrs): ProseMirrorNode {
+/** A cell of `cellType` holding `slice`, its paragraph under `paragraphId` where one is given. */
+function fitCell(
+  cellType: NodeType,
+  slice: Slice,
+  attrs?: Attrs,
+  paragraphId: string | null = null
+): ProseMirrorNode {
   const cell = cellType.createAndFill(attrs);
   if (!cell) throw new Error(`a ${cellType.name} node cannot be filled`);
-  return new Transform(cell).replace(0, cell.content.size, slice).doc;
+  const fitted = new Transform(cell).replace(0, cell.content.size, slice).doc;
+  const paragraph = fitted.firstChild;
+  if (paragraphId === null || paragraph === null || !paragraph.isTextblock) return fitted;
+  return fitted.copy(
+    fitted.content.replaceChild(
+      0,
+      paragraph.type.create(
+        { ...paragraph.attrs, [BLOCK_ID_ATTR]: paragraphId },
+        paragraph.content,
+        paragraph.marks
+      )
+    )
+  );
 }
 
 // A pasted cell with no alignment of its own (plain text, tab-separated values, or a copied cell
@@ -223,6 +284,9 @@ function pastedAlignment(
   return replaced === "left" || replaced === "center" || replaced === "right" ? replaced : "none";
 }
 
+// Each cell retyped for the row it lands in, its block id and its paragraph's kept: a cell the
+// grid repeats to fill a larger selection is a copy, to which the block-id plugin's count rule
+// gives a new id in every repetition after the first.
 function fitCells(cells: __Area, rect: TableRect): __Area {
   const schema = rect.table.type.schema;
   return {
@@ -234,10 +298,14 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
       const fitted: ProseMirrorNode[] = [];
       row.forEach((cell, _offset, column) => {
         const alignment = pastedAlignment(cell, rect, rect.top + index, rect.left + column);
+        const paragraphId = firstLineId(cell.content);
         fitted.push(
           type.create(
             { ...cell.attrs, alignment },
-            defaultTypeOf(type).create(null, inlineSlice(cell.content, schema).content),
+            defaultTypeOf(type).create(
+              paragraphId === null ? null : { [BLOCK_ID_ATTR]: paragraphId },
+              inlineSlice(cell.content, schema).content
+            ),
             cell.marks
           )
         );
@@ -248,7 +316,7 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
 }
 
 // The cells of clipboard HTML that is only a copy of cells, as ./clipboard-html.ts reads them, each
-// flattened to one line and with the alignment the copy gave it; or null.
+// flattened to one line and with the alignment and the block id the copy gave it; or null.
 function copiedCells(html: string, schema: Schema): __Area | null {
   const copied = htmlTableCells(html, schema);
   if (copied === null) return null;
@@ -257,8 +325,13 @@ function copiedCells(html: string, schema: Schema): __Area | null {
     copied.map((cells) =>
       row.create(
         null,
-        cells.map(({ alignment, content }) =>
-          fitCell(cell, inlineSlice(content, schema), { alignment })
+        cells.map(({ alignment, blockId, content }) =>
+          fitCell(
+            cell,
+            inlineSlice(content, schema),
+            { alignment, [BLOCK_ID_ATTR]: blockId },
+            firstLineId(content)
+          )
         )
       )
     )
@@ -267,7 +340,9 @@ function copiedCells(html: string, schema: Schema): __Area | null {
 
 function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
   const { cell, row } = tableNodeTypes(schema);
-  const cells = textLines(slice.content).map((line) => fitCell(cell, new Slice(line, 0, 0)));
+  const cells = textLines(slice.content).map((line) =>
+    fitCell(cell, new Slice(line.content, 0, 0), undefined, line.block && blockIdOf(line.block))
+  );
   return cells.length === 0 ? null : gridCells([row.create(null, cells)]);
 }
 
@@ -276,6 +351,24 @@ function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
 function selectionCells(html: string, text: string, slice: Slice, schema: Schema): __Area | null {
   if (html.length > 0) return copiedCells(html, schema) ?? htmlLineCells(slice, schema);
   return text.includes("\t") ? tsvCells(text, schema) : null;
+}
+
+/** The clipboard HTML of a paste as prosemirror-view's parse reads it, through the view's
+ *  `transformPastedHTML` props, so the grid reads the block ids that paste decided. */
+function pastedHtml(view: EditorView, raw: string): string {
+  let html = raw;
+  if (html.length > 0) {
+    view.someProp("transformPastedHTML", (transform) => {
+      html = transform(html, view);
+    });
+  }
+  return html;
+}
+
+/** Whether `event` is a paste that reads its clipboard as plain text: one that prefers it and
+ *  holds some, as prosemirror-view's parse reads a paste with no text as its HTML. */
+function readsAsText(view: EditorView, event: ClipboardEvent, text: string): boolean {
+  return text.length > 0 && prefersPlainText(view, event);
 }
 
 function pasteIntoTable(
@@ -288,7 +381,9 @@ function pasteIntoTable(
   const { selection, schema } = state;
   if (!view.props.editable?.(state) || !event.clipboardData) return false;
   const text = event.clipboardData.getData("text/plain");
-  const html = event.clipboardData.getData("text/html");
+  const html = readsAsText(view, event, text)
+    ? ""
+    : pastedHtml(view, event.clipboardData.getData("text/html"));
   if (selection instanceof CellSelection) {
     const rect = selectedRect(state);
     const pasted = selectionCells(html, text, slice, schema) ??
@@ -302,7 +397,17 @@ function pasteIntoTable(
       view.dispatch,
       rect.tableStart,
       rect,
-      fitCells(__clipCells(pasted, rect.right - rect.left, rect.bottom - rect.top), rect)
+      cellsWithoutCopiedMarks(
+        view,
+        fitCells(__clipCells(pasted, rect.right - rect.left, rect.bottom - rect.top), rect),
+        {
+          tableStart: rect.tableStart,
+          top: rect.top,
+          left: rect.left,
+          pastedWidth: pasted.width,
+          pastedHeight: pasted.height,
+        }
+      )
     );
     return true;
   }
@@ -310,12 +415,25 @@ function pasteIntoTable(
   const cells = copiedCells(html, schema);
   if (cells) {
     const rect = selectedRect(state);
-    __insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
+    __insertCells(
+      state,
+      view.dispatch,
+      rect.tableStart,
+      rect,
+      cellsWithoutCopiedMarks(view, fitCells(cells, rect), {
+        tableStart: rect.tableStart,
+        top: rect.top,
+        left: rect.left,
+        pastedWidth: cells.width,
+        pastedHeight: cells.height,
+      })
+    );
     return true;
   }
-  const pasted = html.length === 0 ? parsePlainText(text) : slice;
-  if (!pasted) return false;
-  return pasteFlattened(view, pasted, schema);
+  if (html.length > 0) return pasteFlattened(view, slice, schema);
+  const parsed = parsePlainText(text);
+  if (!parsed) return false;
+  return pasteFlattened(view, withoutCopiedMarks(view, parsed, true), schema);
 }
 //#endregion
 
@@ -369,7 +487,7 @@ export const clipboardPastePlugin = $prose((ctx) => {
           const language = (JSON.parse(vscodeData) as { mode?: unknown } | null)?.mode;
           if (text && language) return false;
         }
-        const html = clipboardData.getData("text/html");
+        const html = readsAsText(view, event, text) ? "" : clipboardData.getData("text/html");
         if (html.length === 0 && text.length === 0) return false;
         if (html.length > 0 && preProcessedSlice) {
           return pasteKeepingIsolating(view, preProcessedSlice, schema);
@@ -378,7 +496,8 @@ export const clipboardPastePlugin = $prose((ctx) => {
         if (html.length > 0) return false;
         const opened = parsePlainText(text);
         if (!opened) return false;
-        return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
+        const pasted = withoutCopiedMarks(view, Slice.maxOpen(opened.content, false), true);
+        return pasteKeepingIsolating(view, pasted, schema);
       },
     },
   });

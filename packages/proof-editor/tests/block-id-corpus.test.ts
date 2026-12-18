@@ -7,16 +7,27 @@
 // packages/envoy/internal/dispatch/docs/block_id_corpus_test.go.
 //
 // A browser form is data: its steps name blocks by the labels the case gives them, and this
-// runner drives them through real transactions over an `EditorState` carrying
-// `createBlockIdsPlugin()`, as src/tests/block-ids.test.ts drives one. The forms whose edit is a
-// paste or a cut need the editor's cut record and the plugin's clipboard props, which another
-// part of this change builds; AWAITING_THE_PASTE_RULE names each of them, and the last row of
-// this file holds every browser form of the corpus to being run here or named there.
+// runner drives them through real transactions in the harness the form names: an `EditorState`
+// carrying `createBlockIdsPlugin()`, as src/tests/block-ids.test.ts drives one, unless the form
+// names `editor-view` - an `EditorView` over the case's state in happy-dom, since a paste reaches
+// the plugin only through the view's clipboard props - or `marks-editor`, the real editor
+// (`withMarksEditor`), whose copy writes its plain text as Markdown and whose paste parses it, and
+// which runs prosemirror-history. The last row holds the runner to having run every browser form
+// of the corpus.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { splitBlock } from "@milkdown/kit/prose/commands";
+import { GapCursor } from "@milkdown/kit/prose/gapcursor";
+import { closeHistory } from "@milkdown/kit/prose/history";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  EditorState,
+  NodeSelection,
+  type Selection,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
+import { EditorView } from "@milkdown/kit/prose/view";
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
@@ -26,6 +37,9 @@ import {
 import { createBlockIdsPlugin } from "../src/editor/schema/block-ids-plugin.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
+import { withDomWindow } from "./dom-window";
+import { withMarksEditor } from "./marks-editor";
+import { type Clipboard, pasteEvent } from "./paste";
 
 /** The case file both sides read. */
 const CORPUS_PATH = new URL(
@@ -58,32 +72,6 @@ const KINDS: readonly string[] = [
   "list-item-copy",
   "list-item-move",
   "batch",
-];
-
-/**
- * The browser forms this runner does not drive yet, `<case>/<form>` each.
- *
- * Every one of them is a paste or a cut: its answer rests on the editor's open cut and on the
- * block-id plugin's `clipboardSerializer`, `transformPastedHTML` and `transformPasted` props,
- * which another part of this change builds, and on a harness that drives a paste through a view
- * (`editor-view`) or through the real editor (`marks-editor`). That part drives them here, with
- * the harness each form names, and empties this list; the accounting row below then reads "every
- * browser form of the corpus ran". No form is left out in silence: a name here the corpus does
- * not hold, a form named here that needs no paste harness, and a form this runner neither ran nor
- * named all fail that row.
- */
-const AWAITING_THE_PASTE_RULE: readonly string[] = [
-  "paste-from-another-document/paste from another document",
-  "cut-and-paste/cut and paste",
-  "second-paste-of-a-cut/second paste of a cut",
-  "paste-of-a-typed-block-from-another-document/paste of a typed block from another document",
-  "paste-of-another-block-under-a-cut-id/paste of another block under a cut id",
-  "paste-of-a-cut-after-the-first-paste-is-deleted/paste of a cut after the first paste is deleted",
-  "cut-and-plain-text-paste-of-a-typed-block/cut and plain-text paste of a typed block",
-  "plain-text-paste-of-a-copy-of-a-typed-block/plain-text paste of a copy of a typed block",
-  "cut-then-another-paste-then-the-cut/cut, another paste, then the cut",
-  "cut-undo-redo-then-paste/cut, undo, redo, then paste",
-  "cut-of-two-with-one-id-taken/cut of two with one id taken",
 ];
 
 /** A block of the document before the change: where it stands, what it holds, and the label the
@@ -347,167 +335,340 @@ function wantOfLabel(block: CorpusLabel): CorpusWant {
   return { id: block.label, path: block.path, text: block.text, type: block.type };
 }
 
+/** The editor a form runs in: its state, the way a transaction reaches it, and, in a harness with
+ *  a view, the view and the keys the real editor reads. */
+interface FormEditor {
+  readonly state: EditorState;
+  apply(tr: Transaction): void;
+  readonly view: EditorView | null;
+  press(keys: string): void;
+}
+
+/**
+ * Runs `run` in the harness `form` names, over the case's document: the bare state of the
+ * block-id plugin, an `EditorView` over it in happy-dom, or the real editor, into which the
+ * case's document is loaded with `setDocumentJSON`, which keeps each block's id.
+ */
+async function inTheHarness(
+  oneCase: CorpusCase,
+  form: CorpusForm,
+  run: (editor: FormEditor) => void
+): Promise<void> {
+  const doc = documentOf(oneCase);
+  const noKeys = (): void => {
+    throw new Error(`the form ${form.name} presses a key in a harness with no keymap`);
+  };
+  if (form.harness === undefined) {
+    let state = EditorState.create({ schema, doc, plugins: [createBlockIdsPlugin()] });
+    run({
+      get state() {
+        return state;
+      },
+      apply: (tr) => {
+        state = state.apply(tr);
+      },
+      view: null,
+      press: noKeys,
+    });
+    return;
+  }
+  if (form.harness === "editor-view") {
+    await withDomWindow((window) => {
+      const host = window.document.body.appendChild(window.document.createElement("div"));
+      const view = new EditorView(host as unknown as HTMLElement, {
+        state: EditorState.create({ schema, doc, plugins: [createBlockIdsPlugin()] }),
+      });
+      try {
+        run({
+          get state() {
+            return view.state;
+          },
+          apply: (tr) => view.dispatch(tr),
+          view,
+          press: noKeys,
+        });
+      } finally {
+        view.destroy();
+      }
+    });
+    return;
+  }
+  await withMarksEditor(
+    "",
+    ({ handle, press, view }) => {
+      handle.setDocumentJSON(doc.toJSON() as Parameters<typeof handle.setDocumentJSON>[0]);
+      run({
+        get state() {
+          return view.state;
+        },
+        apply: (tr) => view.dispatch(tr),
+        view,
+        press: (keys) => press(keys as Parameters<typeof press>[0]),
+      });
+    },
+    { blockSchema: serverBlockSchema }
+  );
+}
+
+/** Where a paste of a step goes: over the block at its `over` path, selected whole, or at its
+ *  place - the end of the named block's text, or after the document's last block, at the end of
+ *  its text or at a gap after it where it holds no text of its own. */
+function pasteSelection(
+  doc: ProseMirrorNode,
+  step: CorpusStep,
+  ids: Map<string, string>
+): Selection {
+  if (step.over?.path !== undefined) {
+    return NodeSelection.create(doc, blockAt(doc, step.over.path).pos);
+  }
+  const where = step.where;
+  if (where === undefined) throw new Error(`a ${step.op} step names no place`);
+  if ("after" in where) {
+    const id = ids.get(where.after);
+    if (id === undefined) throw new Error(`the case names no block ${where.after}`);
+    const { node, pos } = blockOfId(doc, id);
+    if (!node.isTextblock) throw new Error(`a paste after ${where.after}, which holds no text`);
+    return TextSelection.create(doc, pos + node.nodeSize - 1);
+  }
+  if ("at" in where && where.at === "end") {
+    return doc.lastChild?.isTextblock
+      ? TextSelection.atEnd(doc)
+      : new GapCursor(doc.resolve(doc.content.size));
+  }
+  throw new Error(`a paste at ${JSON.stringify(where)}`);
+}
+
 /**
  * Runs one browser form over the case's document and holds what it made to the case's answer:
  * each step in a transaction of its own unless it names `one_transaction`, which joins it to the
- * step before, and every transaction applied through the state, so the block-id plugin's
- * `appendTransaction` reads it as it reads a reader's own edit.
+ * step before, and every transaction applied through the harness, so the block-id plugin's
+ * `appendTransaction` reads it as it reads a reader's own edit. A cut is the editor's own cut, as
+ * prosemirror-view makes one: its blocks serialized for the clipboard through the view, then
+ * deleted by a transaction with `uiEvent` `cut`; a paste of that clipboard is a reader's paste
+ * event (`pasteEvent`); and another document's paste is the HTML a second view over that
+ * document serializes, pasted through the view's own `pasteHTML`.
  */
-function runTheForm(oneCase: CorpusCase, form: CorpusForm): void {
+async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> {
   const ids = idsByLabel(oneCase);
   const idOf = (label: string | undefined): string => {
     const id = label === undefined ? undefined : ids.get(label);
     if (id === undefined) throw new Error(`the form names no block of the case: ${label}`);
     return id;
   };
-  let state = EditorState.create({
-    schema,
-    doc: documentOf(oneCase),
-    plugins: [createBlockIdsPlugin()],
-  });
-  readsAs(
-    state.doc,
-    oneCase.before.blocks.map(wantOfLabel),
-    ids,
-    `${oneCase.name}: the document before the change`,
-    false
-  );
+  await inTheHarness(oneCase, form, (editor) => {
+    readsAs(
+      editor.state.doc,
+      oneCase.before.blocks.map(wantOfLabel),
+      ids,
+      `${oneCase.name}: the document before the change`,
+      false
+    );
 
-  let open: Transaction | null = null;
-  const close = (): void => {
-    if (open === null) return;
-    state = state.apply(open);
-    open = null;
-  };
-  /** The transaction this step writes into: the one still open where it joins the step before. */
-  const writing = (step: CorpusStep): Transaction => {
-    if (step.one_transaction !== true) close();
-    if (open === null) open = state.tr;
-    return open;
-  };
-  /** A step that is a whole edit of its own, which no step of the corpus joins to another. */
-  const alone = (step: CorpusStep): void => {
-    if (step.one_transaction === true) {
-      throw new Error(`the step ${step.op} cannot join the transaction before it`);
+    let open: Transaction | null = null;
+    let clipboard: Required<Clipboard> | null = null;
+    const close = (): void => {
+      if (open === null) return;
+      editor.apply(open);
+      open = null;
+    };
+    /** The transaction this step writes into: the one still open where it joins the step before. */
+    const writing = (step: CorpusStep): Transaction => {
+      if (step.one_transaction !== true) close();
+      if (open === null) open = editor.state.tr;
+      return open;
+    };
+    /** A step that is a whole edit of its own, which no step of the corpus joins to another. */
+    const alone = (step: CorpusStep): EditorView | null => {
+      if (step.one_transaction === true) {
+        throw new Error(`the step ${step.op} cannot join the transaction before it`);
+      }
+      close();
+      return editor.view;
+    };
+    /** The view a step of the clipboard runs in, which the bare state has none of. */
+    const viewFor = (step: CorpusStep): EditorView => {
+      const view = alone(step);
+      if (view === null) throw new Error(`the step ${step.op} needs a harness with a view`);
+      return view;
+    };
+    const copied = (step: CorpusStep): Required<Clipboard> => {
+      if (clipboard === null) throw new Error(`a ${step.op} step with nothing cut or copied`);
+      return clipboard;
+    };
+
+    for (const step of form.steps) {
+      switch (step.op) {
+        case "copy-block": {
+          const tr = writing(step);
+          const { node } = blockOfId(tr.doc, idOf(step.block));
+          const copy =
+            step.text === undefined
+              ? node.copy(node.content)
+              : node.type.create(node.attrs, schema.text(step.text), node.marks);
+          if (step.where === undefined) throw new Error("a copy-block step names no place");
+          tr.insert(placeOf(tr.doc, step.where, ids), copy);
+          break;
+        }
+        case "insert-block": {
+          const tr = writing(step);
+          if (step.node === undefined) throw new Error("an insert-block step carries no node");
+          if (step.where === undefined) throw new Error("an insert-block step names no place");
+          tr.insert(placeOf(tr.doc, step.where, ids), nodeOf(step.node));
+          break;
+        }
+        case "delete-block": {
+          const tr = writing(step);
+          const { node, pos } =
+            step.at === undefined
+              ? blockOfId(tr.doc, idOf(step.block))
+              : blockAt(tr.doc, step.at.path);
+          tr.delete(pos, pos + node.nodeSize);
+          break;
+        }
+        case "move-block": {
+          const tr = writing(step);
+          const { node, pos } = blockOfId(tr.doc, idOf(step.block));
+          if (step.where === undefined) throw new Error("a move-block step names no place");
+          const to = placeOf(tr.doc, step.where, ids);
+          const written = tr.steps.length;
+          tr.delete(pos, pos + node.nodeSize);
+          tr.insert(tr.mapping.slice(written).map(to), node);
+          break;
+        }
+        case "insert-text": {
+          const tr = writing(step);
+          if (step.text === undefined) throw new Error("an insert-text step carries no text");
+          if (step.where === undefined) throw new Error("an insert-text step names no place");
+          const { node, pos } = blockOfId(tr.doc, idOf(step.block));
+          const replaces = step.replaces ?? "";
+          const start = pos + 1;
+          const end = start + node.content.size;
+          const from =
+            "at" in step.where && step.where.at === "start" ? start : end - replaces.length;
+          const to = from + replaces.length;
+          if (tr.doc.textBetween(from, to) !== replaces) {
+            throw new Error(
+              `the block ${idOf(step.block)} does not hold ${JSON.stringify(replaces)} there`
+            );
+          }
+          tr.insertText(step.text, from, to);
+          break;
+        }
+        case "load-document": {
+          const tr = writing(step);
+          if (step.nodes === undefined) throw new Error("a load-document step carries no nodes");
+          tr.replaceWith(0, tr.doc.content.size, Fragment.from(step.nodes.map(nodeOf)));
+          break;
+        }
+        case "split-block": {
+          alone(step);
+          const { node, pos } = blockOfId(editor.state.doc, idOf(step.block));
+          const after = step.after;
+          const offset =
+            after === undefined
+              ? (step.offset ?? 0)
+              : node.textContent.indexOf(after) + after.length;
+          if (after !== undefined && node.textContent.indexOf(after) < 0) {
+            throw new Error(`the block ${idOf(step.block)} does not hold ${after}`);
+          }
+          editor.apply(
+            editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos + 1 + offset))
+          );
+          let dispatched = false;
+          splitBlock(editor.state, (tr) => {
+            editor.apply(tr);
+            dispatched = true;
+          });
+          if (!dispatched) throw new Error("splitBlock dispatched nothing");
+          break;
+        }
+        case "paste-blocks": {
+          alone(step);
+          if (step.nodes === undefined) throw new Error("a paste-blocks step carries no nodes");
+          if (step.over?.block === undefined || step.over.text === undefined) {
+            throw new Error("a paste-blocks step names no text to write over");
+          }
+          const { from, to } = rangeOfText(editor.state.doc, idOf(step.over.block), step.over.text);
+          editor.apply(
+            editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to))
+          );
+          editor.apply(
+            editor.state.tr.replaceSelection(new Slice(Fragment.from(step.nodes.map(nodeOf)), 0, 0))
+          );
+          break;
+        }
+        case "cut-blocks":
+        case "copy-blocks": {
+          const view = viewFor(step);
+          const labels = step.blocks ?? [];
+          if (labels.length === 0) throw new Error(`a ${step.op} step names no block`);
+          const { doc } = view.state;
+          const from = blockOfId(doc, idOf(labels[0])).pos;
+          const last = blockOfId(doc, idOf(labels[labels.length - 1]));
+          const to = last.pos + last.node.nodeSize;
+          const { dom, text } = view.serializeForClipboard(doc.slice(from, to));
+          clipboard = { html: dom.innerHTML, text };
+          if (step.op === "cut-blocks") {
+            view.dispatch(view.state.tr.delete(from, to).setMeta("uiEvent", "cut"));
+          }
+          break;
+        }
+        case "paste-cut":
+        case "paste-cut-text": {
+          const view = viewFor(step);
+          const pasted = copied(step);
+          view.dispatch(view.state.tr.setSelection(pasteSelection(view.state.doc, step, ids)));
+          pasteEvent(view, step.op === "paste-cut" ? pasted : { text: pasted.text });
+          break;
+        }
+        case "paste-foreign": {
+          const view = viewFor(step);
+          if (step.nodes === undefined) throw new Error("a paste-foreign step carries no nodes");
+          const nodes = step.nodes.map(nodeOf);
+          const host = view.dom.ownerDocument.createElement("div");
+          const other = new EditorView(host, {
+            state: EditorState.create({
+              schema,
+              doc: schema.nodes.doc.create(null, nodes),
+              plugins: [createBlockIdsPlugin()],
+            }),
+          });
+          const { dom } = other.serializeForClipboard(new Slice(Fragment.from(nodes), 0, 0));
+          other.destroy();
+          view.dispatch(view.state.tr.setSelection(pasteSelection(view.state.doc, step, ids)));
+          const clipboardData = new window.DataTransfer();
+          clipboardData.setData("text/html", dom.innerHTML);
+          view.pasteHTML(dom.innerHTML, new window.ClipboardEvent("paste", { clipboardData }));
+          break;
+        }
+        case "press": {
+          alone(step);
+          if (step.keys === undefined) throw new Error("a press step names no key");
+          editor.press(step.keys);
+          break;
+        }
+        case "close-history": {
+          const view = viewFor(step);
+          view.dispatch(closeHistory(view.state.tr));
+          break;
+        }
+        default:
+          throw new Error(`this runner has no browser step ${step.op}`);
+      }
+      if (step.after_step !== undefined) {
+        close();
+        readsAs(
+          editor.state.doc,
+          step.after_step,
+          ids,
+          `${oneCase.name}: right after the ${step.op} step`,
+          true
+        );
+      }
     }
     close();
-  };
-
-  for (const step of form.steps) {
-    switch (step.op) {
-      case "copy-block": {
-        const tr = writing(step);
-        const { node } = blockOfId(tr.doc, idOf(step.block));
-        const copy =
-          step.text === undefined
-            ? node.copy(node.content)
-            : node.type.create(node.attrs, schema.text(step.text), node.marks);
-        if (step.where === undefined) throw new Error("a copy-block step names no place");
-        tr.insert(placeOf(tr.doc, step.where, ids), copy);
-        break;
-      }
-      case "insert-block": {
-        const tr = writing(step);
-        if (step.node === undefined) throw new Error("an insert-block step carries no node");
-        if (step.where === undefined) throw new Error("an insert-block step names no place");
-        tr.insert(placeOf(tr.doc, step.where, ids), nodeOf(step.node));
-        break;
-      }
-      case "delete-block": {
-        const tr = writing(step);
-        const { node, pos } =
-          step.at === undefined
-            ? blockOfId(tr.doc, idOf(step.block))
-            : blockAt(tr.doc, step.at.path);
-        tr.delete(pos, pos + node.nodeSize);
-        break;
-      }
-      case "move-block": {
-        const tr = writing(step);
-        const { node, pos } = blockOfId(tr.doc, idOf(step.block));
-        if (step.where === undefined) throw new Error("a move-block step names no place");
-        const to = placeOf(tr.doc, step.where, ids);
-        const written = tr.steps.length;
-        tr.delete(pos, pos + node.nodeSize);
-        tr.insert(tr.mapping.slice(written).map(to), node);
-        break;
-      }
-      case "insert-text": {
-        const tr = writing(step);
-        if (step.text === undefined) throw new Error("an insert-text step carries no text");
-        if (step.where === undefined) throw new Error("an insert-text step names no place");
-        const { node, pos } = blockOfId(tr.doc, idOf(step.block));
-        const replaces = step.replaces ?? "";
-        const start = pos + 1;
-        const end = start + node.content.size;
-        const from =
-          "at" in step.where && step.where.at === "start" ? start : end - replaces.length;
-        const to = from + replaces.length;
-        if (tr.doc.textBetween(from, to) !== replaces) {
-          throw new Error(
-            `the block ${idOf(step.block)} does not hold ${JSON.stringify(replaces)} there`
-          );
-        }
-        tr.insertText(step.text, from, to);
-        break;
-      }
-      case "load-document": {
-        const tr = writing(step);
-        if (step.nodes === undefined) throw new Error("a load-document step carries no nodes");
-        tr.replaceWith(0, tr.doc.content.size, Fragment.from(step.nodes.map(nodeOf)));
-        break;
-      }
-      case "split-block": {
-        alone(step);
-        const { node, pos } = blockOfId(state.doc, idOf(step.block));
-        const after = step.after;
-        const offset =
-          after === undefined ? (step.offset ?? 0) : node.textContent.indexOf(after) + after.length;
-        if (after !== undefined && node.textContent.indexOf(after) < 0) {
-          throw new Error(`the block ${idOf(step.block)} does not hold ${after}`);
-        }
-        const selected = state.apply(
-          state.tr.setSelection(TextSelection.create(state.doc, pos + 1 + offset))
-        );
-        let split: EditorState | undefined;
-        splitBlock(selected, (tr) => {
-          split = selected.apply(tr);
-        });
-        if (split === undefined) throw new Error("splitBlock dispatched nothing");
-        state = split;
-        break;
-      }
-      case "paste-blocks": {
-        alone(step);
-        if (step.nodes === undefined) throw new Error("a paste-blocks step carries no nodes");
-        if (step.over?.block === undefined || step.over.text === undefined) {
-          throw new Error("a paste-blocks step names no text to write over");
-        }
-        const { from, to } = rangeOfText(state.doc, idOf(step.over.block), step.over.text);
-        const selected = state.apply(
-          state.tr.setSelection(TextSelection.create(state.doc, from, to))
-        );
-        state = selected.apply(
-          selected.tr.replaceSelection(new Slice(Fragment.from(step.nodes.map(nodeOf)), 0, 0))
-        );
-        break;
-      }
-      default:
-        throw new Error(`this runner has no browser step ${step.op}`);
-    }
-    if (step.after_step !== undefined) {
-      close();
-      readsAs(
-        state.doc,
-        step.after_step,
-        ids,
-        `${oneCase.name}: right after the ${step.op} step`,
-        true
-      );
-    }
-  }
-  close();
-  readsAs(state.doc, oneCase.after, ids, `${oneCase.name}: after the change`, true);
+    readsAs(editor.state.doc, oneCase.after, ids, `${oneCase.name}: after the change`, true);
+  });
 }
 
 /** Counts the ids one form's run mints, so a failure names the pass that minted one and no answer
@@ -525,11 +686,10 @@ function nameOf(oneCase: CorpusCase, form: CorpusForm): string {
   return `${oneCase.name}/${form.name}`;
 }
 
-const awaiting = new Set(AWAITING_THE_PASTE_RULE);
 const everyForm = corpus.cases.flatMap((oneCase) =>
   oneCase.browser.map((form) => nameOf(oneCase, form))
 );
-const driven = everyForm.filter((named) => !awaiting.has(named));
+const ran = new Set<string>();
 
 describe("each case of the shared block-id corpus keeps each id on the block it names", () => {
   test("the corpus holds a case of each kind of change the rule names", () => {
@@ -553,11 +713,11 @@ describe("each case of the shared block-id corpus keeps each id on the block it 
   for (const oneCase of corpus.cases) {
     for (const form of oneCase.browser) {
       const named = nameOf(oneCase, form);
-      if (awaiting.has(named)) continue;
-      test(`${named}: ${form.says}`, () => {
+      test(`${named}: ${form.says}`, async () => {
+        ran.add(named);
         setBlockIdGenerator(minting());
         try {
-          runTheForm(oneCase, form);
+          await runTheForm(oneCase, form);
         } finally {
           setBlockIdGenerator(null);
         }
@@ -565,27 +725,11 @@ describe("each case of the shared block-id corpus keeps each id on the block it 
     }
   }
 
-  test("every browser form of the corpus ran here or is named as the paste rule's", () => {
-    expect([...driven, ...awaiting].sort(), "the browser forms this file accounts for").toEqual(
-      [...everyForm].sort()
-    );
-    const formNamed = (named: string): CorpusForm | undefined => {
-      const cut = named.indexOf("/");
-      return corpus.cases
-        .find((oneCase) => oneCase.name === named.slice(0, cut))
-        ?.browser.find((form) => form.name === named.slice(cut + 1));
-    };
-    for (const named of awaiting) {
-      // Every form left to the paste rule's part is a paste or a cut, which is what its harness
-      // says: a form the bare state can drive belongs in this runner.
-      expect(formNamed(named)?.harness, `the harness of the form ${named}`).not.toBeUndefined();
-    }
-    for (const named of driven) {
-      expect(formNamed(named)?.harness, `the harness of the form ${named}`).toBeUndefined();
-    }
+  test("every browser form of the corpus ran", () => {
+    expect([...ran].sort(), "the browser forms this runner ran").toEqual([...everyForm].sort());
     console.log(
       `  the corpus holds ${corpus.cases.length} cases and ${everyForm.length} browser forms;` +
-        ` this runner ran ${driven.length}, and ${awaiting.size} await the paste rule`
+        ` this runner ran ${ran.size}`
     );
   });
 });

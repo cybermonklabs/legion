@@ -399,6 +399,41 @@ const UNDRAWN_DOCUMENT_BLOCKS = 12;
 /** The paragraph those rows take an id from: the tenth, which the first batch does not draw. */
 const UNDRAWN_PARAGRAPH = 9;
 
+/** The blocks the first batch draws (`FIRST_BATCH_BLOCKS`, src/progressive-build.ts). */
+const FIRST_BATCH = 8;
+
+/** The comment the mark rows seed, and its mark as `writtenBlocks` names it. */
+const COMMENT = "comment-1";
+const COMMENT_MARK = `proofComment#${COMMENT}`;
+
+/** The words of the tenth paragraph a comment covers. */
+const MARKED_WORDS = "of the ledger";
+
+/** Puts the comment's mark on `words` of the Yjs document's top-level paragraph `index`, as a
+ *  comment written before the document was opened stands there. */
+function markWords(fragment: Y.XmlFragment, index: number, words: string): void {
+  const block = fragment.get(index);
+  if (!(block instanceof Y.XmlElement)) throw new Error(`no paragraph at ${index}`);
+  const text = textAt(block, [0]);
+  const at = paragraph(index).indexOf(words);
+  if (at < 0) throw new Error(`the paragraph ${index} does not hold ${words}`);
+  text.format(at, words.length, { proofComment: { by: "alice", id: COMMENT } });
+}
+
+/** The text the comment's mark covers in each top-level block of `doc` that it covers. */
+function commentedTexts(doc: ProseMirrorNode): string[] {
+  const texts: string[] = [];
+  doc.forEach((block) => {
+    let text = "";
+    block.descendants((node) => {
+      if (node.isText && node.marks.some((mark) => mark.attrs.id === COMMENT)) text += node.text;
+      return true;
+    });
+    if (text !== "") texts.push(text);
+  });
+  return texts;
+}
+
 /** The two ways the same blocks reach the editor. The clipboard's HTML is the reader's own
  *  paste, whose ids the block-id plugin also decides on the HTML; the local insert, which no
  *  clipboard prop sees, is the form that rests on the plugin's read of the undrawn blocks
@@ -671,6 +706,74 @@ describe("a document built in batches", () => {
     expect(written[1]?.blockId, "the block the id was set on holds none").not.toBe("");
     expect(written[1]?.blockId, "the id was left where it was set").not.toBe(undrawn);
     expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+  });
+
+  // What a copy of a comment's words means while the build runs: the comment's mark stays on the
+  // text that held it, and a copy pasted elsewhere loses it while the mark still covers other
+  // text (dispatch://INFRA-7439 R3) - which, while the build runs, includes the text of the
+  // blocks the batches have not drawn, which stand in the Yjs document and not in the editor. The
+  // copied-mark plugin reads them through `undrawnOf` (src/progressive-build.ts), so the paste the
+  // build writes to the Yjs document in the same dispatch carries no copy of the mark.
+  test("a copy pasted while the build runs carries no mark of a comment on a block not drawn yet", async () => {
+    let held: WrittenBlock[] = [];
+    let adopted: WrittenBlock[] = [];
+    let shown: string[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      seed: (fragment) => markWords(fragment, UNDRAWN_PARAGRAPH, MARKED_WORDS),
+      heldAfterTheFirstBatch: ({ fragment, view }) => {
+        const { schema } = view.state;
+        const mark = schema.marks.proofComment.create({ by: "alice", id: COMMENT });
+        const copy = schema.nodes.paragraph.create(null, schema.text(MARKED_WORDS, [mark]));
+        const { dom, text } = view.serializeForClipboard(new Slice(Fragment.from(copy), 1, 1));
+        caretIn(view, 0, paragraph(0).length);
+        pasteHtml(view, dom.innerHTML, text);
+        held = writtenBlocks(fragment);
+      },
+      afterwards: ({ fragment, view }) => {
+        adopted = writtenBlocks(fragment);
+        shown = commentedTexts(view.state.doc);
+      },
+    });
+
+    expect(held[0]?.text).toBe(paragraph(0) + MARKED_WORDS);
+    expect(held[0]?.marks, "the pasted copy in the Yjs document").not.toContain(COMMENT_MARK);
+    expect(held[UNDRAWN_PARAGRAPH]?.marks).toContain(COMMENT_MARK);
+    expect(
+      adopted.filter((block) => block.marks.includes(COMMENT_MARK)).map((block) => block.text)
+    ).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    expect(shown).toEqual([MARKED_WORDS]);
+  });
+
+  test("a cut of a comment's drawn part, pasted while the rest is not drawn, carries no mark", async () => {
+    // The comment runs from the end of the eighth paragraph, the last the first batch draws,
+    // across to the start of the ninth, which it does not.
+    const last = FIRST_BATCH - 1;
+    const tail = "the ledger.";
+    const head = `Paragraph ${FIRST_BATCH}`;
+    let held: WrittenBlock[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      seed: (fragment) => {
+        markWords(fragment, last, tail);
+        markWords(fragment, FIRST_BATCH, head);
+      },
+      heldAfterTheFirstBatch: ({ fragment, view }) => {
+        const start = startOf(view.state.doc, last) + 1 + paragraph(last).indexOf(tail);
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, start, start + tail.length)
+          )
+        );
+        const { dom, text } = view.serializeForClipboard(view.state.selection.content());
+        view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
+        caretIn(view, 0, paragraph(0).length);
+        pasteHtml(view, dom.innerHTML, text);
+        held = writtenBlocks(fragment);
+      },
+    });
+
+    expect(held[0]?.text).toBe(paragraph(0) + tail);
+    expect(held[0]?.marks, "the pasted part in the Yjs document").not.toContain(COMMENT_MARK);
+    expect(held[FIRST_BATCH]?.marks).toContain(COMMENT_MARK);
   });
 });
 

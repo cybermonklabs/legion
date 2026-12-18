@@ -25,6 +25,7 @@ import {
   defaultValueCtx,
   Editor,
   editorViewCtx,
+  editorViewOptionsCtx,
   parserCtx,
   prosePluginsCtx,
   remarkCtx,
@@ -115,6 +116,7 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
@@ -176,6 +178,7 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -953,6 +956,11 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
+    // A paste or a drop of a copy of a record's marked words does not bring its mark
+    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
+    // (./composition-paste.ts)
+    .use(recordMarkCopiesPlugin)
+    .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
@@ -990,6 +998,16 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
+      // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes a
+      // typed block's id and no record mark (./record-mark-copies.ts).
+      const typedBlocks = new Set(opts.blockSchema?.types.map((type) => type.name));
+      ctx.update(editorViewOptionsCtx, (prev) => ({
+        ...prev,
+        clipboardTextSerializer: (slice) =>
+          copiedText(slice, ctx.get(schemaCtx), ctx.get(serializerCtx), (node) =>
+            typedBlocks.has(node.type.name)
+          ),
+      }));
     })
     .create();
 
