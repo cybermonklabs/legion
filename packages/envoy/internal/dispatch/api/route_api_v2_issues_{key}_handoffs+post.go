@@ -17,10 +17,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
 			"out, an actor naming another writer then being 403 ACTOR_SESSION_MISMATCH; phase is a lowercase slug (%s), "+
 			"and body is one JSON object as a string of at most "+
-			"%d bytes (413 REQUEST_TOO_LARGE), stored exactly as sent; a phase string that is not such a slug, a body "+
+			"%d bytes (413 REQUEST_TOO_LARGE), stored as sent with each CR LF and lone CR of its whitespace written as "+
+			"a line feed; a phase string that is not such a slug, a body "+
 			"string that is not one JSON object, or no body, is 400 HANDOFF_INPUT, and a phase or a body that is "+
 			"neither a JSON string nor null 400 INVALID_JSON. The record is the phase's next version, from 1; a "+
-			"closed issue is 409 ISSUE_CLOSED. Answers 201 "+
+			"closed issue is 409 ISSUE_CLOSED. No phase waits for the check states its issue's results changed, as "+
+			"POST /api/v1/issues/{key}/handoffs/{phase} does not, and this build never answers 503 "+
+			"CHECK_STATES_UNSETTLED, the refusal of a release whose test handoff waits for them. No handoff stores "+
+			"or answers check_states_serial: Dispatch stores each check state and appends no check.state_changed "+
+			"for a serial to count. Answers 201 "+
 			"and appends handoff.recorded, "+
 			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  s.createIssueHandoffV2,

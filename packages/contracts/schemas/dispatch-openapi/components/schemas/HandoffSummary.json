@@ -3,6 +3,9 @@
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
+    "check_states_serial": {
+      "type": "integer"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -18,6 +21,9 @@
     },
     "version": {
       "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

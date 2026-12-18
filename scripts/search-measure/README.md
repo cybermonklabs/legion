@@ -101,7 +101,7 @@ Migration `20261108015800_issues_search_fastupdate` turns `fastupdate` off and e
 The run they were read off passes them by construction.
 What makes them a check is the run after a change: a floor missed there is a regression, where without them the same regression prints as one more row of a table nobody diffed.
 
-- The floors are aggregate, so a change that broadened every query could still clear them; `TestSearchBroadensOnlyTheQueryNoItemAnswers`, in `packages/envoy/internal/dispatch/api/`, pins that behaviour directly.
+- The floors are aggregate, so a change to which items a query matches could still clear them; `TestSearchReadsAQueryAsPostgresReadsIt` and `TestSearchFindsWhatAQuerysOperatorsAdmit`, in `packages/envoy/internal/dispatch/api/`, pin directly how a query is read and what it matches.
 
 - A run that measured too few cases of a kind is void: `analyze.py` says so and exits non-zero instead of reading as a pass.
 The minimum is nine tenths of the committed descriptors of that kind — 250 of the 278 kind-1 cases, 391 of the 435 kind-3 ones.

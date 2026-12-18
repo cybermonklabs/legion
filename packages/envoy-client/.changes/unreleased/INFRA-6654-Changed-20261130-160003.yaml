@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch issue-update --status done --include-children` sends the close to Dispatch, which takes it from every credential that may write the project, so an agent closes an issue with the open issues under it. The command still refuses `--include-children` beside `--unlink-children`, a cascade with no `--status`, and another field beside a cascade, before anything is sent. `dispatch artifact-rename`, `dispatch accept-suggestion`, `dispatch reject-suggestion` and `dispatch reopen-comment` rename a document, accept or reject a suggestion and reopen a resolved thread as the agent's session, with no person scope. The help of `dispatch issue-update` and `dispatch claim`, and the note `dispatch claim` prints on a Legion issue, no longer say that Dispatch refuses an agent's status write there.
+time: 2026-11-30T16:00:03Z
+custom:
+    Issue: INFRA-6654
