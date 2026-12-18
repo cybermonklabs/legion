@@ -658,7 +658,7 @@ func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
 	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
 		b.afterStart = func(ctx context.Context) {
 			for b.holding() && ctx.Err() == nil {
-				time.Sleep(time.Millisecond)
+				time.Sleep(testwait.Poll)
 			}
 		}
 	})
