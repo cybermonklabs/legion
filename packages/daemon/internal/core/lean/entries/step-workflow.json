@@ -5666,6 +5666,121 @@
       "name": "Workflow.Faults.SignOffMovesHeld.copy_meets",
       "module": "Cores.Workflow.Faults.SignOffMovesHeld",
       "test": "TestLean_Faults_SignOffMovesHeld_copy_meets"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.markAccepted_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_markAccepted_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.signOffOne_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_signOffOne_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.movedStep_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_movedStep_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.copy_signOffs_name",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_copy_signOffs_name"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.copy_attestation_moves_name",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_copy_attestation_moves_name"
+    },
+    {
+      "name": "Workflow.AcceptedOnly.step_accOut",
+      "module": "Cores.Workflow.AcceptedOnly",
+      "test": "TestLean_AcceptedOnly_step_accOut"
+    },
+    {
+      "name": "Workflow.AcceptedOnly.only_signOffs_name",
+      "module": "Cores.Workflow.AcceptedOnly",
+      "test": "TestLean_AcceptedOnly_only_signOffs_name"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_settle",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_settle"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_event",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_event"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_busy",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_busy"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.attest_names",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_attest_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.attest_first_place",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_attest_first_place"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.awaitAgent_zero",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_awaitAgent_zero"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.agentAvailable_zero",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_agentAvailable_zero"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_copy_meets"
     }
   ],
   "faults": [
@@ -7275,6 +7390,36 @@
       "test": "TestLean_Faults_SignOffMovesHeld_refutes",
       "valid": "Workflow.Faults.SignOffMovesHeld.copy_meets",
       "valid_test": "TestLean_Faults_SignOffMovesHeld_copy_meets"
+    },
+    {
+      "id": "accepted-unnamed-sign-offs",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.AcceptedUnnamed.signOffs_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_signOffs_copy_meets"
+    },
+    {
+      "id": "accepted-unnamed-attestations",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.AcceptedUnnamed.attestations_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_attestations_copy_meets"
+    },
+    {
+      "id": "accepted-handed-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.AcceptedOnly.only_signOffs_name",
+      "witness": "Workflow.Faults.AcceptedUnnamed.handedKept_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_handedKept_copy_meets"
     }
   ]
 }

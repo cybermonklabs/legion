@@ -121,7 +121,21 @@ func (st *stepping) settleSignOffs() {
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
 		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.markAccepted(owed, t.ID, t.At-1)
+	}
+}
+
+// markAccepted names accepted, the place of the step an owner's sign-off accepted, on each start of
+// task id among the effects from index from on: the owe_task of the step the sign-off's move
+// enters, or the await_agent that holds that start for a busy agent (Owe.Accepted). A move emits
+// one of them at most.
+func (st *stepping) markAccepted(from int, id string, accepted int64) {
+	for i := from; i < len(st.effects); i++ {
+		if f := &st.effects[i]; (f.Kind == EffectOweTask || f.Kind == EffectAwaitAgent) && f.Owe.Task == id {
+			f.Owe.Accepted = accepted
+		}
 	}
 }
 

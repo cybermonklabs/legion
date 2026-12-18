@@ -46,8 +46,9 @@ def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    st := acceptedMove step.phase t st.effects.length
+      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
   return st
 
 /-- Task `a` of an attesting plan waits for attestation at its owner's acceptance (place 3), signed off, on a line

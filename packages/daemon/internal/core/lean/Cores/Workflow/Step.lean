@@ -312,6 +312,26 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | none => return effects
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
+/-- One effect as `markAccepted` writes it: a start of task `id`, an `owe_task` or an `await_agent`, carries
+`accepted`; any other effect is left. -/
+def acceptedMark (id : String) (accepted : Int64) (e : Effect) : Effect :=
+  if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+    { e with owe.accepted := accepted }
+  else e
+
+/-- The owner's sign-off names the step it accepted (INFRA-6532 S4; LEGION, 2026-12-18 00:59Z and 01:16Z): each start
+of task `id` among the effects from `from` on, the `owe_task` of the step the sign-off's move enters or the
+`await_agent` that holds it for its busy agent, carries `accepted`, the place of the step the sign-off accepted. The
+move emits one of them at most; the held start the state keeps for that agent keeps 0. -/
+def markAccepted (effects : List Effect) («from» : Nat) (id : String) (accepted : Int64) : List Effect :=
+  effects.take «from» ++ (effects.drop «from»).map (acceptedMark id accepted)
+
+/-- The attestation settle's move of task `t` out of its step of phase `p`, `moved`, whose effects began at `owed`: a
+move out of the owner's acceptance is a sign-off, whose start names the place of the step it accepted (`markAccepted`,
+the place before the acceptance); any other move is left. -/
+def acceptedMove (p : Phase) (t : Task) (owed : Nat) (moved : Stepping) : Stepping :=
+  if p == Accepting then { moved with effects := markAccepted moved.effects owed t.id (t.«at» - 1) } else moved
+
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
@@ -478,8 +498,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    st := acceptedMove step.phase t st.effects.length
+      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
   return st
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
@@ -946,8 +967,9 @@ def acceptedReport (s : State) (t : Task) : Handoff :=
 the tree does not linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`),
 in task order, moves on carrying the report of the step it accepted (`acceptedReport`), the run of its acceptance
 ended passed, with no phase-finished notice (the engine's `noticeFor` tells none of a sign-off,
-`workflow/engine.go:4802-4803`). A hold refuses every sign-off, and a task that stands anywhere else is left. An
-attesting plan's sign-off stays `settleAttestations`'. -/
+`workflow/engine.go:4802-4803`), and the start of the step it enters names the place of the step it accepted
+(`acceptedMove` from the acceptance, `markAccepted`). A hold refuses every sign-off, and a task that stands anywhere
+else is left. An attesting plan's sign-off stays `settleAttestations`'. -/
 def settleSignOffs (st : Stepping) : Stepping := Id.run do
   if st.s.attests || st.s.lingers || signOffHeld st.s then
     return st
@@ -960,7 +982,7 @@ def settleSignOffs (st : Stepping) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (_, worked) := endingOf st.s t Accepting row entry
-    st := moveOn st ti (acceptedReport st.s t) default worked
+    st := acceptedMove step.phase t st.effects.length (moveOn st ti (acceptedReport st.s t) default worked)
   return st
 
 /-- Go's `settle` (`settle.go`). -/

@@ -958,8 +958,12 @@ func (st *stepping) settleAttestations() {
 			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
 			ended = Notice{}
 		}
+		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+		if step.Phase == Accepting {
+			st.markAccepted(owed, t.ID, t.At-1)
+		}
 	}
 }
 

@@ -358,7 +358,7 @@ instance : Wire FailedInput where
 instance : Wire Owe where
   put x rest := Wire.put x.claim <| Wire.put x.role <| Wire.put x.task <| Wire.put x.place <|
     Wire.put x.phase <| Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.report <|
-    Wire.put x.reason <| Wire.put x.failed <| Wire.put x.resent <| Wire.put x.fromAgentWait rest
+    Wire.put x.reason <| Wire.put x.failed <| Wire.put x.resent <| Wire.put x.fromAgentWait <| Wire.put x.accepted rest
   get bs := do
     let (claim, bs) ← Wire.get (α := String) bs
     let (role, bs) ← Wire.get (α := String) bs
@@ -372,7 +372,9 @@ instance : Wire Owe where
     let (failed, bs) ← Wire.get (α := FailedInput) bs
     let (resent, bs) ← Wire.get (α := Bool) bs
     let (fromAgentWait, bs) ← Wire.get (α := Bool) bs
-    pure (⟨claim, role, task, place, phase, entry, movedBack, report, reason, failed, resent, fromAgentWait⟩, bs)
+    let (accepted, bs) ← Wire.get (α := Int64) bs
+    pure (⟨claim, role, task, place, phase, entry, movedBack, report, reason, failed, resent, fromAgentWait, accepted⟩,
+      bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire AgentOccupant where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.agent <| Wire.put x.claimAgent <|
@@ -953,7 +955,8 @@ instance : Mark Owe where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.task,
     Mark.mark (p + 4) x.place, Mark.mark (p + 5) x.phase, Mark.mark (p + 6) x.entry,
     Mark.mark (p + 7) x.movedBack, Mark.mark (p + 8) x.report, Mark.mark (p + 9) x.reason,
-    Mark.mark (p + 10) x.failed, Mark.mark (p + 11) x.resent, Mark.mark (p + 12) x.fromAgentWait⟩
+    Mark.mark (p + 10) x.failed, Mark.mark (p + 11) x.resent, Mark.mark (p + 12) x.fromAgentWait,
+    Mark.mark (p + 13) x.accepted⟩
 instance : Mark AgentOccupant where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.agent,
     Mark.mark (p + 4) x.claimAgent, Mark.mark (p + 5) x.childrenHeld⟩

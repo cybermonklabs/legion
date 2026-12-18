@@ -46,7 +46,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return err
 	}
 	lines := linesOf(stored)
-	if err := c.keepAcceptedRows(ctx, tx, issue.Key, lines, was.Tasks, next.Tasks); err != nil {
+	if err := c.keepRowsBefore(ctx, tx, issue.Key, was.Tasks, next.Tasks); err != nil {
 		return err
 	}
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
@@ -173,35 +173,31 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
 }
 
-// keepAcceptedRows keeps, for each task the step moved on out of its owner's acceptance (an owner's
-// sign-off), the record row of the step the sign-off accepted as it stands before Save writes any
-// row (acceptedRowOf): the start after the sign-off is told that row, as the engine's own sign-off
-// told the row it read before its move (phaseRowOn), and the entry's row Save writes may stand where
-// that row stood, the retro sharing the implementer's role. Nothing where ctx holds no queue.
-func (c Core) keepAcceptedRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Task) error {
+// keepRowsBefore keeps the issue's phases rows as the record holds them before Save writes any row,
+// where the step moved a task (rowsBeforeOf): the start an owner's sign-off's move enters is told the
+// row of the step the sign-off accepted (workflow.Owe.Accepted), as the engine's own sign-off told
+// the row it read before its move (phaseRowOn), and the entry's row Save writes may stand where that
+// row stood, the retro sharing the implementer's role. It reads no sign-off into the state: the
+// start's own Accepted names it. Nothing where ctx holds no queue or no task moved.
+func (c Core) keepRowsBefore(ctx context.Context, tx pgx.Tx, issue string, was, next []workflow.Task) error {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return nil
 	}
-	var phases []record.PhaseRow
-	for _, task := range next {
-		before, _ := taskIn(was, task.ID)
-		l, ok := lineOf(lines, task.ID)
-		if !ok || !l.planned || before.At < 2 || before.At > int64(len(l.phases)) || l.phases[before.At-1] != phase.Accepting ||
-			task.At <= before.At {
-			continue
-		}
-		if phases == nil {
-			var err error
-			if phases, err = c.store.Phases(ctx, tx, issue); err != nil {
-				return err
-			}
-		}
-		if q.accepted == nil {
-			q.accepted = map[string]record.PhaseRow{}
-		}
-		q.accepted[task.ID] = recordRowOf(phases, issue, l, before.At-1, l.role(before.At-1))
+	if _, kept := q.rowsBefore[issue]; kept {
+		return nil
 	}
+	if !slices.ContainsFunc(next, func(task workflow.Task) bool { before, _ := taskIn(was, task.ID); return task.At != before.At }) {
+		return nil
+	}
+	rows, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if q.rowsBefore == nil {
+		q.rowsBefore = map[string][]record.PhaseRow{}
+	}
+	q.rowsBefore[issue] = rows
 	return nil
 }
 

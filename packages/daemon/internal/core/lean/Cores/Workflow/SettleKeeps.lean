@@ -402,6 +402,14 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
+/-- The sign-off's move writes only effects (`acceptedMove`, `markAccepted`). -/
+theorem Kept.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Kept a st) :
+    Kept a (acceptedMove p t n st) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact h
+  · exact h
+
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
   kept_unfold [Workflow.settleAttestations]
   repeat' kept_step

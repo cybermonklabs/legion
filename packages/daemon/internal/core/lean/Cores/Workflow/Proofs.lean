@@ -5071,6 +5071,20 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
+/-- The sign-off's move (`acceptedMove`), marking from `a`'s effects on, keeps `KeepsAt`: it writes no task, and its
+effects after `a`'s are as many as the move's. -/
+theorem KeepsAt.acceptedMove {i : Nat} {a b : Stepping} (h : KeepsAt i a b) (p : Phase) (t : Task) :
+    KeepsAt i a (Workflow.acceptedMove p t a.effects.length b) := by
+  obtain ⟨m, hm, hk⟩ := h
+  obtain ⟨m', em, hmu⟩ := acceptedMove_append (p := p) (t := t) hm (Nat.le_refl _)
+  refine ⟨m', em, fun h0 hK => ?_⟩
+  have hm0 : m = [] := by
+    have := congrArg List.length hmu
+    simp only [List.length_map, h0, List.length_nil] at this
+    exact List.eq_nil_of_length_eq_zero this.symm
+  rw [acceptedMove_s]
+  exact hk hm0 hK
+
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
 waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
@@ -5087,6 +5101,7 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step ((keeps_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
 
 
 
@@ -5490,6 +5505,14 @@ theorem al_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : Fa
     simpa [List.map_map, Function.comp_def, strip] using this
   unfold Al at h ⊢
   rw [chainOk_ids _ _ _ _ hi]
+  exact h
+
+/-- The sign-off's move (`acceptedMove`) keeps every effect's id and the allocator. -/
+theorem Al.acceptedMove {x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Al L x) :
+    Al L (acceptedMove p t n x) := by
+  have hi := acceptedMove_map (·.id) (fun _ => rfl) p t n x
+  unfold Al at h ⊢
+  rw [chainOk_ids _ _ _ _ hi, acceptedMove_s]
   exact h
 
 open Lean Elab Tactic Meta in
@@ -6209,6 +6232,7 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans ((keeps_moveOn 0 _ _ _ _ _).acceptedMove _ _).grows⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he

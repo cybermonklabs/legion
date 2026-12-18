@@ -75,7 +75,7 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		if err != nil {
 			return err
 		}
-		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe, 0)
+		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,6 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
-	from := movedFrom(ctx, o.Task, o.Place)
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: claimMove(ctx, o.Task, o.Place), release: claimRelease(ctx, o.Task, o.Place),
 		waited: o.FromAgentWait}
 	if !s.waited && !s.release {
@@ -188,7 +187,7 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 				return err
 			}
 		}
-		if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o, signedOffFrom(on.line, o, from)); err != nil {
+		if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 			return err
 		}
 		switch {
@@ -219,17 +218,16 @@ func ownHeadReturn(o workflow.Owe) bool {
 
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
-// place the task stood at (o.Failed.Place); else the row of o's report (handoffOf), accepted being
-// the place of the step an owner's sign-off accepted (signedOffFrom), 0 for a move that is no
-// sign-off.
-func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, accepted int64) (record.PhaseRow, phase.Phase, error) {
+// place the task stood at (o.Failed.Place); else the row of o's report (handoffOf), at the place of
+// the step an owner's sign-off accepted where o names one (workflow.Owe.Accepted).
+func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
 	}
-	return c.handoffOf(ctx, tx, on, o.Report, accepted)
+	return c.handoffOf(ctx, tx, on, o.Report, o.Accepted)
 }
 
 // start is an owed task's start a move queued: the owe_task effect, its task and place as the
@@ -353,17 +351,20 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
 // the reviewer's row). The report an owner's sign-off carries on, of the step it accepted at
-// accepted (signedOffFrom, 0 for a move that is no sign-off), is that step's row as the record held
-// it before Save wrote the step that made the move (keepAcceptedRows), whether or not its work
-// stands, as the engine's own sign-off read it before its move (phaseRowOn): the start after the
-// sign-off, the retro among them, shares a role with that step on the default line, so the entry's
-// row Save writes may stand where that row stood. A report the record does not hold is an error.
+// accepted (workflow.Owe.Accepted, 0 for a move that is no sign-off), is that step's row as the
+// record held it before Save wrote the step that made the move (keepRowsBefore), whether or not its
+// work stands, as the engine's own sign-off read it before its move (phaseRowOn): the start after
+// the sign-off, the retro among them, shares a role with that step on the default line, so the
+// entry's row Save writes may stand where that row stood. A report the record does not hold is an
+// error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff, accepted int64) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
 	}
-	if row, ok := acceptedRowOf(ctx, on.line.task.Task); accepted != 0 && ok && carries(row, h) {
-		return row, on.line.phases[accepted-1], nil
+	if rows, ok := rowsBeforeOf(ctx, on.issue.Key); accepted != 0 && ok {
+		if row := recordRowOf(rows, on.issue.Key, on.line, accepted, on.line.role(accepted)); carries(row, h) {
+			return row, on.line.phases[accepted-1], nil
+		}
 	}
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {
@@ -392,18 +393,6 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	return found, on.line.phases[place-1], nil
 }
 
-// signedOffFrom is the place of the step an owner's sign-off accepted where o owes the step after
-// the owner's acceptance on l and the move Save left it is the move out of that acceptance (from,
-// the place it left, 0 for no move), no move back and no return of a failed input; else 0. The
-// report a sign-off carries on is that step's (the core's acceptedReport).
-func signedOffFrom(l line, o workflow.Owe, from int64) int64 {
-	if o.MovedBack || o.Failed.Input != "" || o.Place < 3 || from != o.Place-1 || o.Place-1 > int64(len(l.phases)) ||
-		l.phases[o.Place-2] != phase.Accepting {
-		return 0
-	}
-	return o.Place - 2
-}
-
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
 // nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
 // since the acceptance writes no completion. A worker's report always carries its completion.
@@ -419,15 +408,15 @@ func carries(row record.PhaseRow, h workflow.Handoff) bool {
 		row.HandoffReport == h.Body && row.HandoffCommit == h.Head && row.Verdict == h.Verdict && row.Summary == h.Summary
 }
 
-// acceptedRowOf is the row of the step an owner's sign-off of task accepted, as Save found it
-// before its writes (keepAcceptedRows), false where Save kept none.
-func acceptedRowOf(ctx context.Context, task string) (record.PhaseRow, bool) {
+// rowsBeforeOf is the phases rows of issue as Save found them before its writes (keepRowsBefore),
+// false where Save kept none.
+func rowsBeforeOf(ctx context.Context, issue string) ([]record.PhaseRow, bool) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
-		return record.PhaseRow{}, false
+		return nil, false
 	}
-	row, ok := q.accepted[task]
-	return row, ok
+	rows, ok := q.rowsBefore[issue]
+	return rows, ok
 }
 
 // ownApproval says whether row holds a review's approval no person gave, the reviewer's own: the
@@ -639,17 +628,18 @@ type startsKey struct{}
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
 // step Save left to the owe_task carrier that enters it, by task; each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady); and, by task, the row of the
-// step an owner's sign-off accepted as the record held it before Save wrote anything (accepted),
-// which the start after that sign-off is told. owns says the apply opened the engine's fact it
-// settles. Its entries are data the adapter runs by its own methods, not functions, so each write
-// they reach is a call a reader of the code can follow.
+// last step, whose ready tasks start at the apply's settle (runReady); and the issue's phases rows
+// as the record held them before Save wrote anything (rowsBefore, where the step moved a task),
+// whose row of the step an owner's sign-off accepted the start after that sign-off is told
+// (Owe.Accepted). owns says the apply opened the engine's fact it settles. Its entries are data the
+// adapter runs by its own methods, not functions, so each write they reach is a call a reader of
+// the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
 	ready           []passed
-	accepted        map[string]record.PhaseRow
+	rowsBefore      map[string][]record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }
@@ -750,19 +740,6 @@ func claimDeferred(ctx context.Context, task string, place int64, release bool) 
 	}
 	delete(q.moves, task)
 	return true
-}
-
-// movedFrom is the core's place the move of task into place that Save left moved it from, 0 where
-// Save left no such move; it takes nothing.
-func movedFrom(ctx context.Context, task string, place int64) int64 {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return 0
-	}
-	if move, ok := q.moves[task]; ok && move.at == place && !move.release {
-		return move.from
-	}
-	return 0
 }
 
 // deferredMove says whether Save left the move or the release of task to a carrier this apply.

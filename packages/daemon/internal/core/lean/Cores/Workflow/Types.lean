@@ -300,6 +300,9 @@ structure FailedInput where
   reviewBody : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
+sign-off's move enters (`markAccepted`, `Step.lean`), 0 on every other owe (INFRA-6532 S4; LEGION, 2026-12-18 00:59Z):
+the start effect names the sign-off, where the engine inferred it from the state's shape. -/
 structure Owe where
   claim : String
   role : String
@@ -313,6 +316,7 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  accepted : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
