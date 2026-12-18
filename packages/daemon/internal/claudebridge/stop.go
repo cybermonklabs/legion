@@ -189,30 +189,72 @@ func (b *bridge) withdrawForStop(aborted bool) []string {
 	return ids
 }
 
-func (b *bridge) addWatch(w *turnWatch) {
+// addWatch opens w. A turns watch is sent the turn running now; an inputs watch is sent its
+// acceptance and then the backlog of reports (InboxInputReport).
+func (b *bridge) addWatch(w *inboxWatch) {
 	if b.watches == nil {
-		b.watches = make(map[*turnWatch]struct{})
+		b.watches = make(map[*inboxWatch]struct{})
 	}
 	b.watches[w] = struct{}{}
-	w.updates <- b.turn
+	if w.inputs {
+		w.updates <- InboxAnswer{ID: w.id, OK: true}
+		for _, report := range b.inputs {
+			report.ID = w.id
+			w.updates <- report
+		}
+		b.log.Print("input watch subscribed")
+		return
+	}
+	w.updates <- turnState{ID: w.id, Running: b.turn != "", Turn: b.turn}
 	b.log.Print("turn watch subscribed")
 }
 
-func (b *bridge) removeWatch(w *turnWatch) {
+func (b *bridge) removeWatch(w *inboxWatch) {
 	if _, exists := b.watches[w]; exists {
 		delete(b.watches, w)
-		b.log.Printf("turn watch %s closed", w.id)
+		if w.inputs {
+			b.log.Printf("input watch %s closed", w.id)
+		} else {
+			b.log.Printf("turn watch %s closed", w.id)
+		}
 	}
 }
 
 func (b *bridge) publishTurn() {
 	for w := range b.watches {
-		select {
-		case w.updates <- b.turn:
-		default:
-			b.log.Print("closing a turn watch that stopped reading")
-			delete(b.watches, w)
-			close(w.dropped)
+		if !w.inputs {
+			b.offer(w, turnState{ID: w.id, Running: b.turn != "", Turn: b.turn})
 		}
+	}
+}
+
+// reportInput tells each inputs watch of the input the bridge is about to write to Claude Code,
+// and keeps the report for a watch that opens later.
+func (b *bridge) reportInput(report InboxInputReport) {
+	if len(b.inputs) == inputBacklog {
+		b.inputs = b.inputs[1:]
+	}
+	b.inputs = append(b.inputs, report)
+	for w := range b.watches {
+		if w.inputs {
+			report.ID = w.id
+			b.offer(w, report)
+		}
+	}
+}
+
+// offer queues line for w, or closes w when its queue is full, so a watch that stopped reading
+// never holds the loop.
+func (b *bridge) offer(w *inboxWatch, line any) {
+	select {
+	case w.updates <- line:
+	default:
+		if w.inputs {
+			b.log.Print("closing an input watch that stopped reading")
+		} else {
+			b.log.Print("closing a turn watch that stopped reading")
+		}
+		delete(b.watches, w)
+		close(w.dropped)
 	}
 }

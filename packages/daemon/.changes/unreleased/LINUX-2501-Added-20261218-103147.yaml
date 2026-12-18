@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Claude Code bridge reports each input it writes into Claude Code, with the uuid Claude Code
+  keeps for that row, to a plugin that asks on its inbox socket (`{"kind":"inputs"}`): an input
+  from an inbox line names that line's id, and the bridge's own prompt says the bridge put it in.
+  A plugin that does not ask gets the answers it got before.
+time: 2026-12-18T10:31:47Z
+custom:
+    Issue: LINUX-2501

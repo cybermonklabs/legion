@@ -68,8 +68,8 @@ type event struct {
 	daemon   []byte    // a frame from the shim
 	delivery *delivery // an Envoy delivery from the inbox
 	stop     *stopRequest
-	watch    *turnWatch
-	unwatch  *turnWatch
+	watch    *inboxWatch
+	unwatch  *inboxWatch
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
@@ -134,7 +134,10 @@ type bridge struct {
 	claudeExited    bool
 	pendingStop     *turnStop
 	interrupts      uint64
-	watches         map[*turnWatch]struct{}
+	watches         map[*inboxWatch]struct{}
+	// inputs is the reports of the inputs written last, at most inputBacklog, oldest first, which
+	// an inputs watch is sent when it opens (addWatch).
+	inputs []InboxInputReport
 	// reports is this backend's producer of turn outcomes, nil for a pane that names no daemon
 	// (turnoutcome.go).
 	reports *turnReports
@@ -550,7 +553,9 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 			Code: shimwire.CodeSessionBusy})
 		return
 	}
-	b.startRun(p.Message, nil, p.ID, uuid.NewString())
+	input := uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: input, Source: inputFromBridge})
+	b.startRun(p.Message, nil, p.ID, input)
 }
 
 // deliver queues Envoy deliveries in arrival order. Startup holds deliveries.
@@ -572,6 +577,7 @@ func (b *bridge) deliver(d delivery) {
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	d.uuid = uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: d.uuid, Source: inputFromInbox, Line: d.id})
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
