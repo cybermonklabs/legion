@@ -1,8 +1,16 @@
-import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { renderHook } from "@testing-library/react";
+import { http } from "msw";
+import { createElement, type ReactNode } from "react";
 
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
+import { DispatchQueryClient } from "../../api/query-client";
+import { openPageLoadScope, READ_SCOPE_QUIET_MS, useReadScopeHold } from "../../api/read-purpose";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,
@@ -369,6 +377,79 @@ test("a link mounted after its repository was invalidated reads again rather tha
   } finally {
     cancelBefore();
     cancelAfter();
+  }
+});
+
+/** The link to the first line of `name` on the branch `main`. */
+function onMain(name: string): GitHubLineLink {
+  const link = parseGitHubLineLink(`https://github.com/acme/widgets/blob/main/${name}#L1`);
+  if (link === undefined) throw new Error(`the link to ${name} reads as no line link`);
+  return link;
+}
+
+// A snippet's read names what it is for as it starts (`readOutsideQueries`). A link drawn while
+// the page's first load lasts reads `initial`, which waits for no budget. Once the page-load scope
+// has closed, a link drawn reads in the background: it waits for the browser's budget of
+// background starts, a cancel of its one drawing calls it off before anything of it goes out,
+// and once it has its start it goes as `background`.
+test("a snippet drawn after the page-load scope closes is sent as background, once it has its start", async () => {
+  setGitHubSnippetReader("page-load-scope-reader");
+  const sent: { readonly blob: string | null; readonly read: string | null }[] = [];
+  answerRequests(
+    http.get("/api/v1/repositories/:owner/:repo/snippet", ({ request }) => {
+      sent.push({
+        blob: new URL(request.url).searchParams.get("blob"),
+        read: request.headers.get("Dispatch-Web-Read"),
+      });
+      return Response.json({ snippet: null });
+    })
+  );
+  const asked: { readonly grant: () => void; readonly signal: AbortSignal | undefined }[] = [];
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    const { promise, reject, resolve } = Promise.withResolvers<Admission>();
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    asked.push({ grant: () => resolve({ started: () => undefined }), signal });
+    return promise;
+  });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  openPageLoadScope(queryClient);
+  // What the page shows while it waits holds the page-load scope open (`useReadScopeHold`); once
+  // it lets go, the scope closes a quiet wait later. The row moves the clock through that wait.
+  const hold = renderHook(({ held }: { held: boolean }) => useReadScopeHold(held), {
+    initialProps: { held: true },
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+  try {
+    await drawnFor(onMain("a.md"));
+    expect({ asked: asked.length, sent }).toEqual({
+      asked: 0,
+      sent: [{ blob: "main/a.md", read: "initial" }],
+    });
+    jest.useFakeTimers();
+    hold.rerender({ held: false });
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS);
+    jest.useRealTimers();
+
+    const cancel = requestGitHubSnippet(onMain("b.md"), () => {});
+    await until("the read of b.md asks for its start", () => asked.length === 1);
+    cancel();
+    await until("the read of b.md is called off", () => asked[0]?.signal?.aborted === true);
+
+    const drawn = drawnFor(onMain("c.md"));
+    await until("the read of c.md asks for its start", () => asked.length === 2);
+    expect(sent).toHaveLength(1);
+    asked[1]?.grant();
+    await drawn;
+    expect(sent).toEqual([
+      { blob: "main/a.md", read: "initial" },
+      { blob: "main/c.md", read: "background" },
+    ]);
+  } finally {
+    jest.useRealTimers();
+    hold.unmount();
+    admit.mockRestore();
+    queryClient.clear();
   }
 });
 

@@ -38,7 +38,9 @@
  * as the call ends. An unnamed automatic fetch paused outside every scope records only that fact,
  * without deciding its read: a later scope cannot claim it, but a person's promotion still can.
  * A refetch `DispatchQueryClient` holds behind a read already out carries the purpose of the call
- * that asked for it to the fetch it starts once that read settles.
+ * that asked for it to the fetch it starts once that read settles. A read the page makes outside
+ * every query - the lines a GitHub line link names, drawn under it - takes rules 4 and 5 as it
+ * starts, from the scopes of the page's client (`readOutsideQueries`).
  *
  * The scopes. The page-load scope opens as the page loads (`main.tsx`), and a person's scope
  * opens at each press or key (`watchReadGestures`; a key typed into a field is no press) and at
@@ -160,7 +162,12 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { type DispatchApiClient, MissingReadContextError, type WriteOnlyApiClient } from "./client";
+import {
+  api,
+  type DispatchApiClient,
+  MissingReadContextError,
+  type WriteOnlyApiClient,
+} from "./client";
 import {
   attemptOrigin,
   type ReadOrigin,
@@ -382,6 +389,15 @@ class ReadScope {
 /** Each `DispatchQueryClient`'s purposes, for the functions below that the page calls with the
  *  client it holds (`useQueryClient`), which do nothing for a client that keeps none. */
 const readPurposes = new WeakMap<QueryClient, ReadPurposes>();
+
+/** The purposes of the page's client, whose page-load scope the page opened
+ *  (`openPageLoadScope`): the scopes a read made outside every query starts in
+ *  (`readOutsideQueries`). */
+let pagePurposes: ReadPurposes | undefined;
+
+/** A signal nothing aborts: a read made outside every query is never promoted, and is targeted
+ *  from the start (`readOutsideQueries`). */
+const NEVER = new AbortController().signal;
 
 /** The queries whose fetch began during the callback of an interval TanStack set, while that
  *  callback runs, each with the purposes of its client (`refetchingInBackground`); undefined
@@ -636,6 +652,14 @@ export class ReadPurposes {
         : undefined;
   }
 
+  /** The scope open now, which a read made outside every query starts in (`readOutsideQueries`):
+   *  its purpose, and how it takes a read until that settles. */
+  scopeNow():
+    | { readonly purpose: "initial" | "interactive"; join(read: Promise<unknown>): void }
+    | undefined {
+    return this.#scope();
+  }
+
   #readOf(query: Query | undefined): FetchRead {
     const fetch = query?.promise;
     const known = query === undefined ? undefined : this.#reads.get(query);
@@ -885,9 +909,45 @@ export function personWaitsOn(client: QueryClient, query: Query): boolean {
 }
 
 /** Opens the page-load scope of `client`: `main.tsx` does as the page loads. Once for the client's
- *  life: once closed, nothing opens it again. */
+ *  life: once closed, nothing opens it again. From then on `client`'s scopes are the page's, which
+ *  a read made outside every query starts in (`readOutsideQueries`). */
 export function openPageLoadScope(client: QueryClient): void {
-  readPurposes.get(client)?.openPageLoad();
+  pagePurposes = readPurposes.get(client);
+  pagePurposes?.openPageLoad();
+}
+
+/**
+ * Sends a read the page makes outside every query (a GitHub snippet drawn under its link) by
+ * `send`, through the page's client bound to the read that rules 4 and 5 of the module's comment
+ * decide as it starts. Where a scope of the page's client is open, the read takes that scope's
+ * purpose, and the scope takes the read until it settles. Otherwise it is a targeted background
+ * read: it waits for the browser's budget of background starts, and once `ended` aborts, a wait to
+ * send ends without sending. Answers what `send` answers.
+ */
+export function readOutsideQueries<T>(
+  ended: AbortSignal,
+  send: (reader: DispatchApiClient) => Promise<T>
+): Promise<T> {
+  const scope = pagePurposes?.scopeNow();
+  const read = send(
+    api.reading(
+      scope === undefined
+        ? {
+            origin: "targeted",
+            purpose: "background",
+            query: {
+              composing: () => {},
+              ended,
+              promoted: NEVER,
+              released: ended,
+              targeted: NEVER,
+            },
+          }
+        : { purpose: scope.purpose }
+    )
+  );
+  scope?.join(read);
+  return read;
 }
 
 /** Opens a person's scope on `client`, as a press does (`watchReadGestures`): for a component

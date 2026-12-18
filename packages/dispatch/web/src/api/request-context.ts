@@ -65,7 +65,9 @@ export type ReadOrigin = AdmissionOrigin;
  * (`features/refs/known-sessions.ts`), carries an owner of its own over theirs. So does the live
  * agent view's read of a session's history, which no query makes: it gives `held`, so that a
  * person's read takes the place of the view's own read while that waits for its start
- * (`features/agent-view/useAgentStream.ts`).
+ * (`features/agent-view/useAgentStream.ts`). So does a background read of a GitHub snippet, which
+ * no query makes either: it ends once no drawing waits on it (`readOutsideQueries` in
+ * `api/read-purpose.ts`).
  */
 export interface ReadOwner {
   readonly promoted: AbortSignal;
