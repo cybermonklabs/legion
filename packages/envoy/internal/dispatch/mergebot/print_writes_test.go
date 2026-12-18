@@ -419,6 +419,10 @@ func printStep(t *testing.T, r *stagingRig) {
 	}
 	evaluation := r.readiness.Evaluation
 	evaluation.Judgement, evaluation.PassAt = storetest.Judgement(t, r.p, now), now
+	// The rig's staging step took the repository's staging claim (its half cursor) moments ago. With
+	// a staging interval of a microsecond the claim is free at this step, as it is one interval later
+	// in a deployment, so a write print made behind the claim would run.
+	r.b.Intervals.Staging = time.Microsecond
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, evaluation)
 	r.b.Step(t.Context())
 	if last, held, err := r.s.LastGroup(t.Context(), stagingRepo); err != nil || !held || last.Mode != mergebot.ModePrint {
