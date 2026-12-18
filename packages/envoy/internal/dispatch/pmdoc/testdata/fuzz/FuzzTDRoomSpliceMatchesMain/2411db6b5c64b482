@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(155)
+string("01A!2ca0a7008288X2788209297220xAX0BB0A8089071920C7700X8007188900cc888997 900021x7c \n:::callout{#00 kind=\"note\" title=\"001\"}\nA087b1\n::: ")

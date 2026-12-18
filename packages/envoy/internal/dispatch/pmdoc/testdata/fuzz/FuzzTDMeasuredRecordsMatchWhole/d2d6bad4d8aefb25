@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(51)
+string("A run of four asterisks that can both open and close, after a strong pair has used part of it, is\npaired by what the runs have left.\n\n***a.****&#32;b*\n\n***Note:****&#32;see below*\n\n\x0e**a:****.b*\n\nThe same run where one side cannot open or close, and one between letters.\n\n***a****&#32;b*\n\n*x****b***\n")

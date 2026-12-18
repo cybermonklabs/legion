@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(79)
+string("1\\. not a list\n2\\) also not a list\n\n- A tight item.\n  >\n  > 2. Quoted, numbered from two.\n- Another.\n  >\n  > > 3. Two quotes down.\n- An empty item.\n  >\n  > -\n\nA paragraph line\n01. that no list interrupts.\n\nAnother\n001) likewise.\n\nAnd one\n1. that a list interrupts.\n\n> Quoted\n> 01. text.\n\nIn a definition[^o]:\n\n> [^o] li\n>     01. b\n")

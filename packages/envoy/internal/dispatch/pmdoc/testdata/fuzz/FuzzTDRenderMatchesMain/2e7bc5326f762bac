@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(39)
+string("Production deploys **held** since 16:25Z, retried at 04:20Z.\n\nRatio a:b and see :note[value] here, spec lines :176-177.\n\n- retry at 04:20Z\n\nA quote marker opening a line keeps \xcb\xcb\xcb\xcb\xcb\xcb\xcb\xcbit text:\n\n> spec lines\n>     :::: and more\n\n> - see\n>       ::leaf here\n")

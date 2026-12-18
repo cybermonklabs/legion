@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(88)
+string(":::requirement{}\n:::requirement{}\n:::plan_task{serves=\"dispatch://A0-1/artifact/000000#b-a0\"}\n:::plan_task{serves=\"dispatch://A000-1/artifact/0000000#b-a0 dispatch://A000-1/artifact/0000#b-a0\" needs=\"dispatch://A000-1/artifact/0000000#b-a0\"}\n:::\n:::0{A0}")

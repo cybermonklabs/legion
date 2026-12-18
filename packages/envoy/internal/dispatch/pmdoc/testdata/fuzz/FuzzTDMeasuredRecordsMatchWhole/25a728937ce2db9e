@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(273)
+string("Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n- [x]*b*\n\nPara.\n\n- [x]\\\n\nPara.\n\n- [ ] b\n\nPara.\n\n- [x] b\n\nPara.\n\n- [x]\tb\n\nPara.\n\n1. [x](u)\n\nPara.\n\n- [ ] \n  a\n\nPara.\n\n- [x] \n  a\n\nPara.\n\n- [ ]\t\n  a\n\nPara.\n\n- [ ]  \n  a\n")

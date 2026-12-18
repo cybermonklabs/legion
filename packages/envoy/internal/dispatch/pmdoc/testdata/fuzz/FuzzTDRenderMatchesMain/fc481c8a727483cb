@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(407)
+string("00000\n  # 00000000000000000\xfe")

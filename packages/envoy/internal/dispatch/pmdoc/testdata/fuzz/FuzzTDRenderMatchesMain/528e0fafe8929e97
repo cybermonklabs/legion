@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(69)
+string("[^f]:0000A0\n    :::ask{00 000}\n[^f]")

@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(222)
+string("-\n  0) 000\n    00\n0)\n- 0) 0\n      \n\xff\n\n0\n* 0000\n   000\n    000\n   000\n0)\n* 0\n00\n    00\n 0\n   000\n\n0\n1) 0\n 00\n    000\n    0\n    000\n0.\n>* 0\n>              \t\n>   \x00")

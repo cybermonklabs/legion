@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(197)
+string("> quoted\nlazy 0\nlazy 1\nlazy 2\nlazy 3\nlazy 4\nlazy 5\nlazy 6\nlazy 7\nlazy 8\nlazy 9\nlazy 10\nlazy 11\nl\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaaazy 12\nlazy 13\nlazy 14\nlazy 15\nlazy 16\nlazy 17\nlazy 18\nlazy 19\nlazy 20\nlazy 21\nlazy 22\nlazy 23\n\n> second\n> marked\nlazy again\n\nAfter.\n")

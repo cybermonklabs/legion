@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(416)
+string("* 0\n\n  ---\n  0\n\n  ---")

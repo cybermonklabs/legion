@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(114)
+string("Text.\n\n-\n\n- a\n\n- b\n\nText.\n\n- a\n- b\n\n  more\n- c\n\nText.\n\n1. x\n   - n\n\n   y\n2.\n\nText.\n\n- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  one\n  :::\n\n- b\n\nText.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\n- a\n\n- b\n\n  more\n:::\n\nText.\n\n> - q\n> - r\n>\n> After.\n\n| h |\n| :- |\n\nSee the note[^1] and the other[^2].\n\n[^1]: Note.\n\n    - a\n\n      more\n    - b\n\n[^2]: Other.\n\n    - c\n    - d\n")

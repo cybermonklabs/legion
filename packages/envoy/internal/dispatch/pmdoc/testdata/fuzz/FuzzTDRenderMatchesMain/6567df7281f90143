@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(233)
+string("A\nA\n000\n-|-\n\nA\n-|-\nA\n>A\n-|- \n>>00\n-|\nA\nA\n*\n00\nA\n-|- \n>:\n-|-\nA\nA\n-|-\n\nA\n-|-\nA\n-|\n\nA\nA\n|-||\nA\n- A\nA\n-|-\n:::callout{}\nA\n-|-    \n:::\nA\n:0{\n00) A\n--\n:::\n:::\n:::0{!}\nA0\n-|-")

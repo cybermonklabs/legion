@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(-8)
+string("Empty list items whose content starts on the next line.\n\nNext.\n\n-\n  1.\n\nNext.\n\n-\n  * a\n\nNext.\n\n-\n   1. a\n\nNext.\n\n1.\n   - a\n\nNext.\n\n> 1.\n>    2) a\n\nNext.\n\n> -\n> \t1.\n\nNext.\n\n- -\n  \t1.\n\nNext.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> -\n> \t1.\n:::\n\nNext.\n\n-\n  1. a\n  2. b\n\nNext.\n\n- a\n-\n  1.\n\nNext.\n\n-\n  1.\n- b\n\nNext.\n\n* \n  - a\n\nNext.\n\n-\n\n  1.\n\nNext.\n\n-\n 1.\n\nNext.\n\n1.\n  - a\n\nNext.\n\n> 1.\n>\n>    2) a\n")

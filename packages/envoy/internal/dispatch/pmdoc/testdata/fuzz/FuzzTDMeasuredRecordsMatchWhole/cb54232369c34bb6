@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(179)
+string("**a\\\nb**\n\n*a\\\nb*\n\n~~a\x97\x97\x97\\\nb~~\n\n[a\\\nb](u)\n\n***a\\\nb***\n\n**~~a\\\nb~~**\n\n**a a\\\nb b**\n\n**a**a\\\nb**b**\n\n__a\\\nb__\n\n_a\\\nb_\n\na\\\nb\n\n> **a\\\n> b**\n\n- **a\\\n  b**\n\n1. **a\\\n   b**\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n**a\\\nb**\n:::\n\nText[^z].\n\n[^z]: **a\\\n    b**\n\n> - **a\\\n>   b**\n\n**a  \nb**\n\n*a  \nb*\n\n~~a  \nb~~\n\n[a  \nb](u)\n\n***a  \nb***\n\n**~~a  \nb~~**\n\n**a a  \nb b**\n\n**a**a  \nb**b**\n\n__a  \nb__\n\n_a  \nb_\n\na  \nb\n\n> **a  \n> b**\n\n- **a  \n  b**\n\n1. **a  \n   b**\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\n**a  \nb**\n:::\n\nText[^y].\n\n[^y]: **a  \n    b**\n\n> - **a  \n>   b**\n")

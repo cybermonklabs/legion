@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(87)
+string("A line holding only an HTML tag, without the prefix of the quote, list item or footnote definition around the paragraph it continues, in each container the line can end.\n\nNext.\n\n> A quote\n<b>\n\nNext.\n\n> > A nested quote\n> <br />\n\nNext.\n\n- An item\n</b>\n\nNext.\n\n1. An item\n<b>\n\nNext.\n\nA reference[^h1].\n\n[^h1]: note\n<b>\n\nNext.\n\nA reference[^h2].\n\n>[^h2]: note\n>    <b>\n\nNext.\n\nA reference[^h3].\n\n:::callout{#h1 kind=\"note\" title=\"\"}\n[^h3]: note\n<b class=\"x\">\n:::\n\nNext.\n\n> A heading\n<b>\n> ===\n\nNext.\n\n </script>\n\nNext.\n\n  </a\t>\n\nA reference[^h4].\n\n[^h4]: a\n\n      <b\t>\n")

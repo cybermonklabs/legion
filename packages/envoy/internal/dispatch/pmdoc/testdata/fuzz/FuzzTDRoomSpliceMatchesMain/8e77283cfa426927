@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(144)
+string("Callouts in list items, each holding an unclosed fence and a blank line, before a line the item does not reach.\n\nNext.\n\n1. x\f   :::callout{#lf1 kind=\"note\" title=\"T\"}\n   ```\n\ny\n\nNext.\n\n> 1. x\n>    :::callout{#lf2 kind=\"note\" title=\"T\"}\n>    ~~~\n>\n> y\n")

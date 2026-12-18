@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(158)
+string("[^f]: The question is in the note.\n    :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n    - REST: Matches the existing platform\n    - gRPC: Adds streaming\n    :::\n\nA paragraph that refers to the note.[^f]\n")

@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(118)
+string("p <!a> q\n\np <!a b> q\n\np <!a \"x\"> q\n\np <!a>q\n\np <!a>*b*\n\np **<!a>** q\n\np *<!a>* q\n\np [<!a>](u) q\n\n# p <!a> q\n\n> p <!a> q\n\n- p <!a> q\n\n| a |\n| --- |\n| p <!a> q |\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\np <!a> q\n:::\n q\n\n\nText[^z].\n\n[^z]: p <!a> q\n\np <!a\nb> q\n\np <!A> q\n\np <!D\xf6CTYPE html> q\n\np <!> q\n\np <!1> q\n\np <! a> q\n\np \\<!a> q\n\np `<!a>` q\n")

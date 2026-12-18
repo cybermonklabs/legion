@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(177)
+string("**(www\\.a'b@c.test/a~b<b>****\n\n**www\\.a!b@c.test/q?a=1&b=2<b> and more**\n\n**www\\.api.github.com/a`b<b>***`\n\n**\\(HTTPS://localhost/a`b<b>***`\n\n**mwww\\.api.github.com/q?a=1&b=2<b>***\n")
