@@ -30,13 +30,22 @@ import (
 // the cut ended from one that waited out its JetStream wait is that wait itself: the client's
 // request wait is the time left to the shared give-up (answered), so a read that only its wait
 // ends holds the first run, and the run behind it, past the row's own waits, which then fail
-// naming what they waited for.
+// naming what they waited for. Under -timeout 0 the shared waits have no end and answered keeps
+// the bus's 10 s request wait, which a read that only its wait ends would outlast inside the row,
+// so the row gives the client a request wait of a day there: such a read then hangs the row, as
+// every wait does under -timeout 0, rather than let it pass.
 func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	// The keeper also puts the stream's age back; a period past the row keeps that to the ensure.
-	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithKeepInterval(time.Hour))...)
+	// The keeper also puts the stream's age back, and the deployed subjects' refresh reads the
+	// stream on the subject the relay drops; a period past the row keeps the one to the ensure and
+	// the other out of the relay's count.
+	options := answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	if _, bounded := testwait.GiveUpAt(t); !bounded {
+		options = append(options, WithRequestWait(24*time.Hour))
+	}
+	client, err := ConnectOwningStream([]string{relay.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -95,26 +104,26 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 		t.Fatalf("the stream's age is back at %s before the second cut, so the row cannot tell the second run's ensure from the first's", age)
 	}
 
-	// The second cut drops the connection the first run's reads went out on, and from then on the
-	// relay passes every read: those links are cut, and the first run's context ended with them.
-	// The hook is looked for from just before the cut, not from the moment the poll of the
-	// reconnect took, which can come after the ensure and the hook behind it.
+	// The second cut drops the connection the first run's reads went out on, and only then does
+	// the relay pass every read: the links that carried them are closed before it does, and the
+	// first run's context ends once nats.go reports the drop (whileConnected). The hook is looked
+	// for from just before the cut, not from the moment the poll of the reconnect took, which can
+	// come after the ensure and the hook behind it.
 	cut := time.Now()
 	reconnects = conn.Stats().Reconnects
 	relay.Drop()
 	relay.Arm(0)
 	reconnectedAfter("the second reconnect through the relay", reconnects)
-	reconnected := time.Now()
 
 	type ensureRead struct {
-		age    time.Duration
-		hooked bool
+		Age    time.Duration
+		Hooked bool
 	}
 	testwait.Until(t, "the second run's ensure to put the stream's age back and the hook after it to run", func() (ensureRead, bool) {
-		read := ensureRead{age: deployedStream(t, adminJS).Config.MaxAge}
-		_, read.hooked = firstHookRunAfter(cut)
-		return read, read.age == streamCfg.MaxAge && read.hooked
+		read := ensureRead{Age: deployedStream(t, adminJS).Config.MaxAge}
+		_, read.Hooked = firstHookRunAfter(cut)
+		return read, read.Age == streamCfg.MaxAge && read.Hooked
 	})
 	hooked, _ := firstHookRunAfter(cut)
-	t.Logf("the hook after the ensure ran %s after the poll saw the second reconnect", hooked.Sub(reconnected).Round(time.Millisecond))
+	t.Logf("the hook after the ensure ran %s after the second cut", hooked.Sub(cut).Round(time.Millisecond))
 }
