@@ -90,7 +90,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
     have he : t = st.s.tasks.getD i default := C5Frames.eq_of_ids_nodup hc.contract.nodup htm hTm (htid.trans hid)
     rw [he] at hti
     rcases hti with hti | hti
-    · exact absurd (hp.symm.trans hti.1) (by decide)
+    · exact absurd (hp.symm.trans hti.1.1) (by decide)
     · exact absurd (hp.symm.trans hti.1) (by decide)
 
 theorem attestKR_doneTask (st : Stepping) {i : Nat} (hi : i < st.s.tasks.length)
@@ -407,7 +407,8 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           rw [hst, hrun.1] at hs
           exact absurd hs (by decide)
         · intro _ _ _ _ _
-          exact Or.inl ⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩
+          have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
+          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
         · show (t.id, t.«at») ∈ _
           rw [hid, hat]
           exact List.mem_cons_self
@@ -431,14 +432,18 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           exact hT.2
       · intro hI o ho hch hoid
         by_cases hr : T.state = TaskRunning
-        · exact Or.inl ⟨by dsimp only; rw [hst]; exact hr, rfl⟩
+        · refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
+          rcases hT with hT | hT
+          · have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hT.2
+            exact hs
+          · exact absurd (hT.1.symm.trans hr) (by decide)
         · exfalso
           have hc := (invAt_iff.mp hI).1
           obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho hch
           have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
           rw [he] at hui
           rcases hui with hui | hui
-          · exact hr hui.1
+          · exact hr hui.1.1
           · exact hr hui.1
       · show (t.id, t.«at») ∈ _
         rw [hid, hat]

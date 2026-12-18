@@ -1,11 +1,13 @@
 import Cores.Workflow.ProgressAvailable
 import Cores.Workflow.ProgressEntryMoves
+import Cores.Workflow.ProgressAttestPass
 
 /-!
 # An agent's hand-on, a work point and a hand-off keep the invariant within a fact
 
-INFRA-6532. The parts of `ProgressEvents.lean` and `ProgressAvailable.lean`, each reduced to what a move keeps,
-instantiated with `ProgressEntry`'s move lemmas: an agent's hand-on and a work point (the release enters the start as
+INFRA-6532. The parts of `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressAvailable.lean`, each reduced to
+what a move keeps, instantiated with `ProgressEntry`'s move lemmas (and `ProgressReport`'s settle of the attestations):
+a pull request (`moveOn_keeps`), a `Settle` (`settleAttestations_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`), an agent's hand-on and a work point (the release enters the start as
 the release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (`enterReady_agent_keeps`, or `waitAgent_keeps`
 after the withdrawal of the owes and of the occupant).
 -/
@@ -21,7 +23,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (_hh : (heldHold st i).1 = false) : ProgressEntry.Keeps P (releaseFree st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (ProgressSettle.grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
+    exact ((grows_released st i).trans (ProgressEntry.grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
   have hF := releaseFacts hi hval hready
   have K1 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) _ :=
     (emit_keeps (ProgressEntry.Keeps.start hi) { (default : Effect) with
@@ -120,6 +122,18 @@ theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
     · exact Or.inl ⟨hs, hok⟩
     · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩
 
+
+/-! ## `Settle` -/
+
+theorem eventKeeps_settle : EventKeeps step EventSettle := by
+  refine eventKeeps_settle_of (fun _ st h => ProgressReport.settleAttestations_keeps st h) ProgressEntry.grows_enter
+    (fun Q st id why hK hlt h0 => ?_) (fun _ _ ti hK _ => rejoinAttester_keeps hK ti)
+  rw [← returnInput_moved]
+  rcases hK with hb | hi
+  · exact Or.inl (hb.grows (ProgressEntry.grows_returnInput _ _ _ _ _))
+  · exact returnInput_keeps (ProgressEntry.Keeps.start hi) _ _ _ _ hlt (lastImplementation_step hi hlt h0)
+      fun x hx _ => hx
+
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_agentAvailable
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_workPoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -128,5 +142,7 @@ theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
 #guard_msgs in #print axioms eventKeeps_awaitAgent
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_pullRequest
+/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms eventKeeps_settle
 
 end Workflow.ProgressEventsWhole

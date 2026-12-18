@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsSettle
-import Cores.Workflow.ProgressEntry
+import Cores.Workflow.ProgressEntryMoves
+import Cores.Workflow.ProgressEntryAttest
 
 /-!
 # The settle of the attestations keeps the invariant within a fact
@@ -128,11 +129,28 @@ theorem settleAttestations_grows_of (hFinG : ∀ st, ProgressEntry.Grows st (fin
   settle_preserves (ProgressEntry.Grows st) (fun x hx => hx.trans (hFinG x)) (fun x ti hx => hx.trans (hRejG x ti))
     (fun x ti c n w hx => hx.trans (hMoveG x ti c n w)) st (ProgressEntry.Grows.refl st)
 
+/-- **The settle of the attestations keeps the invariant within a fact.** -/
+theorem settleAttestations_keeps {P : List (String × Int64)} (st : Stepping) (h : ProgressEntry.Keeps P st) :
+    ProgressEntry.Keeps P (settleAttestations st) :=
+  settleAttestations_keeps_of (fun _ h => ProgressEntry.finishAttested_keeps h) ProgressEntry.grows_finishAttested
+    (fun _ ti h _ => ProgressEntry.rejoinAttester_keeps h ti) ProgressEntry.grows_rejoinAttester
+    (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+    ProgressEntry.grows_moveOn st h
+
+/-- The settle of the attestations only adds effects, keeping their ids. -/
+theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
+  settleAttestations_grows_of ProgressEntry.grows_finishAttested ProgressEntry.grows_rejoinAttester
+    ProgressEntry.grows_moveOn st
+
+
 /-- info: 'Workflow.ProgressReport.settle_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_keeps_of
 /-- info: 'Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_keeps_of
 /-- info: 'Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_grows_of
+
+/-- info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport
