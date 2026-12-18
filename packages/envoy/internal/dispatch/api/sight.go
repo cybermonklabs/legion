@@ -122,6 +122,16 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 	lazy.hold.Store(&viewer)
 }
 
+// listedCredential is, for access.CredentialCovers, the credential of a request whose credential
+// names the one project caller: that list, and whether its person is a restricted member, read
+// from the request's one read of what its caller sees (viewerFrom), so a restricted member's
+// credential covers the projects it lists alone. A context that carries no read is read as no
+// restricted member's; every route that judges a project-scoped credential reads its viewer first.
+func listedCredential(ctx context.Context, caller string) access.Credential {
+	viewer, _ := viewerFrom(ctx)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+}
+
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
 // server's own viewer, and an open viewer of a deployment that holds no private project (R9).
 func viewerSeesEveryRow(viewer model.Viewer) bool {

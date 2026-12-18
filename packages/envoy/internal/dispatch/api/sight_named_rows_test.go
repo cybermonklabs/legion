@@ -825,13 +825,15 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 
 // TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads: a named broker token's write,
 // which the sight gate leaves to the project check (holdToSight, R-35), is held to what its person
-// reads as the gate held it. sightRestricted's token naming SEEN, the one project its person is
-// listed on, renames SEEN's issue and is refused OPEN's, a public project it does not list, as one
-// outside its scope (403 PROJECT_SCOPE, withinProjectScope), while sightOutsider's token naming
+// reads as the gate held it. sightRestricted's token naming SEEN, one of the two projects its
+// person is listed on (SEEN and the public TWO), renames SEEN's issue and is refused OPEN's, a
+// public project it does not list, as one outside its scope (403 PROJECT_SCOPE,
+// withinProjectScope), while sightOutsider's token naming
 // SEEN, a full member's, renames OPEN's issue by its list. The same restricted token's question of
 // OPEN to the answerer (POST /api/v2/going-requests) is answered as a question of a project nobody
 // holds, one 404, where its question of SEEN and the full member's token's question of OPEN are
-// each recorded. And sightOutsider's token, whose person
+// each recorded. Its create in TWO is answered as a create in a project nobody holds, one 404 that
+// writes nothing, where its create in SEEN is made. And sightOutsider's token, whose person
 // does not see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows
 // nobody holds (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue
 // answers as a key nobody holds; HIDDEN's check as a pointer's far end answers as an address
@@ -845,12 +847,16 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
-	var open projectFixture
+	var open, two projectFixture
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
 		// Before HIDDEN turns private, while every agent may write it.
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 		open = seedProject(t, f.rig, "OPEN", "Open")
+		// TWO is public and its list names sightRestricted too, so its person sees TWO: only the
+		// token's list, SEEN alone, holds that token's create to SEEN.
+		two = seedProject(t, f.rig, "TWO", "Two")
+		seedMember(t, f.rig.database, f.rig.deps, sightRestricted, "restricted", two.key)
 	})
 	if f.hidden.issue != root {
 		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
@@ -903,6 +909,25 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 		if full := ask(outsider, open.key); full.Code != http.StatusCreated {
 			t.Errorf("%s asks of OPEN by its list: %d %s, want it recorded", outsider, full.Code, full.Body.String())
+		}
+	})
+
+	t.Run("a restricted member's token creates in the projects it lists alone", func(t *testing.T) {
+		const title = "Filed by SEEN's restricted token"
+		create := func(project string) *httptest.ResponseRecorder {
+			return send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
+		}
+		listed, missing := create(two.key), create("NOBODY")
+		if listed.Code != http.StatusNotFound || listed.Code != missing.Code ||
+			strings.ReplaceAll(listed.Body.String(), two.key, "<key>") != strings.ReplaceAll(missing.Body.String(), "NOBODY", "<key>") {
+			t.Errorf("%s creates in TWO, a public project its person is listed on and it does not list: %d %s, and in a project nobody holds %d %s; want one 404",
+				restricted, listed.Code, listed.Body.String(), missing.Code, missing.Body.String())
+		}
+		if made := f.lookup(`select count(*)::text from issues where title = $1`, title); made != "0" {
+			t.Errorf("%s's refused creates left %s issues titled %q, want none", restricted, made, title)
+		}
+		if own := create(sightSeen); own.Code != http.StatusCreated {
+			t.Errorf("%s creates in SEEN, the project it lists: %d %s, want it created", restricted, own.Code, own.Body.String())
 		}
 	})
 

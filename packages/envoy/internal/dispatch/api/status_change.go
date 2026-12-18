@@ -481,7 +481,7 @@ func (s *server) planStatusChangeUnderLocks(
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {
-		credential = access.Credential{Listed: []string{callerProject}}
+		credential = listedCredential(ctx, callerProject)
 		project, private, err := issueProject(ctx, tx, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err

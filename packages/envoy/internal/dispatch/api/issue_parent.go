@@ -300,9 +300,10 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 		return nil, err
 	}
 	seen := referenceSeen(ctx)
+	credential := listedCredential(ctx, caller)
 	unseen := func(dependency dependencyKey) bool {
 		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, dependency.project, dependency.private)) {
+			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
 			return true
 		}
 		return !seen(dependency.project)
@@ -458,7 +459,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(access.Credential{Listed: []string{caller}}, parentProject, parentPrivate)) {
+	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	// parent and the issues above it, parent first: the server's one ancestor walk
@@ -607,15 +608,15 @@ func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, cal
 	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
-// seenForeignChildren is children without each child of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), and without each child of a
+// seenForeignChildren is children without each child of a project that caller, the one project
+// the request's credential names, does not cover (seenBy), and without each child of a
 // project the request's viewer does not see (seenByViewer), as seenConflictIssues leaves such an
 // issue out of a 409 PARENT_STATUS_CONFLICT. The children are read already, so the write is
 // refused whatever this leaves, and the list can be empty.
 func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
 	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
 	if caller != "" {
-		children = seenBy(caller, children, projectOf)
+		children = seenBy(ctx, caller, children, projectOf)
 	}
 	return seenByViewer(ctx, children, projectOf)
 }
@@ -695,7 +696,7 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
-			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
+			!access.CredentialCovers(listedCredential(ctx, caller), targetProject, targetPrivate) {
 			return waits.notFound(target)
 		}
 	}
