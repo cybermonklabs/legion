@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -198,7 +199,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 			ctes += `,
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
-		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
+		` + strings.Replace(bindFragment(threadRows, login, issue(), artifactParam()), "where u.login = ", "where coalesce(u.login, '') = ", 1) + `
 	),
 	thread_entries as (
 		select 'thread'::text as kind, t.thread_id::text as id,
