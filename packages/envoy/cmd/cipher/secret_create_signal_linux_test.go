@@ -134,8 +134,13 @@ func TestCreateSignalHelper(t *testing.T) {
 			}
 			fake.RefuseMethods[held] = codes.DeadlineExceeded
 		}
+		slowGet, _ := time.ParseDuration(os.Getenv("AGENT_SECRETS_CREATE_PLANT_SLOW_GET"))
 		fake.BeforeCall = func(method string) {
 			fmt.Println("CALL", method)
+			// Plant, scratch only: the fake answers GetSecret this late, as a loaded runner did.
+			if method == "GetSecret" && slowGet > 0 {
+				time.Sleep(slowGet)
+			}
 			if method == held && method != "CreateSecret" {
 				if heldAnswer != "" {
 					fake.Mu.Lock()
@@ -543,6 +548,42 @@ func TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut(t *testing.T) {
 	if !found || err != nil || left <= 59*time.Minute || left > time.Hour {
 		t.Fatalf("output %q; want the add to arrive with the hour of heldDeadline left of its deadline (%v)", out, err)
 	}
+}
+
+// Scratch control rows, not part of any change. The plant makes the fake answer GetSecret 600 ms
+// late, as a loaded runner did in run 50173848175. Main's row, at a 500 ms deadline on each store
+// call, must leave the secret unread as CI's did; this change's row must pass.
+func TestPlantCreateSignalMainShapeLeavesTheSecretUnread(t *testing.T) {
+	t.Parallel()
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=500ms", "AGENT_SECRETS_CREATE_PLANT_SLOW_GET=600ms")
+	p.waitFor("READING")
+	_, _ = io.WriteString(p.stdin, "shh")
+	_ = p.stdin.Close()
+	p.waitFor("SIGNALLED interrupt")
+	out := p.endedBy(syscall.SIGINT)
+	if !strings.Contains(out, "before cleanup failed, so it is left as it is") || strings.Contains(out, "CALL ListSecretVersions") {
+		t.Fatalf("control did not reproduce: output %q; want CI's \"before cleanup failed\" and no versions listed", out)
+	}
+	t.Log("reproduced: main's row leaves the secret unread and lists no versions, CI's failure")
+}
+
+func TestPlantCreateSignalFixShapeListsTheVersions(t *testing.T) {
+	t.Parallel()
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_HELD_ANSWER=DeadlineExceeded", heldDeadline, "AGENT_SECRETS_CREATE_PLANT_SLOW_GET=600ms")
+	p.waitFor("READING")
+	_, _ = io.WriteString(p.stdin, "shh")
+	_ = p.stdin.Close()
+	p.waitFor("SIGNALLED interrupt")
+	out := p.endedBy(syscall.SIGINT)
+	for _, want := range []string{"CALL ListSecretVersions", "answered DeadlineExceeded", "a late add may still land", "REREAD NEW_TEST"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output %q; want %q", out, want)
+		}
+	}
+	if strings.Contains(out, "CALL DeleteSecret") {
+		t.Fatalf("output %q; want no delete after an add whose answer was lost", out)
+	}
+	t.Log("fixed: this change's row lists the versions and keeps the secret under the slow read")
 }
 
 // TestCreateSecondSignalEndsAtOnceNamingWhatMayStay: a second signal that comes while the first one
