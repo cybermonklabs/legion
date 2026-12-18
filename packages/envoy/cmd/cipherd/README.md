@@ -434,8 +434,9 @@ mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the p
 `POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
 for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
 bucket under one condition: the object's name starts with the person's prefix, or a list names
-that prefix. The release hands over that token alone, which expires at the exchange's
-`expires_in`, and never after the account's own token.
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
 
 A release for a session that acts for no person (a service's pod, a machine's own session) is
 refused `class=refused` before any call, and so is one for a person whose address is not of the
