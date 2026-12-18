@@ -1,5 +1,5 @@
 {
-  "binary": "tmux 3.8 built from tmux's release tarball tmux-3.8.tar.gz (sha256 e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e) against Ubuntu noble's libevent-dev and libncurses-dev, in a build Job in ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+  "binary": "tmux 3.8 built from tmux's release tarball tmux-3.8.tar.gz (sha256 e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e) on Debian 13, against Debian 13's libevent-dev 2.1.13-stable-1~deb13u1 and libncurses-dev 6.5+20250216-2, in a build Job",
   "environment": "env -i HOME=<dir> PATH=/usr/bin:/bin TMUX_TMPDIR=<dir>, <dir> a directory of the capture's own",
   "window": [
     "tmux -L layout-capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
