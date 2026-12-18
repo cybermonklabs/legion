@@ -1582,6 +1582,7 @@ go_test(
         "prevention_gone_race_test.go",
         "priorities_read_test.go",
         "priority_backlog_move_test.go",
+        "priority_description_references_test.go",
         "priority_description_tree_exact_test.go",
         "priority_description_tree_test.go",
         "priority_expected_test.go",

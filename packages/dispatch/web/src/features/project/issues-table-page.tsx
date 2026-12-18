@@ -93,8 +93,11 @@ const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs leading-4 ${textSecondaryOnC
 
 /** How the legend lays out its names, and its copy of every status's name too, in the legend's
  *  one cell: wrapped whole below `md`, and from `md` up on one line, each name ending in an
- *  ellipsis where the box is narrower than them all. */
-const STRIP_LEGEND_NAMES = "col-start-1 row-start-1 flex min-w-0 flex-wrap gap-x-3 md:flex-nowrap";
+ *  ellipsis where the box is narrower than them all. The lines it draws are packed at the cell's
+ *  top (`content-start`), 16 px apart, where the copy's lines make the cell taller than they are:
+ *  a stretched wrap would share the spare height out between them. */
+const STRIP_LEGEND_NAMES =
+  "col-start-1 row-start-1 flex min-w-0 flex-wrap content-start gap-x-3 md:flex-nowrap";
 
 /** One status's name in the legend, beside a swatch of its status's colour. The legend's copy of
  *  every status's name (`StripLegendReserve`) draws the same, with the name as generated text,
