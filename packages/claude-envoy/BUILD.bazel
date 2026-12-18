@@ -60,6 +60,7 @@ tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same
 # target.
 bun_script_test(
     name = "lint",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -83,6 +84,7 @@ bun_script_test(
 # $TEST_TMPDIR/claude-envoy-built.tar.
 bun_script_test(
     name = "verify_build",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
@@ -205,6 +207,7 @@ bun_test(
 # (.github/scripts/leg-evidence.sh).
 bun_script_test(
     name = "pack",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
     before = _BUILT,
     command = [
         "bash",
@@ -231,7 +234,7 @@ bun_script_test(
 # in the one claim directory under /tmp.
 bun_test(
     name = "bun_test_stall",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 86.7 s
+    timeout = "long",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,

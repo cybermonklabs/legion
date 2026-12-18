@@ -241,6 +241,7 @@ go_test(
 # keep
 go_test_part(
     name = "intake_check_states_test",
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (10 added), and no run has passed the current rows
     of = "intake_test",
     args = [
         "-test.run",

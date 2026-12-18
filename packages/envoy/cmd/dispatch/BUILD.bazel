@@ -498,7 +498,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 369.3 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (11 added), and no run has passed the current rows
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
@@ -589,6 +589,7 @@ go_test_part(
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
 harness_test(
     name = "dispatch_build_runner_test",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (11 added), and no run has passed the current rows
     src = "dispatch-build-runner.test.sh",
     data = ["//packages/envoy/scripts:dispatch-build-test.sh"],
 )
@@ -657,7 +658,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 247.5 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (11 added), and no run has passed the current rows
     builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -679,7 +680,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 223.5 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (11 added), and no run has passed the current rows
     base = True,
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -797,6 +798,7 @@ go_srcs(
 # keep
 harness_test(
     name = "openapi_check",
+    timeout = "long",  # main's timeout kept: its rows changed after the measurement (11 added), and no run has passed the current rows
     src = "//bazel/sh:harness.sh",
     args = [
         "$(rootpath :dispatch)",

@@ -638,6 +638,7 @@ required_cases_check(
 # keep
 harness_test(
     name = "workflow_required_cases_test",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (2 added), and no run has passed the current rows
     src = "workflow-required-cases.test.sh",
     args = ["$(rootpath :held_merge_close_check)"],
     data = [

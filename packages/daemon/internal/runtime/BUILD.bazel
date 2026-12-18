@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "runtime_test",
+    timeout = "long",  # main's timeout kept: its rows changed after the measurement (4 added), and no run has passed the current rows
     srcs = [
         "backend_test.go",
         "drift_test.go",

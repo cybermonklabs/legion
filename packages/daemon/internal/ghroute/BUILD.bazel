@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "ghroute_test",
+    timeout = "long",  # main's timeout kept: its rows changed after the measurement (2 added), and no run has passed the current rows
     srcs = [
         "help_read_test.go",
         "help_walk_test.go",

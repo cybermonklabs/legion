@@ -65,7 +65,7 @@ go_library(
 
 go_test(
     name = "config_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 32.8 s
+    timeout = "long",  # main's timeout kept: its rows changed after the measurement (29 added), and no run has passed the current rows
     srcs = [
         "admission_p0_bound_test.go",
         "age_bound_test.go",

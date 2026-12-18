@@ -146,6 +146,7 @@ sh_library(
 # keep
 harness_test(
     name = "worker_image_test",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (354 added), and no run has passed the current rows
     src = "worker-image.test.sh",
     data = [
         "worker-image.sh",
@@ -197,7 +198,7 @@ bun_script_test(
 # keep
 step_test(
     name = "go_vet_e2e",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 254.7 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (354 added), and no run has passed the current rows
     command = [
         "go",
         "vet",
@@ -225,7 +226,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 251.8 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (354 added), and no run has passed the current rows
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -238,6 +239,7 @@ go_vet_darwin(
 # keep
 harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (354 added), and no run has passed the current rows
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [

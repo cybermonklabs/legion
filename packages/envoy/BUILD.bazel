@@ -1045,6 +1045,7 @@ sh_library(
 # keep
 harness_test(
     name = "merge_window_image_test",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     src = "merge-window-image.test.sh",
     data = ["merge-window-image.sh"],
 )
@@ -1059,7 +1060,7 @@ harness_test(
 # keep
 step_test(
     name = "smoke_image",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 351.1 s
+    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     command = [
         "docker",
         "buildx",
@@ -1115,6 +1116,7 @@ step_test(
 # keep
 step_test(
     name = "smoke_image_notices",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
@@ -1137,6 +1139,7 @@ step_test(
 # keep
 harness_test(
     name = "smoke_image_notices_test",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     src = "smoke-image-notices.test.sh",
     data = ["smoke-image-notices.sh"],
 )
@@ -1399,6 +1402,7 @@ step_test(
 # keep
 step_test(
     name = "operating_limits_linked",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     command = [
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
@@ -1452,6 +1456,7 @@ step_test(
 # keep
 step_test(
     name = "edited_migrations",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",

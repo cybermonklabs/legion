@@ -189,6 +189,7 @@ filegroup(
 # keep
 harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (5 added), and no run has passed the current rows
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [
