@@ -673,7 +673,8 @@ func consumerGenerationMetadata() map[string]string {
 //
 // That hand-back is this process's own answer: handBackOwn admits it only while the hold
 // covers the delivery subject and before stopping. If a stop starts between the checks,
-// mayHandBack requires that NATS took the drain on a live link and confirms it remains connected.
+// mayHandBack requires that NATS took the drain on a live link and that the bus reads the
+// connection as up (natsConnected, bus.ConnectionUp).
 // A withheld message remains outstanding for take-over, which keeps the durable or creates it at its ack floor.
 // Outside stop the publish is attempted; a reconnecting link between attempts refuses it
 // without buffering, logs at INFO and leaves it for intakeTuning.ackWait. A reconnect attempt
