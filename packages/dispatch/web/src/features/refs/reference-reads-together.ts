@@ -44,7 +44,8 @@ import {
  * say, never a guess of how long an answer or a render takes. The shell opens its loader at
  * mount (`PageReadTogether`), paused while its document or margin lists still load. A document
  * releases its pause once its editor has built and every link title has mounted
- * (`DocumentReferences`), so its ask blocks, link titles and margin cards go in one flush.
+ * (`DocumentReferences`), or, drawn with no editor, once its body has drawn the links of its
+ * references (`DocumentView`), so its ask blocks, link titles and margin cards go in one flush.
  * A later wave is made by an answer: a question map names the ask each `#id` reads, the graph read
  * of a link written with a shortened id names the record it is read under, a block of a comment or a
  * message that its graph read answers is gone reads that post, a document's summary that does not
@@ -436,6 +437,12 @@ export function MarginReadTogether({
     { value: gathered ? together : undefined },
     children
   );
+}
+
+/** Keeps the reads of what it wraps out of the reads of the view around it: a thread that a
+ *  document view draws in its anchor's slot reads as it reads beside any document. */
+export function ReadApart({ children }: { children: ReactNode }): ReactNode {
+  return createElement(ReadsTogetherContext.Provider, { value: undefined }, children);
 }
 
 const FirstWaveMountedContext = createContext<(() => void) | undefined>(undefined);

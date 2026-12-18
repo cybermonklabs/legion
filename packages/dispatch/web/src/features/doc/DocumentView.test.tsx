@@ -369,10 +369,17 @@ test("V5: two open decisions each host their own card", async () => {
   const second: Ask = { ...openAsk, block_id: "q2", id: "ask-2", question: "Also deploy?" };
   serveAsks(openAsk, second);
   const markdown = `${askMarkdown("q1")}\n${askMarkdown("q2", second.question)}`;
-  renderDisplay({ blockAsks: [openAsk, second], text: { markdown, tree: displayTree(markdown) } });
+  const client = createQueryClient();
+  renderDisplay(
+    { blockAsks: [openAsk, second], text: { markdown, tree: displayTree(markdown) } },
+    { client }
+  );
   const article = await drawnDocument();
   expect(block(article, "q1").querySelector('[data-ask-card="ask-1"]')).toBeInTheDocument();
   expect(block(article, "q2").querySelector('[data-ask-card="ask-2"]')).toBeInTheDocument();
+  // The cards' reads go with the document's once its links are drawn (`ReadTogether`), so they
+  // land after the draw; the row waits for them.
+  await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(readDocumentCounts()).toEqual(none);
 });
 
@@ -1421,7 +1428,8 @@ test("D15: the source list carries the mark and the decision card's option does 
     ...ask,
     options: [{ ...options[0], description_tree: displayTree("Start the rollout") }, options[1]],
   });
-  renderDisplay({ ...capturedProps(corpus.n), blockAsks: [ask] });
+  const client = createQueryClient();
+  renderDisplay({ ...capturedProps(corpus.n), blockAsks: [ask] }, { client });
   const doc = await drawnDocument();
   const section = block(doc, "a1");
   const marked = markOf(section, "mark-1");
@@ -1433,6 +1441,9 @@ test("D15: the source list carries the mark and the decision card's option does 
   const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(wrap?.firstElementChild).toBe(section);
   expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
+  // The card's read goes with the document's once its links are drawn (`ReadTogether`), so it
+  // lands after the draw; the row waits for it.
+  await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(readDocumentCounts()).toEqual(none);
 });
 

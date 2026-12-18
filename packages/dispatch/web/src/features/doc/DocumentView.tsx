@@ -35,6 +35,12 @@ import {
 import { DECORATION_ATTRIBUTE } from "../refs/mermaid-diagrams";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { WordedLinksMarked } from "../refs/RefLink";
+import {
+  ReadApart,
+  ReadTogether,
+  useFirstWaveMounted,
+  useHoldReadsTogether,
+} from "../refs/reference-reads-together";
 import { RecordIssue } from "../refs/role-holders";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
@@ -435,8 +441,17 @@ export function DocumentView(props: DocumentViewProps): ReactNode {
   useLayoutEffect(() => {
     if (prepared !== undefined && "reason" in prepared) onRefused.current?.(prepared.reason);
   }, [prepared]);
-  return prepared === undefined || "reason" in prepared ? null : (
-    <DrawnDocument {...props} prepared={prepared} />
+  // The link titles and the ask blocks read their records together, in reads of several records
+  // (`ReadTogether`), let go once the body has drawn the links of its references
+  // (`DrawnDocument`), as the live document's are once its editor has (`DocumentReferences`). A
+  // text this view refuses draws nothing, so its reads go at once.
+  const refused = prepared !== undefined && "reason" in prepared;
+  return (
+    <ReadTogether waiting={!refused}>
+      {prepared === undefined || "reason" in prepared ? null : (
+        <DrawnDocument {...props} prepared={prepared} />
+      )}
+    </ReadTogether>
   );
 }
 
@@ -658,42 +673,62 @@ function DrawnDocument({
     };
   };
 
-  const { isPending, portals } = useRenderedMarkdown(root, text.markdown, text.tree, paint, {
-    decorate,
-    documentAsks,
-    mermaidSourceOpen: true,
-    paintInSlices,
-    prepared,
-    references,
-    onBeforePaint() {
-      if (root.current !== null) focus.current = saveFocus(root.current) ?? focus.current;
-      stopFocus.current?.();
-      article.current?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
-    },
-    onRendered({ isPending }) {
-      if (threadSlot !== undefined) {
-        if (anchor.current === null) threadSlot.remove();
-        else {
-          // Named by its anchor's block, so a reader finds it by that id.
-          threadSlot.dataset.dispatchThreadSlot = anchor.current.dataset.dispatchThreadAnchor ?? "";
-          anchor.current.append(threadSlot);
+  const { drawnReferences, isPending, portals } = useRenderedMarkdown(
+    root,
+    text.markdown,
+    text.tree,
+    paint,
+    {
+      decorate,
+      documentAsks,
+      mermaidSourceOpen: true,
+      paintInSlices,
+      prepared,
+      references,
+      tracksDrawnReferences: true,
+      onBeforePaint() {
+        if (root.current !== null) focus.current = saveFocus(root.current) ?? focus.current;
+        stopFocus.current?.();
+        article.current?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      },
+      onRendered({ isPending }) {
+        if (threadSlot !== undefined) {
+          if (anchor.current === null) threadSlot.remove();
+          else {
+            // Named by its anchor's block, so a reader finds it by that id.
+            threadSlot.dataset.dispatchThreadSlot =
+              anchor.current.dataset.dispatchThreadAnchor ?? "";
+            anchor.current.append(threadSlot);
+          }
         }
-      }
-      if (isPending) return;
-      const body = root.current;
-      if (body !== null) restoreFocus(body, focus.current);
-      focus.current = undefined;
-      article.current?.setAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
-      measureRail();
-      if (body !== null && highlightId !== undefined && !highlightMissing) {
-        focusOn(() =>
-          body.querySelector<HTMLElement>(`span[data-id="${CSS.escape(highlightId)}"]`)
-        );
-      }
-      onHighlightMissing?.(highlightMissing);
-      onDrawn?.();
-    },
-  });
+        if (isPending) return;
+        const body = root.current;
+        if (body !== null) restoreFocus(body, focus.current);
+        focus.current = undefined;
+        article.current?.setAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
+        measureRail();
+        if (body !== null && highlightId !== undefined && !highlightMissing) {
+          focusOn(() =>
+            body.querySelector<HTMLElement>(`span[data-id="${CSS.escape(highlightId)}"]`)
+          );
+        }
+        onHighlightMissing?.(highlightMissing);
+        onDrawn?.();
+      },
+    }
+  );
+  // A link's title is read by the `RefLink` its portal mounts, and an ask block's by its card,
+  // so the first wave goes once the body has drawn the links of its current references: their
+  // portals mount in that commit and subscribe before this effect runs, so the titles, the ask
+  // blocks' reads and the key and question-map reads of the text go in one flush. The links an
+  // answer resolves (a `#id`'s map, a shortened id's graph read) mount in a later paint, which
+  // holds the page's last request until it has drawn them, so their titles join it.
+  const linksDrawn = drawnReferences === references;
+  useHoldReadsTogether(!linksDrawn);
+  const firstWaveMounted = useFirstWaveMounted();
+  useEffect(() => {
+    if (linksDrawn) firstWaveMounted?.();
+  }, [firstWaveMounted, linksDrawn]);
   const margin = useMargin();
   useLayoutEffect(() => {
     const body = root.current;
@@ -730,7 +765,10 @@ function DrawnDocument({
               status mark, as the document editor draws it (`reference-decorations.ts`). */}
           <WordedLinksMarked.Provider value={false}>{portals}</WordedLinksMarked.Provider>
         </RecordIssue.Provider>
-        {threadSlot === undefined ? null : createPortal(thread?.children, threadSlot)}
+        {/* The thread reads as it does beside any document, never in the document's reads. */}
+        {threadSlot === undefined
+          ? null
+          : createPortal(<ReadApart>{thread?.children}</ReadApart>, threadSlot)}
         <BlockReferenceRail
           items={items}
           onFilterBlock={margin.filterToBlock}
