@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -126,6 +127,12 @@ func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, 
 	return false, p.err
 }
 
+type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
+
+func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+	return p(ctx, envelope)
+}
+
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
 // in mode would have been stored as: on session's own subject, under the send's dedupe key, from
 // Dispatch, carrying that attempt's frame.
@@ -197,7 +204,7 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenerSendBody {
 		mu.Lock()
 		defer mu.Unlock()
@@ -247,6 +254,160 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 ||
 		receipts[0].State != "queued" {
 		t.Fatalf("the delivery receipts = %#v, want one carrying queued", receipts)
+	}
+}
+
+func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
+	t.Parallel()
+	listener := stoppedAndLive(t)
+	handler, database, deps, exiting := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+	})
+	exiting.natsExit.arm(time.Now().Add(-time.Second))
+
+	response := postAgentMessage(t, handler, "ghost", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
+	}, "alice")
+	message := requireCreatedMessage(t, response)
+	if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].EnvelopeID != nil {
+		t.Fatalf("the send at the cutoff answered %#v, want pending attempt 1 pinned to ghost with no envelope or error", got)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 0 {
+		t.Fatalf("receipts at the cutoff = %#v, want none", got)
+	}
+	if got := publishedBy(t, deps); len(got) != 0 {
+		t.Fatalf("the publish started after the cutoff: %#v", got)
+	}
+
+	// Cross the sweep's minimum attempt age without waiting for, or changing, its claim lease.
+	// The exiting sender must have made the attempt available by releasing its claim.
+	ctx := t.Context()
+	aged, err := database.Pool.Exec(ctx, `
+		update message_deliveries set created_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
+		where message_id = $1 and attempt = 1 and state = 'pending' and claimed_at is null
+	`, message.ID)
+	if err != nil {
+		t.Fatalf("age the pending attempt for the sweep: %v", err)
+	}
+	if aged.RowsAffected() != 1 {
+		t.Fatal("the exiting sender did not leave attempt 1 pending with its claim released")
+	}
+	successor := register(http.NewServeMux(), ctx, deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, successor) })
+	if err := successor.resumeOwedDeliveries(ctx); err != nil {
+		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
+	}
+
+	published := publishedBy(t, deps)
+	if len(published) != 1 {
+		t.Fatalf("the successor published %d envelopes, want one", len(published))
+	}
+	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
+		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
+	}
+	if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStateQueued || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].Duplicate || got[0].EnvelopeID == nil || *got[0].EnvelopeID != published[0].EventID {
+		t.Fatalf("the sweep stored %#v, want attempt 1 queued for ghost with envelope %s", got, published[0].EventID)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 1 ||
+		got[0].Attempt != 1 || got[0].State != model.DeliveryStateQueued {
+		t.Fatalf("receipts after the sweep = %#v, want one for attempt 1 queued", got)
+	}
+}
+
+func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		cutoff error
+	}{
+		{"not started", errQueuedPublishNotStartedAtExit},
+		{"wait ended", errQueuedPublishWaitAtExit},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener := stoppedAndLive(t)
+			handler, database, _ := newTestServer(t, testServerOptions{
+				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+				agentPublisher: failingAgentPublisher{err: fmt.Errorf("queue publish: %w", row.cutoff)},
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer",
+			}, "alice"))
+			if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
+				got[0].State != model.DeliveryStatePending || got[0].Error != nil || got[0].EnvelopeID != nil {
+				t.Fatalf("stored attempts = %#v, want attempt 1 pending with no error or envelope", got)
+			}
+			var claimedAt *time.Time
+			if err := database.Pool.QueryRow(t.Context(), `
+				select claimed_at from message_deliveries where message_id = $1 and attempt = 1
+			`, message.ID).Scan(&claimedAt); err != nil {
+				t.Fatalf("read the attempt's claim: %v", err)
+			}
+			if claimedAt != nil {
+				t.Fatalf("the pending attempt still has a claim at %s, want it released", claimedAt)
+			}
+			if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 0 {
+				t.Fatalf("delivery receipts = %#v, want none for the pending attempt", receipts)
+			}
+		})
+	}
+}
+
+func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
+	t.Parallel()
+	listener := stoppedAndLive(t)
+	publishing := make(chan contracts.Envelope, 1)
+	released, releasePublish := heldUntilReleased(t)
+	defer releasePublish()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+			publishing <- envelope
+			<-released
+			return false, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
+		}),
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "A reply before the queued publish cutoff", "before")
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Can you pick up the deploy?", "target": "session:ghost", "delivery": "steer",
+	}, "alice")
+	created := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		created <- response
+	}()
+
+	envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
+	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	messageID := frame.Event.Payload.ID
+	// The queued frame can reach the recipient before Dispatch gets a publish acknowledgement.
+	// Commit its real reply before the cutoff comes back, so the release cannot match pending.
+	reply := requireCreatedMessage(t, bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
+		"body": "Already on it.",
+	}))
+	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 0 {
+		t.Fatalf("delivery receipts before the publisher returns = %#v, want none", receipts)
+	}
+	releasePublish()
+
+	message := requireCreatedMessage(t, testwait.Receive(t, "the message create to answer after the publish cutoff", created))
+	if message.ID != messageID {
+		t.Fatalf("created message = %s, want %s from the queued frame", message.ID, messageID)
+	}
+	if got := messageAttempts(t, database, messageID); len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || deref(got[0].ReplyID) != reply.ID ||
+		got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
+		t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
+	}
+	want := deliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
+	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
+		t.Fatalf("delivery receipts = %#v, want exactly one %#v for the actual reply", receipts, want)
 	}
 }
 
@@ -340,7 +501,7 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 			live := false
 			sent := []map[string]any{}
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			return listener
 		}},
 		{name: "the send finds no record", listener: func(t *testing.T) *httptest.Server {
@@ -395,7 +556,7 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 					_, _ = w.Write([]byte(`{"error":"not found"}`))
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 
 			created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
@@ -454,7 +615,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var deps Deps
 	var fake *clocktest.Fake
 	handler, database, deps, fake = newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
@@ -520,14 +681,14 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// A window shorter than the first backoff leaves one try, so the send held here is the last;
 	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(answerSend)
+	testcleanup.Add(t, answerSend)
 	issue := createInteractionIssue(t, handler, "TEST", "A message deleted during its last try", "before")
 
 	created := make(chan *httptest.ResponseRecorder, 1)
@@ -592,7 +753,7 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, "TEST", "A role whose holder is gone", "before")
 
@@ -656,7 +817,7 @@ func TestTheQueuedTestHookListsWhatThisProcessQueued(t *testing.T) {
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{
 		envoyURL: listener.URL, testHooks: true,
 	})

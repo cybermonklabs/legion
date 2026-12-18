@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type UnownedIssue struct {
@@ -58,7 +59,7 @@ var (
 // The delivery measures read every project's. It follows neither the measures' window nor their
 // facets; how many there are is the length of the list. It reads in q, the pool or a transaction
 // whose snapshot an answer reads.
-func ListUnownedP0(ctx context.Context, q Querier, project string) ([]UnownedIssue, error) {
+func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]UnownedIssue, error) {
 	query, arguments := unownedP0Query, []any{}
 	if project != "" {
 		query, arguments = projectUnownedP0Query, []any{project}
@@ -84,7 +85,7 @@ func ListUnownedP0(ctx context.Context, q Querier, project string) ([]UnownedIss
 // unlike ListUnownedP0's empty project, which lists every project's. Nothing in this tree calls it
 // yet: it is here because issues_open_p0's migration (20261117100010) and the plan test of this
 // package name its statement.
-func CountUnownedP0(ctx context.Context, q Querier, project string) (int, error) {
+func CountUnownedP0(ctx context.Context, q store.Queryer, project string) (int, error) {
 	var count int
 	err := q.QueryRow(ctx, projectUnownedP0CountQuery, project).Scan(&count)
 	return count, err

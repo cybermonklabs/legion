@@ -341,9 +341,8 @@ func (r *busyRelaunchLive) overrides() overrides {
 // deliver of this driver would be refused `a delivery is already pending` — and every pane
 // answers it before the first step. The root architect's issue stands in accepting, where no
 // phase worker runs, so the repair passes it over as it passes over every architect; its claim
-// holds nothing, as an architect's start leaves it. Its slot is the one a daemon would not hold:
-// accepting keeps none (record.KeepsSlot), so admission's release takes it back (admit's
-// releaseSlots).
+// holds nothing, as an architect's start leaves it. The issue has no live binding, so
+// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *busyRelaunchLive) seed() {
 	t := r.t
 	t.Helper()
@@ -354,11 +353,11 @@ func (r *busyRelaunchLive) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		keys := make([]string, 0, len(r.panes))
 		for _, pane := range r.panes {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: pane.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: pane.issue,
 				Project: r.cfg.Project, Title: pane.title, Phase: pane.at, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, pane.at); err != nil {
 				return err
 			}
 			keys = append(keys, pane.issue)

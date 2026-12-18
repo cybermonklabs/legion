@@ -101,10 +101,14 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	until := start.Add(linger)
 	parent := rootKey
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := func(issue record.Issue) error {
+			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+			return err
+		}
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "root", Phase: phase.Done,
+			seed(record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "root", Phase: phase.Done,
 				Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}),
-			records.PutIssue(ctx, tx, record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "child", Parent: &parent,
+			seed(record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "child", Parent: &parent,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1}),
 		} {
@@ -132,9 +136,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
-		},
+		}},
 	}
 	run := func(what string) {
 		t.Helper()
@@ -165,9 +169,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 
 	carry(func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
+		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	})
 	var carried *record.Issue
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

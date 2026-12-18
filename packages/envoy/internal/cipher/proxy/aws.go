@@ -72,14 +72,6 @@ const maxHashedBody = 64 << 20
 // waits a moment is one the command still makes.
 const hashedBodyBudget = 256 << 20
 
-// connectionHeaders belong to the connection the command opened to this proxy and not to the
-// service: httputil.ReverseProxy drops them from what it sends, so a signature that covered
-// them would cover headers the service never sees.
-var connectionHeaders = []string{
-	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
-	"Te", "Trailer", "Upgrade",
-}
-
 // signAWS answers the headers and the query the request goes upstream with, signed with the
 // grant's real key, or the reason the airlock will not sign it. A request with no payload-hash
 // header has its body read to hash it, and r.Body is replaced by what was read.
@@ -175,18 +167,7 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	// a request built from what will be sent: the command's own headers, without the ones this
 	// connection owns and without the two the signer writes itself.
 	header := r.Header.Clone()
-	for _, name := range connectionHeaders {
-		header.Del(name)
-	}
-	// And every header the command's own Connection header names, which net/http drops with
-	// it for the same reason.
-	for _, value := range r.Header.Values("Connection") {
-		for _, named := range strings.Split(value, ",") {
-			if named = strings.TrimSpace(named); named != "" {
-				header.Del(named)
-			}
-		}
-	}
+	removeConnectionHeaders(header)
 	for _, name := range signerHeaders {
 		header.Del(name)
 	}

@@ -176,8 +176,12 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/activity":                        reads("sessionId"),
 		"POST /legion/v1/claims/owed":                            reads("sessionId"),
 		"POST /legion/v1/claims/release-records":                 reads("since"),
+		"POST /legion/v1/claims/wait":                            reads("waitingOn"),
+		"POST /legion/v1/claims/wait-news":                       reads("waitId"),
+		"POST /legion/v1/repositories/visibility":                reads("bootToken"),
 		"POST /legion/v1/grants":                                 reads("sessionId"),
 		"POST /legion/v1/controller/secret":                      noString,
+		"POST /legion/v1/controller/notice":                      noString,
 		"POST /legion/v1/controller/github-credential":           reads("secret"),
 		"POST /legion/v1/handoff/complete":                       reads("summary"),
 		"POST /legion/v1/issues/status":                          reads("status"),
@@ -198,10 +202,15 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/waves/release":                          {map[string]any{"issues": []string{nulText}}, nulError("issues[0]", 2)},
 		"POST /legion/v1/phase/backward":                         reads("reason"),
 		"POST /legion/v1/phase/retry":                            reads("issue"),
+		"POST /legion/v1/escalations":                            reads("reason"),
+		"POST /legion/v1/stall/stopped":                          reads("tool"),
 		"POST /legion/v1/signoff":                                reads("issue"),
 		"POST /legion/v1/roots/close":                            reads("reason"),
+		"POST /legion/v1/defects/report":                         reads("defect"),
+		"POST /legion/v1/defects/withdraw":                       reads("reason"),
 		"POST /legion/v1/children/park":                          noBody,
 		"POST /legion/v1/children/rerun":                         reads("issue"),
+		"POST /legion/v1/reviews/assign":                         reads("repo"),
 		"POST /legion/v1/intake/replay":                          reads("consumer"),
 		"POST /legion/v1/intake/discard":                         reads("reason"),
 		"POST /legion/v1/operator/claims":                        reads("tree"),
@@ -221,6 +230,13 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/resume":                noString,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
+
+		// The confirmation of the release of an issue pod that no path can read, and the reads of an
+		// issue's records, which take their issue in the query.
+		"POST /legion/v1/issues/pod-release-confirmation":          reads("podUid"),
+		"GET /legion/v1/issues/pod-release-records":                noBody,
+		"POST /legion/v1/operator/issues/pod-release-confirmation": reads("reason"),
+		"GET /legion/v1/operator/issues/pod-release-records":       noBody,
 	}
 
 	served := (&server{}).routes()

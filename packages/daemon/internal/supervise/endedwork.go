@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -250,7 +251,7 @@ type EndedWork struct {
 	Reported bool `json:"reported"`
 	// Told is whether the record has been told to a later process, and ToldBy the delivery whose
 	// confirmation told it, as confirmCarrying states, or "" for an old session's record the
-	// abandonment of that session ended (forgetSession), for a record told at its making
+	// abandonment of that session ended (forgetStored), for a record told at its making
 	// (FromOutside, Displaced), for the record of a death a running verdict ended (Outlived), and
 	// for the record a judgement typed over such a record (retype), which keeps its told state.
 	// A record not yet told is replaced by a newer one only as the union of the two (joined), so
@@ -354,7 +355,8 @@ const (
 	endFromOutside = "its pod was ended from outside it"
 	endRepointed   = "its address changed"
 	endStopped     = "its claim was stopped"
-	endReviewHead  = "the head it reviews moved, and it was started again in a clone at that head"
+	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
+	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is
@@ -389,20 +391,63 @@ func endDied(observation runtime.Observation) string {
 // reads never says a turn stalled and then that it was in none (relaunchSentence).
 func endStalled(bound time.Duration, inTurn bool) string {
 	if inTurn {
-		return fmt.Sprintf("its turn showed no progress for %s", bound)
+		return stalledTurnCause + bound.String()
 	}
-	return fmt.Sprintf("its claim showed no progress for %s", bound)
+	return stalledClaimCause + bound.String()
 }
 
 // endedPastBound is the cause of the controller keeper's end of a controller turn open longer
 // than its bound (Machine.endTurnPastBound, dispatch://INFRA-2045 R2), with that bound, as
 // endStalled is the stall backstop's.
 func endedPastBound(bound time.Duration) string {
-	return fmt.Sprintf("its turn stayed open longer than %s, so the daemon ended it", bound)
+	return pastBoundCause + bound.String() + ", so the daemon ended it"
 }
+
+// The openings of the causes endStalled and endedPastBound build around a bound, by which
+// stopsFirst reads them.
+const (
+	stalledTurnCause  = "its turn showed no progress for "
+	stalledClaimCause = "its claim showed no progress for "
+	pastBoundCause    = "its turn stayed open longer than "
+)
 
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
+
+// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
+var (
+	endSuspendedByController = endSuspended(SuspendedByController)
+	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
+)
+
+// keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
+// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
+// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
+// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
+// claim's next let-out or ready agent ends it (Machine.letGo).
+func keepsWakePlace(cause string) bool {
+	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+}
+
+// stopsFirst is whether a launch that lets the claim's process go under cause stops that process
+// before its start (launchTry.stopFirst, launchTries): every replacement of a process that still
+// runs and that nothing else asked to stop — a stale plugin (relaunchStale, staleRegistration), a
+// stale address (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
+// (backstopStalledTurn) and a controller turn past its bound (endTurnPastBound). The start waits
+// that process out (runtime.Runtime's Resume), and the tmux runtime waits its whole stop grace for
+// a pane nobody told to exit and then refuses the start, which the launch would charge as a launch
+// failure. A process found gone (died, displaced, endedFromOutside) has nothing to stop, and a
+// prompt retirement and a registration deadline stop their process before they relaunch
+// (suspendProcess), so neither kind is here.
+func stopsFirst(cause string) bool {
+	switch cause {
+	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:
+		return true
+	}
+	return strings.HasPrefix(cause, stalledTurnCause) || strings.HasPrefix(cause, stalledClaimCause) ||
+		strings.HasPrefix(cause, pastBoundCause)
+}
 
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:
 // it can carry the provider's refusal or the launcher's error.
@@ -445,17 +490,22 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // and none had run in this process, which can have started no background work; a process that
 // ran a turn and left no report of it is recorded as unreported rather than as having ended
 // nothing. A take-back always leaves a record of its let-go, since the task it took is sent again
-// behind that record's sentence (Delivery.message). A record still untold is replaced as the
-// union of the two (joined).
+// behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
+// process ran at a head the record had left (endReviewTurn): that turn may have been a request the
+// process could not read, and the record's sentence is what prompts the next process to do it at
+// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
+// (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
-// death or the displacement that calls this first; and while a held suspension runs at the end of
-// the turn or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts
-// off no turn: the record is not Turn, its task is in no turn cut off unless the let-go's own
-// decision takes it back (above), and whether the process ran a turn is read from the state that
+// death or the displacement that calls this first, a turn's start or end over the claim
+// (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
+// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
+// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
+// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
+// takes it back (above), and whether the process ran a turn is read from the state that
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //
@@ -496,18 +546,20 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // untold record, or replaces one told already, keeps that record whole, its told state included
 // (EndedWork.Earlier), so a verdict that finds the process running puts it back as it stood
 // (reportedProcess): a false death erases nothing.
-func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
+func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
 	m.untellInFlight()
-	if cause == noEnd || m.claim.Locator == nil {
-		return
+	if m.claim.Locator == nil {
+		return false
 	}
-	if m.claim.DeathCharged {
-		return
+	// A prior observation may have recorded this end before the process was actually let go.
+	// A later report can settle what that observation could not.
+	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived && held.Background {
+		return true
 	}
-	// A record of this launch stands for its end, but one a running verdict outlived
-	// (EndedWork.Outlived): the process ran on after it, so this end is recorded as its own.
-	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived {
-		return
+	if cause == noEnd || m.claim.DeathCharged || (m.claim.EndedWork.Cause != "" &&
+		m.claim.EndedWork.Generation == m.claim.Generation && !m.claim.EndedWork.Outlived) {
+		report, held := m.launchActivity(ctx)
+		return !held || report.Background || report.At.Before(m.claim.LastTurnStart)
 	}
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
@@ -528,6 +580,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// no turn has run one where the compaction took it from idle (endState).
 	ranTurn := state == StateWorking || state == StateIdle
 	report, reported := m.launchActivity(ctx)
+	mayHaveLostBackground := !reported || report.Background || report.At.Before(m.claim.LastTurnStart)
 	if reported && report.Background {
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
@@ -537,9 +590,9 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := ended.Death != "" && HoldsTask(m.claim.Pending)
+	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
-		return
+		return mayHaveLostBackground
 	}
 	ended.At = m.deps.Clock.Now()
 	m.log.Warn("supervise: the relaunch ended work the agent had running",
@@ -565,6 +618,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	}
 	ended.SentAgain = m.claim.EndedWork.SentAgain
 	m.claim.EndedWork, m.carried.ended = ended, false
+	return mayHaveLostBackground
 }
 
 // recordGoneEnd is recordEnd for the decisions that find the claim's process already gone and

@@ -2,13 +2,13 @@
 package identity
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -48,6 +48,10 @@ type CookieIdentity struct {
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// Principals reads the durable browser principals of the people a cookie names (Principal);
+	// nil names no principal for any cookie, as on a server whose people store keeps none.
+	// Login reads nothing of it.
+	Principals auth.PrincipalStore
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person
@@ -136,8 +140,10 @@ func Refusal(err error) (apicode.Code, string) {
 
 // WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: the
 // code and message of Refusal, under the name and status /api/v1 answers that code with, which
-// are the /auth routes' and a document socket's too. r is the request it answers.
-func WriteError(w http.ResponseWriter, r *http.Request, err error) {
+// are the /auth routes' and a document socket's too.
+func WriteError(w http.ResponseWriter, err error) {
 	code, message := Refusal(err)
-	apirefusal.Write(w, r, apirefusal.V1, code, message)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code.V1Status())
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
 }

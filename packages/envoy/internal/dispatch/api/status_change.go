@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -205,6 +204,11 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
+	}
+	if resumed != nil {
+		// The earlier attempt's steps appended events this request never observed, so its answer
+		// names an unknown audience rather than one that leaves their recipients out.
+		partialWriteRecipients(ctx)
 	}
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
@@ -414,8 +418,8 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 // plan each step whose issue is in a private project that the credential does not name, and each
 // step whose issue the cascade reaches only through such an issue: a descendant below it, or an
 // ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
-// (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a lock
-// the transaction does not hold, starts over with what the second read found, as
+// (parentStatusConflictOf). A plan whose issues moved between the two reads, so that it needs a
+// lock the transaction does not hold, starts over with what the second read found, as
 // lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
 // with nothing applied. The transaction rolls back before the first step, and each step takes its
 // own locks in its own transaction.
@@ -543,7 +547,7 @@ func (s *server) planStatusChangeUnderLocks(
 			return !access.CredentialCovers(credential, row.project, row.private)
 		})
 	}
-	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), options: change.statusChangeOptions}
+	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
 	planned := steps[:0]
 	for _, step := range steps {
 		if leftOut[step.key] {
@@ -555,19 +559,9 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
-	}
-	// The check of who writes an issue Legion runs (spec_writer.go), for every step of the plan
-	// under the plan's locks and before any step writes, so a call whose later step the check
-	// refuses writes no earlier step either. Each step's writeIssue checks again under its own
-	// locks.
-	specWriter := writer.specWriter()
-	for _, step := range writes.steps {
-		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
-			return statusChangePlan{}, nil, err
-		}
 	}
 	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
 }
@@ -860,7 +854,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
-			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
 		},
 	}
 	if step.reparent {
@@ -962,20 +956,13 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ParentStatusConflict, 0, func(name string) any {
-			body := conflict.body(name)
-			return statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
-		})
+		code, status := refusalPair(r, apicode.ParentStatusConflict)
+		body := conflict.body(code)
+		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
 	s.writeAuthenticationError(refused, r, err)
-	if refused.body.Len() == 0 {
-		// Nothing was written: err is errDatabaseUnavailable met in the handler, which writeHandlerError
-		// leaves to the layer outside it (answerStoreMissing), and addChangedToRefusals gives that
-		// answer changed [] as it gives every layer's.
-		return
-	}
 	var body errorBody
 	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
 		// A server fault: writeHandlerError answers it 500 {code, error}, so it recurses once.
@@ -983,11 +970,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	// The refusal's code and call status are the ones the writer rendered into refused, not read
-	// back from its body, so ANSWER_NOT_KEPT keeps the status of the answer it could not keep.
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), refused.code, refused.callStatus, func(name string) any {
-		return statusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
-	})
+	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

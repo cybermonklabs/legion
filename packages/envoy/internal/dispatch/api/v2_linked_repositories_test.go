@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +25,7 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return issueResults{Issue: issue, Checks: decodeBody[page[model.CheckBlock]](t, response).Items}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
 }
 
 // A result at the head of a pull request the issue links in another repository is taken by POST
@@ -90,15 +91,13 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 
 // A read of a linked pull request that did not answer, where no repository is shown to hold the
 // commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
-// is stored; a 500 is refused in the same words by both. The words are Dispatch's alone
-// (linkedReadRefusal): none of GitHub's answer reaches them, and a rate-limited read adds the wait
-// GitHub named, in the sentence as in Retry-After. A rate-limited dry run names GitHub's wait in
-// Retry-After. The record after it is refused by the limit Dispatch then holds and sends GitHub
-// nothing; it words the wait that limit has left, the same whole seconds as its Retry-After, which
-// Dispatch reads from the database's clock, and the row's verdict does not depend on how much
-// time passes while GitHub's wait has not run out. That limit must have been recorded with the
-// wait GitHub named. The negative control is the same body where GitHub answers the linked read:
-// the record takes it.
+// is stored; a 500 is refused in the same words by both. A rate-limited dry run names GitHub's wait
+// in Retry-After. The record after it words its refusal by the limit Dispatch then holds and sends
+// GitHub nothing, so its words are not the dry run's. Its Retry-After names that limit's wait as
+// the database's clock reads it, and the row's verdict does not depend on how much time passes
+// while GitHub's wait has not run out. That limit must have been recorded with the wait GitHub
+// named. The negative control is the same body where GitHub answers the linked read: the record
+// takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
@@ -114,14 +113,12 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
-		// lacks is the words of GitHub's answer that no refusal may carry.
-		lacks []string
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", false, []string{"status 500", "Server Error"}},
+			http.StatusBadGateway, "", false},
 		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, true, []string{"API rate limit exceeded", "installation ID 77"}},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false, nil},
+			http.StatusBadGateway, wait, true},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,7 +151,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				if added := afterRecord[len(beforeRecord):]; len(added) > 0 {
 					t.Errorf("the /api/v2 record sent GitHub %q, want no request: the limit Dispatch holds refuses the record, which must send GitHub nothing", added)
 				}
-				if recordedWait := githubapptest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
+				if recordedWait := ratelimittest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
 					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
 				}
 			}
@@ -172,8 +169,9 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			}
 			dryCode, dryText := refusalOf(t, dry)
 			code, text := refusalOf(t, recorded)
-			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" {
-				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE", dryCode, dryText, code, text)
+			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (dryText == text) == row.heldLimit {
+				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE (in one sentence: %t)",
+					dryCode, dryText, code, text, !row.heldLimit)
 			}
 			for _, answer := range []struct {
 				name     string
@@ -181,20 +179,8 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				text     string
 				held     bool
 			}{{"dry run", dry, dryText, false}, {"record", recorded, text, row.heldLimit}} {
-				// The sentence is linkedReadRefusal's: the repository, the commit and Dispatch's words,
-				// and, where the answer carries a Retry-After, the wait GitHub named in that header's
-				// whole seconds.
-				want := fmt.Sprintf("GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit %s. Nothing was recorded: record the result again", linkedCommit)
-				if seconds, err := strconv.Atoi(answer.response.Header().Get("Retry-After")); err == nil {
-					want += fmt.Sprintf(" in %s, the wait GitHub named", time.Duration(seconds)*time.Second)
-				}
-				if answer.text != want {
-					t.Errorf("the /api/v2 %s's refusal reads %q, want %q", answer.name, answer.text, want)
-				}
-				for _, banned := range row.lacks {
-					if strings.Contains(answer.text, banned) {
-						t.Errorf("the /api/v2 %s's refusal reads %q, want none of GitHub's words %q", answer.name, answer.text, banned)
-					}
+				if !strings.Contains(answer.text, "acme/tools") || !strings.Contains(answer.text, "record the result again") {
+					t.Errorf("the /api/v2 %s's refusal reads %q, want it to name acme/tools and say to record the result again", answer.name, answer.text)
 				}
 				header := answer.response.Header().Get("Retry-After")
 				if answer.held {

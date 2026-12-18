@@ -18,15 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The item-writer census (itemwriters.ItemRowWriters, which the code-rule analyzer itemwriters
-// holds to the module's writers) is a map of names: it catches a writer of a comment, a message,
-// an ask or one of their block-state rows that no entry names, and an entry whose function no
-// longer writes one, and it reads no lock at all. This file is the other half. It takes an item's
-// owner lock in a transaction of its own and asks each writer on its table what that lock does to
-// it. A writer that takes the lock waits for it, having written nothing yet;
+// The item-writer census (item_writer_census_test.go) is a map of names: it catches a writer of a
+// comment, a message, an ask or one of their block-state rows that no entry names, and an entry
+// whose function no longer exists, and it reads no lock at all. This file is the other half. It
+// takes an item's owner lock in a transaction of its own and asks each writer on its table what
+// that lock does to it. A writer that takes the lock waits for it, having written nothing yet;
 // one that writes on the pool walks straight past the holder, and one that locks only on its way
 // out - every route writes its owner's event, and appending one takes that owner's lock - stops
 // at the lock with its insert or update already run and a transaction id already open, which is
@@ -38,8 +38,9 @@ import (
 // another reason into another test. Every writer the census names is placed: it is a row here, or
 // it is named in itemRowLockNoRow, this table's gap map, with why it has none. The gap map and
 // TestTheLockTablePlacesEveryWriterTheCensusNames, which holds the two lists to the census and to
-// each other, live in item_writer_census_test.go, since they read names alone; a census entry
-// added or renamed on one side alone reds there rather than leaving this table quietly stale.
+// each other, live beside the census (item_writer_census_test.go), since they read names alone; a
+// census entry added or renamed on one side alone reds there rather than leaving this table
+// quietly stale.
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
@@ -93,9 +94,9 @@ type itemRowLockCase struct {
 	// name is the subtest's name.
 	name string
 	// file and function are the writer this row drives, spelled as the census spells it
-	// (itemwriters.ItemRowWriters): the path within the module, and the function within that
-	// file. They are read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames
-	// looks the pair up in the census - so a writer renamed on one side alone reds there.
+	// (itemRowWriters): the path within the module, and the function within that file. They are
+	// read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames looks the pair up
+	// in the census - so a writer renamed on one side alone reds there.
 	file     string
 	function string
 	// ready stands up a server of this row's own, seeds what the writer needs and readies the
@@ -110,10 +111,11 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // lock. Every writer the census names that takes its owner lock in a transaction of its own is
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
 // approval-request writers, the three message writers and the anchor-block backfill - and such a
-// writer added to the census is added here too, as a row of its own. Those that write inside a
-// transaction their caller opened rest on that caller's lock, which no row here drives; the gap
-// map (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
-// keeps the two lists one.
+// writer added to the census is added here too, as a row of its own. A route's row names the
+// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// Those that write inside a transaction their caller opened rest on that caller's lock, which no
+// row here drives; the gap map (itemRowLockNoRow) names each with why, and
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
@@ -160,7 +162,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask edit route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "rewordAsk",
+		function: "writeAskEdit",
 		ready:    readyAskEdit,
 	},
 	{
@@ -531,7 +533,7 @@ func recordingSessionListener(t *testing.T, capabilities ...string) (listener *h
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenedFrame {
 		mu.Lock()
 		defer mu.Unlock()
@@ -612,7 +614,7 @@ func readyAskCreate(t *testing.T) lockedItemWrite {
 }
 
 // readyAskEdit drives PATCH /api/v1/asks/{id}, which rewords the ask row under the ask's owner
-// lock, taken before the document's (editAsk, requireOpenOwner).
+// lock, taken before the document's (rewordAsk, requireOpenOwner, then writeAskEdit).
 func readyAskEdit(t *testing.T) lockedItemWrite {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{}, "Ask edit", "A spec.\n")
@@ -1077,7 +1079,7 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	// close waits for every connection in use to come back, which a writer a failed row left held
 	// never does, so it runs through the shared wait and fails naming the pool rather than hanging
 	// the binary to its timeout.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
@@ -1104,7 +1106,7 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	})
 	// Registered after the store's close and so run before it, cleanups running last registered
 	// first, which leaves the service its connection while it shuts down.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown the command's document service: %v", err)
 		}

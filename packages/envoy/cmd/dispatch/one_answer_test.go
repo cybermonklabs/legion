@@ -13,7 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -125,6 +130,9 @@ func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) stri
 func openTab(t *testing.T, p *dispatchProcess, artifactID, holding string) *docstest.Peer {
 	t.Helper()
 	tab := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{dispatchTestLogin}}, artifactID, crdt.New())
+	if _, err := tab.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate the browser tab: %v", err)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(markdown(tab), holding) {
 		if time.Now().After(deadline) {
@@ -239,7 +247,7 @@ func storedAskBlock(t *testing.T, markdown, blockID string) *pmdoc.Node {
 	}
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == blockID {
+		if node.Type == "ask" && node.ID() == blockID {
 			found = node
 		}
 		return found == nil
@@ -392,7 +400,7 @@ func requireNoAnswerOnBlock(t *testing.T, what string, number int, markdown, blo
 	t.Helper()
 	block := storedAskBlock(t, markdown, blockID)
 	for _, name := range answerWordAttributes {
-		if value, held := block.Attrs[name]; held {
+		if value, held := block.Attrs.Block[name]; held {
 			t.Errorf("%s: the version %d holds %s=%s on the block %s, want no answer and no selection", what, number, name, mustJSON(t, value), blockID)
 		}
 	}
@@ -493,7 +501,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 		if opener := blockOpener(before, open); !strings.Contains(opener, ` state="open"`) {
 			t.Errorf("%s: before the answer the block %s opens %q, want the state=\"open\" the base release wrote", what, open, opener)
 		}
-		if state, held := storedAskBlock(t, after, open).Attrs["state"]; held {
+		if state, held := storedAskBlock(t, after, open).Attrs.Block["state"]; held {
 			t.Errorf("%s: the version %d the answer wrote holds state=%s on the open ask block %s, want none (R5's first write on this build)",
 				what, afterNumber, mustJSON(t, state), open)
 		}
@@ -524,8 +532,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 // the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
 // keeps its provenance, which the text route takes off, and it settles again once its source is
 // answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
-// code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
+// carried forward. Last, the source of docs and pmdoc declares neither deleted writer.
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -596,6 +603,8 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
 		baseWritten: true,
 	})
+
+	scanForTheDeletedWriters(t)
 }
 
 // oneAnswerSourceBlock and carriedSourceBlock are the asks the copy steps copy, the head's and the
@@ -808,10 +817,12 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, databaseURL, baseCommit string, c oneAnswerCase) {
 	t.Helper()
 	// In the repeat over the asks the base release wrote, the answer is the first accepted write of
-	// the spec on this build: the decisions step writes no version (DecisionStep: its backfill and
-	// its catch-up state what the release before wrote on the asks' nodes alone). So the answer's
-	// version also takes the state="open" the base release wrote off the source ask's block, which
-	// is still open (R5).
+	// the spec on this build: the decisions step's third phase writes no version of it, since that
+	// phase works only on an issue with an answered ask whose block left its spec or with a
+	// decisions document (graphcensus.ReadRestoreWork, DecisionStep.RestoreAndConvert), and this
+	// issue has neither; its backfill and its catch-up state what the release before wrote on the
+	// asks' nodes alone. So the answer's version also takes the state="open" the base release wrote
+	// off the source ask's block, which is still open (R5).
 	var releaseBeforeOpen []string
 	if c.baseWritten {
 		releaseBeforeOpen = []string{c.sourceBlock}
@@ -891,10 +902,10 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	}
 	editAsBrowser(t, current, c.spec, "Probe the forgery?", func(tree *pmdoc.Node) error {
 		for _, node := range tree.Children {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == "probe" {
+			if node.Type == "ask" && node.ID() == "probe" {
 				node.Children[0].Children = nil
 				for name, value := range claims {
-					node.Attrs[name] = value
+					node.Attrs.Block[name] = value
 				}
 				return nil
 			}
@@ -934,7 +945,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	}
 	stored := storedAskBlock(t, probeMarkdown, "probe")
 	for _, name := range answerAttributes {
-		value, held := stored.Attrs[name]
+		value, held := stored.Attrs.Block[name]
 		switch {
 		case !held:
 		case mustJSON(t, value) == mustJSON(t, claims[name]):
@@ -944,7 +955,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 			t.Errorf("%s: the stored version %d holds %s=%s on the block probe, whose node holds no answer", c.what, probeNumber, name, mustJSON(t, value))
 		}
 	}
-	if state, held := stored.Attrs["state"]; held && state != probeHeld[graphstore.TupleAnswerState].ToID {
+	if state, held := stored.Attrs.Block["state"]; held && state != probeHeld[graphstore.TupleAnswerState].ToID {
 		t.Errorf("%s: the stored version %d holds state=%s on the block probe, want its node's %q or none", c.what, probeNumber, mustJSON(t, state), probeHeld[graphstore.TupleAnswerState].ToID)
 	}
 	t.Logf("%s: settlement wrote version %d over the browser's block, which opens %q", c.what, probeNumber, blockOpener(probeMarkdown, "probe"))
@@ -966,7 +977,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		number, markdown := latestMarkdown(t, current, c.spec)
 		what := c.what + ": " + closing.what
 		requireOnlyChange(t, what, beforeNumber, before, number, markdown, closing.block, "state")
-		state := storedAskBlock(t, markdown, closing.block).Attrs["state"]
+		state := storedAskBlock(t, markdown, closing.block).Attrs.Block["state"]
 		if nodeState := askNodeHolds(t, ctx, database, closing.ask)[graphstore.TupleAnswerState].ToID; nodeState == "" || nodeState == asks.StateOpen || state != nodeState {
 			t.Errorf("%s: the version %d holds state=%s on the block %s, want the state its node holds, %q, which is not open", what, number, mustJSON(t, state), closing.block, nodeState)
 		}
@@ -1149,7 +1160,7 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 		number, markdown := latestMarkdown(t, p, document.id)
 		what := c.what + ": the close's version of " + document.what
 		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if before, after := storedAskBlock(t, document.markdown, document.block).Attrs["state"], storedAskBlock(t, markdown, document.block).Attrs["state"]; before != nil || after != asks.StateResolved {
+		if before, after := storedAskBlock(t, document.markdown, document.block).Attrs.Block["state"], storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; before != nil || after != asks.StateResolved {
 			t.Errorf("%s: the block %s holds state=%s in version %d and state=%s in version %d, want none and %q",
 				what, document.block, mustJSON(t, before), document.number, mustJSON(t, after), number, asks.StateResolved)
 		}
@@ -1172,7 +1183,7 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 		number, markdown := latestMarkdown(t, p, document.id)
 		what := c.what + ": the reopen's version of " + document.what
 		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if state, held := storedAskBlock(t, markdown, document.block).Attrs["state"]; held {
+		if state, held := storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; held {
 			t.Errorf("%s: the block %s holds state=%s in version %d, want none, its ask open again", what, document.block, mustJSON(t, state), number)
 		}
 		document.number, document.markdown = number, markdown
@@ -1193,4 +1204,78 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
+}
+
+// scanForTheDeletedWriters parses the source of the docs and pmdoc packages and fails where either
+// declares setAskServerAttributes or IsAnswerAttribute. It allows rollWindowAskAttributes, the
+// roll-window helper, where its fleet guard returns nothing on a fleet of one build, and prints
+// that finding and the one of restoresApprovedText, which stays.
+func scanForTheDeletedWriters(t *testing.T) {
+	t.Helper()
+	declared := map[string]string{}
+	var guard string
+	files := token.NewFileSet()
+	for _, dir := range []string{"../../internal/dispatch/docs", "../../internal/dispatch/pmdoc"} {
+		packages, err := parser.ParseDir(files, dir, func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", dir, err)
+		}
+		for _, parsed := range packages {
+			for name, file := range parsed.Files {
+				for _, decl := range file.Decls {
+					function, ok := decl.(*ast.FuncDecl)
+					if !ok {
+						continue
+					}
+					declared[function.Name.Name] = filepath.Base(name) + ":" + strconv.Itoa(files.Position(function.Pos()).Line)
+					if function.Name.Name == "rollWindowAskAttributes" {
+						guard = fleetGuard(function)
+					}
+				}
+			}
+		}
+	}
+	for _, deleted := range []string{"setAskServerAttributes", "IsAnswerAttribute"} {
+		if at, found := declared[deleted]; found {
+			t.Errorf("the scan finds %s declared at %s, want it gone", deleted, at)
+		}
+	}
+	at, found := declared["rollWindowAskAttributes"]
+	if !found || guard == "" {
+		t.Errorf("the scan finds rollWindowAskAttributes at %q with fleet guard %q, want the roll-window helper returning nothing on a fleet of one build", at, guard)
+	}
+	t.Logf("scan: allowed rollWindowAskAttributes at %s, which keeps the copy in step with the asks row while two builds serve and %s", at, guard)
+	if at, found := declared["restoresApprovedText"]; found {
+		t.Logf("scan: restoresApprovedText stays, at %s", at)
+	} else {
+		t.Errorf("the scan finds no restoresApprovedText, which stays")
+	}
+}
+
+// fleetGuard describes the fleet guard function opens with - `if !twoBuilds { return nil }` - or is
+// "" where it opens with none.
+func fleetGuard(function *ast.FuncDecl) string {
+	if function.Body == nil || len(function.Body.List) == 0 {
+		return ""
+	}
+	guard, ok := function.Body.List[0].(*ast.IfStmt)
+	if !ok || len(guard.Body.List) != 1 {
+		return ""
+	}
+	not, ok := guard.Cond.(*ast.UnaryExpr)
+	if !ok || not.Op != token.NOT {
+		return ""
+	}
+	fleet, ok := not.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	returned, ok := guard.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(returned.Results) != 1 {
+		return ""
+	}
+	if nothing, ok := returned.Results[0].(*ast.Ident); !ok || nothing.Name != "nil" {
+		return ""
+	}
+	return "returns nil while !" + fleet.Name
 }

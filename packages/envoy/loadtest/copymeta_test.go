@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -9,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestCopyMetaRefusesAFileThatIsNotAJSONObject: loadgen run refuses, before any connection, a
@@ -58,7 +59,7 @@ func TestCopyMetaIsRecordedVerbatimUnderCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	pg := "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable"
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	for _, c := range []struct {
 		copyMeta json.RawMessage
 		want     string

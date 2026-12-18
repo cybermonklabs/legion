@@ -1,0 +1,51 @@
+-- packages/envoy/internal/cipher/store/migrations/0057_grants_request_and_live_expiry.up.sql
+-- grants_request serves the grant a request's own read answers (requests.Machine.Get, whose
+-- statement is requests.getRequestQuery): the request's unrevoked grant, found by request_id,
+-- which no other index of grants keys. request_id is written once, when the grant is inserted
+-- (requests.insertGrant), and never updated. Only Create and ApplyDecision insert a grant, each
+-- once per request, so a request has at most one unrevoked grant, the read's `limit 1` picks among
+-- at most that one, and its answer does not change.
+--
+-- The index is partial on revoked_at is null, the read's own predicate. Its column changes once per
+-- grant (null to now()), the same one change 0056_grants_live_expiry.up.sql's index takes, and the
+-- revoke writes no entry here: a revoke is no heap-only update (revoked_at is in this table's
+-- partial predicates), so it writes an entry for the new row version in every index whose predicate
+-- that version meets. An index of every grant would take one on each revoke: measured on a test copy
+-- of 412,003 grants, an end's revoke of an enrollment's 8,002 unrevoked grants read 115,692 buffers
+-- with an index of every grant's request_id and 91,684 with this one, as many as it reads without
+-- either.
+--
+-- grants_live_expiry serves the list of live grants an approver reads across the broker
+-- (requests.Machine.GrantsForApprover, whose statement is requests.grantsForApproverQuery). That
+-- list selects by approver, operator and the session's credential, which no index of grants keys,
+-- so it reads the broker's live grants, the ones not revoked and not expired, through this index.
+-- Its statement writes the expiry as `expires_at is null or expires_at > now()`, which reads this
+-- index as two ranges joined in one bitmap: the grants that last until their session ends
+-- (expires_at is null) and the ones whose expiry is ahead. expires_at never changes after insert;
+-- the predicate's column, revoked_at, changes once per grant (null to now()) when it is revoked,
+-- the same one change 0056_grants_live_expiry.up.sql's index takes, and a revoked grant is never
+-- live again.
+--
+-- The key is the plain column, not the coalesce(expires_at, 'infinity') expression
+-- grants_enrollment_live_expiry (0056) keys, so that no read of one enrollment's grants can match
+-- this index: those reads write the expression (requests.grantUnexpiredIndexed), and an index on
+-- the same expression alone let the planner read every live grant of the broker through it and
+-- filter them by enrollment. A partial index's statistics give the planner no selectivity for its
+-- expression, so it took the default third, while the index's own correlation (expiry follows
+-- insert order) made that scan cost what the enrollment's own range of 0056's index cost: measured
+-- on 84,003 grants, LiveGrants, withhold and the held-for-its-session probe read 1,003 live grants
+-- of the broker for an enrollment holding 3. expires_at, a column, has statistics of its own, so
+-- this index's two ranges are estimated from them.
+-- requests.TestGrantReadersReadOnlyTheGrantsTheyAnswerFor builds the expression-keyed index in its
+-- own database as a control and holds the enrollment readers to failing their bound under it.
+--
+-- Plain create index, which holds off writes to grants (inserts, updates and deletes) while each
+-- builds, until the transaction the runner applies every pending migration in commits, where
+-- CONCURRENTLY is refused (0056_grants_live_expiry.up.sql takes the same approach for the same
+-- reason). An operator may build either index CONCURRENTLY before the deploy, and the migration
+-- then skips it (if not exists), though it still takes its brief SHARE lock on grants, held until
+-- the migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
+-- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
+-- operator checks pg_index.indisvalid for each index and drops an invalid one before the deploy.
+create index if not exists grants_request on grants (request_id) where revoked_at is null;
+create index if not exists grants_live_expiry on grants (expires_at) where revoked_at is null;

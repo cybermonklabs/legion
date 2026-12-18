@@ -47,7 +47,7 @@ type githubFake struct {
 func newGitHubFake(t *testing.T, pool *pgxpool.Pool, engine *Engine, state record.MergeState) *githubFake {
 	g := &githubFake{t: t, pool: pool, engine: engine, mergeable: record.MergeabilityMergeable, state: state,
 		checks: record.HeadChecksConcluded, at: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC), step: conflictConfirmWait}
-	engine.cfg.ReadMergeState = func(string) { g.reads++ }
+	engine.cfg.ReadMergeState = func(PullRequestKey) { g.reads++ }
 	return g
 }
 
@@ -93,7 +93,8 @@ func (g *githubFake) read() {
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
-	return classify.RoundWaitsOnMergeState(*issueRecord(t, pool, "LEGION-208"), reviewerRow(t, pool), &pr)
+	issue := issueRecord(t, pool, "LEGION-208")
+	return classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewerRow(t, pool), &pr)
 }
 
 // standsUntold fails the test unless LEGION-208 stands in want and no review-stuck notice has gone

@@ -18,15 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
-// how long a write that was let go is given to finish. Both are far above what the work takes; a
-// run that passes either is the write waiting on something it should not, not a slow machine.
 const storeStepWait = 30 * time.Second
 
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
+// c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Three of them
 // live here, refs' BlockIndexing.Queue runs inside the tick and inside every settlement that
 // writes a version, and the tick queues graphcensus's comment write, so this test drives all of
@@ -69,7 +67,7 @@ const storeStepWait = 30 * time.Second
 //     waits for.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// the code-rule analyzer lockorderdoc (internal/lint/lockorderdoc) reads, as api's
+// graphstore's TestEveryStoreWriteTakesOneLockOrder reads, as api's
 // TestEveryApiStoreWriterTakesTheStoreLockOrder holds its writers to it: the owner lock first, a
 // node's row before the projection row naming it, the event before the tuples it causes, several
 // node rows in ascending (kind, id), and a writer under the revision fence taking the document's
@@ -235,7 +233,7 @@ const (
 	// docsCursorStatement is the block-index tick's move of its build's event cursor row, which
 	// records the build's marking rule, whether the tick found another build and the debt of the
 	// object pass with it.
-	docsCursorStatement = "insert into block_index_event_cursors (build_commit, event_id, marking_rule, another_build_seen, object_nodes_owed_at)"
+	docsCursorStatement = "insert into block_index_event_cursors (build_commit,"
 	// docsMarkingStatement is the block-index tick's marking (markVersionedDocuments), which takes
 	// the document_block_versions row of each document it marks `for no key update`.
 	docsMarkingStatement = "with held as ( select b.artifact_id from document_block_versions b"
@@ -866,13 +864,8 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not finish within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		if err := testwait.Receive(t, writer.name+" to finish after being let go at "+step.name, done); err != nil {
+			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}

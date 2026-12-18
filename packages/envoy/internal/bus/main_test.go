@@ -15,9 +15,8 @@ import (
 // tests wait on NATS, on proxies that never answer and on the bus's own request bounds, not on a
 // core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
 // Every test calls t.Parallel as its first statement, or says on its first line, in a
-// `// Not parallel:` comment, why it cannot, and the analyzer paralleltests
-// (internal/lint/paralleltests) holds the package to that in CI's vet step (docs/testing.md, "A
-// test in a package whose tests run beside each other"). The
+// `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
+// package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
 // tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
 // the default logger, the sever hook, the process's goroutines or its allocations), or that hold
 // a wall-clock bound close to what they wait for, run alone, before the rest, and they are what
@@ -26,11 +25,7 @@ import (
 // 51.4 s of them alone), where the other 457 take 43 s between them.
 // A test that reads log lines gives the clients it reads them from
 // a logger of its own (WithLogger), never the default one. A test that needs a server has a
-// JetStream account of its own on the shared one (testnats.URL) or a server of its own. The shared
-// server starts with testnats' own number of accounts (firstAccounts), since a server's start time
-// grows faster than its account count, and declares more by a reload when a test asks past them;
-// that reload holds every client while parallel tests run beside it (0.5-0.9 s, measured at
-// -count=4).
+// JetStream account of its own on the shared one (testnats.URL) or a server of its own.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const busTestParallelism = 8

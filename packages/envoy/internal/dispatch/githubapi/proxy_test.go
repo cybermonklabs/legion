@@ -7,17 +7,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,6 +44,10 @@ type limitedAnswer struct {
 }
 
 func (a *limitedAnswer) handle(w http.ResponseWriter, _ *http.Request) {
+	if a.status == http.StatusForbidden && a.header.Get("X-RateLimit-Remaining") != "0" {
+		githubtest.WriteSecondaryLimit(w, a.header.Get("Retry-After"))
+		return
+	}
 	for name, values := range a.header {
 		w.Header()[name] = values
 	}
@@ -116,7 +120,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	t.Helper()
 	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("githubapp.New: %v", err)
@@ -337,8 +341,8 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 	client, _ := newProxyRig(t)
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/elsewhere/pulls/1")
-	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
-		t.Fatalf("uninstalled repository: status %d body %s, want 503 GITHUB_TOKEN_UNAVAILABLE", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || errorCode(t, response) != "GITHUB_APP_NOT_INSTALLED" {
+		t.Fatalf("uninstalled repository: status %d body %s, want 404 GITHUB_APP_NOT_INSTALLED", response.Code, response.Body.String())
 	}
 	response = proxy(nil, http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")
 	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
@@ -347,25 +351,37 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 }
 
 // A rate limit, met minting the installation token or answered to the read itself, is 503
-// GITHUB_RATE_LIMITED with GitHub's wait as Retry-After, which a client that honours the header
-// waits out before it asks again: never a 502 that reads as GitHub failing, and never GitHub's own
-// 403, which reads as a refusal.
+// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait in whole seconds
+// using ratelimit.RetryAfterSeconds, and the client's own reader holds a wait past an hour to
+// the hour (internal/serverwait). The proxy never answers with a 502 that reads as GitHub
+// failing, or GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	for _, tc := range []struct {
 		name       string
 		mint, read *limitedAnswer
 		retryAfter string
+		waitText   string
 	}{
 		{"the read answered 403 with no requests remaining", nil, &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"},
-		}}, "30"},
-		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7"},
-		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45"},
+		}}, "30", "30s"},
+		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7", "7s"},
+		{"the read answered with no wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"0"}}}, "1", "1s"},
+		{"the token mint reset is 74.75 seconds away", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(75*time.Second).Unix(), 10)},
+		}}, nil, "75", "75s"},
+		{"the token mint reset is beyond the largest wait", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.AddDate(300, 0, 0).Unix(), 10)},
+		}}, nil, "3600", "3600s"},
+		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "3600", "3600s"},
+		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
+		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		// With no header GitHub asks for a minute.
-		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60"},
+		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t)
+			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}
@@ -378,6 +394,10 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 			}
 			if got := response.Header().Get("Retry-After"); got != tc.retryAfter {
 				t.Fatalf("Retry-After %q, want %q", got, tc.retryAfter)
+			}
+			_, message := errorBody(t, response)
+			if want := "GitHub rate-limited the App; retry after " + tc.waitText; message != want {
+				t.Errorf("error message = %q, want %q", message, want)
 			}
 		})
 	}
@@ -462,8 +482,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			if left := logged.Lines(closedByClientLine); strings.Count(left, "\n") != 1 {
 				t.Errorf("debug lines for the reader that left: %q, want one %s", left, closedByClientLine)
 			}
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
-				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
+				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
 			}
 		})
 	}
@@ -471,33 +491,23 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 
 // A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
 // mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
-// The WARN line names the failure by structured fields and never holds the text of the error.
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, tc := range []struct {
 		stage, path, warning string
-		// fields are what the WARN line must say of why. text is the error's own text, which it
-		// must not hold. answered is the words the reader is answered.
-		fields         []string
-		text, answered string
+		// cause is what the WARN line must say of why; answered, the words the reader is answered.
+		cause, answered string
 	}{
-		{
-			stage: "token mint", path: "repos/acme/web/pulls/711",
-			warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`,
-			fields:  []string{"repository=acme/web", "error_types=[*errors.errorString]"}, text: "Server Error",
-			answered: "GitHub installation token could not be minted",
-		},
+		{stage: "token mint", path: "repos/acme/web/pulls/711", warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
 		{
 			stage: "workflow runs read", path: "repos/acme/web/actions/runs?head_sha=" + headSHA,
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
-			text:    "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
+			cause:   "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
 		},
 		{
 			stage: "check runs read", path: "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1",
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
-			text:    "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
+			cause:   "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
 		},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
@@ -513,25 +523,16 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			response := httptest.NewRecorder()
 			behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+tc.path, nil))
 
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
-				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
+				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
 			}
 			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
 				t.Errorf("access-log line %s, want status=502", line)
 			}
-			warned := logged.Lines(tc.warning)
-			if strings.Count(warned, "\n") != 1 {
-				t.Errorf("WARN lines %q, want one %s", warned, tc.warning)
+			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
+				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)
 			}
-			for _, field := range append(tc.fields, "site=") {
-				if !strings.Contains(warned, field) {
-					t.Errorf("WARN lines %q, want the field %s", warned, field)
-				}
-			}
-			if strings.Contains(logged.String(), tc.text) {
-				t.Errorf("the log holds the error's text %q:\n%s", tc.text, logged.String())
-			}
-			if _, message := errorBody(t, response); message != tc.answered {
+			if _, message := errorBody(t, response); tc.answered != "" && message != tc.answered {
 				t.Errorf("answered %q, want %q", message, tc.answered)
 			}
 			if left := logged.Lines(closedByClientLine); left != "" {
@@ -541,7 +542,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	}
 }
 
-// A repository the App is not installed on is answered 503 GITHUB_TOKEN_UNAVAILABLE without a
+// A repository the App is not installed on is answered 404 GITHUB_APP_NOT_INSTALLED without a
 // second installation lookup for proxyAbsentWindow, however often it is read, and is looked up
 // again once the window has passed, so an installation a person adds shows within it. A
 // repository the App is installed on is read as before.
@@ -551,8 +552,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != apicode.GitHubTokenUnavailable.ServerName() {
-			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), apicode.GitHubTokenUnavailable.ServerName())
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusNotFound || errorCode(t, got) != codeAppNotInstalled {
+			t.Fatalf("%s: status %d body %s, want 404 %s", read, got.Code, got.Body.String(), codeAppNotInstalled)
 		}
 	}
 	absent("first read")

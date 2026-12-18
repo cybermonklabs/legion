@@ -58,27 +58,33 @@ func golden(t *testing.T, name string) string {
 }
 
 func TestRenderMatchesTheReferenceGolden(t *testing.T) {
+	t.Parallel()
 	text, err := placeholder().Render(header)
 	require.NoError(t, err)
 	require.Equal(t, golden(t, "authorization.golden"), text)
 }
 
 func TestStartScriptMatchesTheReferenceGolden(t *testing.T) {
+	t.Parallel()
 	script, err := placeholder().StartScript(header, []string{"-js", "--store_dir", "/data", "-m", "8222"}, "/tmp/nats-server.conf")
 	require.NoError(t, err)
 	require.Equal(t, golden(t, "start-script.golden"), script)
 }
 
-// lenientKeys are three strings nkeys.IsValidPublicUserKey accepts that are not a user public key
-// (U and 55 base32 characters with a valid checksum): the base32 decoder skips line breaks, nkeys
-// reads a key of any length, and it masks the prefix byte's low three bits. Each is built here with
-// a valid checksum, so only the shape refuses it.
+// lenientKeys are three strings nkeys v0.4's IsValidPublicUserKey accepts that are not a user
+// public key (U and 55 base32 characters with a valid checksum): its base32 decoder skips line
+// breaks, it reads a key of any length, and it masks the prefix byte's low three bits (v0.4.16
+// strkey.go:133-169, 235-238). nats-server 2.15.3 and older link it. nkeys v0.5.1, this module's,
+// refuses all three, and core refuses them by their shape whichever nkeys reads them. Each is built
+// here with a valid checksum, so only the shape refuses it.
 func lenientKeys(t *testing.T) map[string]string {
 	t.Helper()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	public, err := user.PublicKey()
 	require.NoError(t, err)
+	require.True(t, nkeys.IsValidPublicUserKey(public) && nkeysV04AcceptsUserKey(public),
+		"nkeys and the reading of nkeys v0.4 must both accept a user key nkeys makes")
 	short, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 16))
 	require.NoError(t, err)
 	masked := append([]byte{byte(nkeys.PrefixByteUser) | 1}, make([]byte, 32)...)
@@ -89,14 +95,28 @@ func lenientKeys(t *testing.T) map[string]string {
 		"a prefix byte with low bits": base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(masked),
 	}
 	for name, key := range keys {
-		require.True(t, nkeys.IsValidPublicUserKey(key), "nkeys must accept %s for the row to mean anything", name)
+		require.True(t, nkeysV04AcceptsUserKey(key), "nkeys v0.4 must accept %s for the row to mean anything", name)
 	}
 	return keys
 }
 
+// nkeysV04AcceptsUserKey reads key as nkeys v0.4.16's IsValidPublicUserKey does: base32 with no
+// padding, which skips line breaks and ignores the last letter's unused bits, at least four bytes,
+// a CRC-16/XMODEM little-endian in the last two, and the user prefix in the first byte's top five
+// bits.
+func nkeysV04AcceptsUserKey(key string) bool {
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(key)
+	if err != nil || len(raw) < 4 {
+		return false
+	}
+	n := len(raw)
+	return crc16XMODEM(raw[:n-2]) == binary.LittleEndian.Uint16(raw[n-2:]) &&
+		nkeys.PrefixByte(raw[0]&248) == nkeys.PrefixByteUser
+}
+
 // crc16XMODEM is the nkeys checksum, written out here so a test can build a key nkeys would make
-// no other way. It stays independent of core's own, which is unexported: lenientKeys checks every
-// key it builds against nkeys itself, so this copy is held to nkeys rather than to the code under
+// no other way. It stays independent of core's own, which is unexported: lenientKeys checks it
+// against a key nkeys itself makes, so this copy is held to nkeys rather than to the code under
 // test.
 func crc16XMODEM(data []byte) uint16 {
 	var crc uint16
@@ -114,6 +134,7 @@ func crc16XMODEM(data []byte) uint16 {
 }
 
 func TestValidateRefuses(t *testing.T) {
+	t.Parallel()
 	seed, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	rawSeed, err := seed.Seed()
@@ -123,6 +144,13 @@ func TestValidateRefuses(t *testing.T) {
 	accountKey, err := account.PublicKey()
 	require.NoError(t, err)
 	listenerKey := placeholder().Users[0].NKey
+	// The all-zero ed25519 key, of small order, spelled as nkeys writes a user key: canonical base32,
+	// the user prefix byte and a checksum that holds, so only nkeys' own check refuses it, as
+	// nats-server 2.15.4 does when it loads a configuration naming it.
+	smallOrder, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 32))
+	require.NoError(t, err)
+	require.True(t, nkeysV04AcceptsUserKey(string(smallOrder)), "the small-order key is not spelled as nkeys writes a key")
+	require.False(t, nkeys.IsValidPublicUserKey(string(smallOrder)), "nkeys takes the small-order key")
 
 	type row struct {
 		name   string
@@ -157,6 +185,7 @@ func TestValidateRefuses(t *testing.T) {
 		// The listener's key ends in O; the last character carries the checksum's high bits.
 		{"a key whose checksum fails", nkey(listenerKey[:55] + "A"), `users[0] "example-listener": nkey`},
 		{"a lower-case key", nkey(strings.ToLower(listenerKey)), `users[0] "example-listener": nkey`},
+		{"a key of small order", nkey(string(smallOrder)), `users[0] "example-listener": nkey`},
 		{"an empty publish allow", func(a *core.Authorization) { listener(a).Publish.Allow = nil }, `users[0] "example-listener": publish.allow`},
 		{"an empty subscribe allow", func(a *core.Authorization) { listener(a).Subscribe.Allow = []string{} }, `users[0] "example-listener": subscribe.allow`},
 		{"an empty entry", subscribe(""), `users[0] "example-listener": subscribe.allow[1]`},
@@ -197,6 +226,7 @@ func TestValidateRefuses(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
 			a := placeholder()
 			r.change(&a)
 			require.ErrorContains(t, a.Validate(), r.err)
@@ -210,6 +240,7 @@ func TestValidateRefuses(t *testing.T) {
 }
 
 func TestValidateAccepts(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name   string
 		change func(a *core.Authorization)
@@ -232,6 +263,7 @@ func TestValidateAccepts(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
 			a := placeholder()
 			r.change(&a)
 			require.NoError(t, a.Validate())
@@ -241,6 +273,7 @@ func TestValidateAccepts(t *testing.T) {
 
 // Render refuses a header line holding a line break; StartScript refuses it as configHeader.
 func TestRenderRefusesAHeaderLineWithALineBreak(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{"one\ntwo", "one\rtwo"} {
 		_, err := placeholder().Render([]string{"fine", line})
 		require.EqualError(t, err, "header[1] holds a line break; each header line is one comment line")
@@ -251,6 +284,7 @@ func TestRenderRefusesAHeaderLineWithALineBreak(t *testing.T) {
 }
 
 func TestRenderWithoutAFallbackOrAHeader(t *testing.T) {
+	t.Parallel()
 	a := placeholder()
 	a.NoAuthUser = ""
 	a.Users = a.Users[2:]
@@ -265,6 +299,7 @@ func TestRenderWithoutAFallbackOrAHeader(t *testing.T) {
 }
 
 func TestStartScriptRefusesAnEmptyPath(t *testing.T) {
+	t.Parallel()
 	_, err := placeholder().StartScript(header, nil, "")
 	requireInputError(t, err, "configPath", "configPath")
 	require.EqualError(t, err, "configPath is required with authorization: the start script writes the configuration there")
@@ -278,6 +313,7 @@ func TestStartScriptRefusesAnEmptyPath(t *testing.T) {
 // having no cluster authorization, leaves unauthenticated (:5368-5370). StartScript refuses each,
 // naming its index and the flag and never the value, which may be a password.
 func TestStartScriptRefusesArgumentsThatReplaceTheAuthorization(t *testing.T) {
+	t.Parallel()
 	rows := []struct{ arg, flag string }{
 		{"-c", "c"},
 		{"--c", "c"},
@@ -300,6 +336,7 @@ func TestStartScriptRefusesArgumentsThatReplaceTheAuthorization(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.arg, func(t *testing.T) {
+			t.Parallel()
 			script, err := placeholder().StartScript(header, []string{"-js", row.arg, "value"}, "/tmp/nats-server.conf")
 			require.Empty(t, script)
 			requireInputError(t, err, "serverArgs", "serverArgs[1] sets nats-server's -"+row.flag+",")
@@ -313,6 +350,7 @@ func TestStartScriptRefusesArgumentsThatReplaceTheAuthorization(t *testing.T) {
 // A flag whose name only begins like one of those is another flag, and a value is not a flag. A
 // cluster name opens no route on its own.
 func TestStartScriptAcceptsOtherArguments(t *testing.T) {
+	t.Parallel()
 	args := []string{"-js", "-cluster_name", "example", "--cluster_advertise", "example", "--users_file", "-m", "8222", "c", "config", "cluster"}
 	_, err := placeholder().StartScript(header, args, "/tmp/nats-server.conf")
 	require.NoError(t, err)
@@ -323,6 +361,7 @@ func TestStartScriptAcceptsOtherArguments(t *testing.T) {
 // nats-server on PATH records the arguments it was given. The path holds a space and a quote, so
 // it reaches the shell only through quoting.
 func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o755))

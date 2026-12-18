@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -159,12 +158,11 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.IssueClaimed, 0, func(name string) any {
-			return issueClaimedError{
-				Claim: &conflict.claim,
-				Code:  name,
-				Error: conflict.Error(),
-			}
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{
+			Claim: &conflict.claim,
+			Code:  code,
+			Error: conflict.Error(),
 		})
 		return
 	}
@@ -212,9 +210,7 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			slog.Warn("dispatch: the Envoy listener did not say whether a claim's holder is live", apirefusal.LogFields(err)...)
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say whether %s is still working", claimHolder(holder.Actor, ""))
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
 	}
@@ -470,10 +466,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 // claimEvent is the issue.claimed or issue.released record: what the claim became, whose claim
-// it replaced or cleared, and why.
+// it replaced or cleared, why, and the issue's ancestors, which the caller read in the write's
+// own transaction with issueAncestors.
 func claimEvent(
 	eventType string, key string, actor model.Actor, after model.Issue,
-	previous *model.IssueClaim, reason string,
+	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
 	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
 		Key:          key,
@@ -483,6 +480,7 @@ func claimEvent(
 		Claim:        after.Claim,
 		Previous:     previous,
 		Reason:       reason,
+		Ancestors:    ancestors,
 	})
 }
 
@@ -609,10 +607,10 @@ func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 // held across one. A decision the judgement cannot make is errHolderUnjudged, which this
 // reports as errStaleResolution once the rollback has run, for the cycle to redo.
 //
-// Everything it reads - the issue, the Legion-managed walk, the moment the claim is stamped
-// with - is read before its first write, so the transaction holds a transaction id only for the
-// claim's update, the event's append and the commit, which go to the server as one batch
-// (INFRA-636). The issue the answer and the event's payload carry is the read issue with the
+// Everything it reads - the issue, the Legion-managed walk, the issue's ancestors, the moment the
+// claim is stamped with - is read before its first write, so the transaction holds a transaction
+// id only for the claim's update, the event's append and the commit, which go to the server as one
+// batch. The issue the answer and the event's payload carry is the read issue with the
 // claim this write gives it, not a second read of the row: a claim change moves nothing else in
 // the row, and every other writer of the row takes the issue's owner lock, which this
 // transaction holds. Only updated_at can move under a writer that takes the row alone, so it
@@ -670,6 +668,13 @@ func (s *server) claimWrite(
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			return claimApplied{}, err
 		}
+		// The event names the issue's ancestors, as issue.created, issue.updated and issue.closed do
+		// (newIssueEventPayload). A claim moves no parent_key, and the walk reads the chain as it
+		// stands in this transaction, before the write, so it takes no transaction id either.
+		ancestors, err := issueAncestors(ctx, tx, before)
+		if err != nil {
+			return claimApplied{}, err
+		}
 		var claim *model.IssueClaim
 		if change.holder != nil {
 			claim = &model.IssueClaim{Actor: *change.holder, At: now}
@@ -678,7 +683,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason)
+		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -817,12 +822,11 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ClaimContended, 0, func(name string) any {
-		return issueClaimedError{
-			Claim: current,
-			Code:  name,
-			Error: message,
-		}
+	code, status := refusalPair(r, apicode.ClaimContended)
+	WriteJSON(w, status, issueClaimedError{
+		Claim: current,
+		Code:  code,
+		Error: message,
 	})
 }
 

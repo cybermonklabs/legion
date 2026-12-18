@@ -1,11 +1,5 @@
 package textcheck
 
-//ci:reads **/*.go !**/node_modules/** !**/vendor/** TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram walks the repository from ../../../.. and parses every .go file, test files and testdata files included
-//ci:reads .github/**/*.go TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram walks dot directories outside packages/envoy, reading Go source under .github
-//ci:reads packages/envoy/go.mod TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy
-//ci:reads packages/envoy/go.sum TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy
-//ci:reads go.work TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy under the workspace go.work
-
 import (
 	"bytes"
 	"encoding/json"
@@ -28,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // supportEntryKind names the role of an entry in the committed support list.
@@ -100,66 +96,6 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/copylockorder",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/decisionblock",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/eventinsert",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/fixtureimports",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/indexwriters",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/internal/program",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/keyedwrite",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/projectionwrites",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/specwriter",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/storewriters",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
-	},
-	{
-		kind:   entryTestSupport,
-		entry:  "internal/lint/v2rawquery",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
-	},
-	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
@@ -196,8 +132,13 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
-		entry:  "cmd/code-rules",
-		reason: "The code-rule analyzers' vettool, which CI's code-rules job runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
+		entry:  "internal/testnats/cmd/fixturebuckets",
+		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/refillrig",
+		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
 		kind:   entryKeptImport,
@@ -214,7 +155,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/dispatch/githubapp/githubapptest",
+	"internal/githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -431,7 +372,14 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"./...",
 	}
 	cmd := exec.Command("go", args...)
-	cmd.Dir = cfg.moduleDir
+	// Under Bazel the module's directory is its runfiles copy, whose files are links, and go:embed
+	// refuses a link, so go list runs in the checkout's copy (testcheckout.Path); a fixture
+	// module's directory is absolute and stays as it is.
+	dir, err := testcheckout.Path(cfg.moduleDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("find the checkout's copy of %s: %w", cfg.moduleDir, err)
+	}
+	cmd.Dir = dir
 	overrides := append([]string{
 		"CGO_ENABLED=0",
 		"GOOS=linux",

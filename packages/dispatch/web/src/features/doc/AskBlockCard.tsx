@@ -8,11 +8,12 @@ import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shel
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
   type AskBlockHost,
@@ -33,7 +34,7 @@ export interface AskBlockCardProps {
    *  them. */
   inBody: boolean;
   /** Called once the server has recorded the reader's answer from this block. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** The project document holding the block, for an ask that has no issue to be referenced
    *  under; an issue document's asks carry their `issue_key`. */
   owner: DocumentOwner | undefined;
@@ -43,11 +44,12 @@ export interface AskBlockCardProps {
    *  version reads its own attributes only, so a later withdrawal never appears on it. */
   rowResolution: boolean;
   /** The server's read of the ask the block shows, keyed by its block id: its own ask, or a
-   *  copy's source, from the owner's asks (`servedAskOf`) or, for a copy whose source they do not
-   *  list, from what the live text answers for the block in its asks (`liveAskOf`). The block's
-   *  state, answer, answerer, time and a copy's source are read from it, since the answer is held
-   *  on the ask alone; without it the block's own attributes are read, as a text body and a
-   *  version that holds them carry them, and a block that records no state reads as open. */
+   *  copy's source, the ask of the owner's asks the live text names as its source
+   *  (`servedAskOfBlock`), or, for a copy whose source they do not list, what the live text
+   *  answers for the block in its asks (`liveAskOf`). The block's state, answer, answerer, time
+   *  and a copy's source are read from it, since the answer is held on the ask alone; without it
+   *  the block's own attributes are read, as a text body and a version that holds them carry
+   *  them, and a block that records no state reads as open. */
   served?: ServedAsk;
 }
 
@@ -211,9 +213,9 @@ const COPY_STATE_LABELS: Record<string, string> = {
 };
 
 /** Where a copied block is answered: the document its source ask is on, linked at the block,
- * and the source's state there, both read from the server's read of that ask (`servedAskOf`),
- * or from the block's attributes on a version that records them. The document's reference is
- * the server's, read whatever the length of its name. */
+ * and the source's state there, both read from the server's read of that ask
+ * (`servedAskOfBlock`), or from the block's attributes on a version that records them. The
+ * document's reference is the server's, read whatever the length of its name. */
 function CopiedFromLink({
   blockId,
   copied,
@@ -263,12 +265,14 @@ function AttributeRecord({
     <div className="mt-3 space-y-2" data-dispatch-ask-record="">
       {/* The block's own attributes, read from the document's text: where the server has indexed
           the block into an ask, that ask is the record a `#id` in an option resolves against, as
-          on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
+          on its own card; a block with no ask row behind it has none, and its `#id`s stay text.
+          The ask names the document its block stands on, whose map a `#id` reads with no read
+          of the ask's own (`TextSource.document`). */}
       <AskOptionList
         options={facts.options}
         rowClassName={surfaceBg}
         selected={facts.selected}
-        source={textSourceOf("ask", ask?.id, ask?.issue_key)}
+        source={ask === undefined ? undefined : askTextSource(ask)}
       />
       {otherText === "" ? null : (
         <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>

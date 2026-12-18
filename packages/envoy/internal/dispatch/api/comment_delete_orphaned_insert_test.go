@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // R3 of dispatch://INFRA-1523: a delete leaves no part of the post's body readable, and an insert
@@ -27,7 +26,7 @@ func TestDeletingAnOrphanedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, words+" ")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",

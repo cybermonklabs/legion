@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -51,9 +49,8 @@ const (
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
-	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
+	// (lockProjectIssueDependencies) and the deployment's own issue dependencies'
+	// (lockDeploymentIssueDependencies). The second key is the listening connection's
 	// backend pid, which no other live connection has, so two processes' keys never meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
@@ -75,9 +72,9 @@ const (
 	testHookPartBytes = 7900
 	// testHookMaxCallBytes bounds a call's encoding. Only a published frame is long, and it is at
 	// most maxJSONRequestBytes (publishAgentStreamFrame); json.Marshal writes at most six bytes
-	// for each byte of it (a control character's \u00XX), and the call's other fields - a hook
-	// name, a session uuid, an `as` form - fit in the kilobyte beside it.
-	testHookMaxCallBytes = 6*maxJSONRequestBytes + 1024
+	// for each byte of it (a control character's \u00XX). The cursor can expand by the same
+	// factor. The rest of the call's fields fit in the kilobyte beside them.
+	testHookMaxCallBytes = 6*(maxJSONRequestBytes+contracts.AgentStreamHistoryCursorBytes) + 1024
 	// testHookMaxParts is the most parts a call can be split into: every part but the last
 	// carries at least testHookPartBytes-3 bytes, since splitTestHookCall moves a cut back to a
 	// character boundary, at most three bytes. A notification naming more is no call any
@@ -93,13 +90,13 @@ const (
 	hookPublishFrame      = "agents.publish"
 )
 
-// testHookCall is one hook and its own arguments: for hookPublishFrame the session, the `as` form
-// ("replay", "drop", "responder", or empty for a live frame) and the frame, or for the responder
-// form whether the session answers.
+// testHookCall is one hook and its arguments. The publish hook carries a session, an `as`
+// form and the frame. History takes a `before` cursor. Responder takes a boolean.
 type testHookCall struct {
 	Hook       string `json:"hook"`
 	Session    string `json:"session,omitempty"`
 	As         string `json:"as,omitempty"`
+	Before     string `json:"before,omitempty"`
 	Frame      string `json:"frame,omitempty"`
 	Responding bool   `json:"responding,omitempty"`
 }
@@ -254,8 +251,7 @@ func (f *testHookFanout) heard(payload string) {
 	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
 	var call testHookCall
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
-		slog.Warn("dispatch: a test-hook call could not be read", append([]any{"process", int(key)}, apirefusal.LogFields(err)...)...)
-		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call")
+		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
 	} else {
 		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
 		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
@@ -268,7 +264,7 @@ func (f *testHookFanout) heard(payload string) {
 func (f *testHookFanout) acknowledge(ack testHookAck) {
 	payload, err := json.Marshal(ack)
 	if err == nil && len(payload) > testHookPartBytes {
-		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed,
+		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED",
 			fmt.Sprintf("process %d answered the hook %d with a body too long for a notification", ack.Key, ack.Status))
 		payload, err = json.Marshal(ack)
 	}
@@ -309,8 +305,7 @@ func (f *testHookFanout) acknowledged(payload string) {
 func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []byte) {
 	encoded, err := json.Marshal(call)
 	if err != nil {
-		slog.Warn("dispatch: a test-hook call could not be encoded", apirefusal.LogFields(err)...)
-		return testHookFailure(apicode.TestHookFailed, "the call could not be encoded")
+		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "encode the call: "+err.Error())
 	}
 	id := rand.Text()
 	parts := splitTestHookCall(id, string(encoded))
@@ -343,7 +338,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	}
 
 	timedOut := func(missing []int32) (int, []byte) {
-		return testHookFailure(apicode.TestHookTimeout,
+		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
 			fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
 				testHookTimeout, joinKeys(missing)))
 	}
@@ -450,11 +445,10 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 		f.mu.Lock()
 		own := f.key
 		f.mu.Unlock()
-		return testHookFailure(apicode.TestHookTimeout,
+		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
 			fmt.Sprintf("%s within %v (lock key %d)", what, testHookTimeout, own))
 	}
-	slog.Warn("dispatch: a test-hook call was not answered", append([]any{"what", what}, apirefusal.LogFields(err)...)...)
-	return testHookFailure(apicode.TestHookUnavailable, what)
+	return testHookFailure(http.StatusServiceUnavailable, "TEST_HOOK_UNAVAILABLE", what+": "+err.Error())
 }
 
 // testHookOK is the body the test hooks that only report success answer: the live-socket
@@ -477,7 +471,9 @@ func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, c
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})
 		return
 	}
-	apirefusal.Relay(w, r, status, body)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
 
 // runTestHook is a hook's local action on this process, answering 200 or the status and body a
@@ -495,15 +491,21 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			s.writeHandlerError(answer, nil, err)
 			return answer.status, answer.body.Bytes()
 		}
+		// Every browser reset waits for this hook before clearing the test database.
+		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
+			memory.ResetAnswers()
+		}
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {
-			return testHookFailure(apicode.StreamUnavailable,
+			return testHookFailure(http.StatusServiceUnavailable, "STREAM_UNAVAILABLE",
 				"a process's relay takes frames from sessions, not from a test hook")
 		}
 		switch call.As {
 		case "replay":
 			memory.SetReplay(call.Session, agentstream.Frame(call.Frame))
+		case "history":
+			memory.SetHistory(call.Session, call.Before, agentstream.Frame(call.Frame))
 		case "drop":
 			memory.Drop(call.Session)
 		case "responder":
@@ -512,15 +514,15 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			memory.Publish(call.Session, agentstream.Frame(call.Frame))
 		}
 	default:
-		return testHookFailure(apicode.TestHookFailed, "a process does not know the hook "+call.Hook)
+		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "a process does not know the hook "+call.Hook)
 	}
 	return http.StatusOK, nil
 }
 
-// testHookFailure is the status and body writeError writes for code under /api/v1, rendered with
-// no response writer, since a peer's acknowledgement carries them and no request (apirefusal.Render).
-func testHookFailure(code apicode.Code, message string) (int, []byte) {
-	return apirefusal.Render(apirefusal.V1, code, message)
+// testHookFailure is the status and body writeError writes.
+func testHookFailure(status int, code, message string) (int, []byte) {
+	body, _ := json.Marshal(errorBody{Code: code, Error: message})
+	return status, body
 }
 
 // splitTestHookCall splits encoded into the payloads of its notifications, each

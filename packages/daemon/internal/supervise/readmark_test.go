@@ -20,6 +20,7 @@ import (
 // agent refusing in a turn of its own never saw this prompt, and one refused with no turn running
 // did not run at all.
 func TestOnlyTheTurnBoundLeavesTheTaskMarkedAsRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		refuse func(h *harness, delivery string)
@@ -71,6 +72,7 @@ func TestOnlyTheTurnBoundLeavesTheTaskMarkedAsRead(t *testing.T) {
 // the agent may have read though its prompt never ran. A completion from whatever turn follows
 // would then be attributed to it.
 func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -122,6 +124,7 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 // the fallback would otherwise hand that tester a look it has not begun to serve. The rows below
 // hold the run and the entry to what they answer today, which this must not move.
 func TestTheRunAClaimServes(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	opened := time.Date(2026, 9, 20, 8, 0, 0, 0, time.UTC)
 	look := CheckLook{Look: 2, OpenedAt: opened}
@@ -220,8 +223,8 @@ func TestTheRunAClaimServes(t *testing.T) {
 			if got := tc.claim.ServingRun(); got != tc.serving {
 				t.Fatalf("ServingRun() = %d, want %d", got, tc.serving)
 			}
-			if got := tc.claim.ServingEntry(); got != tc.entry {
-				t.Fatalf("ServingEntry() = %d, want %d", got, tc.entry)
+			if got := tc.claim.ServingEntry(tc.claim.Role); got != tc.entry {
+				t.Fatalf("ServingEntry(%q) = %d, want %d", tc.claim.Role, got, tc.entry)
 			}
 			if got := tc.claim.ServingCheck(); got != tc.look {
 				t.Fatalf("ServingCheck() = %+v, want %+v", got, tc.look)
@@ -241,6 +244,7 @@ func TestTheRunAClaimServes(t *testing.T) {
 // runs that changes which report the claim's worker makes. An operator's task, which carries
 // neither, leaves both alone.
 func TestTheRetroRunAClaimServes(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	opened := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 	look := CheckLook{Look: 2, OpenedAt: opened}
@@ -285,9 +289,15 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 			retro: 4,
 		},
 		{
-			name: "a phase task on a claim left serving a retro: the retro goes with the phase work",
+			name: "a phase task, whose turn is running, on a claim left serving a retro: the retro goes with the phase work",
 			claim: Claim{ServingGeneration: 5, ServingRetroRun: 5, Pending: &Delivery{
 				Generation: 6, Entry: 6, Phase: phase.Testing, DeliveredAt: at, ConfirmedAt: at}},
+		},
+		{
+			name: "a phase task queued behind a retro's turn: the retro's marker stands, the phase task is not taken yet",
+			claim: Claim{ServingGeneration: 5, ServingRetroRun: 5, Pending: &Delivery{
+				Generation: 5, Entry: 6, Phase: phase.Implementing, DeliveredAt: at}},
+			retro: 5,
 		},
 		{
 			name: "a look's task, whose turn is running, on a claim left serving a retro: the look takes the retro back",
@@ -331,6 +341,7 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 // it names: that prompt never ran, so the mark it set goes. The running turn's confirmation, and
 // the run it is working, stand.
 func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -385,6 +396,7 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 // own acknowledgement would then read as stale, the task would be prompted a third time, and the
 // turn that ran it would have nothing to retire it.
 func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -414,6 +426,7 @@ func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 // after that acknowledgement, it must not clear the mark the acknowledgement set: a first task
 // whose turn then starts late would have its completion attributed to no run.
 func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -444,6 +457,7 @@ func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *tes
 // acknowledgement takes the mark over, so the old prompt's refusal names a prompt that no longer
 // holds it; a relaunch itself leaves the mark alone.
 func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -480,6 +494,7 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 // confirmation of it (refused). The given-up prompt's refusal is what says that turn was not its
 // own, and it takes the confirmation back with the mark.
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		identity bool
@@ -561,6 +576,7 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 // will take the task back a second time. A busy refusal leaves the task unconfirmed, so the end of
 // the notice's turn that confirmed it does not retire it as served; it is sent again instead.
 func TestABusyRefusalWhoseWriteFailsLeavesTheTaskToBeSentAgain(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -585,6 +601,7 @@ func TestABusyRefusalWhoseWriteFailsLeavesTheTaskToBeSentAgain(t *testing.T) {
 // even when the write recording that fails: a claim serving no run must not have a completion
 // credited to a task it refused (ServingRun).
 func TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})

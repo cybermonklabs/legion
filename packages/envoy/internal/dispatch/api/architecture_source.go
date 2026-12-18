@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -73,7 +71,7 @@ func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	slog.Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
+	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -132,7 +130,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -225,51 +223,25 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err, owner+"/"+name, branch)
+		return 0, sourceAccessError(err)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err, owner+"/"+name, branch)
+		return 0, sourceAccessError(err)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err, owner+"/"+name, branch)
+		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
 }
 
 // sourceAccessError is err as checkSourceAccess answers it: 409 SOURCE_ACCESS for a failure the
-// caller must act on, and any other error as it is. The message is Dispatch's own words for the
-// sentinel the error is (githubAccessWords) and the repository and branch the request named,
-// and holds no word of err: an error wrapped beside a sentinel is GitHub's.
-func sourceAccessError(err error, repo, branch string) error {
-	if words := githubAccessWords(err); words != "" {
-		return errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+// caller must act on, and any other error as it is.
+func sourceAccessError(err error) error {
+	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
+		return errorf(apicode.SourceAccess, "%s", err.Error())
 	}
 	return err
-}
-
-// sourceAccessMessage is the sentence of 409 SOURCE_ACCESS: why Dispatch cannot read branch of repo.
-func sourceAccessMessage(words, repo, branch string) string {
-	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
-}
-
-// githubAccessWords is Dispatch's own words for the first of the four failures of GitHub access
-// that a person fixes (githubapp.ErrNoAppKey, ErrNoInstallation, ErrNoContentsRead and
-// ErrNoBranch) that err is, and "" where it is none of them. The words are constants, equal to
-// the sentinels' texts: a sentinel wrapped beside an upstream error (architecture.IsAccessFailure
-// reads the chain with errors.Is) puts none of that error's text in them.
-func githubAccessWords(err error) string {
-	switch {
-	case errors.Is(err, githubapp.ErrNoAppKey):
-		return "the app has no private key configured"
-	case errors.Is(err, githubapp.ErrNoInstallation):
-		return "the GitHub App is not installed"
-	case errors.Is(err, githubapp.ErrNoContentsRead):
-		return "the installation lacks Contents: read"
-	case errors.Is(err, githubapp.ErrNoBranch):
-		return "the branch does not exist"
-	}
-	return ""
 }
 
 // deleteArchitectureSource removes the source and, in the same transaction, the model it
@@ -293,7 +265,7 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 // does not have.
 func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -346,7 +318,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -363,7 +335,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		// the model or GitHub, is what broke.
 		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, r, apicode.SourceAccess, sourceAccessMessage(githubAccessWords(err), repo, source.Branch))
+		writeError(w, r, apicode.SourceAccess, err.Error())
 	default:
 		WriteJSON(w, http.StatusOK, source)
 	}
@@ -398,7 +370,7 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	slog.Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
+	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -443,26 +415,9 @@ func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo strin
 	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
 }
 
-// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository,
-// and names the repository by its new name where a rename pair renames it away
-// (renamedOwnerName). So a save stores no old name, its access check reads the repository by
-// the name GitHub answers for, and a removal or a sync under the old name reaches the source the
-// boot's pass moved to the new name.
-func (s *server) sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	owner, name, err = parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-	if err != nil {
-		return "", "", err
-	}
-	owner, name = s.renamedOwnerName(owner, name)
-	return owner, name, nil
-}
-
-// renamedOwnerName is owner/name under its new name where a rename pair renames it away
-// (refs.Renames.Canonical), split again into owner and name. Every name of a pair is an
-// `owner/name`, so the new name splits as the old one does.
-func (s *server) renamedOwnerName(owner, name string) (string, string) {
-	renamedOwner, renamedName, _ := strings.Cut(s.deps.Renames.Canonical(owner+"/"+name), "/")
-	return renamedOwner, renamedName
+// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository.
+func sourcePathRepo(r *http.Request) (owner, name string, err error) {
+	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
 
 // parseSourceRepo reads raw, trimmed of the space around it, as a repository GitHub could hold, in

@@ -3,18 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -41,12 +38,11 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route string
 	cut   asof.Cut
-	// req is the request the answer serves (serve), which refuse hands to the refusal's writer.
-	req *http.Request
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
-	// which panics in a test. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
-	// replaces it, so that it sees the answer the writer gives in a server.
-	misnamed func(route string, err error)
+	// which panics only in an opted-in test binary.
+	// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed replaces it, so that it sees the
+	// answer the writer gives in a server.
+	misnamed func(route, problem string)
 
 	// mu guards members, decided and refused, which a handler's own goroutines can reach through
 	// leaveOut.
@@ -79,7 +75,6 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 // serve runs next under the answer's cut, behind the answer, and ends the answer once next
 // returns (finish).
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
-	a.req = r
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	next(a, r.WithContext(ctx))
 	a.finish()
@@ -114,36 +109,39 @@ func (a *pastAnswer) leave(members []string) {
 	}
 	a.mu.Unlock()
 	if decided {
-		a.misnamed(a.route, fmt.Errorf("it leaves out %s after it wrote the answer's status", strings.Join(members, ", ")))
+		a.misnamed(a.route, "it leaves out "+strings.Join(members, ", ")+" after it wrote the answer's status")
 	}
 }
 
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
 // for its route, that cannot be taken out of the answer, or that the handler names after the
-// answer's status was decided: a programming error, err. In a test it fails the test, by a panic
-// in the handler. In a server it is logged (logMisnamedAbsent), and the writer refuses the answer
-// (refuse, finish): it sends none of the handler's body, which can hold the present value of a
-// member that the records at the cut do not give.
-func misnamedAbsent(route string, err error) {
-	if testing.Testing() {
-		panic("dispatch: the past-time answer of " + route + " is wrong: " + err.Error())
+// answer's status was decided: a programming error. An opted-in test binary panics in the
+// handler. A server logs it, and the writer refuses the answer (refuse, finish): it sends none
+// of the handler's body, which can hold the present value of a member that the records at the
+// cut do not give.
+func misnamedAbsent(route, problem string) {
+	if misnamedAbsentPanics {
+		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
 	}
-	logMisnamedAbsent(route, err)
-}
-
-// logMisnamedAbsent is the ERROR line of a past-time answer that is refused for a member it may not
-// leave out: the route and the class of err (apirefusal.LogFields), and no word of err, whose text
-// can name a member of the answer.
-func logMisnamedAbsent(route string, err error) {
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
-		append([]any{"route", route}, apirefusal.LogFields(err)...)...)
+		"route", route, "problem", problem)
 }
 
-// refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
-// and the members left out, which only an answer names, and the headers that the handler sets to
-// describe its body, which the 500 does not carry.
+// misnamedAbsentPanics reports whether misnamedAbsent panics: false in servers; set by
+// PanicOnMisnamedAbsentForTest.
+var misnamedAbsentPanics bool
+
+// PanicOnMisnamedAbsentForTest makes a misnamed past-time answer panic rather than log and
+// refuse the answer. A linking test binary calls it from its TestMain, or from an external test
+// package's init where its TestMain cannot import api, before tests or server copies run.
+func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
+
+// refusedAnswerHeaders describe the answer that refuse replaces with its 500, not the 500.
+// They name the cut, omitted members, and other properties of that answer.
+// Dispatch-Document-Retired names the document's retirement state at the cut (getArtifact).
 var refusedAnswerHeaders = []string{
 	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
+	contracts.DispatchDocumentRetiredHeader,
 	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "ETag",
 }
 
@@ -161,7 +159,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, a.req, apiV1, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, apiV1, apicode.InternalError, 0, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler
@@ -205,7 +203,7 @@ func (a *pastAnswer) WriteHeader(status int) {
 		return
 	}
 	if err := asof.WriteHeaders(a.Header(), a.route, a.cut, members); err != nil {
-		a.misnamed(a.route, err)
+		a.misnamed(a.route, err.Error())
 		a.refuse()
 		return
 	}
@@ -301,7 +299,7 @@ func (a *pastAnswer) finish() {
 	}
 	body, err := asof.OmitAbsent(a.held.Bytes(), a.members)
 	if err != nil {
-		a.misnamed(a.route, err)
+		a.misnamed(a.route, err.Error())
 		a.refuse()
 		return
 	}

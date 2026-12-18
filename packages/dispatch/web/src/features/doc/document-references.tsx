@@ -5,8 +5,10 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
@@ -14,6 +16,8 @@ import { useNavigate } from "react-router-dom";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
+import { useFirstWaveMounted } from "../refs/reference-reads-together";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -30,6 +34,7 @@ import {
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { useTextReferences } from "../refs/useTextReferences";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
 
 /**
@@ -166,8 +171,20 @@ export function DocumentReferences({
   // not in.
   const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
+  // How many times the editor has reported its candidates, and the report the rendered titles
+  // were drawn from: the page's reads are let go once the titles of the editor's last report have
+  // mounted (below). They are counted only until then (`opened`): letting the reads go a second
+  // time does nothing, so a later report that names the same candidates renders nothing.
+  const reports = useRef(0);
+  const opened = useRef(false);
+  const [drawnReport, setDrawnReport] = useState(0);
+  const firstWaveMounted = useFirstWaveMounted();
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
+    if (!opened.current) {
+      reports.current += 1;
+      setDrawnReport(reports.current);
+    }
     setOffered((current) =>
       current.length === keys.length &&
       current.every(
@@ -291,9 +308,23 @@ export function DocumentReferences({
     editor?.setReferences(references);
     return () => editor?.setReferences(null);
   }, [editor, references]);
+  // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
+  // the titles of every candidate it reported have mounted, so the link titles, the reads of the
+  // ask blocks drawn while it built and the key and question-map reads of its text go in one
+  // flush (`ReadTogether`). The editor reports its candidates as it is handed the
+  // references (the effect above), and a report renders the titles it names in the next commit,
+  // whose children subscribe before this effect runs; a document with no candidate reports none,
+  // and its reads go at once. The titles a `#id` or a shortened id resolves to mount once the map
+  // or the graph read answers, which `useTextReferences` and `useWholeRouteRead` hold the page's
+  // last request for, so they join it.
+  useEffect(() => {
+    if (editor === undefined || drawnReport !== reports.current) return;
+    opened.current = true;
+    firstWaveMounted?.();
+  }, [drawnReport, editor, firstWaveMounted]);
 
-  // One mount per reference, since a title is a query of its own; a reference two candidates
-  // write differently is read once.
+  // One mount per reference, since a title is a query of its own, read through the page's reads
+  // where the page gathers them; a reference two candidates write differently is read once.
   const read = useMemo(() => {
     const distinct = new Map<string, DispatchReferenceRoute>();
     for (const { reference, route } of resolved) {
@@ -335,22 +366,20 @@ function dispatchHrefOf(anchor: Element): string | null {
 export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      // A modifier click (open in new tab/window) or a drag-selection that happens to end
-      // on the link should reach the browser/editor's own handling, not steal the click.
-      const modified = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-      if (event.button !== 0 || modified) {
-        return;
-      }
+      // Leave modified clicks and clicks that end a text selection to the browser or editor.
+      if (!isPlainClick(event.nativeEvent)) return;
       const selection = window.getSelection();
       if (selection !== null && !selection.isCollapsed) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
+      if (anchor === null || !opensInThisTab(anchor)) return;
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
-      const target = anchor === null ? null : dispatchHrefOf(anchor);
+      const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
       if (route === undefined) {
         return;
@@ -369,10 +398,11 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
         return;
       }
       const href = referenceHref(route);
-      if (href !== undefined) {
-        navigate(href);
-      }
+      if (href === undefined) return;
+      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, anchor, href))
+        return;
+      navigate(href);
     },
-    [navigate, queryClient]
+    [navigate, queryClient, workspace]
   );
 }

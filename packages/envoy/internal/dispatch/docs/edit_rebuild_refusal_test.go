@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-// An edit's rebuild (rebuildWrite) refuses wherever a room of the document may be open, as an
+// An edit's rebuild (rebuildUpload) refuses wherever a room of the document may be open, as an
 // upload's does (TestAnUploadsRebuildRefusesWhereARoomMayBeOpen), in the edit's own words: the
 // refusal says "edit" and names the step that cause calls for for an edit, and the stored history
 // stays as it was. With no room anywhere it stores the seed as the document's whole history and the
 // replaced history's clients as retired, and drops the write's record of the text it inserted,
-// which names the replaced history's client and clocks. Each attempt calls rebuildWrite on a small
+// which names the replaced history's client and clocks. Each attempt calls rebuildUpload on a small
 // document inside a joined write; it does not weigh the live state against the cap, its caller
 // does.
 func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
@@ -31,11 +31,11 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 		}
 	}
 
-	gone := liveProcess(t, service, service.buildCommit)
+	gone := registerProcess(t, service.store, service.buildCommit)
 	_, err := attemptEditRebuild(service, artifactID, func() {})
 	refused("a live process that is no member", err, roomUnanswered, editAfterAnswer)
 	gone()
-	gone = liveProcess(t, service, service.buildCommit+"-next")
+	gone = registerProcess(t, service.store, service.buildCommit+"-next")
 	_, err = attemptEditRebuild(service, artifactID, func() {})
 	refused("a live process of another build", err, roomOtherBuild, editAfterDeploy)
 	gone()
@@ -65,7 +65,7 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	}
 }
 
-// attemptEditRebuild calls rebuildWrite, for an edit, on artifactID's document inside a joined
+// attemptEditRebuild calls rebuildUpload, for an edit, on artifactID's document inside a joined
 // write of service, after a cold read of it, and runs meanwhile between that read and the
 // rebuild. The write carries a record of inserted text, as an edit's batch leaves one
 // (recordInsertedText); kept is what it carries once the rebuild has returned.
@@ -83,7 +83,7 @@ func attemptEditRebuild(service *Service, artifactID string, meanwhile func()) (
 		}
 		op.write.loss = &lossCheck{client: op.write.clientID}
 		op.capRebuild = capRebuildEdit
-		_, _, err = service.rebuildWrite(ctx, &op, valid.Node())
+		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
 		kept = op.write.loss
 		return err
 	})

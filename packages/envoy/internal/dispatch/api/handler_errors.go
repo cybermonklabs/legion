@@ -2,18 +2,21 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,26 +71,34 @@ type editPreconditionCurrent struct {
 }
 
 // editPreconditionError is the 409 PRECONDITION_FAILED body every document write answers a
-// precondition the document no longer meets.
+// precondition the document no longer meets. UnguardedBlocks is, for an edit under a block guard
+// that would remove blocks the guard does not cover, each of them with the token it carries now
+// (docs.ErrPreconditionFailed.Unguarded): a token to compare with the token the caller's own read
+// listed, never one to send, and Error says how to answer it (docs.unguardedReason). It is absent
+// from every other refusal.
 type editPreconditionError struct {
-	Code       string                           `json:"code"`
-	Current    editPreconditionCurrent          `json:"current"`
-	Error      string                           `json:"error"`
-	Mismatches []model.EditPreconditionMismatch `json:"mismatches"`
+	Code            string                           `json:"code"`
+	Current         editPreconditionCurrent          `json:"current"`
+	Error           string                           `json:"error"`
+	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
+	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
-// editPreconditionBody reads that body off the refusal: the live document token, the block
-// tokens the write found, and the mismatches that named them. Its code is the writer's to name
-// (writeEditPrecondition), under the version the request is answered in. The version is the
-// caller's to fill in, since the write reads no version rows: an edit's refusal names none, and an
-// upload's names the number it read beside its write and adds the sentence saying where a current
-// token is printed (writeUploadDocumentError).
-func editPreconditionBody(failed *docs.ErrPreconditionFailed) editPreconditionError {
-	return preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
+// editPreconditionBody reads that body off the refusal, with the name and status r's version
+// answers PRECONDITION_FAILED with: the live document token, the block tokens the write found,
+// the mismatches that named them, and, as UnguardedBlocks, the blocks the edit would remove that
+// its guard does not cover (docs.ErrPreconditionFailed.Unguarded). The version is the caller's to
+// fill in, since the write reads no version rows: an edit's refusal names none, and an upload's
+// names the number it read beside its write and adds the sentence saying where a current token is
+// printed (writeUploadDocumentError).
+func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
+	body, status := preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+	body.UnguardedBlocks = failed.Unguarded
+	return body, status
 }
 
-// preconditionBody is the answer shared by document edits and file uploads, with no code yet.
-func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) editPreconditionError {
+// preconditionBody is the versioned answer shared by document edits and file uploads.
+func preconditionBody(r *http.Request, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (editPreconditionError, int) {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -96,20 +107,13 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 			})
 		}
 	}
+	code, status := refusalPair(r, apicode.PreconditionFailed)
 	return editPreconditionError{
+		Code:       code,
 		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
-	}
-}
-
-// writeEditPrecondition answers r with the 409 PRECONDITION_FAILED body, named and given its
-// status as r's version answers PRECONDITION_FAILED.
-func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body editPreconditionError) {
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.PreconditionFailed, 0, func(name string) any {
-		body.Code = name
-		return body
-	})
+	}, status
 }
 
 // editLostError is the 409 EDIT_LOST_TO_CONCURRENT_CHANGE body a document write answers when a
@@ -135,22 +139,7 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
-// writeHandlerError answers err for r, as one function every route's error goes through.
-//
-// An error that is errDatabaseUnavailable, the store helpers' sentinel, is answered by the scope
-// it is met in. A handler that meets it writes nothing: it notes the missing store on its request
-// (apirefusal.NoteStoreMissing) and the layer outside its scope answers 503 DATABASE_UNAVAILABLE
-// (answerStoreMissing), a write no route declares. A layer that meets it, such as the issue
-// upload's closed-issue check, or a caller that has no handler scope (a handler a test calls
-// directly), writes that answer itself.
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errDatabaseUnavailable) {
-		if r != nil && apirefusal.NoteStoreMissing(r.Context()) {
-			return
-		}
-		writeDatabaseUnavailable(w, r)
-		return
-	}
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
@@ -159,17 +148,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// with.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.SpecForm, 0, func(name string) any {
-			return formRefusal.body(name)
-		})
-		return
-	}
-	// The URL another issue holds is read here, where the patch's transaction, which the unique
-	// violation aborted, has ended (externalLinkTakenError).
-	var takenLink *externalLinkTakenError
-	if errors.As(err, &takenLink) {
-		writeError(w, r, apicode.ExternalLinkTaken,
-			fmt.Sprintf("%s is already linked from another issue", s.takenExternalLink(r.Context(), takenLink)))
+		code, status := refusalPair(r, apicode.SpecForm)
+		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
 	var apiErr *apiError
@@ -188,25 +168,34 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
 		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
-			slog.Error("dispatch: API handler failed", append([]any{"code", name}, apirefusal.LogFields(err)...)...)
+			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
 	// A write that R24 refuses names each issue that holds the rule (parent_status_rule.go).
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ParentStatusConflict, 0, func(name string) any {
-			return conflict.body(name)
-		})
+		code, status := refusalPair(r, apicode.ParentStatusConflict)
+		WriteJSON(w, status, conflict.body(code))
+		return
+	}
+	// A request refused for a deleted document names who deleted it and when
+	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
+	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading
+	// deleted in that browser.
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
+		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, status, deleted.body(code))
 		return
 	}
 	// An acceptance write refused for an open child of another project names each such child
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ForeignChildOpen, 0, func(name string) any {
-			return open.body(name)
-		})
+		code, status := refusalPair(r, apicode.ForeignChildOpen)
+		WriteJSON(w, status, open.body(code))
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -216,7 +205,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		slog.Warn("dispatch: API document history cannot load", apirefusal.LogFields(err)...)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
@@ -231,7 +220,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		// The operator's line names the elements the document holds and nothing taken from the
 		// error: its chain carries whatever the request wrapped it in, the caller's own identity
 		// among it, which no log of ours writes (CodeQL go/clear-text-logging).
-		slog.Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
+		s.log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
 	// The edit route's own ambiguity error names the operation and the quote; the bare pmdoc one
@@ -249,7 +238,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		writeEditPrecondition(w, r, editPreconditionBody(preconditionFailed))
+		body, status := editPreconditionBody(r, preconditionFailed)
+		WriteJSON(w, status, body)
 		return
 	}
 	// A write whose text a concurrent browser change removed before the write could be versioned
@@ -257,19 +247,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// document and decide again.
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.EditLostToConcurrentChange, 0, func(name string) any {
-			body := editLostError{
-				Code:         name,
-				Error:        lostEdit.Error(),
-				Participants: participantsOrEmpty(lostEdit.Participants),
-			}
-			if lostEdit.Suggestion != "" {
-				body.Suggestion = &lostEdit.Suggestion
-			} else {
-				body.LostOps = &lostEdit.Ops
-			}
-			return body
-		})
+		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
+		body := editLostError{
+			Code:         code,
+			Error:        lostEdit.Error(),
+			Participants: participantsOrEmpty(lostEdit.Participants),
+		}
+		if lostEdit.Suggestion != "" {
+			body.Suggestion = &lostEdit.Suggestion
+		} else {
+			body.LostOps = &lostEdit.Ops
+		}
+		WriteJSON(w, status, body)
 		return
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
@@ -281,6 +270,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
 		return
 	}
+	var answeredAskKept *docs.ErrAnsweredAskKept
+	if errors.As(err, &answeredAskKept) {
+		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
+		return
+	}
 	var invalidAskBlock *docs.ErrInvalidAskBlock
 	if errors.As(err, &invalidAskBlock) {
 		writeError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
@@ -289,6 +283,60 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
 		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
+		return
+	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
+		return
+	}
+	// A write that states a node's state or visibility at a value that attribute does not take.
+	// The message is the refusal's own, which names the attribute, the value and the values it
+	// takes, whatever the route wrapped it in, as DOC_NEWER_CONTENT's is.
+	if message, refused := refusalWords[*graphstore.InvalidAttributeValueError](err, graphstore.ErrInvalidAttributeValue); refused {
+		writeError(w, r, apicode.InvalidAttributeValue, message)
+		return
+	}
+	// A node reserved for its author asked for on a credential that proves none
+	// (graphstore.VisibilityFor). The going POST refuses such an asker before it reaches here,
+	// with its own GOING_ASKER_NAMES_NOBODY; both decide by graphstore.ProvesAuthor.
+	if errors.Is(err, graphstore.ErrAuthorNamesNobody) {
+		writeError(w, r, apicode.AuthorNamesNobody, graphstore.ErrAuthorNamesNobody.Error())
+		return
+	}
+	// A node reserved for its author whose kind takes no such node (graphstore's AdmitAuthorOnly):
+	// the refusal's own words name the kind, so a comment asked for `author` reads as one.
+	if message, refused := refusalWords[*graphstore.VisibilityNotAdmittedError](err, graphstore.ErrVisibilityNotAdmitted); refused {
+		writeError(w, r, apicode.VisibilityNotAdmitted, message)
+		return
+	}
+	// A node of a type the store holds no supertag row of (graphstore's queueSupertagCheck): the
+	// refusal's own words name each type, and nothing of the write was stored.
+	if message, refused := refusalWords[*graphstore.SupertagNotHeldError](err, graphstore.ErrSupertagNotHeld); refused {
+		writeError(w, r, apicode.SupertagNotHeld, message)
+		return
+	}
+	// A pointer tuple at a node its type rule does not allow (graphstore's pointerRules): the
+	// refusal's own words name the tuple kind, the far end's kind and the kinds the rule allows.
+	if message, refused := refusalWords[*graphstore.InvalidPointerError](err, graphstore.ErrInvalidPointer); refused {
+		writeError(w, r, apicode.InvalidPointer, message)
+		return
+	}
+	// A node every reader may see placed under or on one reserved for its author (graphstore's
+	// pointerCheck): the words name both nodes by address, and nothing was stored.
+	if message, refused := widerThanParentWords(err); refused {
+		writeError(w, r, apicode.VisibilityWiderThanParent, message)
+		return
+	}
+	// A second has_kind of a lens, or a pre-mortem's retargeted away from pre-mortem: one body
+	// for each, whatever hangs under the lens.
+	if message, refused := refusalWords[*graphstore.PointerAlreadyAssertedError](err, graphstore.ErrPointerAlreadyAsserted); refused {
+		writeError(w, r, apicode.PointerAlreadyAsserted, message)
+		return
+	}
+	// A retarget of a pointer the node does not hold answers as a pointer that does not exist.
+	if errors.Is(err, graphstore.ErrPointerNotHeld) {
+		writeError(w, r, apicode.NotFound, graphstore.ErrPointerNotHeld.Error())
 		return
 	}
 	var unrepresentableAsk *docs.ErrAskBlockUnrepresentable
@@ -303,6 +351,16 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pmdoc.ErrTargetSpansBlocks) {
 		writeError(w, r, apicode.TargetSpansBlocks, err.Error())
+		return
+	}
+	var crossed *docs.ErrFindCrossesSpan
+	if errors.As(err, &crossed) {
+		writeError(w, r, apicode.FindCrossesSpan, crossed.Error())
+		return
+	}
+	var doesNotFit *docs.ErrInsertDoesNotFit
+	if errors.As(err, &doesNotFit) {
+		writeError(w, r, apicode.InsertDoesNotFit, doesNotFit.Error())
 		return
 	}
 	if errors.Is(err, pmdoc.ErrTableWidth) {
@@ -329,7 +387,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		slog.Warn("dispatch: API refused a document too large to store", apirefusal.LogFields(err)...)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
@@ -339,15 +397,27 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			writeError(w, r, apicode.DocSchema, outside.Error())
-			slog.Warn("dispatch: API document outside Proof schema", apirefusal.LogFields(err)...)
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", apirefusal.LogFields(err)...)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
 		writeError(w, r, apicode.IssueClosed, err.Error())
+		return
+	}
+	// A write the document service refused under the document owner's lock because the document
+	// is retired (docs.RetiredDocumentError): a write api did not test the row for itself - a
+	// comment's mark, an ask block, a named version, a rebuild - is refused as an edit or an upload
+	// of the retired document is (retiredDocumentRefusal): 409 DOCUMENT_RETIRED, naming the latest
+	// version the document service read, or 409 DECISIONS_ARE_NODES for an issue's decisions
+	// document, not 500.
+	var retired *docs.RetiredDocumentError
+	if errors.As(err, &retired) {
+		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
+		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -356,8 +426,85 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed {
-		slog.Error("dispatch: API handler failed", apirefusal.LogFields(err)...)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+// logHandlerError records only a fault's classes, Go types, code site and registered route.
+// An error's message can quote document text even when its unwrap chain no longer identifies it.
+func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+	args = append(args, "error", docs.LoggedFault(err))
+	if site := handlerSite(); site != "" {
+		args = append(args, "site", site)
+	}
+	if r != nil {
+		if route := accesslog.RouteOf(r.Context()); route != "" {
+			args = append(args, "route", route)
+		}
+	}
+	s.log().Log(context.Background(), level, message, args...)
+}
+
+// handlerErrorWriters are forwarding helpers handlerSite reads past to find the handler's call.
+// Method expressions keep this list checked by the compiler; init avoids an initialization cycle.
+var handlerErrorWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{
+		(*server).writeHandlerError,
+		(*server).writeAuthenticationError,
+		(*server).writeClaimError,
+		(*server).writeEnvoyError,
+		(*server).writeIDPrefixError,
+		(*server).writeSessionGroupError,
+		(*server).writeUploadDocumentError,
+		(*server).writeTextRefusal,
+		(*server).writeBrokerLookupError,
+		(*server).writeV2DecodeError,
+		(*server).writeUploadNoTokenError,
+		(*server).writeStatusChangeRefusal,
+		(*server).writeRoundTrip,
+		(*server).refuseStatusChangeKey,
+		(*server).refuseKeyed,
+		(*server).refusePriorityWrite,
+	} {
+		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
+	}
+}
+
+// handlerSite returns the function and line that handed an error to the forwarding helpers.
+// It names this build's code, never anything a request carried.
+func handlerSite() string {
+	var callers [32]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+	writing := false
+	for {
+		frame, more := frames.Next()
+		switch {
+		case handlerErrorWriters[frame.Function]:
+			writing = true
+		case writing:
+			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
+			return function + ":" + strconv.Itoa(frame.Line)
+		}
+		if !more {
+			return ""
+		}
+	}
+}
+
+// refusalWords is whether err is the store's refusal sentinel and, where it is, the words a
+// caller reads: those of the typed refusal T err carries, which name what was refused, or the
+// sentinel's own where it carries none, whatever the route wrapped the refusal in.
+func refusalWords[T error](err, sentinel error) (string, bool) {
+	if !errors.Is(err, sentinel) {
+		return "", false
+	}
+	var refusal T
+	if errors.As(err, &refusal) {
+		return refusal.Error(), true
+	}
+	return sentinel.Error(), true
 }
 
 // errorAnswer records what an error writer (writeHandlerError, writeAuthenticationError) writes:
@@ -372,21 +519,11 @@ type errorAnswer struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
-	// code and callStatus are the refusal the writer rendered into this answer
-	// (RecordRefusalCode), which a caller that answers it again writes as it was.
-	code       apicode.Code
-	callStatus int
 }
 
 func (a *errorAnswer) Header() http.Header         { return a.header }
 func (a *errorAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
 func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
-
-// RecordRefusalCode keeps the code and the call status apirefusal rendered into the answer, so
-// that it implements apirefusal.CodeRecorder.
-func (a *errorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
-	a.code, a.callStatus = code, callStatus
-}
 
 // Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
@@ -402,11 +539,10 @@ type ambiguousTargetError struct {
 // writeAmbiguousTarget serves a quote that resolved in several places: the caller picks one by
 // the candidates' positions, or narrows the quote.
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.TargetAmbiguous, 0, func(name string) any {
-		return ambiguousTargetError{
-			Candidates: candidates,
-			Code:       name,
-			Error:      message,
-		}
+	code, status := refusalPair(r, apicode.TargetAmbiguous)
+	WriteJSON(w, status, ambiguousTargetError{
+		Candidates: candidates,
+		Code:       code,
+		Error:      message,
 	})
 }

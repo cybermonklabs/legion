@@ -19,6 +19,7 @@
 // `?at=` is the test and screenshot hook: the page forwards it to the route, which then names the
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
+import { ageText } from "@legion/contracts/elapsed-text";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -54,8 +55,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { formatDue, formatDuration, formatRate } from "./lib/format";
-import { formatAge } from "./lib/freshness";
+import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";
 import { Sparkbars } from "./Sparkbars";
 import { SpreadBars } from "./SpreadBars";
@@ -217,22 +217,22 @@ export function PipelineView({
                   <TableRow data-job={job.name} key={job.name}>
                     <TableCell>{job.name}</TableCell>
                     <TableCell align="right" weight="semibold">
-                      {formatDuration(today.median_minutes)}
+                      {formatMinutes(today.median_minutes)}
                     </TableCell>
-                    <TableCell align="right">{formatDuration(today.p90_minutes)}</TableCell>
+                    <TableCell align="right">{formatMinutes(today.p90_minutes)}</TableCell>
                     <TableCell align="right" tone="muted">
                       {today.n}
                     </TableCell>
                     <TableCell align="right" weight="semibold">
-                      {formatDuration(job.total.median_minutes)}
+                      {formatMinutes(job.total.median_minutes)}
                     </TableCell>
-                    <TableCell align="right">{formatDuration(job.total.p90_minutes)}</TableCell>
+                    <TableCell align="right">{formatMinutes(job.total.p90_minutes)}</TableCell>
                     <TableCell align="right" tone="muted">
                       {job.total.n}
                     </TableCell>
                     <TableCell align="right">{formatRate(job.total.success_rate)}</TableCell>
                     <TableCell>
-                      <SpreadBars days={job.days ?? []} format={formatDuration} noun="results" />
+                      <SpreadBars days={job.days ?? []} format={formatMinutes} noun="results" />
                     </TableCell>
                   </TableRow>
                 );
@@ -285,7 +285,7 @@ export function PipelineView({
                       rel="noreferrer"
                       target="_blank"
                     >
-                      {formatAge(Math.max(0, (nowMs - Date.parse(job.last_failed_at)) / 1000))}
+                      {ageText(nowMs - Date.parse(job.last_failed_at), "seconds")}
                     </a>
                   </TableCell>
                 </TableRow>
@@ -318,12 +318,12 @@ function Figure(props: {
       <div className={`text-[11px] ${textMutedOnSurface}`}>{props.label}</div>
       <div className="flex items-baseline gap-1">
         <span className={`text-lg font-semibold ${textPrimaryOnSurface}`}>
-          {formatDuration(props.median)}
+          {formatMinutes(props.median)}
         </span>
         <span className={`text-[11px] ${textMutedOnSurface}`}>median</span>
       </div>
       <div className={`text-xs ${textSecondaryOnSurface}`}>
-        p90 {formatDuration(props.p90)} · {props.n}{" "}
+        p90 {formatMinutes(props.p90)} · {props.n}{" "}
         {props.n === 1 ? props.noun.replace(/s$/, "") : props.noun}
       </div>
     </div>
@@ -368,7 +368,7 @@ function TimingCard(props: {
           p90={timing.total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="runs" />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="runs" />
       <div className={`text-xs ${textSecondaryOnSurface}`} data-health>
         Success today <span className="font-semibold">{formatRate(today.success_rate)}</span>
         <span className={textMutedOnSurface}>
@@ -438,15 +438,15 @@ function LeadTimeCard(props: {
           p90={total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="PRs" target={target} />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="PRs" target={target} />
       <div className={`text-xs ${textSecondaryOnSurface}`}>
         {judged === "longest" ? "Longest" : "Median"} today{" "}
         <span className="font-semibold">
-          {formatDuration(judged === "longest" ? today.max_minutes : today.median_minutes)}
+          {formatMinutes(judged === "longest" ? today.max_minutes : today.median_minutes)}
         </span>
         , 7 days{" "}
         <span className={`font-semibold ${met === false ? dangerText : ""}`}>
-          {formatDuration(judgedValue)}
+          {formatMinutes(judgedValue)}
         </span>
       </div>
       <div className={`text-[11px] ${textMutedOnSurface}`}>

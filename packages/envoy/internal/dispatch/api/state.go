@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -110,12 +109,14 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.Dismissed != nil {
+		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.StateStale, 0, func(name string) any {
-			return userStateStaleError{Code: name, Error: stale.Error(), State: stale.state}
-		})
+		code, status := refusalPair(r, apicode.StateStale)
+		WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
 		return
 	}
 	if err != nil {
@@ -354,9 +355,10 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 // else must be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the
 // server clock's reading (server.clock()), which a test can move. It judges the cutoffs of PUT
 // /api/v1/me/agents/{session_id}/state (through parseUserAgentStateInput), PUT
-// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read (markInboxRead), POST
-// /api/v1/me/inbox/dismiss (dismissInbox), and PATCH /api/v2/me/marks and PATCH
-// /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and patchMarksByFilter).
+// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read and read-by-type
+// (markInboxReadUnder), POST /api/v1/me/inbox/dismiss and dismiss-by-type (inboxDismissMark), and
+// PATCH /api/v2/me/marks and PATCH /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and
+// patchMarksByFilter).
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil

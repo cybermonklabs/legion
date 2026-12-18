@@ -104,7 +104,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
 			ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	handler := answerRoute(t, database, broker)
 	answerAs(t, handler, askID, "alice",
@@ -121,6 +121,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
 		"notifications.role.answer-reviewer",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
@@ -163,6 +164,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
 				"notifications.role.answer-reviewer",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 		{
@@ -171,6 +173,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.dispatch.issue.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {
@@ -189,7 +192,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.AskAnsweredEventPayload{
-					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 					NamedTargets:    tc.named,
 				},
 			})

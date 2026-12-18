@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testwait",
+    srcs = [
+        "doc.go",
+        "reading.go",
+        "stacks.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testwait",
+    visibility = ["//visibility:public"],
+)

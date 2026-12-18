@@ -13,7 +13,7 @@ import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-mor
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
-import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
+import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
 import { settledState } from "./settled";
 
@@ -22,15 +22,18 @@ import { settledState } from "./settled";
  * history, the runs and the handoffs it holds, the facts of the focused row, and the way to them;
  * `putStepExperiment` and `putPlan`, the two writes of their seeds that `e2e/api.ts` has no
  * wrapper for; `referencesTo`, the read of what references a node that a seed waits on;
- * `daemonOf`, the Legion daemon of a project as their seed's writes name it; and
- * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it.
+ * `daemonOf`, the Legion daemon of a project as their seed's writes name it;
+ * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it; and
+ * `expectHandoffLanded`, the check that Details stands at the handoff a page address names.
  *
  * This file is those rows' own, and the reading list's drivers of Details' history
  * (`e2e/reading-conversation.e2e.ts`) take its `historyItem`, `historyPanel` and `daemonOf`, as
  * part L's rows of the box do its `daemonOf` (`e2e/issue-page-l.ts`'s `seedHistoryTurns`) and its
- * `historyItem` (`e2e/issue-page-l.e2e.ts`): it imports the readers of `e2e/issue-page.ts`,
- * `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`, `settledState` of `e2e/settled.ts`, and
- * `baseUrl`, `e2eAgentToken` and `getIssue` of `e2e/api.ts`, and copies none of them.
+ * `historyItem` (`e2e/issue-page-l.e2e.ts`), and Dashboard's press rows
+ * (`e2e/issue-page-dashboard.e2e.ts`) its `expectHandoffLanded` and `historyPanel`: it imports
+ * the readers of `e2e/issue-page.ts`, `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`,
+ * `settledState` of `e2e/settled.ts`, and `baseUrl`, `e2eAgentToken` and `getIssue` of
+ * `e2e/api.ts`, and copies none of them.
  *
  * The DOM a row reads, all of it inside Details (`[data-testid="desktop-margin-shell"]`):
  *
@@ -274,10 +277,14 @@ export function focusedNodeFacts(page: Page): Locator {
  * Opens the issue's conversation (`/issues/<key>/conversation`, which draws the outline), puts
  * the focus on node `id`'s row as a reader's press does, and opens Details at its facts. An
  * item's own address (`/asks/<id>`, `/comments/<id>`) does not put the focus on its node yet, so
- * a row reaches the node through the outline instead (`focusedRowFacts`).
+ * a row reaches the node through the outline instead (`focusedRowFacts`). It waits for the page's
+ * opening to land first (`expectOpeningLanded`): `focusedRowFacts` leaves the focus for the page
+ * as it opens folded branches (`focusThePage`), and an opening that lands after that takes the
+ * focus back.
  */
 export async function rowFacts(page: Page, issueKey: string, id: string): Promise<Locator> {
   await gotoIssue(page, `/issues/${issueKey}/conversation`);
+  await expectOpeningLanded(page);
   return focusedRowFacts(page, id);
 }
 
@@ -521,19 +528,47 @@ export function historyDaysNotOpen(page: Page): Promise<string[]> {
   );
 }
 
+/**
+ * Waits until the history at a handoff's page address has landed on handoff `id`, whose entry is
+ * `entry`: Details open, the entry marked, the handoff drawn open with its fields and its line
+ * wholly in Details' view, and no day of the history folded. `what` names the case.
+ */
+export async function expectHandoffLanded(
+  page: Page,
+  entry: string,
+  id: string,
+  what: string
+): Promise<void> {
+  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
+  await expect(
+    historyPanel(page).locator(`[data-history-entry="${entry}"]`),
+    `${what}: the address did not mark the entry that holds the handoff`
+  ).toHaveAttribute("aria-current", "true");
+  await expect(
+    handoffFoldControl(page, id),
+    `${what}: the address left the handoff folded`
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    handoffFieldsOf(page, id).first(),
+    `${what}: the handoff's fields are not drawn`
+  ).toBeVisible();
+  await expect
+    .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
+      message: `${what}: the handoff is not in Details' view`,
+    })
+    .toBe(true);
+  expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);
+}
+
 /** The page's reads of one issue's steps, as `watchStepsReads` sees them, counted from 0 in the
  *  order the page sent them since the watch began. */
 export interface StepsReads {
   /** Whether read `index` has its answer. */
   answered(index: number): boolean;
-  /** When read `index` was answered, by the row's clock, or undefined while it is out. */
-  answeredAt(index: number): number | undefined;
   /** Whether no read is out and none has been sent or answered for the last `ms`. */
   quietFor(ms: number): boolean;
   /** How many reads the page has sent. */
   sent(): number;
-  /** When read `index` was sent, by the row's clock. */
-  sentAt(index: number): number | undefined;
 }
 
 /** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
@@ -541,14 +576,10 @@ export interface StepsReads {
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
   const path = `/api/v1/issues/${key}/steps`;
-  const reads: {
-    answeredAt: number | undefined;
-    readonly request: Request;
-    readonly sentAt: number;
-  }[] = [];
+  const reads: { answeredAt: number | undefined; readonly request: Request }[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {
-      reads.push({ answeredAt: undefined, request, sentAt: Date.now() });
+      reads.push({ answeredAt: undefined, request });
     }
   });
   const answer = (request: Request) => {
@@ -559,11 +590,9 @@ export function watchStepsReads(page: Page, key: string): StepsReads {
   page.on("requestfailed", answer);
   return {
     answered: (index) => reads[index]?.answeredAt !== undefined,
-    answeredAt: (index) => reads[index]?.answeredAt,
     quietFor: (ms) =>
       reads.every((read) => read.answeredAt !== undefined && Date.now() - read.answeredAt >= ms),
     sent: () => reads.length,
-    sentAt: (index) => reads[index]?.sentAt,
   };
 }
 

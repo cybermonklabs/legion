@@ -44,7 +44,7 @@ func (p *liveProof) publishReviewAs(number int, state, head, footer string, seq,
 	if err != nil {
 		p.t.Fatalf("encode the review payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d.review", p.githubSubjectPrefix(), number)
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, seq), string(payload)))
 }
 
@@ -62,7 +62,7 @@ func (p *liveProof) publishPushOf(issue, from, to string) {
 	if err != nil {
 		p.t.Fatalf("encode the push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), claim.IssueBranch(issue))
+	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), claim.IssueBranch(issue))
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("push-%s-%s", issue, to[:8]), string(payload)))
 }
 
@@ -104,6 +104,6 @@ func (p *liveProof) publishSettlementOf(number int, head string, seq int64, pass
 	if err != nil {
 		p.t.Fatalf("encode the checks payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.checks", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d.checks", p.githubSubjectPrefix(), number)
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("checks-%d-%d", number, seq), string(payload)))
 }

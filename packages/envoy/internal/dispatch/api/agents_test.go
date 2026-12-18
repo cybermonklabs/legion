@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -296,10 +297,6 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	}
 }
 
-// envoyUnavailableAnswer is the body of the 503 that Dispatch answers for a listener that did not
-// answer: its code and its own words, which name nothing of the failure.
-const envoyUnavailableAnswer = `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}`
-
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
 	for name, envoyURL := range map[string]func(t *testing.T) string{
@@ -319,9 +316,9 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 }
 
 // A listener URL holding a made-up token as its user name, with nothing listening: the agents
-// list answers 503 ENVOY_UNAVAILABLE, and that answer, which any API caller reads, holds no part of
-// the token, though net/http's error quotes the request URL with only a password masked. Boot
-// refuses such an ENVOY_URL; the answer names none of it all the same.
+// list answers 503 ENVOY_UNAVAILABLE carrying the fetch's error, and that answer, which any API
+// caller reads, holds no part of the token, though net/http's error quotes the request URL with
+// only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
 func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
@@ -366,7 +363,7 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 		calls.Add(1)
 		_, _ = w.Write([]byte(answer))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL, calls
 }
 
@@ -400,11 +397,11 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	}
 }
 
-// A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE in Dispatch's own words,
-// never the fetch's error, and is asked once within the silence window: the second list answers
-// the kept failure without asking again. A list after the window asking the listener again is the
-// cache's own rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never
-// closes during the run however slow the machine's second list is.
+// A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
+// error, and is asked once within the silence window: the second list answers the kept failure
+// without asking again. A list after the window asking the listener again is the cache's own
+// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
+// run however slow the machine's second list is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -416,11 +413,9 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	for read := 1; read <= 2; read++ {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != envoyUnavailableAnswer {
-			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 %s", read, response.Code, body, envoyUnavailableAnswer)
-		}
-		if strings.Contains(body, "GET /v1/sessions returned 503") {
-			t.Fatalf("agents list %d: the 503 answer %s holds the fetch's error", read, body)
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
+			!strings.Contains(body, "GET /v1/sessions returned 503") {
+			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", read, response.Code, body)
 		}
 	}
 	if calls := roster.lookups.Load() - before; calls != 1 {
@@ -505,8 +500,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 }
 
 // An agents list whose request ends while it waits on the shared fetch answers 503
-// ENVOY_UNAVAILABLE at once, in Dispatch's own words and not the request's error; the fetch runs
-// on, and the next list is its answer.
+// ENVOY_UNAVAILABLE at once, saying why; the fetch runs on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -528,11 +522,9 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	// The fetch is held until the release below, so a list that waited on it would never answer.
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
-	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != envoyUnavailableAnswer {
-		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 %s", response.Code, body, envoyUnavailableAnswer)
-	}
-	if strings.Contains(body, "context canceled") {
-		t.Fatalf("the 503 answer %s holds the request's error", body)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
+		!strings.Contains(body, "context canceled") {
+		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE saying the request ended", response.Code, body)
 	}
 
 	release()
@@ -606,7 +598,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			answerListRefilling(w, retryAfter)
 		}))
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		response := dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
 		requireEnvoyRefilling(t, response, want)
 	}
@@ -615,7 +607,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		w.Header().Set("Retry-After", "1")
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
-	t.Cleanup(plain.Close)
+	testcleanup.Add(t, plain.Close)
 	response := dispatchRequest(t, agentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())

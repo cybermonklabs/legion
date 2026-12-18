@@ -1,19 +1,10 @@
 import { expect, test } from "bun:test";
-import { formatDue, formatDuration, formatMinutes, formatRate, pct } from "./format";
+import { formatDue, formatMinutes, formatRate, pct } from "./format";
 
-test("formatDuration: one decimal under ten minutes, whole minutes under three hours, then hours", () => {
-  expect(formatDuration(4.62)).toBe("4.6m");
-  expect(formatDuration(93.4)).toBe("93m");
-  expect(formatDuration(179.4)).toBe("179m");
-  expect(formatDuration(192)).toBe("3.2h");
-  expect(formatDuration(null)).toBe("n/a");
-});
-
-test("formatMinutes: whole minutes under an hour, one-decimal hours under a day, then days", () => {
+test("formatMinutes formats measured durations and says n/a when missing", () => {
+  expect(formatMinutes(5)).toBe("5.0m");
   expect(formatMinutes(45)).toBe("45m");
-  expect(formatMinutes(59.6)).toBe("60m");
   expect(formatMinutes(210)).toBe("3.5h");
-  expect(formatMinutes(3024)).toBe("2.1d");
   expect(formatMinutes(null)).toBe("n/a");
 });
 

@@ -4,8 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -88,7 +94,7 @@ func goTimed(call func() error) <-chan timedCall {
 	done := make(chan timedCall, 1)
 	go func() {
 		err := call()
-		done <- timedCall{err: err, at: time.Now()}
+		done <- timedCall{err: err, at: testwait.Now()}
 	}()
 	return done
 }
@@ -133,6 +139,7 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 // one drain more: together they move 3,300 rows, the log holds each change exactly once, every
 // drain moves the rows it takes in their id order, and nothing is left pending.
 func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearPending(t, ctx, pool)
@@ -226,6 +233,7 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 // moves A's: A's pending id is below B's, its seq above, and the reader reading from its cursor
 // sees A's change. Each change reaches the reader exactly once.
 func TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	cursor := latestChange(t, ctx, pool)
@@ -352,6 +360,7 @@ func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool
 // farm's measure (k20), which a busy runner would fail here. A drain with nothing pending moves
 // nothing.
 func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	if moved, err := DrainPending(ctx, pool); err != nil || moved != 0 {
@@ -410,6 +419,7 @@ func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 // 260 pending changes it moves 250, then 10, then none; of 250 it moves 250 and says more may
 // remain, then finds none. Each batch is the lowest ids still pending, in id order.
 func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	type batch struct {
@@ -515,6 +525,7 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 // (k20). Its deadlock test against a run write of the same run is
 // TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock.
 func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
@@ -553,7 +564,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	if free := jobRowsFreeToAnother(t, ctx, pool, "acme/widgets", 811); free != 0 {
 		t.Errorf("the jobs write waits for the change log's lock while another transaction can lock %d of its %d job rows: it takes the change log's lock before its jobs' rows", free, len(jobs))
 	}
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -599,6 +610,7 @@ func jobRowsFreeToAnother(t *testing.T, ctx context.Context, pool *store.Pool, r
 // hold from above, is logged. Taking the lock first, it would wait for the pull request's row the
 // other write holds while that write waits for the lock it holds.
 func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeployedIssues(t, ctx, pool)
@@ -628,7 +640,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	retitle := goTimed(func() error { return UpsertPullRequest(ctx, pool, retitled) })
 	// The pull request's write waits, behind the change log's lock or the deployed write.
 	storetest.WaitForLockWaiters(t, gate, 2)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -668,6 +680,7 @@ func clearSessionGroups(t *testing.T, pool *store.Pool, names ...string) {
 // statement its backend ran last, and asserted nowhere: the wall clock is the build farm's measure
 // (k20).
 func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeliverySettings(t, ctx, pool)
@@ -708,7 +721,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 		t.Error("the group's create reads the pull requests' sessions without the session groups' lock, which two writes' title checks need")
 	}
 	stop := storetest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the reads on: %v", err)
 	}
@@ -731,6 +744,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 // create behind the session groups' lock. Let go, all three land, none a deadlock; the time from
 // the release to the update's answer, which bounds its hold of the lock from above, is logged.
 func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeliverySettings(t, ctx, pool)
@@ -778,7 +792,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	})
 	// The run write and the second create both wait, behind the change log's lock or the update.
 	storetest.WaitForLockWaiters(t, gate, 3)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -815,6 +829,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 // updated_at alone (migration 0100), so such an update would leave a live view answering the old
 // updated_at while the read answered the new.
 func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearSessionGroups(t, pool, "Steady crew")
@@ -913,14 +928,26 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	}
 }
 
-// changeKinds is every kind of change the package declares (changes.go), each named by its
-// constant: the kinds the check constraint of delivery_changes must admit beside the reserved
-// ones, which TestEveryChangeKindIsAdmittedByTheChangeLog holds it to. The code-rule analyzer
-// changekinds (internal/lint/changekinds) holds the list to the package's ChangeKind constants in
-// every vet run.
-var changeKinds = []string{
-	ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings,
-	ChangeKindIssueFacts, ChangeKindIssueFilings,
+// deliverySource parses the production files in this package so inventory tests see new files too.
+func deliverySource(t *testing.T) map[string]*ast.File {
+	t.Helper()
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	sources := map[string]*ast.File{}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[path] = file
+	}
+	return sources
 }
 
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
@@ -928,8 +955,38 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	// No writer in this slice records these reserved kinds.
 	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
-	all := append(slices.Clone(reserved), changeKinds...)
-	pending := append(slices.Clone(reserved), ChangeKindIssueFacts, ChangeKindIssueFilings)
+	all, pending := slices.Clone(reserved), slices.Clone(reserved)
+	for _, file := range deliverySource(t) {
+		for _, decl := range file.Decls {
+			decl, ok := decl.(*ast.GenDecl)
+			if !ok || decl.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range decl.Specs {
+				spec := spec.(*ast.ValueSpec)
+				for i, name := range spec.Names {
+					if !strings.HasPrefix(name.Name, "ChangeKind") {
+						continue
+					}
+					if i >= len(spec.Values) {
+						t.Fatalf("%s must declare its value", name)
+					}
+					literal, ok := spec.Values[i].(*ast.BasicLit)
+					if !ok || literal.Kind != token.STRING {
+						t.Fatalf("%s must declare a string literal", name)
+					}
+					kind, err := strconv.Unquote(literal.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					all = append(all, kind)
+					if name.Name == "ChangeKindIssueFacts" || name.Name == "ChangeKindIssueFilings" {
+						pending = append(pending, kind)
+					}
+				}
+			}
+		}
+	}
 	literal := regexp.MustCompile(`'([^']+)'`)
 	for _, tc := range []struct {
 		table string
@@ -953,18 +1010,6 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 			t.Errorf("%s admits %v; want %v", tc.table, got, tc.want)
 		}
 	}
-}
-
-// changeLockGoTakers is each function of the package's non-test files that takes the change log's
-// lock, written "<file>:<function> -> <name>" for the name its body takes it through
-// (queueLockChanges or lockChangesStatement), with the test that drives the lock it takes. The
-// code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
-// package's source in every vet run, as TestEveryTakerOfTheChangeLogLockIsListed holds its list
-// of the SQL functions and triggers that take the lock to the database.
-var changeLockGoTakers = map[string]string{
-	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }
 
 func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
@@ -991,6 +1036,9 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
+		"Go changes.go:queueLockChanges -> lockChangesStatement":                        groups,
+		"Go groups.go:writeSessionGroup -> queueLockChanges":                            groups,
+		"Go groups.go:DeleteSessionGroup -> queueLockChanges":                           groups,
 	}
 	seen := map[string]bool{}
 	check := func(taker string) {
@@ -1027,6 +1075,21 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 	}
 	for _, taker := range takers {
 		check(taker)
+	}
+	for path, file := range deliverySource(t) {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				id, ok := node.(*ast.Ident)
+				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement") {
+					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
+				}
+				return true
+			})
+		}
 	}
 	for taker, test := range remaining {
 		t.Errorf("listed change log lock taker not found: %s (%s)", taker, test)

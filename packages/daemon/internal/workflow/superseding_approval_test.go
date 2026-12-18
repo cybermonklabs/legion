@@ -59,11 +59,11 @@ func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T
 }
 
 // SupersedingApproval asks the gate it is handed only when that gate is of the step the review is of
-// (Decision.Step). A person's changes request on the decisions document, answered by an approval
-// of a later version, is superseded by that approval where the gate is the decisions step's. The
-// same approval on a gate of another step is no word of the person's on the document reviewed:
-// the review stands, as it does where the issue holds no gate of its step at all. A step and a gate
-// naming none are the spec step's, as the record reads them (record.DesignStep.OrSpec).
+// (Decision.Step). A person's changes request on the criteria (Verification) document, answered by
+// an approval of a later version, is superseded by that approval where the gate is the criteria
+// step's. The same approval on a gate of another step is no word of the person's on the document
+// reviewed: the review stands, as it does where the issue holds no gate of its step at all. A step
+// and a gate naming none are the spec step's, as the record reads them (record.DesignStep.OrSpec).
 func TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	approved := 3
@@ -80,9 +80,9 @@ func TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep(t *testing.T) {
 		d          Decision
 		superseded *Approval
 	}{
-		{name: "the gate of the step reviewed", gate: gateAt(record.DesignStepDecisions), d: review(record.DesignStepDecisions),
+		{name: "the gate of the step reviewed", gate: gateAt(record.DesignStepCriteria), d: review(record.DesignStepCriteria),
 			superseded: &Approval{Version: 3}},
-		{name: "a gate of another step", gate: gateAt(record.DesignStepSpec), d: review(record.DesignStepDecisions)},
+		{name: "a gate of another step", gate: gateAt(record.DesignStepSpec), d: review(record.DesignStepCriteria)},
 		{name: "a gate naming no step, of a review of the spec step", gate: gateAt(""), d: review(record.DesignStepSpec),
 			superseded: &Approval{Version: 3}},
 	} {
@@ -118,7 +118,7 @@ func TestAChangesRequestOnTheVerificationDocumentIsAskedWhereAPersonApprovesIt(t
 		{name: "a deployment that gates criteria", steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria},
 			superseded: true},
 		{name: "a deployment that gates spec and not criteria", steps: []record.DesignStep{record.DesignStepSpec}, superseded: true},
-		{name: "a deployment that gates neither", steps: []record.DesignStep{record.DesignStepDecisions}},
+		{name: "a deployment that gates neither", steps: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := RefSuperseded(gates, tc.steps, "LEGION-208", ref, review)

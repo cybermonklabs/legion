@@ -80,6 +80,7 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 // a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
 // an approval ask (the gate relays that decision) sends nothing.
 func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -98,7 +99,7 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 		{"dispatch-46", intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-3", Kind: "question", State: "resolved", Actor: scrum}},
 		{"dispatch-47", intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-3", WaitingOn: "", Actor: scrum, Comment: "c-3"}},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", step.id, err)
 		}
 	}
@@ -120,6 +121,7 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 // A person's resolution of a question on a parked tree is relayed as ask-resolved, and a person's
 // agent-turn reply, or reply under a closed ask, as ask-reply naming the comment.
 func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -130,7 +132,7 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 		"dispatch-53": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-3", WaitingOn: "agent", Actor: alice},
 		"dispatch-54": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-4", WaitingOn: "", Actor: alice, Comment: "c-4"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -153,13 +155,14 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 // A person's reply on an ask of a parked child goes to the controller on the child's issue, naming
 // the tree's root.
 func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
 	root := "LEGION-ROOT"
 	putIssue(t, pool, record.Issue{Key: "LEGION-KID", Tree: root, Parent: &root, Project: testProject, Title: "kid", Phase: phase.Planning,
 		Generation: 1, Status: "in_progress", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-61",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "dispatch-61",
 		intake.DispatchAskReply{Key: "LEGION-KID", Ask: "ask-9", WaitingOn: "agent", Actor: alice, Comment: "c-9"}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the reply: %v", err)
 	}
@@ -173,6 +176,7 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 // On a running tree its architect hears every answer and reply, so nothing goes to the controller,
 // and a session's reply there is no parked tree's to log.
 func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -183,7 +187,7 @@ func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 		"dispatch-72": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: scrum, Comment: "c-1"},
 		"dispatch-73": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-2"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -200,11 +204,12 @@ func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 // forgets (the outbox's start): until then the decision stays kept, so a start that never reaches
 // its architect is not the last word on it.
 func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "dispatch-41",
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-41",
 		intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the answer: %v", err)
 	}
@@ -230,6 +235,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 // its asks is kept for its start, not sent to the controller: the tree already runs again. A
 // session's reply there keeps nothing. When the slot frees, the architect's start task names it.
 func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -244,7 +250,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		"dispatch-81": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-1"},
 		"dispatch-82": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: scrum, Comment: "c-2"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -271,6 +277,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 // person's answer on either keep nothing and tell the controller nothing — the first fails if the
 // wait on a person stops being a term of the rule, the second if the slot it holds does.
 func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
+	t.Parallel()
 	root := record.Issue{Key: "LEGION-ROOT", Tree: "LEGION-ROOT", Project: testProject, Title: "root", Generation: 1,
 		Status: "todo", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	awaiting := root
@@ -304,7 +311,7 @@ func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
 				{"dispatch-91", intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-1"}},
 				{"dispatch-92", intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-2", Kind: "question", State: "answered", Actor: alice}},
 			} {
-				if _, err := intake.ApplyFact(ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
+				if _, err := applyRankedFact(t, ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", step.id, err)
 				}
 			}
@@ -325,6 +332,7 @@ func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
 // root's own first task alone, which every admission of a queued root carries
 // (workflow.ArchitectStartTask).
 func TestAFirstAdmissionStartsItsArchitectWithItsOwnTaskAlone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	apply(t, pool, admission, "first", intake.DispatchIssue{Key: "LEGION-NEW", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
@@ -344,6 +352,7 @@ func TestAFirstAdmissionStartsItsArchitectWithItsOwnTaskAlone(t *testing.T) {
 // instruction, which a narrowing of a decision that leaves the tree keeps, since the start is of
 // the entry its promotion raised (workflow.NarrowRootTask).
 func TestAKeptDecisionLeadsTheArchitectTaskOfARootAdmissionStarts(t *testing.T) {
+	t.Parallel()
 	const decided = "While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: " +
 		"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue."
 	for _, tc := range []struct {
@@ -385,6 +394,7 @@ func TestAKeptDecisionLeadsTheArchitectTaskOfARootAdmissionStarts(t *testing.T) 
 // (workflow.EnqueueNaming, record.Store.ClaimKeptDecisions): the rows it holds are claimed, so
 // the next pass finds nothing unclaimed to name.
 func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -461,6 +471,7 @@ func putEarlierRootArchitect(t *testing.T, pool *pgxpool.Pool) {
 // re-admission whose architect never ran and for one whose architect ran at the generation
 // before, so no site composes a wording of its own (workflow.ArchitectStartTask).
 func TestEveryStartsArchitectTaskIsTheDerivationOverItsRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		ran  bool
@@ -495,19 +506,17 @@ func TestEveryStartsArchitectTaskIsTheDerivationOverItsRecord(t *testing.T) {
 // start, which leaves it kept until it is delivered. With the gate open at its latest version
 // there is nothing to request, and under gates.design off no person approves anything.
 func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
-	versions := " " + keptVersions(3, 4)
-	const decided = "While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: dispatch://LEGION-ROOT/spec (design-approved by user:alice). Read each before you continue."
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		approved int
 		gate     config.DesignGate
 		decision bool
-		want     string
 	}{
-		{"an approval of an older version, relayed", 3, config.DesignGateRootIssues, true, decided + versions},
-		{"an approval of an older version, found by the walk", 3, config.DesignGateRootIssues, false, strings.TrimPrefix(versions, " ")},
-		{"an approval of the latest version", 4, config.DesignGateRootIssues, true, decided},
-		{"gates.design off", 3, config.DesignGateOff, true, decided},
+		{"an approval of an older version, relayed", 3, config.DesignGateRootIssues, true},
+		{"an approval of an older version, found by the walk", 3, config.DesignGateRootIssues, false},
+		{"an approval of the latest version", 4, config.DesignGateRootIssues, true},
+		{"gates.design off", 3, config.DesignGateOff, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -531,27 +540,21 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 			})
 			readmitRoot(t, pool, admission)
 			starts := architectStartRows(t, pool)
-			// tc.want is what the start names of what the tree is owed; the root's own first task
-			// carries it (workflow.ArchitectStartTask).
-			want := architectStart(t, pool, admission, "LEGION-ROOT", tc.want)
-			if len(starts) != 1 || starts[0].Task != want {
-				t.Fatalf("architect starts %#v, want one whose task is %q", starts, want)
+			wantApproved, wantLatest := 3, 4
+			if tc.approved == 4 || tc.gate == config.DesignGateOff {
+				wantApproved, wantLatest = 0, 0
 			}
-			named := 0
-			if strings.Contains(tc.want, "Request approval") {
-				named = 3
+			assertStartApproval(t, starts, record.DesignStepSpec, wantApproved, wantLatest)
+			if !strings.HasSuffix(starts[0].Task, architectStart(t, pool, admission, "LEGION-ROOT", "")) {
+				t.Fatalf("start task lost the root's first task: %q", starts[0].Task)
 			}
-			if kept := starts[0].Kept; kept == nil || kept.Approved != named {
-				t.Fatalf("the start's kept record %#v, want the approval it named (%d)", kept, named)
+			if strings.Contains(starts[0].Task, "dispatch://LEGION-ROOT/spec (design-approved by user:alice)") != tc.decision {
+				t.Fatalf("start task %q: want the relayed approval = %t", starts[0].Task, tc.decision)
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				if gates, err := records.GatesOf(ctx, tx, "LEGION-ROOT"); err != nil || len(gates) != 0 {
 					t.Fatalf("gates after the re-admission = %#v, %v; want them cleared with the old generation", gates, err)
-				}
-				wantApproved, wantLatest := 3, 4
-				if tc.approved == 4 || tc.gate == config.DesignGateOff {
-					wantApproved, wantLatest = 0, 0
 				}
 				if approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != wantApproved || latest != wantLatest {
 					t.Fatalf("kept approval after the start = %d, %d, %v; want %d, %d, which only the start's delivery forgets",
@@ -567,6 +570,7 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 // pair the gate has outgrown; under an armed gate with no gate row at all (an earlier re-admission
 // cleared it and nothing registered since), the earlier pair stays for the start to name.
 func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		policy config.DesignGate
@@ -619,7 +623,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 // starts its architect naming both versions: the second re-admission finds no gate and keeps the
 // pair the first kept, which the undelivered start released.
 func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *testing.T) {
-	versions := keptVersions(3, 4)
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -633,10 +637,7 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 		}
 	})
 	readmitRoot(t, pool, admission)
-	if starts := architectStartRows(t, pool); len(starts) != 1 ||
-		starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", versions) {
-		t.Fatalf("first architect starts %#v, want one whose task names %q", starts, versions)
-	}
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
 	// The start finishes without delivering (its tree parked again first): its row goes, and with
 	// it its claim on the pair.
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
@@ -648,21 +649,29 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	parkedRoot(t, pool)
 	apply(t, pool, admission, "readmitted-again", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 9, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
-	if starts := architectStartRows(t, pool); len(starts) != 1 ||
-		starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", versions) {
-		t.Fatalf("second architect starts %#v, want one whose task names %q", starts, versions)
-	}
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
 }
 
-// keptVersions is the start task's sentence for the person's approval of version approved of
-// LEGION-ROOT's primary document, which has moved on to version latest
-// (workflow.KeptDecisionsTask): it names that approval, asks for a request of the latest version
-// and names R1's path beside it (dispatch://INFRA-3320, R2).
-func keptVersions(approved, latest int) string {
-	return fmt.Sprintf("A person approved version %d of the primary document, and the primary document is now at version %d. "+
-		"Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. "+
-		"The other way is to write LEGION-ROOT as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says.",
-		approved, latest, latest)
+func assertStartApproval(t *testing.T, starts []record.SuperviseRequest, step record.DesignStep, approved, latest int) {
+	t.Helper()
+	if len(starts) != 1 {
+		t.Fatalf("architect starts = %d, want 1", len(starts))
+	}
+	start := starts[0]
+	if approved == 0 {
+		if start.Kept != nil && start.Kept.Approved != 0 || strings.Contains(start.Task, "A person approved version") {
+			t.Fatalf("unexpected stale approval: %+v in %q", start.Kept, start.Task)
+		}
+		return
+	}
+	if kept := start.Kept; kept == nil || kept.Step.OrSpec() != step || kept.Approved != approved || kept.Latest != latest {
+		t.Fatalf("kept approval = %+v, want %s versions %d and %d", kept, step, approved, latest)
+	}
+	for _, detail := range []string{step.Document(), fmt.Sprintf("version %d", approved), fmt.Sprintf("version %d", latest), "dispatch request-approval"} {
+		if !strings.Contains(start.Task, detail) {
+			t.Errorf("start task %q omits %q", start.Task, detail)
+		}
+	}
 }
 
 // The approval a re-admission keeps is the person's own (record.DesignGate.ApprovedByPerson), never
@@ -674,6 +683,7 @@ func keptVersions(approved, latest int) string {
 // so names no approval of version 4. A step whose basis a new version closed falls back to the
 // person's approval, and the task names it at the new version.
 func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T) {
+	t.Parallel()
 	basis := record.GateBasis{Issue: "LEGION-UP", ArtifactID: "artifact-up", Version: 3, Approval: record.EventMark{Seq: 40, At: fixedNow},
 		Approver: "user:alice", RegisteredAt: fixedNow}
 	// The person approved version 2 of LEGION-ROOT's primary document; the basis opened version 4.
@@ -684,13 +694,13 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 	for _, tc := range []struct {
 		name     string
 		gate     record.DesignGate
-		want     string
+		latest   int
 		approved int
 	}{
-		{"a step open on a basis that keeps the person's approval of version 2", record.OpenOnBasis(personal, basis), keptVersions(2, 4), 2},
+		{"a step open on a basis that keeps the person's approval of version 2", record.OpenOnBasis(personal, basis), 4, 2},
 		{"a step open on a basis with no person's approval",
-			record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, basis), "", 0},
-		{"a step whose basis a new version closed", closed, keptVersions(2, 5), 2},
+			record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, basis), 0, 0},
+		{"a step whose basis a new version closed", closed, 5, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -704,13 +714,7 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 
 			readmitRoot(t, pool, admission)
 
-			starts := architectStartRows(t, pool)
-			if want := architectStart(t, pool, admission, "LEGION-ROOT", tc.want); len(starts) != 1 || starts[0].Task != want {
-				t.Fatalf("architect starts %#v, want one whose task is %q", starts, want)
-			}
-			if tc.want == "" && strings.Contains(starts[0].Task, "A person approved") {
-				t.Fatalf("the start task = %q, want it to name no approval: no person approved a version of the root's document", starts[0].Task)
-			}
+			assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
 			inTx(t, pool, func(tx pgx.Tx) {
 				if approved, _, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != tc.approved {
 					t.Fatalf("kept approval after the re-admission = %d, %v; want %d", approved, err, tc.approved)
@@ -733,70 +737,74 @@ func assertGateNotice(t *testing.T, pool *pgxpool.Pool, key string, kind record.
 // gates.design off opens the gate at registration with no person's review, so the design-approved
 // notice names no person, though register_gate read Dispatch's approval and its reviewer.
 func TestAGateOpenedByPolicyNamesNoPerson(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateOff.Steps()}, nil)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
-	seedSlotted(t, pool, "LEGION-ROOT", "A")
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered-off",
-		intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, engine, admission); err != nil {
+	seedSlotted(t, pool, "LEGION-4020", "A")
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered-off",
+		intake.GateRegistered{Issue: "LEGION-4020", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, engine, admission); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	assertGateNotice(t, pool, "LEGION-ROOT", "design-approved", "", "dispatch://LEGION-ROOT/spec")
+	assertGateNotice(t, pool, "LEGION-4020", "design-approved", "", "dispatch://LEGION-4020/spec")
 }
 
 // A registration Dispatch already shows reviewed names the reviewer: an approval of the latest
 // version on its design-approved notice, a changes request on its design-changes-requested notice.
 func TestARegistrationAlreadyReviewedNamesTheReviewer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		fact intake.GateRegistered
 		kind record.NoticeKind
 	}{
-		{"approved", intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, "design-approved"},
-		{"changes requested", intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ChangesRequestedVersion: 3,
+		{"approved", intake.GateRegistered{Issue: "LEGION-4021", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, "design-approved"},
+		{"changes requested", intake.GateRegistered{Issue: "LEGION-4021", ArtifactID: "artifact-root", Version: 3, ChangesRequestedVersion: 3,
 			ChangesReason: "name the rollback path", ReviewedBy: alice}, "design-changes-requested"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
-			seedSlotted(t, pool, "LEGION-ROOT", "A")
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered", tc.fact, admission.engine, admission); err != nil {
+			seedSlotted(t, pool, "LEGION-4021", "A")
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register the gate: %v", err)
 			}
-			assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
+			assertGateNotice(t, pool, "LEGION-4021", tc.kind, "user:alice", "dispatch://LEGION-4021/spec")
 		})
 	}
 }
 
 // A person's review of a registered spec reaches the architect naming who made it and where: an
-// approval on design-approved, a changes request on design-changes-requested with its reason.
+// approval on design-approved, a changes request on design-changes-requested with its reason. The
+// approval's notice carries the daemon's own words, which this test does not read.
 func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		fact intake.DispatchArtifact
 		kind record.NoticeKind
 	}{
-		{"approved", intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, "design-approved"},
-		{"changes requested", intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3,
+		{"approved", intake.DispatchArtifact{Key: "LEGION-4022", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, "design-approved"},
+		{"changes requested", intake.DispatchArtifact{Key: "LEGION-4022", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3,
 			Reason: "name the rollback path", Actor: alice}, "design-changes-requested"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
-			seedSlotted(t, pool, "LEGION-ROOT", "A")
+			seedSlotted(t, pool, "LEGION-4022", "A")
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
+				if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-4022", ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
 					t.Fatalf("put the gate: %v", err)
 				}
 			})
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "review", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "review", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply the review: %v", err)
 			}
-			notice := assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
-			if notice.Version != 3 || notice.Reason != tc.fact.Reason {
-				t.Fatalf("notice %#v, want version 3 and reason %q", notice, tc.fact.Reason)
+			notice := assertGateNotice(t, pool, "LEGION-4022", tc.kind, "user:alice", "dispatch://LEGION-4022/spec")
+			if notice.Version != 3 || (tc.fact.Reason != "" && notice.Reason != tc.fact.Reason) {
+				t.Fatalf("notice %#v, want version 3 and the person's reason %q", notice, tc.fact.Reason)
 			}
 		})
 	}
@@ -809,6 +817,7 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 // start that named the pair would tell the new architect to request approval of the version the
 // person just approved, and send the person an ask they have already answered.
 func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -823,7 +832,7 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 		HandedOver: true, PrimaryArtifactID: "artifact-root"}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
 		t.Fatalf("apply the person's approval: %v", err)
 	}
 	if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {

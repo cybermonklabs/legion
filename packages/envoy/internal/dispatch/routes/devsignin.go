@@ -17,7 +17,6 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // DevSignInOrigin returns the host:port of serverURL, the dashboard origin, when it names this
@@ -80,31 +79,31 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Ho
 // off that origin is refused before anyone is recorded or any cookie minted.
 func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 	if !LoopbackHostPort(req.RemoteAddr) {
-		apirefusal.Write(w, req, apirefusal.V1, apicode.DevSigninForbidden, fmt.Sprintf("dev sign-in serves loopback peers only, not %s", req.RemoteAddr))
+		writeCodeError(w, http.StatusForbidden, fmt.Sprintf("dev sign-in serves loopback peers only, not %s", req.RemoteAddr), "DEV_SIGNIN_FORBIDDEN")
 		return
 	}
 	for _, name := range forwardingHeaders {
 		if _, present := req.Header[http.CanonicalHeaderKey(name)]; present {
-			apirefusal.Write(w, req, apirefusal.V1, apicode.DevSigninForbidden, "dev sign-in refuses a forwarded request: "+name+" is set")
+			writeCodeError(w, http.StatusForbidden, "dev sign-in refuses a forwarded request: "+name+" is set", "DEV_SIGNIN_FORBIDDEN")
 			return
 		}
 	}
 	email := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("login")))
 	if email == "" {
-		apirefusal.Write(w, req, apirefusal.V1, apicode.DevSigninInput, "login query parameter required")
+		writeCodeError(w, http.StatusBadRequest, "login query parameter required", "DEV_SIGNIN_INPUT")
 		return
 	}
 	page, ok := devSignInReturn(req.URL.Query().Get("next"), r.ctx.devSignInOrigin)
 	if !ok {
-		apirefusal.Write(w, req, apirefusal.V1, apicode.DevSigninInput, "next must name a page of the dashboard origin "+r.ctx.devSignInOrigin)
+		writeCodeError(w, http.StatusBadRequest, "next must name a page of the dashboard origin "+r.ctx.devSignInOrigin, "DEV_SIGNIN_INPUT")
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		slog.Error("dispatch: dev sign-in could not record the person", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record person")
+		slog.Error("dispatch: dev sign-in could not record the person", "email", email, "error", err)
+		writeCodeError(w, http.StatusInternalServerError, "record person", codeSigninRecordFailed)
 		return
 	}
-	if !r.issueSession(w, req, email, "") {
+	if !r.issueSession(w, req, email, "", "") {
 		return
 	}
 	slog.Warn("dispatch: dev sign-in minted a session cookie", "email", email, "remote_addr", req.RemoteAddr)
@@ -159,7 +158,7 @@ func devSignInReturn(next, origin string) (string, bool) {
 func requireHost(host string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !strings.EqualFold(req.Host, host) {
-			apirefusal.Write(w, req, routeAPIVersion(req), apicode.HostMismatch, fmt.Sprintf("request Host %q is not the dashboard origin %q", req.Host, host))
+			writeAPIRefusal(w, req, apicode.HostMismatch, fmt.Sprintf("request Host %q is not the dashboard origin %q", req.Host, host))
 			return
 		}
 		next.ServeHTTP(w, req)

@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // apiVersion is the version of the API a route is mounted under, which decides the name and the
@@ -25,39 +23,33 @@ type mountKey struct{}
 // and the route itself, so the code behind the route keys a behaviour on the route the request
 // reached (R10 of dispatch://INFRA-4071/spec): the route a write's advice
 // names in its log lines (routeName), and whose documents a slug is read among
-// (loadArtifactForRequest).
+// (loadArtifactForRequest). Helpers that hold a request but not its server also use the server's
+// shared caller log and clock here (warnOfALoneCR).
 type mount struct {
 	version apiVersion
 	// route is the route register mounted, and name its full name, "<method> <pattern>"; nil
 	// and "" where a test serves a handler under a version alone (withAPIVersion).
 	route *apiRoute
 	name  string
+	// loneCRs warns through the mounting server's log; zero for a version-only test mount.
+	loneCRs loneCRWarner
 }
 
-// withMountedRoute serves handler with route and its version on the request's context, and with
-// the policy of the codes the route's refusals may carry (apiRoute.refusalPolicy), made once when
-// the route is mounted. register wraps the routes it mounts in it, outermost (routeHandler), so
-// the layers of the route and its handler answer for one version, read one route and are held to
-// one policy.
-func withMountedRoute(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern}, route.refusalPolicy(), handler)
+// withMountedRoute puts the route, its version and its server's identifier warner on each
+// request. register wraps every route with it, outermost (routeHandler).
+func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
+	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, handler)
 }
 
 // withAPIVersion serves handler with version on the request's context and no route, as a test
-// serves a handler of its own under one version. Its refusals are held to no policy.
+// serves a handler of its own under one version.
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: version}, nil, handler)
+	return withMount(&mount{version: version}, handler)
 }
 
-// withMount serves handler with served on the request's context, and policy on it where there is
-// one (apirefusal.WithRoutePolicy).
-func withMount(served *mount, policy *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
+func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), mountKey{}, served)
-		if policy != nil {
-			ctx = apirefusal.WithRoutePolicy(ctx, policy)
-		}
-		handler(w, r.WithContext(ctx))
+		handler(w, r.WithContext(context.WithValue(r.Context(), mountKey{}, served)))
 	}
 }
 

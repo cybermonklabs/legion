@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -65,38 +64,23 @@ func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 }
 
 // relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
-// success, and for a *cipher.Error the broker's status and code with Dispatch's own message, and
-// a call the broker never answered as writeBrokerUnanswered answers it. The browser sees the
-// broker's own status and code, e.g. 409 RECORD_TERMINAL, but none of its words (decision D1 of
-// dispatch://INFRA-7638): the message is the fixed one /api/v2 answers the code with
-// (brokerMessageOnWire), or one that names the status and code where no call declares it
-// (brokerUndeclaredMessage), and the body carries answer_id and approve_url beside code and error
-// and no other member of the broker's. A code that does not have a code's shape
-// (apicode.IsValidCodeShape), as a gateway's page or a body that is no JSON object holds, is no
-// code the browser may read: the answer keeps the status and is AGENT_SECRETS_UNAVAILABLE. A 503
-// keeps the broker's Retry-After. /api/v2 writes a broker's success body through it too, and a
-// refusal through relayBrokerRefusalV2 (v2_credentials.go), which writes it under the code the
-// call declares. A kept refusal of an earlier build is answered through it again
-// (replayedBrokerRefusal).
+// success, its exact status and body for a *cipher.Error (the browser must see the broker's own
+// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), with a 503's
+// Retry-After as the broker wrote it (cipher.Error.RetryAfter), as relayBrokerRefusalV2 relays
+// it, so a page does not ask again sooner than the broker asked, and a call the broker never
+// answered as writeBrokerUnanswered answers it, with no Retry-After. /api/v2 writes a broker's
+// success body through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go),
+// which writes it under the code the call declares.
 func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
 	if err != nil {
 		var brokerErr *cipher.Error
 		if errors.As(err, &brokerErr) {
+			w.Header().Set("Content-Type", "application/json")
 			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 				w.Header().Set("Retry-After", brokerErr.RetryAfter)
 			}
-			if !apicode.IsValidCodeShape(brokerErr.Code) {
-				apirefusal.Write(w, r, apirefusal.V1, apicode.Relayed(apicode.AgentSecretsUnavailable.V1Name(), brokerErr.Status), brokerUnreadableMessage)
-				return
-			}
-			message, declared := brokerMessageOnWire(brokerErr.Status, brokerErr.Code)
-			if !declared {
-				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
-			}
-			kept := keptBrokerMembers(brokerErr.Body)
-			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
-				return kept.refusal(name, message)
-			})
+			w.WriteHeader(brokerErr.Status)
+			_, _ = w.Write(brokerErr.Body)
 			return
 		}
 		writeBrokerUnanswered(w, r, err)
@@ -117,16 +101,16 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
 	var tokenErr *cipher.AccountTokenError
 	if errors.As(err, &tokenErr) {
-		fields := []any{"setting", tokenErr.Setting}
+		reason := tokenErr.Err.Error()
 		var pathErr *fs.PathError
 		if errors.As(tokenErr.Err, &pathErr) {
-			fields = append(fields, "reason", fileerr.Class(tokenErr.Err))
+			reason = fileerr.Class(tokenErr.Err)
 		}
-		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", append(fields, apirefusal.LogFields(tokenErr.Err)...)...)
+		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
 		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
-	writeError(w, r, apicode.AgentSecretsUnavailable, brokerUnreachableMessage)
+	writeError(w, r, apicode.AgentSecretsUnavailable, "the secrets broker is unreachable")
 }
 
 // resolveApproverMe reads ?approver=, which the UI only ever sends as the literal string "me" —
