@@ -57,13 +57,13 @@ body: |-
     output item is marked `incomplete`, or whose arguments `.done` payload does not parse, keeps the
     reply at `length` instead of promoting it to `toolUse` (`635516a7`, `2691b8ad`). The agent then
     runs none of that reply's calls, finished ones included: it answers each with a length result
-    and samples again within the turn, so the model has to issue a finished call again. Before, the
-    reply ended at `toolUse` and every call ran, the cut one with arguments such as
-    `{__parseError, __rawJson}`. A function call with parseable `.done` arguments in a completed
-    item, `{}` and JSON that is not an object included, still runs when the reply is promoted. Not
-    fixed in this release: omp's own Responses gateway encoder marks a cut item completed; an
-    incomplete custom or computer call still ends the turn at tool use; without `output_item.done`,
-    an `incomplete` status in the terminal output is ignored, and a blank arguments `.done` alone
+    and can sample again within the turn, so the model has to issue a finished call again. Before,
+    the decoder could promote such a reply and let the agent run the cut call, with arguments such
+    as `{__parseError, __rawJson}`. A function call with parseable `.done` arguments in a completed
+    item, `{}` and JSON that is not an object included, can still run when the reply is promoted.
+    Not fixed in this release: omp's own Responses gateway encoder marks a cut item completed; an
+    incomplete custom or computer call can still lead to `toolUse`; without `output_item.done`, an
+    `incomplete` status in the terminal output is ignored, and a blank arguments `.done` alone
     counts as complete; and the length recovery inside a run has no limit on consecutive cuts.
 
   The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
