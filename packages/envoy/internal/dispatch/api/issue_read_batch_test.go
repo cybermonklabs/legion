@@ -141,11 +141,13 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
-// answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
+// answers (issueDetail). loadArtifacts and readOwnerAsks send the same queueArtifactDetails and
 // queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
-// and its answer together, not those detail statements themselves. The read it is compared with
-// sends no `Dispatch-Trees` header, so neither path carries a display tree.
-func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
+// and its answer together, not those detail statements themselves. readOwnerAsks reads the open
+// asks for who, the reader of the read it is compared with, so each names the document its texts
+// resolve against for that reader (model.Ask.Scope), as the read's own open asks do. The read it
+// is compared with sends no `Dispatch-Trees` header, so neither path carries a display tree.
+func sequentialIssueRead(t *testing.T, deps Deps, who model.Actor, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
 	ctx := context.Background()
@@ -162,7 +164,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
-	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.Actor{}, issueOwner(issue.Key), "open")
+	asks, replies, err := served.readOwnerAsks(ctx, pool, who, issueOwner(issue.Key), "open")
 	if err != nil {
 		t.Fatalf("load the open asks: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	want := sequentialIssueRead(t, deps, fixture.key)
+	want := sequentialIssueRead(t, deps, model.Actor{Kind: "user", ID: "alice"}, fixture.key)
 	if got := response.Body.String(); got != string(want) {
 		t.Fatalf("the batched read answered\n%s\nthe sequential loaders answered\n%s", got, want)
 	}

@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each case's response_body as the server at the case's head answered it, including its final
-// newline. Only the generated UUID and timestamp strings are marked for substitution.
+// Each case starts with the response_body captured at its named head, including its final
+// newline. UUIDs and timestamps are marked for substitution. The read cases also add the
+// question_document member for each ask's or comment's text, bound to the issue's spec.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
@@ -51,12 +52,15 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	if !followedAt.Equal(askCreated) {
 		t.Fatalf("stored follower since = %s, want the ask's creation time %s", followedAt, askCreated)
 	}
+	specID := expertPressSpecID(t, database, issueKey)
 
 	for _, tc := range reads {
 		t.Run(tc.name, func(t *testing.T) {
 			got := rig.request(t, tc).Body.Bytes()
 			if tc.name == expertPressColdComments {
-				baseline.require(t, tc.name, got, expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")...)
+				fields := expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")
+				fields = append(fields, expertPressUUID(t, "0.question_document", specID))
+				baseline.require(t, tc.name, got, fields...)
 				return
 			}
 			if *expertPressDropClaimant && tc.name == "cookie-get-ask" {
@@ -69,6 +73,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "ask.id", askID),
 				expertPressTime(t, "ask.created_at", askCreated),
+				expertPressUUID(t, "ask.question_document", specID),
 				expertPressTime(t, "followers.0.since", followedAt),
 			)
 		})
@@ -130,14 +135,14 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	// kept, and answers the baseline's bytes, which the whole build answers.
 	t.Run(expertPressKeptComments, func(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
-		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
+		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey, specID)...)
 	})
 }
 
 // expertPressListFields is the generated fields of issueKey's comment list, row by row in the
-// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, and its
-// creation time.
-func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
+// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, its
+// creation time, and its question_document, the issue's spec (specID).
+func expertPressListFields(t *testing.T, database *store.Store, issueKey, specID string) []expertPressGenerated {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id::text, ask_id::text, created_at from comments where issue_key = $1 order by created_at, id
@@ -159,7 +164,7 @@ func expertPressListFields(t *testing.T, database *store.Store, issueKey string)
 		if askID != nil {
 			fields = append(fields, expertPressUUID(t, prefix+"ask_id", *askID))
 		}
-		fields = append(fields, expertPressTime(t, prefix+"created_at", created))
+		fields = append(fields, expertPressTime(t, prefix+"created_at", created), expertPressUUID(t, prefix+"question_document", specID))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the list's comments: %v", err)
@@ -201,6 +206,19 @@ func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, bod
 	}
 }
 
+// expertPressSpecID is the seeded issue's spec, the document each read names as its ask's or
+// comment's question_document.
+func expertPressSpecID(t *testing.T, database *store.Store, issueKey string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id::text from artifacts where issue_key = $1 and is_primary
+	`, issueKey).Scan(&id); err != nil {
+		t.Fatalf("read the issue's spec: %v", err)
+	}
+	return id
+}
+
 type expertPressGenerated struct{ field, value string }
 
 func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {
@@ -231,7 +249,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	t.Helper()
 	want, found := baseline.Cases[name]
 	if !found {
-		t.Fatalf("pre-change baseline has no case %q", name)
+		t.Fatalf("baseline has no case %q", name)
 	}
 	head, found := baseline.Heads[name]
 	if !found {
@@ -264,7 +282,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 			at++
 		}
 		start := max(0, at-40)
-		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
+		t.Errorf("response differs from baseline %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
 			head, at, len(got), len(want), got[start:], want[start:])
 	}
 }

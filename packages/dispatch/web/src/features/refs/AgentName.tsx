@@ -3,6 +3,7 @@ import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
@@ -18,7 +19,6 @@ import {
   resolveAgent,
   SessionAgentName,
 } from "./SessionName";
-import { Timestamp } from "./Timestamp";
 
 /**
  * How Dispatch shows an agent (a session), in one place: named by its current registry title
