@@ -10,13 +10,17 @@
 -- A catalog change alone: the not valid foreign key takes SHARE ROW EXCLUSIVE on this table and on
 -- issues and reads no row. It rewrites and refuses no row, and the release before writes the issue's
 -- own project, which the key admits. Rollback is an image rollback, and the key stays.
--- It locks issues SHARE ROW EXCLUSIVE in its first statement, before it takes this table's own
--- SHARE ROW EXCLUSIVE, so it never waits for issues while it holds this table: the migration and a request
--- that holds an issue's row and goes on to write this table cannot close the cycle 0064 to 0066
--- closed (cmd/dispatch/README.md, "Database migrations"). The runner's first lock holds issues at
--- SHARE UPDATE EXCLUSIVE already, which no read or write of a row waits on, and
--- pgmigrate.LockTimeout bounds this wait, which is tried again within the run's retry budget.
--- store.readKeyMigration holds every key migration that adds a foreign key to that order.
+-- It sets its own lock_timeout of 500 ms, then locks issues SHARE ROW EXCLUSIVE, both before it
+-- takes this table's own lock. Requests take issues and this table in both orders (an issue
+-- create writes the issue and then its children; a handoff inserts its row and then its event
+-- updates the issue), so no order rules out a cycle with the migration. Locking issues first means
+-- it never waits for issues while it holds this table, and the timeout, shorter than Postgres's
+-- 1 s deadlock_timeout, makes it the side that gives up in any cycle (55P03, nothing applied):
+-- the request goes on, and the runner tries the migration again within its retry budget, as 0066
+-- does (cmd/dispatch/README.md, "Database migrations"). It holds up issue writes for at most
+-- 500 ms a wait. store.readKeyMigration holds every key migration that adds a foreign key to that
+-- shape.
+set local lock_timeout = '500ms';
 lock table public.issues in share row exclusive mode;
 alter table public.issue_component_members add constraint issue_component_members_issue_project_fkey
 	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

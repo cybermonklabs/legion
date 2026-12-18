@@ -13,13 +13,17 @@
 -- SHARE ROW EXCLUSIVE, the keys on issues too, and read no row. It rewrites and refuses no row. The
 -- release before neither reads nor writes the columns; rollback is an image rollback, and the
 -- columns, the trigger and the keys stay.
--- It locks issues SHARE ROW EXCLUSIVE in its first statement, before it takes this table's ACCESS
--- EXCLUSIVE, so it never waits for issues while it holds this table: the migration and a request
--- that holds an issue's row and goes on to write this table cannot close the cycle 0064 to 0066
--- closed (cmd/dispatch/README.md, "Database migrations"). The runner's first lock holds issues at
--- SHARE UPDATE EXCLUSIVE already, which no read or write of a row waits on, and
--- pgmigrate.LockTimeout bounds this wait, which is tried again within the run's retry budget.
--- store.readKeyMigration holds every key migration that adds a foreign key to that order.
+-- It sets its own lock_timeout of 500 ms, then locks issues SHARE ROW EXCLUSIVE, both before it
+-- takes this table's own lock. Requests take issues and this table in both orders (an issue
+-- create writes the issue and then its children; a handoff inserts its row and then its event
+-- updates the issue), so no order rules out a cycle with the migration. Locking issues first means
+-- it never waits for issues while it holds this table, and the timeout, shorter than Postgres's
+-- 1 s deadlock_timeout, makes it the side that gives up in any cycle (55P03, nothing applied):
+-- the request goes on, and the runner tries the migration again within its retry budget, as 0066
+-- does (cmd/dispatch/README.md, "Database migrations"). It holds up issue writes for at most
+-- 500 ms a wait. store.readKeyMigration holds every key migration that adds a foreign key to that
+-- shape.
+set local lock_timeout = '500ms';
 lock table public.issues in share row exclusive mode;
 alter table public.check_results add column project_key text;
 alter table public.check_results add column target_project_key text;

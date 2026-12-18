@@ -6186,6 +6186,11 @@ With `--count` it prints each named table's row count and exits 0, so the length
 It exits 2 for arguments it cannot take.
 A policy that reads a key is altered only once production runs the release that adds that key and `key-census` exits 0 there, since a row its fill has not reached holds no key and the policy would hide it.
 
+A key migration (`<version>_rls_key_<table>.up.sql`) that adds a foreign key to `issues` sets its own `lock_timeout` of 500 ms and then locks `issues` `SHARE ROW EXCLUSIVE`, both before it takes its own table's lock.
+Requests take `issues` and its children in both orders (an issue create writes the issue and then its children; a handoff inserts its row and then its event updates the issue), so no order rules out a cycle with the migration.
+The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration the side that gives up, with `55P03` and nothing applied, as `0066` does: the request goes on, and the runner tries the migration again within its retry budget.
+It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.

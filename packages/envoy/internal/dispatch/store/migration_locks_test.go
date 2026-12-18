@@ -29,18 +29,20 @@ import (
 // that long reads hold, but a migration that only gives that one table row security: one whose
 // every statement, read from its own SQL (rowSecurityTableOf), is `alter table <t> enable row level
 // security`, `create policy … on <t>` or `alter policy … on <t>`, each naming the one held table t
-// the lock is on; or a key migration that only keys that one table (keyMigrationTableOf): its
-// parent's `lock table … in share row exclusive mode`, `alter table <t> add column … text`, its key
-// trigger, and foreign keys from <t> added not valid, whose column add takes ACCESS EXCLUSIVE on t
-// for a catalog write. The admission is safe because it is one table per migration: such a
-// migration holds no other table's ACCESS EXCLUSIVE lock while it waits, and it waits for its
-// parent before it takes its own table's lock, not after (readKeyMigration), so it closes no cycle
-// with a request that holds an issue's row and goes on to write the child. The runner bounds each
-// wait by pgmigrate.LockTimeout, which it
-// cannot raise since it holds no statement but those, and a wait that times out is tried again
-// within the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the table
-// stalls the requests queued behind it for one bounded wait at a time and no other table's requests
-// at all. A migration of any other shape, or one that names a second table, keeps the refusal. The
+// the lock is on; or a key migration that only keys that one table (keyMigrationTableOf): where it
+// adds a foreign key, its own `set local lock_timeout = '500ms'` and its parent's `lock table … in
+// share row exclusive mode`, then `alter table <t> add column … text`, its key trigger, and foreign
+// keys from <t> added not valid, whose column add takes ACCESS EXCLUSIVE on t for a catalog write.
+// The admission is safe because it is one table per migration: such a migration holds no other
+// table's ACCESS EXCLUSIVE lock while it waits, it waits for its parent before it takes its own
+// table's lock, and where it waits for its parent its own 500 ms bound, shorter than Postgres's
+// deadlock_timeout, makes it the side that gives up in any cycle with a request that takes the two
+// tables in the other order (readKeyMigration). The runner bounds each other wait by
+// pgmigrate.LockTimeout, which such a migration cannot raise, and a wait that times out is tried
+// again within the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the
+// table stalls the requests queued behind it for one bounded wait at a time and no other table's
+// requests at all, but the parent's writes for at most 500 ms. A migration of any other shape, or
+// one that names a second table, keeps the refusal. The
 // held list is this test's own rule. Each of this change's migrations that wantAboveAccessRead
 // names has an exact list of locks above ACCESS SHARE; a later migration added to migrations/
 // enters the selected set without an edit to this test and is held to the
@@ -543,10 +545,11 @@ func rowSecurityTableOf(sql string) string {
 	return table
 }
 
-// keyAddColumn, keyTrigger, keyForeignKey and keyParentLock are the four statement forms a key
-// migration (`<UTC>_rls_key_<table>.up.sql`, "How every slice runs", item 15) may hold, each
-// matched against a whole statement as pgmigrate.Statements answers it, group 1 the table's schema
-// (empty where the statement names none) and group 2 the table:
+// keyAddColumn, keyTrigger, keyForeignKey, keyLockTimeout and keyParentLock are the five statement
+// forms a key migration (`<UTC>_rls_key_<table>.up.sql`, "How every slice runs", item 15) may hold,
+// each matched against a whole statement as pgmigrate.Statements answers it; but for
+// keyLockTimeout, which names no table, group 1 is the table's schema (empty where the statement
+// names none) and group 2 the table:
 //
 //   - `alter table <t> add column <name> text`, or `text[]`, or `text not null default
 //     'deployment'`, with no other default and no constraint;
@@ -557,9 +560,9 @@ func rowSecurityTableOf(sql string) string {
 //   - `alter table <t> add constraint <name> foreign key (<columns>) references <parent>
 //     (<columns>) [on delete … | on update …] not valid`, groups 3 the columns, 4 the parent's
 //     schema, 5 the parent and 6 its columns;
-//   - `lock table <parent> in share row exclusive mode`, which a migration that adds a foreign key
-//     holds as its first statement and no other migration holds at all (readKeyMigration says
-//     why).
+//   - `set local lock_timeout = '500ms'` and `lock table <parent> in share row exclusive mode`,
+//     which a migration that adds a foreign key holds as its first two statements, in that order,
+//     and no other migration holds at all (readKeyMigration says why).
 var (
 	keyAddColumn = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+column\s+(` +
 		rowSecurityIdentifier + `)\s+(?:(text\s*\[\s*\])|(text\s+not\s+null\s+default\s+'deployment')|text)$`)
@@ -569,7 +572,8 @@ var (
 	keyForeignKey = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+constraint\s+` + rowSecurityIdentifier +
 		`\s+foreign\s+key\s*\(([^()]*)\)\s+references\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s*\(([^()]*)\)` +
 		`(?:\s+on\s+(?:delete|update)\s+(?:cascade|restrict|set\s+null|set\s+default|no\s+action))*\s+not\s+valid$`)
-	keyParentLock = regexp.MustCompile(`(?is)^lock\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+in\s+share\s+row\s+exclusive\s+mode$`)
+	keyLockTimeout = regexp.MustCompile(`(?is)^set\s+local\s+lock_timeout\s*(?:=|to)\s*'500ms'$`)
+	keyParentLock  = regexp.MustCompile(`(?is)^lock\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+in\s+share\s+row\s+exclusive\s+mode$`)
 )
 
 // keyForeignKeyTargets is each parent a key migration's foreign key may name, with the columns it
@@ -596,17 +600,19 @@ type keyStatementKind int
 
 const (
 	// keyColumnAdded adds the table's key column, keyTriggerMade makes its key trigger,
-	// keyForeignKeyAdded adds a foreign key to a parent's own key columns, and keyParentLocked
-	// takes that parent's SHARE ROW EXCLUSIVE.
+	// keyForeignKeyAdded adds a foreign key to a parent's own key columns, keyLockTimeoutSet sets
+	// the migration's own 500 ms lock_timeout, and keyParentLocked takes that parent's SHARE ROW
+	// EXCLUSIVE.
 	keyColumnAdded keyStatementKind = iota
 	keyTriggerMade
 	keyForeignKeyAdded
+	keyLockTimeoutSet
 	keyParentLocked
 )
 
 // keyStatement is one statement of a key migration as keyStatementOf reads it: the table it acts
-// on, which is the parent for a lock and the child for every other kind; what it does; and, for a
-// foreign key, the parent it references, empty in every other kind.
+// on, which is the parent for a lock, none for the lock timeout and the child for every other kind;
+// what it does; and, for a foreign key, the parent it references, empty in every other kind.
 type keyStatement struct {
 	table  string
 	kind   keyStatementKind
@@ -665,7 +671,10 @@ func keyStatementOf(statement string) (read keyStatement, problem string) {
 		}
 		return keyStatement{table: parent, kind: keyParentLocked}, ""
 	}
-	return keyStatement{}, "it is none of `alter table … add column … text`, `create trigger <table>_keys before insert … execute function dispatch_keys_…(…)`, `alter table … add constraint … foreign key … not valid` and `lock table <parent> in share row exclusive mode`"
+	if keyLockTimeout.MatchString(statement) {
+		return keyStatement{kind: keyLockTimeoutSet}, ""
+	}
+	return keyStatement{}, "it is none of `alter table … add column … text`, `create trigger <table>_keys before insert … execute function dispatch_keys_…(…)`, `alter table … add constraint … foreign key … not valid`, `set local lock_timeout = '500ms'` and `lock table <parent> in share row exclusive mode`"
 }
 
 // keyColumnList is a column list as a migration writes it, each column folded, joined by ", ".
@@ -683,16 +692,21 @@ func keyColumnList(list string) string {
 //
 // The lock order: a migration that adds a foreign key takes its own table's lock (ACCESS EXCLUSIVE
 // for a column add, SHARE ROW EXCLUSIVE for the key itself) and SHARE ROW EXCLUSIVE on the parent.
-// Taking them in that order deadlocks against a request that holds an issue's row and goes on to
-// write the child, each of those locks conflicting with the other's holder,
-// the deadlock cmd/dispatch/README.md records for 0064 to 0066. So such a migration takes the
-// parent's lock in its first statement, before any statement of its own table, and waits for it
-// holding no table's lock but the runner's first lock, which is SHARE UPDATE EXCLUSIVE and which
-// no read or write of a row waits on (pgmigrate.FirstLockTables, taken for the parent already
-// because the foreign key references it). pgmigrate.LockTimeout bounds the wait, and a wait that
-// times out is tried again within the run's retry budget. A migration that adds no foreign key
-// takes no such lock: it waits for nothing but its own table.
+// Requests take the two tables in both orders: an issue create writes the issue and then its
+// children, and a handoff inserts its row and then its event updates the issue. So no order the
+// migration takes them in rules out a cycle with a request, the deadlock cmd/dispatch/README.md
+// records for 0064 to 0066. Such a migration therefore sets its own `lock_timeout` of 500 ms in its
+// first statement, shorter than Postgres's 1 s deadlock_timeout, so in any cycle it gives up first
+// (55P03, nothing applied), the request goes on, and the runner tries the migration again within
+// its retry budget, as 0066 does; and it takes the parent's lock in its second statement, before
+// any statement of its own table, so it waits for the parent holding no table's lock but the
+// runner's first lock, which is SHARE UPDATE EXCLUSIVE and which no read or write of a row waits
+// on (pgmigrate.FirstLockTables, taken for the parent already because the foreign key references
+// it). The timeout also bounds each stall of the parent's writes behind the migration to 500 ms. A
+// migration that adds no foreign key takes neither: it waits for nothing but its own table, under
+// the runner's own bound.
 func readKeyMigration(statements []string) (table string, addsColumn bool, problems []string) {
+	timedOut := false
 	locked, referenced := map[string]bool{}, map[string]bool{}
 	for index, statement := range statements {
 		read, problem := keyStatementOf(statement)
@@ -700,18 +714,25 @@ func readKeyMigration(statements []string) (table string, addsColumn bool, probl
 		case problem != "":
 			problems = append(problems, fmt.Sprintf("%q: %s", statement, problem))
 			continue
-		case read.kind == keyParentLocked:
+		case read.kind == keyLockTimeoutSet:
 			if index > 0 {
-				problems = append(problems, fmt.Sprintf("%q is its statement %d and not its first, so the migration would hold its own table's lock while it waited for %s",
+				problems = append(problems, fmt.Sprintf("%q is its statement %d and not its first, so the statements before it wait under the runner's 5 s bound, past Postgres's deadlock_timeout",
+					statement, index+1))
+			}
+			timedOut = true
+			continue
+		case read.kind == keyParentLocked:
+			if index != 1 || !timedOut {
+				problems = append(problems, fmt.Sprintf("%q is its statement %d, not its second after `set local lock_timeout = '500ms'`, so the migration would wait for %s holding its own table's lock or past Postgres's deadlock_timeout",
 					statement, index+1, read.table))
 			}
 			locked[read.table] = true
 			continue
 		case read.kind == keyForeignKeyAdded:
 			referenced[read.parent] = true
-			if !locked[read.parent] {
-				problems = append(problems, fmt.Sprintf("%q adds a foreign key to %s, which no first statement `lock table public.%s in share row exclusive mode` locks, so the migration waits for %s holding its own table's lock",
-					statement, read.parent, read.parent, read.parent))
+			if !locked[read.parent] || !timedOut {
+				problems = append(problems, fmt.Sprintf("%q adds a foreign key to %s, which no first statements `set local lock_timeout = '500ms'` and `lock table public.%s in share row exclusive mode` prepare, so a cycle with a request that takes the two tables in the other order ends in a deadlock (40P01), which the runner does not retry",
+					statement, read.parent, read.parent))
 			}
 		}
 		if table != "" && read.table != table {
@@ -725,6 +746,9 @@ func readKeyMigration(statements []string) (table string, addsColumn bool, probl
 		if !referenced[parent] {
 			problems = append(problems, fmt.Sprintf("it locks %s, which no foreign key of it references", parent))
 		}
+	}
+	if timedOut && len(referenced) == 0 {
+		problems = append(problems, "it sets a lock timeout of its own and adds no foreign key, so it waits for no parent")
 	}
 	return table, addsColumn, problems
 }
@@ -793,28 +817,33 @@ create policy limited_reader on public.issues as restrictive for select to dispa
 // TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst holds readKeyMigration, the shape on which
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation admits ACCESS EXCLUSIVE on a
 // held table and which TestEveryOneTableMigrationIsItsShape holds each key migration to: a
-// migration that adds a foreign key locks its parent SHARE ROW EXCLUSIVE in its first statement,
-// one that adds none takes no such lock, and each other shape answers no table. The rows are the
-// controls the embedded files cannot be: every file holds the shape, so the rule's own failures
-// are shown here.
+// migration that adds a foreign key sets its own 500 ms lock_timeout in its first statement and
+// locks its parent SHARE ROW EXCLUSIVE in its second, one that adds none takes neither, and each
+// other shape answers no table. The rows are the controls the embedded files cannot be: every file
+// holds the shape, so the rule's own failures are shown here.
 func TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst(t *testing.T) {
 	t.Parallel()
 	const (
+		timeout = "set local lock_timeout = '500ms';\n"
 		lock    = "lock table public.issues in share row exclusive mode;\n"
 		column  = "alter table public.handoffs add column project_key text;\n"
 		trigger = "create trigger handoffs_keys before insert or update of issue_key on public.handoffs\n\tfor each row execute function public.dispatch_keys_from_issue('issue_key');\n"
 		key     = "alter table public.handoffs add constraint handoffs_issue_project_fkey\n\tforeign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;\n"
 	)
 	for _, row := range []struct{ name, sql, want string }{
-		{"a key migration with its parent locked first", lock + column + trigger + key, "handoffs"},
+		{"a key migration with its timeout and its parent's lock first", timeout + lock + column + trigger + key, "handoffs"},
 		{"a key migration that adds no foreign key", column + trigger, "handoffs"},
-		{"the lock left out", column + trigger + key, ""},
-		{"the lock after the column", column + lock + trigger + key, ""},
-		{"the lock in a weaker mode", "lock table public.issues in share update exclusive mode;\n" + column + key, ""},
-		{"a lock of a table no foreign key names", lock + column + trigger, ""},
-		{"a lock of a table that is no parent", "lock table public.handoffs in share row exclusive mode;\n" + column + trigger, ""},
-		{"a lock of another schema's table", "lock table other.issues in share row exclusive mode;\n" + column + key, ""},
-		{"a second table", lock + column + trigger + key + "alter table public.design_gates add column project_key text;\n", ""},
+		{"the timeout left out", lock + column + trigger + key, ""},
+		{"the timeout after the lock", lock + timeout + column + trigger + key, ""},
+		{"a timeout of another length", "set local lock_timeout = '5s';\n" + lock + column + trigger + key, ""},
+		{"a timeout without a foreign key", timeout + column + trigger, ""},
+		{"the lock left out", timeout + column + trigger + key, ""},
+		{"the lock after the column", timeout + column + lock + trigger + key, ""},
+		{"the lock in a weaker mode", timeout + "lock table public.issues in share update exclusive mode;\n" + column + key, ""},
+		{"a lock of a table no foreign key names", timeout + lock + column + trigger, ""},
+		{"a lock of a table that is no parent", timeout + "lock table public.handoffs in share row exclusive mode;\n" + column + trigger + key, ""},
+		{"a lock of another schema's table", timeout + "lock table other.issues in share row exclusive mode;\n" + column + key, ""},
+		{"a second table", timeout + lock + column + trigger + key + "alter table public.design_gates add column project_key text;\n", ""},
 		{"no statement", "-- " + column, ""},
 	} {
 		if got := keyMigrationTableOf(row.sql); got != row.want {
@@ -840,7 +869,8 @@ var rlsKeyMigration = regexp.MustCompile(`^[0-9]{14}_rls_key_([a-z0-9_]+)\.up\.s
 // too). Each embedded migration named *_rls_key_*.sql is <UTC>_rls_key_<table>.up.sql and holds
 // only the key statements keyStatementOf reads (`alter table … add column … text`, the table's key
 // trigger, foreign keys added not valid to a key column main holds, and, first of all where it adds
-// one, that key's parent locked `in share row exclusive mode`), each on the table its name
+// one, its own `set local lock_timeout = '500ms'` and that key's parent locked `in share row
+// exclusive mode`), each on the table its name
 // names, a table classed in a class with policies; one that adds a column names a table of
 // keyFills, whose fill keys the rows stored before it (checkKeyMigrationShape). The test holds each
 // file to its shape alone, not to the tables that carry policies now: a later slice alters a
