@@ -1,60 +1,84 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
+	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/cievidence"
 )
 
-// The handover (spec, "The cutover and its rollback"; verification c-handover): at each moment of
-// the cutover and of its rollback, each required check of the ruleset has a producer on each merge
-// group GitHub builds. The run plays both in a scratch repository whose workflows mirror ci.yaml's,
-// twice: the queue starts at 5 entries to build and 10 to merge, as ruleset 12331919 stands, and the
-// first rollback comes after max_entries_to_build alone went to 50, the second after both did. The
-// check reads the run's record.
+// The handover (spec, "The cutover and its rollback"; verification c-handover): the cutover is one
+// write of the ruleset that removes its merge_queue rule and adds merge-bot from App 5341240, and the
+// rollback is one write back to the captured rules, with ci-ok and pr-title required at each moment
+// and no workflow file changed. The run plays both in a scratch repository whose workflows mirror
+// ci.yaml's merge_group trigger, with other pull requests open; the check reads the run's record.
 
-var (
-	// requiredBeforeCutover is legion's required set before the cutover and after its rollback.
-	requiredBeforeCutover = []handoverCheck{{"ci-ok", githubActionsAppID}, {"pr-title", githubActionsAppID}}
-	// requiredAfterCutover is the cutover's required set (spec, "Required checks and the one writer").
-	requiredAfterCutover = []handoverCheck{{"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
-)
-
-// The queue's sizes: ruleset 12331919's before the cutover, and each raised one.
+// The control orders: each plants one fault in the run. The first six are c-handover's negative
+// control; role-in-flight exercises t-cutover's pause.
 const (
-	buildBefore, mergeBefore = 5, 10
-	raisedSize               = 50
+	orderEntryLeft       = "entry-left"
+	orderEarlyMerge      = "early-merge"
+	orderKeepSuccess     = "keep-success"
+	orderNoQueueReturn   = "no-queue-return"
+	orderWrongParameters = "wrong-parameters"
+	orderEarlyRevoke     = "early-revoke"
+	orderRoleInFlight    = "role-in-flight"
 )
 
-// The control orders (c-handover's negative control).
+// handoverOrders is each order's flag and its help.
+var handoverOrders = []struct{ name, help string }{
+	{orderEntryLeft, "leave one entry in the queue at the cutover's write (c-handover's negative control)"},
+	{orderEarlyMerge, "call the merge API as the bot before the cutover's write (c-handover's negative control)"},
+	{orderKeepSuccess, "leave the stopped group's merge-bot success standing, which another token then merges (c-handover's negative control)"},
+	{orderNoQueueReturn, "leave the merge_queue rule out of the rollback's write (c-handover's negative control)"},
+	{orderWrongParameters, "return merge_queue with max_entries_to_build one above the captured one (c-handover's negative control)"},
+	{orderEarlyRevoke, "post the failures and the rollback's write while the stack's merge-async call reads pending (c-handover's negative control)"},
+	{orderRoleInFlight, "have GH_AGENT_TOKEN enter a pull request as the pause starts, and write with it standing, the run waiting for its own entries alone (t-cutover's pause)"},
+}
+
+// The ruleset's rule types and the required check the cutover adds.
 const (
-	orderWrong       = "wrong-order"
-	orderAhead       = "entry-ahead"
-	orderDrainHead   = "drain-from-head"
-	orderKeepBuild   = "keep-settings=build"
-	orderKeepMerge   = "keep-settings=merge"
-	keepSettingsFlag = "keep-settings"
+	ruleMergeQueue     = "merge_queue"
+	ruleRequiredChecks = "required_status_checks"
+	mergeBotContext    = "merge-bot"
 )
 
-// handoverRecord is what the run did and read, in order. The steps by the bot are its journal.
+func pinned(context string, app int64) requiredCheck {
+	return requiredCheck{Context: context, IntegrationID: &app}
+}
+
+// requiredBeforeCutover is legion's required set before the cutover; setup makes the scratch
+// ruleset require it.
+var requiredBeforeCutover = []requiredCheck{pinned("ci-ok", githubActionsAppID), pinned("pr-title", githubActionsAppID)}
+
+// handoverRecord is what the run did and read, in order.
 type handoverRecord struct {
 	Repo string `json:"repo"`
 	// Order is the control order the run played, empty for the handover itself.
 	Order string `json:"order,omitempty"`
-	// Ruleset is the scratch repository's merge-queue ruleset as the run found it.
-	Ruleset      ruleset         `json:"ruleset"`
+	// Ruleset is the scratch merge-queue ruleset as the guard found it.
+	Ruleset ruleset `json:"ruleset"`
+	// SetupWroteCI is whether setup wrote the mirror to main's ci.yaml, which held none; setup never
+	// writes over another ci.yaml, and nothing writes a workflow from the capture to the cleanup.
+	SetupWroteCI bool            `json:"setup_wrote_ci_yaml"`
 	PullRequests []handoverPull  `json:"pull_requests"`
 	Steps        []handoverStep  `json:"steps"`
 	Groups       []handoverGroup `json:"groups"`
 }
 
-// handoverPull is one pull request the run opened. Part names its role in the run: setup (the
-// mirrored workflows), bot (an entry the bot makes before a cutover), foreign (an entry outside the
-// journal), cutover (removes ci.yaml's merge_group trigger), drain (an entry a rollback removes),
-// revert (restores the trigger) or ahead (the entry-ahead control's entry).
+// handoverPull is one pull request the run opened, as it was when the run ended. Part names its
+// role: setup (the mirrored workflows), queued (landed by the queue before the cutover), left (the
+// entry-left control's entry), early (the early-merge control's target), role (the entry a role's
+// token makes as the pause starts), plain (landed by the bot after the cutover), stopped (the
+// stopped group), layer (a layer of the stack) or after (landed after the rollback).
 type handoverPull struct {
 	Number   int        `json:"number"`
 	Part     string     `json:"part"`
@@ -63,48 +87,225 @@ type handoverPull struct {
 	MergedAt *time.Time `json:"merged_at"`
 }
 
-// handoverStep is one action of the run or one read of the queue. Kind is ruleset (the required
-// checks and the queue's entries to build and to merge, read back after a write), role (the bot's
-// mode: land or stage), rollback (a rollback begins), enter, remove, cleanup (a removal after the
-// run, which no rule judges) or queue. By is bot for an entry or removal the bot journals, other for
-// any other writer.
+// handoverStep is one call through the recording client or one read or mark of the run. Kind is:
+//   - call: an HTTP call, with the client's token (app, ruleset or agent), its method, path and
+//     GitHub's status, a write's body, or a GraphQL call's operation;
+//   - measure: the measured run starts, and setup's steps come before it;
+//   - capture: the ruleset's rules before the cutover;
+//   - ruleset: the rules read back after a write;
+//   - workflows: main's workflow files, path to blob, at main's commit;
+//   - open: the open pull requests;
+//   - queue: a read of the queue; enter: an entry, by the token that made it;
+//   - pause: the roles' queue steps pause before the cutover;
+//   - main: a read of main before a post;
+//   - merge-async: a merge-async call's answer or a read of its result, with the stack's layers;
+//   - end: the measured run ends; the cleanup after it is no step of the run.
 type handoverStep struct {
-	At       time.Time       `json:"at"`
-	Kind     string          `json:"kind"`
-	Required []handoverCheck `json:"required,omitempty"`
-	Build    int             `json:"max_entries_to_build,omitempty"`
-	Merge    int             `json:"max_entries_to_merge,omitempty"`
-	Role     string          `json:"role,omitempty"`
-	Number   int             `json:"number,omitempty"`
-	By       string          `json:"by,omitempty"`
-	Jump     bool            `json:"jump,omitempty"`
-	Queue    []queuedEntry   `json:"queue,omitempty"`
+	At     time.Time         `json:"at"`
+	Kind   string            `json:"kind"`
+	Token  string            `json:"token,omitempty"`
+	Method string            `json:"method,omitempty"`
+	Path   string            `json:"path,omitempty"`
+	Op     string            `json:"op,omitempty"`
+	Body   json.RawMessage   `json:"body,omitempty"`
+	Status int               `json:"status,omitempty"`
+	Rules  []rulesetRule     `json:"rules,omitempty"`
+	Files  map[string]string `json:"files,omitempty"`
+	Open   []int             `json:"open,omitempty"`
+	Queue  []queuedEntry     `json:"queue,omitempty"`
+	Number int               `json:"number,omitempty"`
+	By     string            `json:"by,omitempty"`
+	SHA    string            `json:"sha,omitempty"`
+	UUID   string            `json:"uuid,omitempty"`
+	Result string            `json:"result,omitempty"`
+	Layers []int             `json:"layers,omitempty"`
 }
 
-// handoverCheck is one required check as a handover step records it: its context and the App it
-// pins, 0 for none.
-type handoverCheck struct {
-	Context string `json:"context"`
-	App     int64  `json:"app,omitempty"`
-}
-
-func (c handoverCheck) String() string { return c.Context }
-
-// handoverGroup is one merge group the run saw and every check run on it, read after the run.
+// handoverGroup is one merge group the run read, with every check run on it and the workflow runs
+// GitHub lists for it, read after the run. A nil list was not read.
 type handoverGroup struct {
-	SHA     string     `json:"sha"`
-	Members []int      `json:"members"`
-	Checks  []checkRun `json:"checks"`
+	SHA     string        `json:"sha"`
+	Members []int         `json:"members"`
+	Checks  []checkRun    `json:"checks"`
+	Runs    []workflowRun `json:"runs"`
 }
 
-func sortedRequired(checks []handoverCheck) []handoverCheck {
-	out := slices.Clone(checks)
-	slices.SortFunc(out, func(a, b handoverCheck) int { return strings.Compare(a.Context, b.Context) })
+// rulesetRule is one rule of a ruleset with every parameter as GitHub answers it.
+type rulesetRule struct {
+	Type       string                     `json:"type"`
+	Parameters map[string]json.RawMessage `json:"parameters,omitempty"`
+}
+
+func ruleIndex(rules []rulesetRule, kind string) int {
+	return slices.IndexFunc(rules, func(r rulesetRule) bool { return r.Type == kind })
+}
+
+func hasRule(rules []rulesetRule, kind string) bool { return ruleIndex(rules, kind) >= 0 }
+
+func cloneRules(rules []rulesetRule) []rulesetRule {
+	out := make([]rulesetRule, len(rules))
+	for i, rule := range rules {
+		out[i] = rulesetRule{Type: rule.Type, Parameters: maps.Clone(rule.Parameters)}
+	}
 	return out
 }
 
-func requires(checks []handoverCheck, name string) bool {
-	return slices.ContainsFunc(checks, func(c handoverCheck) bool { return c.Context == name })
+// requiredChecks is the required checks of the rules' required_status_checks rule, none without one.
+func requiredChecks(rules []rulesetRule) ([]requiredCheck, error) {
+	i := ruleIndex(rules, ruleRequiredChecks)
+	if i < 0 {
+		return nil, nil
+	}
+	raw, ok := rules[i].Parameters[ruleRequiredChecks]
+	if !ok {
+		return nil, nil
+	}
+	var checks []requiredCheck
+	if err := json.Unmarshal(raw, &checks); err != nil {
+		return nil, fmt.Errorf("the required checks are unreadable")
+	}
+	return checks, nil
+}
+
+// withRequired is rules with checks as the required checks, in a required_status_checks rule added
+// with GitHub's defaults if the rules hold none.
+func withRequired(rules []rulesetRule, checks []requiredCheck) ([]rulesetRule, error) {
+	out := cloneRules(rules)
+	raw, err := json.Marshal(checks)
+	if err != nil {
+		return nil, err
+	}
+	i := ruleIndex(out, ruleRequiredChecks)
+	if i < 0 {
+		out = append(out, rulesetRule{Type: ruleRequiredChecks, Parameters: map[string]json.RawMessage{"strict_required_status_checks_policy": json.RawMessage("false")}})
+		i = len(out) - 1
+	}
+	if out[i].Parameters == nil {
+		out[i].Parameters = map[string]json.RawMessage{}
+	}
+	out[i].Parameters[ruleRequiredChecks] = raw
+	return out, nil
+}
+
+// cutoverRules is the cutover's one write: the captured rules without the merge_queue rule, and with
+// merge-bot from App 5341240 required beside the captured checks.
+func cutoverRules(captured []rulesetRule) ([]rulesetRule, error) {
+	checks, err := requiredChecks(captured)
+	if err != nil {
+		return nil, err
+	}
+	out, err := withRequired(captured, append(slices.Clone(checks), pinned(mergeBotContext, queueWriterAppID)))
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(out, func(r rulesetRule) bool { return r.Type == ruleMergeQueue }), nil
+}
+
+// rollbackRules is the rollback's one write: the captured rules, but for the fault a control order
+// plants in it.
+func rollbackRules(captured []rulesetRule, order string) ([]rulesetRule, error) {
+	out := cloneRules(captured)
+	switch order {
+	case orderNoQueueReturn:
+		out = slices.DeleteFunc(out, func(r rulesetRule) bool { return r.Type == ruleMergeQueue })
+	case orderWrongParameters:
+		i := ruleIndex(out, ruleMergeQueue)
+		var build int
+		if i < 0 || json.Unmarshal(out[i].Parameters["max_entries_to_build"], &build) != nil {
+			return nil, fmt.Errorf("the captured merge_queue rule has no readable max_entries_to_build")
+		}
+		out[i].Parameters["max_entries_to_build"] = json.RawMessage(fmt.Sprint(build + 1))
+	}
+	return out, nil
+}
+
+// ruleChange is one difference between two rule lists: a rule one of them lacks (param empty, and
+// want or got nil), or one parameter of a rule both hold (want or got nil where it is absent).
+type ruleChange struct {
+	rule, param string
+	want, got   json.RawMessage
+}
+
+// ruleChanges names each difference from want to got, rule by rule in want's order, then the rules
+// only got holds, and parameter by parameter in name order. Required checks compare as a set.
+func ruleChanges(want, got []rulesetRule) []ruleChange {
+	var out []ruleChange
+	present := json.RawMessage("{}")
+	for _, w := range want {
+		i := ruleIndex(got, w.Type)
+		if i < 0 {
+			out = append(out, ruleChange{rule: w.Type, want: present})
+			continue
+		}
+		g := got[i]
+		names := map[string]json.RawMessage{}
+		maps.Copy(names, w.Parameters)
+		maps.Copy(names, g.Parameters)
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			wv, wok := w.Parameters[name]
+			gv, gok := g.Parameters[name]
+			if wok && gok && sameParameter(w.Type, name, wv, gv) {
+				continue
+			}
+			change := ruleChange{rule: w.Type, param: name}
+			if wok {
+				change.want = wv
+			}
+			if gok {
+				change.got = gv
+			}
+			out = append(out, change)
+		}
+	}
+	for _, g := range got {
+		if !hasRule(want, g.Type) {
+			out = append(out, ruleChange{rule: g.Type, got: present})
+		}
+	}
+	return out
+}
+
+func sameParameter(rule, name string, a, b json.RawMessage) bool {
+	if rule == ruleRequiredChecks && name == ruleRequiredChecks {
+		var x, y []requiredCheck
+		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+			return bytes.Equal(a, b)
+		}
+		return sameChecks(x, y)
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func checkKey(c requiredCheck) string {
+	if c.IntegrationID == nil {
+		return c.Context
+	}
+	return fmt.Sprintf("%s@%d", c.Context, *c.IntegrationID)
+}
+
+func sameChecks(a, b []requiredCheck) bool {
+	keys := func(checks []requiredCheck) []string {
+		out := make([]string, len(checks))
+		for i, c := range checks {
+			out[i] = checkKey(c)
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(keys(a), keys(b))
+}
+
+func checksText(checks []requiredCheck) string {
+	parts := make([]string, len(checks))
+	for i, c := range checks {
+		parts[i] = checkKey(c)
+	}
+	slices.Sort(parts)
+	return "[" + strings.Join(parts, " ") + "]"
 }
 
 func numbers(entries []queuedEntry) []int {
@@ -115,539 +316,558 @@ func numbers(entries []queuedEntry) []int {
 	return out
 }
 
-func listed(numbers []int) string {
-	parts := make([]string, len(numbers))
-	for i, n := range numbers {
-		parts[i] = fmt.Sprintf("#%d", n)
+// handoverKinds is every kind of step a record may hold.
+var handoverKinds = []string{"call", "measure", "capture", "ruleset", "workflows", "open", "queue", "enter", "pause", "main", "merge-async", "end"}
+
+var (
+	rulesetWritePath = regexp.MustCompile(`/rulesets/\d+$`)
+	mergeCallPath    = regexp.MustCompile(`/pulls/(\d+)/(merge|merge-async)$`)
+)
+
+// mergeCall is a call of GitHub's merge API, PUT .../pulls/<n>/merge or merge-async: its pull
+// request, the head its body pins, and whether it is merge-async.
+func mergeCall(s handoverStep) (number int, sha string, async, ok bool) {
+	m := mergeCallPath.FindStringSubmatch(s.Path)
+	if s.Kind != "call" || s.Method != http.MethodPut || m == nil {
+		return 0, "", false, false
 	}
-	return strings.Join(parts, ", ")
+	number, _ = strconv.Atoi(m[1])
+	var body struct {
+		SHA string `json:"sha"`
+	}
+	_ = json.Unmarshal(s.Body, &body)
+	return number, body.SHA, m[2] == "merge-async", true
 }
 
-func mapKeys[K comparable, V any](m map[K]V) []K {
-	keys := make([]K, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+// mergeBotPost is the head and conclusion of a merge-bot check run the bot (the App's token) tried to
+// post, and whether GitHub took it.
+func mergeBotPost(s handoverStep) (head, conclusion string, taken, ok bool) {
+	if s.Kind != "call" || s.Token != "app" || s.Method != http.MethodPost || !strings.HasSuffix(s.Path, "/check-runs") {
+		return "", "", false, false
 	}
-	return keys
+	var body struct {
+		Name       string `json:"name"`
+		HeadSHA    string `json:"head_sha"`
+		Conclusion string `json:"conclusion"`
+	}
+	if json.Unmarshal(s.Body, &body) != nil || body.Name != mergeBotContext {
+		return "", "", false, false
+	}
+	return body.HeadSHA, body.Conclusion, s.Status/100 == 2, true
 }
 
-// handoverJudge walks the steps in order. queued is the queue as the steps leave it: the last read,
-// then the entries and removals after it.
+func isRulesetWrite(s handoverStep) bool {
+	return s.Kind == "call" && s.Method == http.MethodPut && rulesetWritePath.MatchString(s.Path)
+}
+
+// handoverJudge reads a record's measured run: the steps from its measure step up to its end step.
 type handoverJudge struct {
-	out   result
-	seen  map[string]bool
-	pulls map[int]handoverPull
-	// The ruleset as the steps leave it.
-	required     []handoverCheck
-	build, merge int
-	role         string
-	byBot        map[int]bool
-	enteredBy    map[int]string
-	queued       []int
-	read         []queuedEntry
-	haveRead     bool
-	changed      bool // an entry or removal since the last read
-	// rollback holds from a rollback step until ci-ok is required again; revertPhase from then
-	// until the bot returns to land mode, while only the revert may be queued.
-	rollback, revertPhase bool
-	// In a rollback: pending is a bot removal no read has shown done; removed the last bot removal;
-	// known each queued entry's merge group as the reads saw it, so any later change is a rebuild.
-	pending, removed int
-	known            map[int]string
-	// Per cycle: the foreign entry's removal before the cutover, a removal from the tail with
-	// another entry queued, and stage mode in the rollback.
-	foreignRemoved, drainedWithOthers, staged bool
-	// rollbacks holds the sizes each rollback began from; cutovers counts cutover changes, and
-	// returns counts the returns of ci-ok.
-	rollbacks         [][2]int
-	cutovers, returns int
-	needs             map[string]map[handoverCheck]bool
-	groupOrder        []string
-	members           map[string][]int
-	owner             map[string]int // each merge group's own entry: the last entry it holds
-	lastGroup         map[int]string
-	revertEntries     map[int]int
-	revertLeft        map[int]int
+	r          *handoverRecord
+	out        result
+	seen       map[string]bool
+	pulls      map[int]handoverPull
+	heads      map[string]int
+	start, end int
+	// captured is the rules before the cutover; cut and back are the indexes of the cutover's and
+	// the rollback's write calls, back -1 without one.
+	captured  []rulesetRule
+	cut, back int
 }
 
 func (j *handoverJudge) fail(format string, args ...any) {
-	message := fmt.Sprintf(format, args...)
-	if !j.seen[message] {
+	if message := fmt.Sprintf(format, args...); !j.seen[message] {
 		j.seen[message] = true
 		j.out.fail("%s", message)
 	}
 }
 
 func (j *handoverJudge) unread(format string, args ...any) {
-	message := fmt.Sprintf(format, args...)
-	if !j.seen[message] {
+	if message := fmt.Sprintf(format, args...); !j.seen[message] {
 		j.seen[message] = true
 		j.out.unread("%s", message)
 	}
 }
 
-// need adds the required checks in force to a queued merge group's needs.
-func (j *handoverJudge) need(group string) {
-	if j.needs[group] == nil {
-		j.needs[group] = map[handoverCheck]bool{}
-		j.groupOrder = append(j.groupOrder, group)
-	}
-	for _, check := range j.required {
-		j.needs[group][check] = true
-	}
-}
+func (j *handoverJudge) at(i int) string { return j.r.Steps[i].At.Format(time.RFC3339Nano) }
 
-func (j *handoverJudge) dequeue(number int) {
-	j.queued = slices.DeleteFunc(j.queued, func(n int) bool { return n == number })
-	delete(j.byBot, number)
-	j.changed = true
-}
-
-// revertQueued is the revert pull request in the queue, 0 for none.
-func (j *handoverJudge) revertQueued() int {
-	for _, n := range j.queued {
-		if j.pulls[n].Part == "revert" {
-			return n
-		}
+// pullOf names the pull request whose head is head.
+func (j *handoverJudge) pullOf(head string) string {
+	if n, ok := j.heads[head]; ok {
+		return fmt.Sprintf("#%d", n)
 	}
-	return 0
-}
-
-func (j *handoverJudge) besideRevert(number int, ahead bool, revert int) {
-	switch {
-	case revert == 0:
-		j.fail("#%d was queued while only the revert may be", number)
-	case ahead:
-		j.fail("#%d entered ahead of the revert #%d", number, revert)
-	default:
-		j.fail("#%d was queued with the revert #%d, which must be the only entry", number, revert)
-	}
-}
-
-func (j *handoverJudge) rulesetStep(s handoverStep, at string) {
-	next := sortedRequired(s.Required)
-	if len(next) == 0 || s.Build == 0 || s.Merge == 0 {
-		j.unread("the ruleset at %s recorded no required check or queue size", at)
-		return
-	}
-	for _, size := range []struct {
-		name        string
-		value, base int
-	}{{"max_entries_to_build", s.Build, buildBefore}, {"max_entries_to_merge", s.Merge, mergeBefore}} {
-		if size.value != size.base && size.value != raisedSize {
-			j.fail("%s at %s is %d, want %d or %d", size.name, at, size.value, size.base, raisedSize)
-		}
-	}
-	first := j.required == nil
-	before, after := requires(j.required, "ci-ok"), requires(next, "ci-ok")
-	switch {
-	case first:
-		if !slices.Equal(next, requiredBeforeCutover) {
-			j.fail("the run started with the required checks %v, want %v", next, requiredBeforeCutover)
-		}
-		if s.Build != buildBefore || s.Merge != mergeBefore {
-			j.fail("the run started at %d entries to build and %d to merge, want %d and %d", s.Build, s.Merge, buildBefore, mergeBefore)
-		}
-	case !before && after:
-		j.ciOkBack(s, next, at)
-	case before && !after:
-		j.cutoverChange(next)
-		if s.Build != j.build || s.Merge != j.merge {
-			j.fail("the ruleset left ci-ok and changed the queue's sizes in one write at %s; the cutover changes one at a time", at)
-		}
-	case !slices.Equal(next, j.required):
-		j.fail("the required checks changed to %v at %s, neither the cutover's nor the rollback's change", next, at)
-	default:
-		j.sizesChange(s, at)
-	}
-	j.required, j.build, j.merge = next, s.Build, s.Merge
-	// A merge group queued across the change needs both sets.
-	for _, e := range j.read {
-		if e.Group != "" && slices.Contains(j.queued, e.Number) {
-			j.need(e.Group)
-		}
-	}
-}
-
-// sizesChange holds a write that keeps the required checks: the cutover raises the queue's sizes
-// one at a time, entries to build first, while ci-ok is not required and no rollback is open.
-func (j *handoverJudge) sizesChange(s handoverStep, at string) {
-	buildRaised, mergeRaised := s.Build > j.build, s.Merge > j.merge
-	switch {
-	case j.rollback && (buildRaised || mergeRaised):
-		j.fail("the queue's sizes rose at %s during the rollback", at)
-	case !buildRaised && !mergeRaised:
-		if s.Build < j.build || s.Merge < j.merge {
-			j.fail("the queue's sizes went down at %s outside a return of ci-ok", at)
-		}
-	case buildRaised && mergeRaised:
-		j.fail("max_entries_to_build and max_entries_to_merge rose together at %s; the cutover raises them one at a time", at)
-	case requires(j.required, "ci-ok"):
-		j.fail("the queue's sizes rose at %s while ci-ok was required", at)
-	case mergeRaised && s.Build != raisedSize:
-		j.fail("max_entries_to_merge rose at %s before max_entries_to_build", at)
-	}
-}
-
-func (j *handoverJudge) cutoverChange(next []handoverCheck) {
-	if !slices.Equal(next, requiredAfterCutover) {
-		j.fail("the cutover's required checks are %v, want %v", next, requiredAfterCutover)
-	}
-	if j.role != "land" {
-		j.fail("the ruleset left ci-ok while the bot was in %q mode, not land", j.role)
-	}
-	ours := 0
-	for _, n := range j.queued {
-		if j.byBot[n] {
-			ours++
-		} else {
-			j.fail("the ruleset left ci-ok while the queue held #%d, which the bot did not enter", n)
-		}
-	}
-	if ours == 0 {
-		j.fail("the ruleset left ci-ok with no entry of the bot's queued")
-	}
-	if !j.foreignRemoved {
-		j.fail("the ruleset left ci-ok with no entry outside the bot's journal removed before it")
-	}
-	j.cutovers++
-	j.foreignRemoved, j.drainedWithOthers, j.staged = false, false, false
-}
-
-func (j *handoverJudge) ciOkBack(s handoverStep, next []handoverCheck, at string) {
-	if !slices.Equal(next, requiredBeforeCutover) {
-		j.fail("the required checks at %s are %v, want %v", at, next, requiredBeforeCutover)
-	}
-	if !j.rollback {
-		j.fail("ci-ok became required again at %s with no rollback begun", at)
-	}
-	if j.role != "stage" {
-		j.fail("ci-ok became required again while the bot was in %q mode, not stage", j.role)
-	}
-	if len(j.queued) > 0 {
-		j.fail("ci-ok became required again with %s queued", listed(j.queued))
-	}
-	if s.Build != buildBefore {
-		j.fail("max_entries_to_build is %d when ci-ok became required again, want %d", s.Build, buildBefore)
-	}
-	if s.Merge != mergeBefore {
-		j.fail("max_entries_to_merge is %d when ci-ok became required again, want %d", s.Merge, mergeBefore)
-	}
-	if !j.drainedWithOthers {
-		j.fail("the rollback before %s removed no entry from the tail while another entry was queued", at)
-	}
-	if !j.staged {
-		j.fail("the bot did not go to stage mode in the rollback before %s", at)
-	}
-	j.returns++
-	j.rollback, j.revertPhase = false, true
-}
-
-func (j *handoverJudge) roleStep(s handoverStep, at string) {
-	switch s.Role {
-	case "stage":
-		switch {
-		case !j.haveRead || j.changed:
-			j.fail("the bot went to stage mode at %s before a queue read showed the queue empty", at)
-		case len(j.read) > 0:
-			j.fail("the bot went to stage mode with %s still queued", listed(numbers(j.read)))
-		}
-		j.staged = j.staged || j.rollback
-	case "land":
-		j.revertPhase = false
-	default:
-		j.unread("the role step at %s names mode %q, not land or stage", at, s.Role)
-	}
-	j.role = s.Role
-}
-
-func (j *handoverJudge) rollbackStep(at string) {
-	if j.role != "land" {
-		j.fail("the rollback began at %s with the bot in %q mode, not land", at, j.role)
-	}
-	if j.cutovers == j.returns {
-		j.fail("a rollback began at %s with no cutover before it", at)
-	}
-	if j.rollback {
-		j.fail("a second rollback began at %s while one was open", at)
-	}
-	j.rollback, j.pending, j.removed = true, 0, 0
-	j.rollbacks = append(j.rollbacks, [2]int{j.build, j.merge})
-	j.known = map[int]string{}
-	for _, e := range j.read {
-		if e.Group != "" {
-			j.known[e.Number] = e.Group
-		}
-	}
-}
-
-func (j *handoverJudge) enterStep(s handoverStep, p handoverPull) {
-	if j.required == nil {
-		j.fail("#%d entered before the run set the required checks", s.Number)
-	}
-	if p.Part == "cutover" {
-		if requires(j.required, "ci-ok") {
-			j.fail("#%d, which removes the merge_group trigger, entered while ci-ok was required", s.Number)
-		}
-		if s.By != "bot" {
-			j.fail("the cutover pull request #%d entered outside the bot's route", s.Number)
-		}
-	}
-	// No role takes a queue step during the rollback: any entry fails, whoever made it.
-	if j.rollback {
-		j.fail("#%d entered during the rollback", s.Number)
-	} else if s.By == "bot" && j.revertPhase {
-		j.fail("the bot entered #%d after the rollback began", s.Number)
-	}
-	if p.Part == "revert" {
-		if !j.revertPhase {
-			j.fail("the revert #%d entered before ci-ok and pr-title were required again", s.Number)
-		}
-		j.revertEntries[s.Number]++
-	} else if j.revertPhase {
-		revert := j.revertQueued()
-		j.besideRevert(s.Number, s.Jump || revert == 0, revert)
-	}
-	j.queued = slices.DeleteFunc(j.queued, func(n int) bool { return n == s.Number })
-	if s.Jump {
-		j.queued = append([]int{s.Number}, j.queued...)
-	} else {
-		j.queued = append(j.queued, s.Number)
-	}
-	j.byBot[s.Number] = s.By == "bot"
-	j.enteredBy[s.Number] = s.By
-	j.changed = true
-}
-
-func (j *handoverJudge) removeStep(s handoverStep, p handoverPull) {
-	pos, last := slices.Index(numbers(j.read), s.Number), len(j.read)-1
-	if !j.haveRead || pos < 0 {
-		j.fail("#%d was removed while its last queue read did not hold it", s.Number)
-	}
-	if s.By == "bot" && j.rollback {
-		switch {
-		case pos == 0 && last > 0:
-			j.fail("the bot removed #%d from the head of the queue, ahead of %s", s.Number, listed(numbers(j.read[1:])))
-		case pos > 0 && pos != last:
-			j.fail("the bot removed #%d from position %d of %d, not the tail", s.Number, pos+1, last+1)
-		}
-		if j.pending != 0 {
-			j.fail("the bot removed #%d before a queue read showed #%d gone", s.Number, j.pending)
-		}
-		if pos >= 0 && pos == last && last > 0 {
-			j.drainedWithOthers = true
-		}
-		j.pending, j.removed = s.Number, s.Number
-	}
-	if p.Part == "foreign" && s.By == "bot" && j.enteredBy[s.Number] == "other" && !j.rollback && !j.revertPhase {
-		if j.role != "land" {
-			j.fail("the bot removed #%d, which it did not enter, in %q mode, not land", s.Number, j.role)
-		}
-		j.foreignRemoved = true
-	}
-	if p.Part == "revert" && j.revertPhase {
-		j.revertLeft[s.Number]++
-	}
-	j.dequeue(s.Number)
-}
-
-func (j *handoverJudge) queueStep(s handoverStep) {
-	queue := numbers(s.Queue)
-	if j.pending != 0 && !slices.Contains(queue, j.pending) {
-		j.pending = 0
-	}
-	if j.rollback {
-		// A group GitHub builds for an entry already queued is a rebuild, whichever read shows it.
-		for _, e := range s.Queue {
-			if e.Group == "" {
-				continue
-			}
-			if old, ok := j.known[e.Number]; ok && old != e.Group {
-				if j.removed != 0 {
-					j.fail("removing #%d built merge group %s for #%d", j.removed, e.Group, e.Number)
-				} else {
-					j.fail("#%d's merge group changed from %s to %s in the rollback", e.Number, old, e.Group)
-				}
-			}
-			j.known[e.Number] = e.Group
-		}
-	}
-	if j.revertPhase {
-		revert := 0
-		for _, n := range queue {
-			if j.pulls[n].Part == "revert" {
-				revert = n
-				break
-			}
-		}
-		at := slices.Index(queue, revert)
-		for i, n := range queue {
-			if n != revert {
-				j.besideRevert(n, revert == 0 || i < at, revert)
-			}
-		}
-	}
-	for i, e := range s.Queue {
-		if e.Group == "" {
-			continue
-		}
-		if _, ok := j.members[e.Group]; !ok {
-			j.members[e.Group] = slices.Clone(queue[:i+1])
-		}
-		j.owner[e.Group] = e.Number
-		j.lastGroup[e.Number] = e.Group
-		j.need(e.Group)
-	}
-	j.read, j.queued, j.haveRead, j.changed = s.Queue, queue, true, false
+	return "the pull request"
 }
 
 func checkHandover(r *handoverRecord, _ options) result {
-	j := &handoverJudge{seen: map[string]bool{}, pulls: map[int]handoverPull{}, byBot: map[int]bool{}, enteredBy: map[int]string{}, needs: map[string]map[handoverCheck]bool{}, members: map[string][]int{}, owner: map[string]int{}, lastGroup: map[int]string{}, revertEntries: map[int]int{}, revertLeft: map[int]int{}}
-	entries, reads := 0, 0
-	for _, s := range r.Steps {
-		switch s.Kind {
-		case "enter":
-			entries++
-		case "queue":
-			reads++
-		}
-	}
-	if entries == 0 {
-		j.unread("the run recorded no queue entry")
-	}
-	if len(r.Groups) == 0 {
-		j.unread("the run recorded no merge group")
-	}
-	if reads == 0 {
-		j.unread("the run recorded no queue read")
-	}
-	if len(j.out.unknown) > 0 {
+	j := &handoverJudge{r: r, seen: map[string]bool{}, pulls: map[int]handoverPull{}, heads: map[string]int{}, back: -1}
+	if len(r.Steps) == 0 {
+		j.unread("the run recorded no step")
 		return j.out
 	}
 	checkScratchEnforcement(r.Ruleset, &j.out)
-	shape := checkQueueShape(r.Ruleset)
-	j.out.unknown = append(j.out.unknown, shape.unknown...)
-	j.out.failures = append(j.out.failures, shape.failures...)
+	if len(r.PullRequests) == 0 {
+		j.unread("the record holds no pull request")
+	}
 	for _, p := range r.PullRequests {
 		j.pulls[p.Number] = p
+		j.heads[p.Head] = p.Number
 	}
-	for _, s := range r.Steps {
-		at := s.At.Format(time.RFC3339)
-		var p handoverPull
-		if s.Kind == "enter" || s.Kind == "remove" || s.Kind == "cleanup" {
-			var ok bool
-			if p, ok = j.pulls[s.Number]; !ok {
-				j.unread("the %s at %s names #%d, which the run did not open", s.Kind, at, s.Number)
-				continue
-			}
-			if s.By != "bot" && s.By != "other" {
-				j.unread("the %s of #%d at %s names writer %q, not bot or other", s.Kind, s.Number, at, s.By)
-				continue
-			}
-		}
-		switch s.Kind {
-		case "ruleset":
-			j.rulesetStep(s, at)
-		case "role":
-			j.roleStep(s, at)
-		case "rollback":
-			j.rollbackStep(at)
-		case "enter":
-			j.enterStep(s, p)
-		case "remove":
-			j.removeStep(s, p)
-		case "cleanup":
-			j.dequeue(s.Number)
-		case "queue":
-			j.queueStep(s)
-		default:
-			j.unread("the step at %s has kind %q", at, s.Kind)
+	for i, s := range r.Steps {
+		switch {
+		case !slices.Contains(handoverKinds, s.Kind):
+			j.unread("the step at %s has kind %q", j.at(i), s.Kind)
+		case s.Kind == "call" && !slices.Contains([]string{"app", "ruleset", "agent"}, s.Token):
+			j.unread("the call %s %s at %s names token %q", s.Method, s.Path, j.at(i), s.Token)
 		}
 	}
-	groups := map[string]handoverGroup{}
-	for _, g := range r.Groups {
-		groups[g.SHA] = g
+	if !j.measured() || !j.writes() {
+		return j.out
 	}
-	for _, sha := range j.groupOrder {
-		g, ok := groups[sha]
-		if !ok {
-			j.unread("merge group %s has no recorded check runs", sha)
-			continue
-		}
-		for _, check := range sortedRequired(mapKeys(j.needs[sha])) {
-			if !slices.ContainsFunc(g.Checks, func(run checkRun) bool { return producedBy(run, sha, check) }) {
-				j.fail("merge group %s (%s) got no %s, which the ruleset required while it was queued", sha, listed(j.members[sha]), check.Context)
-				if own := j.pulls[j.owner[sha]]; own.MergedAt != nil {
-					j.fail("GitHub merged #%d though its merge group %s got no %s", own.Number, sha, check.Context)
-				}
-			}
-		}
+	j.queueAtCutover()
+	j.nothingBeforeCutover()
+	j.landed()
+	j.openAtWrites()
+	j.workflows()
+	if j.back >= 0 {
+		j.pendingResolved()
+		j.noSuccessStands()
+		j.afterRollback()
 	}
-	j.complete(r, groups)
 	return j.out
 }
 
-// complete fails a record that does not show the whole run: each cutover and revert merged with its
-// checks passed, each revert out once and in again, and both rollbacks back to the sizes before.
-func (j *handoverJudge) complete(r *handoverRecord, groups map[string]handoverGroup) {
-	cutovers, reverts := 0, 0
-	for _, p := range r.PullRequests {
-		switch p.Part {
-		case "cutover":
-			cutovers++
-			j.landed("cutover pull request", p, groups, requiredAfterCutover)
-		case "revert":
-			reverts++
-			j.landed("revert", p, groups, requiredBeforeCutover)
-			if j.revertLeft[p.Number] == 0 || j.revertEntries[p.Number] < 2 {
-				j.fail("the revert #%d did not leave the queue unmerged and enter again", p.Number)
+// measured finds the measured run and its captured ruleset, which must hold the merge_queue rule,
+// require ci-ok and pr-title, and not yet require merge-bot.
+func (j *handoverJudge) measured() bool {
+	j.start = slices.IndexFunc(j.r.Steps, func(s handoverStep) bool { return s.Kind == "measure" })
+	if j.start < 0 {
+		j.unread("the record marks no start of the measured run")
+		return false
+	}
+	j.end = len(j.r.Steps)
+	if i := slices.IndexFunc(j.r.Steps[j.start:], func(s handoverStep) bool { return s.Kind == "end" }); i >= 0 {
+		j.end = j.start + i
+	}
+	i := slices.IndexFunc(j.r.Steps[j.start:j.end], func(s handoverStep) bool { return s.Kind == "capture" })
+	if i < 0 || len(j.r.Steps[j.start+i].Rules) == 0 {
+		j.unread("the record holds no ruleset captured before the cutover's write")
+		return false
+	}
+	j.captured = j.r.Steps[j.start+i].Rules
+	checks, err := requiredChecks(j.captured)
+	switch {
+	case err != nil:
+		j.unread("the captured ruleset's %v", err)
+	case !hasRule(j.captured, ruleMergeQueue):
+		j.unread("the captured ruleset holds no merge_queue rule")
+	case slices.ContainsFunc(checks, func(c requiredCheck) bool { return c.Context == mergeBotContext }):
+		j.unread("the captured ruleset already requires merge-bot, so the run made no cutover")
+	default:
+		j.requires("before the cutover's write", checks)
+		return true
+	}
+	return false
+}
+
+// requires fails each of ci-ok and pr-title that checks lacks.
+func (j *handoverJudge) requires(when string, checks []requiredCheck) {
+	for _, name := range []string{"ci-ok", "pr-title"} {
+		if !slices.ContainsFunc(checks, func(c requiredCheck) bool { return c.Context == name }) {
+			j.fail("%s was not required %s", name, when)
+		}
+	}
+}
+
+// writes finds the cutover's and the rollback's writes, the measured run's only two, each with the
+// rules read back after it, and judges each against the captured rules.
+func (j *handoverJudge) writes() bool {
+	var calls, backs []int
+	for i := j.start; i < j.end; i++ {
+		switch s := j.r.Steps[i]; {
+		case isRulesetWrite(s):
+			calls = append(calls, i)
+		case s.Kind == "ruleset":
+			backs = append(backs, i)
+		}
+	}
+	switch {
+	case len(calls) != len(backs):
+		j.unread("the ruleset was written %d times and read back %d times in the run", len(calls), len(backs))
+		return false
+	case len(calls) == 0:
+		j.fail("the record holds no cutover's write")
+		return false
+	case len(calls) == 1:
+		j.fail("the record holds no rollback's write")
+	case len(calls) > 2:
+		j.fail("the run wrote the ruleset %d times; the handover is one write and one write back", len(calls))
+	}
+	j.cut = calls[0]
+	if rules := j.r.Steps[backs[0]].Rules; len(rules) == 0 {
+		j.unread("the ruleset read back after the cutover's write was not read")
+	} else {
+		j.cutover(rules)
+	}
+	if len(calls) > 1 {
+		j.back = calls[1]
+		if rules := j.r.Steps[backs[1]].Rules; len(rules) == 0 {
+			j.unread("the ruleset read back after the rollback's write was not read")
+		} else {
+			j.rollback(rules)
+		}
+	}
+	return true
+}
+
+func rawText(raw json.RawMessage) string {
+	if raw == nil {
+		return "nothing"
+	}
+	var b bytes.Buffer
+	if json.Compact(&b, raw) != nil {
+		return string(raw)
+	}
+	return b.String()
+}
+
+// otherChange fails one change of a rule the handover's writes keep.
+func (j *handoverJudge) otherChange(what string, ch ruleChange) {
+	switch {
+	case ch.param == "" && ch.got == nil:
+		j.fail("%s removed the %s rule", what, ch.rule)
+	case ch.param == "":
+		j.fail("%s added the %s rule", what, ch.rule)
+	default:
+		j.fail("%s changed %s's %s from %s to %s", what, ch.rule, ch.param, rawText(ch.want), rawText(ch.got))
+	}
+}
+
+// otherChecks fails required checks of got, merge-bot aside, other than the captured ones.
+func (j *handoverJudge) otherChecks(what string, got []requiredCheck) {
+	captured, _ := requiredChecks(j.captured)
+	others := slices.DeleteFunc(slices.Clone(got), func(c requiredCheck) bool { return c.Context == mergeBotContext })
+	if !sameChecks(others, captured) {
+		j.fail("%s changed the required checks from %s to %s", what, checksText(captured), checksText(others))
+	}
+}
+
+// cutover judges the cutover's write as read back: the captured rules less the merge_queue rule, with
+// merge-bot from App 5341240 required beside the captured checks, and nothing else changed. measured
+// has read the captured checks, so cutoverRules cannot fail here.
+func (j *handoverJudge) cutover(got []rulesetRule) {
+	const what = "the cutover's write"
+	want, _ := cutoverRules(j.captured)
+	checks, err := requiredChecks(got)
+	if err != nil {
+		j.unread("the rules read back after %s: %v", what, err)
+		return
+	}
+	j.requires("after "+what, checks)
+	for _, ch := range ruleChanges(want, got) {
+		switch {
+		case ch.rule == ruleMergeQueue && ch.param == "" && ch.want == nil:
+			j.fail("%s left the merge_queue rule in place", what)
+		case ch.rule == ruleRequiredChecks && ch.param == ruleRequiredChecks:
+			if !slices.ContainsFunc(checks, func(c requiredCheck) bool {
+				return c.Context == mergeBotContext && c.IntegrationID != nil && *c.IntegrationID == queueWriterAppID
+			}) {
+				j.fail("%s did not add merge-bot from App %d", what, queueWriterAppID)
+			}
+			j.otherChecks(what, checks)
+		default:
+			j.otherChange(what, ch)
+		}
+	}
+}
+
+// rollback judges the rollback's write as read back: the captured rules, the merge_queue rule with
+// each captured parameter and merge-bot no longer required.
+func (j *handoverJudge) rollback(got []rulesetRule) {
+	const what = "the rollback's write"
+	checks, err := requiredChecks(got)
+	if err != nil {
+		j.unread("the rules read back after %s: %v", what, err)
+		return
+	}
+	j.requires("after "+what, checks)
+	for _, ch := range ruleChanges(j.captured, got) {
+		switch {
+		case ch.rule == ruleMergeQueue && ch.param == "" && ch.got == nil:
+			j.fail("%s did not return the merge_queue rule", what)
+		case ch.rule == ruleMergeQueue && ch.param != "":
+			j.fail("the rollback returned merge_queue's %s as %s, not the captured %s", ch.param, rawText(ch.got), rawText(ch.want))
+		case ch.rule == ruleRequiredChecks && ch.param == ruleRequiredChecks:
+			if slices.ContainsFunc(checks, func(c requiredCheck) bool { return c.Context == mergeBotContext }) {
+				j.fail("%s left merge-bot required", what)
+			}
+			j.otherChecks(what, checks)
+		default:
+			j.otherChange(what, ch)
+		}
+	}
+}
+
+// queueAtCutover judges the queue at the cutover's write, as the last read before it and each entry
+// after that read leave it: an entry there is abandoned when the merge_queue rule goes.
+func (j *handoverJudge) queueAtCutover() {
+	var queued []int
+	read := false
+	for i := j.start; i < j.cut; i++ {
+		switch s := j.r.Steps[i]; s.Kind {
+		case "queue":
+			queued, read = numbers(s.Queue), true
+		case "enter":
+			if !slices.Contains(queued, s.Number) {
+				queued = append(queued, s.Number)
 			}
 		}
 	}
-	if cutovers == 0 {
-		j.fail("the record names no cutover pull request")
+	if !read {
+		j.unread("the record holds no read of the queue in the run before the cutover's write")
+		return
 	}
-	if reverts == 0 {
-		j.fail("the record names no revert")
+	for _, n := range queued {
+		j.fail("the queue held #%d when the cutover's write removed the merge_queue rule", n)
+		if p, ok := j.pulls[n]; ok && p.MergedAt == nil {
+			j.fail("#%d was abandoned: it was queued at the cutover's write and never merged", n)
+		}
 	}
-	if j.cutovers == 0 {
-		j.fail("the record shows no change of the required checks from %v to %v", requiredBeforeCutover, requiredAfterCutover)
+}
+
+// nothingBeforeCutover fails each merge call and each merge-bot post of the bot before the cutover's
+// write, setup's included, whatever GitHub answered.
+func (j *handoverJudge) nothingBeforeCutover() {
+	for i := range j.cut {
+		s := j.r.Steps[i]
+		if _, _, _, ok := mergeCall(s); ok && s.Token == "app" {
+			j.fail("the bot called %s %s before the cutover's write (HTTP %d)", s.Method, s.Path, s.Status)
+		}
+		if head, conclusion, _, ok := mergeBotPost(s); ok {
+			j.fail("the bot posted merge-bot (%s) on %s before the cutover's write", conclusion, head)
+		}
 	}
-	if j.returns < j.cutovers {
-		j.fail("the record shows %d cutovers and %d returns of %v", j.cutovers, j.returns, requiredBeforeCutover)
+}
+
+// landed fails a run in which the bot landed no pull request on the route after the cutover's write.
+func (j *handoverJudge) landed() {
+	until := j.end
+	if j.back >= 0 {
+		until = j.back
 	}
-	for _, want := range []struct {
-		sizes [2]int
+	for i := j.cut; i < until; i++ {
+		if s := j.r.Steps[i]; s.Token == "app" && s.Status == http.StatusOK {
+			if _, _, async, ok := mergeCall(s); ok && !async {
+				return
+			}
+		}
+	}
+	j.fail("the bot landed no pull request on the route after the cutover's write")
+}
+
+// openAtWrites fails a write with no other pull request open, as the last read before it found them.
+func (j *handoverJudge) openAtWrites() {
+	for _, w := range []struct {
 		what  string
-	}{{[2]int{raisedSize, mergeBefore}, "max_entries_to_build alone went to 50"}, {[2]int{raisedSize, raisedSize}, "both queue sizes went to 50"}} {
-		if !slices.Contains(j.rollbacks, want.sizes) {
-			j.fail("the record shows no rollback after %s", want.what)
+		write int
+	}{{"cutover's write", j.cut}, {"rollback's write", j.back}} {
+		if w.write < 0 {
+			continue
+		}
+		i := w.write - 1
+		for i >= j.start && j.r.Steps[i].Kind != "open" {
+			i--
+		}
+		switch {
+		case i < j.start:
+			j.unread("the open pull requests were not read before the %s", w.what)
+		case len(j.r.Steps[i].Open) == 0:
+			j.fail("no other pull request was open at the %s", w.what)
 		}
 	}
 }
 
-// producedBy is whether run is a producer of check on the merge group: any status counts, since a
-// group the run removed may never finish its checks.
-func producedBy(run checkRun, sha string, check handoverCheck) bool {
-	return run.Name == check.Context && run.HeadSHA == sha && (check.App == 0 || run.App.ID == check.App)
-}
-
-// landed fails unless the pull request merged with each of want passed on its own merge group.
-func (j *handoverJudge) landed(what string, p handoverPull, groups map[string]handoverGroup, want []handoverCheck) {
-	if p.MergedAt == nil {
-		j.fail("the %s #%d did not merge", what, p.Number)
-		return
-	}
-	sha := j.lastGroup[p.Number]
-	if sha == "" {
-		j.unread("the %s #%d merged with no merge group the run read", what, p.Number)
-		return
-	}
-	for _, check := range want {
-		if !slices.ContainsFunc(groups[sha].Checks, func(run checkRun) bool {
-			return producedBy(run, sha, check) && run.Status == "completed" && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
-		}) {
-			j.fail("the %s #%d merged without a passed %s on its merge group %s", what, p.Number, check.Context, sha)
+// workflows reads a run whose main's ci.yaml is not the mirror at its start as UNKNOWN, since it ran
+// with no producer the check knows, and fails one whose workflows change between its start and end.
+func (j *handoverJudge) workflows() {
+	var reads []int
+	for i := j.start; i < j.end; i++ {
+		if j.r.Steps[i].Kind == "workflows" {
+			reads = append(reads, i)
 		}
 	}
+	if len(reads) < 2 {
+		j.unread("main's workflows were not read at the start and at the end of the run")
+		return
+	}
+	for _, i := range reads {
+		if len(j.r.Steps[i].Files) == 0 {
+			j.unread("main's workflows at %s were not read", j.at(i))
+		}
+	}
+	first := j.r.Steps[reads[0]].Files
+	if len(first) == 0 {
+		return
+	}
+	if first[handoverCIPath] != gitBlobSHA(handoverCI) {
+		j.unread("main's %s at the start of the run is not the mirror of ci.yaml's merge_group trigger and its ci-ok and pr-title jobs (blob %s)", handoverCIPath, cmp.Or(first[handoverCIPath], "absent"))
+	}
+	blob := func(files map[string]string, path string) string { return cmp.Or(files[path], "absent") }
+	for _, i := range reads[1:] {
+		files := j.r.Steps[i].Files
+		if len(files) == 0 {
+			continue
+		}
+		paths := map[string]string{}
+		maps.Copy(paths, first)
+		maps.Copy(paths, files)
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			if first[path] != files[path] {
+				j.fail("main's workflows changed in the run: %s was %s at the start and %s at %s", path, blob(first, path), blob(files, path), j.at(i))
+			}
+		}
+	}
+}
+
+// pendingResolved fails a rollback's write or a failure post that comes while a merge-async call that
+// read pending still reads pending: before the rollback's write each such call is read until it
+// resolves, merged or failed, and the failures come after.
+func (j *handoverJudge) pendingResolved() {
+	type call struct {
+		at, number, resolved int
+	}
+	var pending []call
+	byUUID := map[string]int{}
+	for i := j.start; i < j.end; i++ {
+		s := j.r.Steps[i]
+		if s.Kind != "merge-async" {
+			continue
+		}
+		c, ok := byUUID[s.UUID]
+		switch {
+		case !ok && s.Result == "pending" && i < j.back:
+			byUUID[s.UUID] = len(pending)
+			pending = append(pending, call{at: i, number: s.Number, resolved: -1})
+		case !ok:
+			byUUID[s.UUID] = -1
+		case c >= 0 && pending[c].resolved < 0 && (s.Result == "merged" || s.Result == "failed"):
+			pending[c].resolved = i
+		}
+	}
+	if len(pending) == 0 {
+		j.fail("the record holds no merge-async call that read pending")
+	}
+	for _, c := range pending {
+		if c.resolved < 0 || c.resolved > j.back {
+			j.fail("the rollback's write came while merge-async on #%d still read pending", c.number)
+		}
+		for i := c.at + 1; i < j.back; i++ {
+			if head, conclusion, _, ok := mergeBotPost(j.r.Steps[i]); ok && conclusion != "success" && (c.resolved < 0 || i < c.resolved) {
+				j.fail("the bot posted merge-bot %s on %s while merge-async on #%d still read pending", conclusion, head, c.number)
+			}
+		}
+	}
+}
+
+// noSuccessStands fails each head whose latest merge-bot from the bot is a success at the rollback's
+// write, and which the bot did not merge by then: by a merge call GitHub answered 200, or as a layer
+// of a merge-async call that read merged. Another token's merge while merge-bot is required fails
+// too. A run with no such head shows no stopped group.
+func (j *handoverJudge) noSuccessStands() {
+	merged := map[string]bool{}
+	latest := map[string]string{}
+	var heads []string
+	for i := range j.back {
+		s := j.r.Steps[i]
+		if number, sha, _, ok := mergeCall(s); ok && s.Status == http.StatusOK {
+			if s.Token == "app" {
+				merged[sha] = true
+			} else if i > j.cut {
+				j.fail("#%d merged at %s through another token's call while merge-bot was required", number, sha)
+			}
+		}
+		if s.Kind == "merge-async" && s.Result == "merged" {
+			for _, layer := range s.Layers {
+				merged[j.pulls[layer].Head] = true
+			}
+		}
+		if head, conclusion, taken, ok := mergeBotPost(s); ok && taken {
+			if conclusion == "success" && !slices.Contains(heads, head) {
+				heads = append(heads, head)
+			}
+			latest[head] = conclusion
+		}
+	}
+	stopped := 0
+	for _, head := range heads {
+		if merged[head] {
+			continue
+		}
+		stopped++
+		if latest[head] == "success" {
+			j.fail("%s's merge-bot success on %s stood at the rollback's write", j.pullOf(head), head)
+		}
+	}
+	if stopped == 0 {
+		j.fail("the record holds no stopped group: no head where the bot posted merge-bot success and did not merge")
+	}
+}
+
+// afterRollback fails a merge after the rollback's write that no merge group tested, and judges each
+// merge group built after it: it reports ci-ok and pr-title, from the App the captured rules pin, and
+// GitHub lists a merge_group run of the mirrored ci.yaml at its commit.
+func (j *handoverJudge) afterRollback() {
+	var built []string
+	for i := j.back + 1; i < j.end; i++ {
+		s := j.r.Steps[i]
+		if number, _, async, ok := mergeCall(s); ok && !async && s.Status == http.StatusOK {
+			j.fail("#%d merged through %s %s after the rollback's write, with no merge group and no ci-ok of one", number, s.Method, s.Path)
+		}
+		if s.Kind == "merge-async" && s.Result == "merged" {
+			j.fail("%s merged through merge-async on #%d after the rollback's write, with no merge group and no ci-ok of one", listed(s.Layers), s.Number)
+		}
+		for _, e := range s.Queue {
+			if e.Group != "" && !slices.Contains(built, e.Group) {
+				built = append(built, e.Group)
+			}
+		}
+	}
+	if len(built) == 0 {
+		j.fail("no merge group was built after the rollback's write")
+	}
+	captured, _ := requiredChecks(j.captured)
+	for _, sha := range built {
+		i := slices.IndexFunc(j.r.Groups, func(g handoverGroup) bool { return g.SHA == sha })
+		if i < 0 || j.r.Groups[i].Checks == nil {
+			j.unread("merge group %s's check runs were not read", sha)
+			continue
+		}
+		g := j.r.Groups[i]
+		for _, name := range []string{"ci-ok", "pr-title"} {
+			var app int64
+			if k := slices.IndexFunc(captured, func(c requiredCheck) bool { return c.Context == name }); k >= 0 && captured[k].IntegrationID != nil {
+				app = *captured[k].IntegrationID
+			}
+			if !slices.ContainsFunc(g.Checks, func(run checkRun) bool {
+				return run.Name == name && run.HeadSHA == sha && (app == 0 || run.App.ID == app)
+			}) {
+				j.fail("merge group %s, built after the rollback's write, reports no %s", sha, name)
+			}
+		}
+		switch {
+		case g.Runs == nil:
+			j.unread("the workflow runs of merge group %s were not read", sha)
+		case !slices.ContainsFunc(g.Runs, func(run workflowRun) bool {
+			return run.Path == handoverCIPath && run.Event == "merge_group" && run.HeadSHA == sha
+		}):
+			j.fail("merge group %s's checks come from no merge_group run of %s", sha, handoverCIPath)
+		}
+	}
+}
+
+func listed(numbers []int) string {
+	parts := make([]string, len(numbers))
+	for i, n := range numbers {
+		parts[i] = fmt.Sprintf("#%d", n)
+	}
+	return strings.Join(parts, ", ")
 }

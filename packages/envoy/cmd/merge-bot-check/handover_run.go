@@ -3,37 +3,36 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
-// The run's bounds and poll interval; tests shorten them for a local stand-in. handoverWait bounds
-// each wait for a merge or a queue state; handoverWatch is how long a control watches its guarded
-// entries before it removes them, longer than the mirrored workflows' hold.
+// The run's bound for each wait and its poll interval; tests shorten them for a local stand-in.
 var (
-	handoverWait  = 15 * time.Minute
-	handoverWatch = 5 * time.Minute
-	handoverPoll  = 5 * time.Second
+	handoverWait = 15 * time.Minute
+	handoverPoll = 5 * time.Second
 )
 
-// The mirrored workflows. Every merge-group job holds its check for two minutes, so the bot's entries
-// are still queued while the ruleset changes and while the rollback drains them.
 const (
 	handoverCIPath      = ".github/workflows/ci.yaml"
-	handoverTitlePath   = ".github/workflows/pr-title-merge-group.yaml"
 	handoverHoldCommand = "sleep 120"
 )
 
-// handoverCIBefore mirrors ci.yaml before the cutover: ci-ok and pr-title run on pull requests and on
-// merge groups.
-var handoverCIBefore = `name: ci
+// handoverCI mirrors ci.yaml's triggers and its two required jobs: ci-ok and pr-title run on pull
+// requests and on merge groups. Each merge-group job holds its check for two minutes, so an entry
+// stays queued while the run acts.
+const handoverCI = `name: ci
 on:
   pull_request:
   merge_group:
@@ -57,130 +56,483 @@ jobs:
         run: ` + handoverHoldCommand + `
 `
 
-// handoverCIAfter mirrors ci.yaml after the cutover: no merge_group trigger, so no ci-ok on a merge
-// group.
-var handoverCIAfter = `name: ci
-on:
-  pull_request:
-permissions:
-  contents: read
-concurrency:
-  group: ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-jobs:
-  pr-title:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo "pr-title on a pull request"
-  ci-ok:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo "ci-ok on a pull request"
-`
-
-// handoverTitleAfter is the merge-group form of the title check after the cutover, in a workflow of
-// its own with a concurrency key a merge group has.
-var handoverTitleAfter = `name: pr-title-merge-group
-on:
-  merge_group:
-permissions:
-  contents: read
-concurrency:
-  group: pr-title-${{ github.ref }}
-  cancel-in-progress: false
-jobs:
-  pr-title:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo "pr-title on a merge group"
-      - run: ` + handoverHoldCommand + `
-`
-
-// handoverRun drives the scratch repository. c holds GH_TOKEN (App 5341240) for every commit, pull
-// request, check run, entry and removal; rc holds GH_RULESET_TOKEN for the ruleset alone.
-type handoverRun struct {
-	c, rc     *apiClient
-	repo      string
-	order     string
-	r         *handoverRecord
-	prefix    string
-	rulesetID int64
-	rules     ruleset
-	role      string
-	journal   map[int]bool
-	posted    map[string]bool
-	groups    map[string][]int
-	queue     []queuedEntry
-	opened    int
+// handoverRunner drives the scratch repository. c holds GH_TOKEN (App 5341240) for commits, pull
+// requests, check runs, queue entries and merges; rc holds GH_RULESET_TOKEN for the ruleset alone;
+// ac holds GH_AGENT_TOKEN, a role's token with no checks write, for the queue entry a role makes and
+// the merges another actor tries. Each client copies the guarded client, whose transport records
+// every call in the record's steps.
+type handoverRunner struct {
+	c, rc, ac   *apiClient
+	repo, order string
+	r           *handoverRecord
+	mu          sync.Mutex
+	prefix      string
+	rulesetID   int64
+	// captured is the rules before the cutover, current the rules as last read back; required is
+	// the required checks as last read, which awaitRequiredChecks waits for.
+	captured, current []rulesetRule
+	required          []requiredCheck
+	groups            map[string][]int
+	posted            []string // each head the bot posted merge-bot success on, once, in order
+	opened            int
+	ended             bool
 }
 
 func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRecord) (retErr error) {
-	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
+	if strings.EqualFold(o.repo, productionRepo) {
 		return fmt.Errorf("handover refuses the production repository")
 	}
-	rulesetToken := os.Getenv("GH_RULESET_TOKEN")
-	if c.githubToken == "" || rulesetToken == "" {
-		return fmt.Errorf("GH_TOKEN and GH_RULESET_TOKEN are required for the scratch repository's writes")
+	rulesetToken, agentToken := os.Getenv("GH_RULESET_TOKEN"), os.Getenv("GH_AGENT_TOKEN")
+	if c.githubToken == "" || rulesetToken == "" || agentToken == "" {
+		return fmt.Errorf("GH_TOKEN, GH_RULESET_TOKEN and GH_AGENT_TOKEN are required for the scratch repository's writes")
 	}
 	r.Repo, r.Order = o.repo, o.order
-	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
+	h := &handoverRunner{repo: o.repo, order: o.order, r: r, groups: map[string][]int{}}
+	transport := http.DefaultTransport
+	if c.http != nil && c.http.Transport != nil {
+		transport = c.http.Transport
+	}
+	h.c = h.recording(c, c.githubToken, "app", transport)
+	if err := h.c.guardScratchRepository(ctx, o.repo); err != nil {
 		return err
 	}
-	// The ruleset client shares the guarded transport, so it too never follows a redirected write.
-	rc := &apiClient{http: c.http, github: c.github, githubToken: rulesetToken}
-	rules, err := rc.scratchMergeQueueRuleset(ctx, o.repo, checkQueueShape)
-	r.Ruleset = rules
+	// The other clients copy the guarded client, so neither follows a redirected write either.
+	h.rc = h.recording(h.c, rulesetToken, "ruleset", transport)
+	h.ac = h.recording(h.c, agentToken, "agent", transport)
+	found, err := h.rc.scratchMergeQueueRuleset(ctx, o.repo, func(ruleset) result { return result{} })
+	r.Ruleset = found
 	if err != nil {
 		return err
 	}
+	h.rulesetID = found.ID
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	h := &handoverRun{c: c, rc: rc, repo: o.repo, order: o.order, r: r, prefix: "merge-bot-handover-" + hex.EncodeToString(nonce[:]), rulesetID: rules.ID, rules: rules, journal: map[int]bool{}, posted: map[string]bool{}, groups: map[string][]int{}}
-	// On every exit, remove what the run left queued, from the tail, so no removal rebuilds a group.
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		queue, err := h.c.mergeQueueEntries(cleanup, h.repo)
-		if err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("read queue for cleanup: %w", err))
-			return
-		}
-		for i := len(queue) - 1; i >= 0; i-- {
-			by := "other"
-			if h.journal[queue[i].Number] {
-				by = "bot"
-			}
-			retErr = errors.Join(retErr, h.remove(cleanup, queue[i].Number, by, "cleanup"))
-		}
-	}()
-	if err := h.setRuleset(ctx, requiredBeforeCutover, buildBefore, mergeBefore); err != nil {
-		return err
-	}
-	h.setRole("land")
+	h.prefix = "merge-bot-handover-" + hex.EncodeToString(nonce[:])
+	defer func() { retErr = errors.Join(retErr, h.cleanup(ctx)) }()
 	if err := h.setup(ctx); err != nil {
 		return err
 	}
-	// The first cycle raises the entries to build alone, the second both sizes.
-	for cycle := 1; cycle <= 2; cycle++ {
-		done, err := h.cycle(ctx, cycle)
-		if err != nil {
-			return err
-		}
-		if done {
-			break
-		}
-	}
-	return h.finish(ctx)
+	return h.measure(ctx)
 }
 
-func (h *handoverRun) step(s handoverStep) {
+// recording is a client of token on a copy of c's HTTP client whose transport records each call.
+func (h *handoverRunner) recording(c *apiClient, token, label string, base http.RoundTripper) *apiClient {
+	client := http.Client{}
+	if c.http != nil {
+		client = *c.http
+	}
+	client.Transport = &recordingTransport{base: base, label: label, h: h}
+	return &apiClient{http: &client, github: c.github, githubToken: token}
+}
+
+// recordingTransport records every request it sends as a call step: the token's label, the method,
+// the path, GitHub's status (0 for no answer), a GraphQL call's operation, and the body of any other
+// write but a git data write's, whose blobs no rule reads.
+type recordingTransport struct {
+	base  http.RoundTripper
+	label string
+	h     *handoverRunner
+}
+
+func (t *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	s := handoverStep{Kind: "call", Token: t.label, Method: req.Method, Path: req.URL.Path}
+	if req.URL.RawQuery != "" {
+		s.Path += "?" + req.URL.RawQuery
+	}
+	if req.Method != http.MethodGet && req.GetBody != nil {
+		if body, err := req.GetBody(); err == nil {
+			b, _ := io.ReadAll(body)
+			_ = body.Close()
+			if strings.HasSuffix(req.URL.Path, "/graphql") {
+				for _, op := range []string{"enqueuePullRequest", "dequeuePullRequest", "mergeQueue"} {
+					if strings.Contains(string(b), op) {
+						s.Op = op
+						break
+					}
+				}
+			} else if !strings.Contains(req.URL.Path, "/git/") && json.Valid(b) {
+				s.Body = b
+			}
+		}
+	}
+	resp, err := t.base.RoundTrip(req)
+	if resp != nil {
+		s.Status = resp.StatusCode
+	}
+	t.h.step(s)
+	return resp, err
+}
+
+func (h *handoverRunner) step(s handoverStep) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	s.At = time.Now().UTC()
 	h.r.Steps = append(h.r.Steps, s)
 }
 
-func (h *handoverRun) pull(number int) (handoverPull, bool) {
+// readRules reads the ruleset's rules with every parameter.
+func (h *handoverRunner) readRules(ctx context.Context) ([]rulesetRule, error) {
+	var raw json.RawMessage
+	if err := h.rc.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", h.repo, h.rulesetID), &raw); err != nil {
+		return nil, err
+	}
+	var read struct {
+		Rules []rulesetRule `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &read); err != nil || len(read.Rules) == 0 {
+		return nil, fmt.Errorf("ruleset %d has no readable rules", h.rulesetID)
+	}
+	required, err := requiredChecks(read.Rules)
+	if err != nil {
+		return nil, fmt.Errorf("ruleset %d's %w", h.rulesetID, err)
+	}
+	h.required = required
+	return read.Rules, nil
+}
+
+// write makes rules the ruleset's in one write and records the rules read back after it.
+func (h *handoverRunner) write(ctx context.Context, rules []rulesetRule) error {
+	if err := h.rc.send(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/rulesets/%d", h.repo, h.rulesetID), map[string]any{"rules": rules}, nil); err != nil {
+		return err
+	}
+	back, err := h.readRules(ctx)
+	if err != nil {
+		return err
+	}
+	h.current = back
+	h.step(handoverStep{Kind: "ruleset", Rules: back})
+	return nil
+}
+
+// setup confirms main's ci.yaml before any write: another text, or a file it cannot read, ends the
+// run UNKNOWN with nothing written. It then makes the scratch ruleset require ci-ok and pr-title from
+// App 15368, as legion's does before the cutover, leaving its merge_queue rule as found. Where main
+// holds no ci.yaml it writes the mirror through a pull request the queue lands, reads it back, and
+// notes the write in the record. It keeps every other workflow, since other drills of the repository
+// run them; the check reads the mirror's own merge_group run, which a second producer cannot stand
+// for. Its steps come before the measure step, and no workflow is written after it.
+func (h *handoverRunner) setup(ctx context.Context) error {
+	text, found, err := h.mainCI(ctx)
+	if err != nil {
+		return err
+	}
+	if found && text != handoverCI {
+		return fmt.Errorf("main's %s differs from the mirror at %s; the run writes no workflow over it", handoverCIPath, firstDifference(text, handoverCI))
+	}
+	rules, err := h.readRules(ctx)
+	if err != nil {
+		return err
+	}
+	h.current = rules
+	checks, err := requiredChecks(rules)
+	if err != nil {
+		return err
+	}
+	if !sameChecks(checks, requiredBeforeCutover) {
+		next, err := withRequired(rules, requiredBeforeCutover)
+		if err != nil {
+			return err
+		}
+		if err := h.write(ctx, next); err != nil {
+			return err
+		}
+	}
+	if found {
+		return nil
+	}
+	pr, err := h.openPull(ctx, "setup", "setup", nil, map[string]*string{handoverCIPath: new(handoverCI)})
+	if err != nil {
+		return err
+	}
+	h.r.SetupWroteCI = true
+	if err := h.c.awaitRequiredChecks(ctx, h.repo, h.required, []pullRequest{{Number: pr.Number, Head: pr.Head}}); err != nil {
+		return err
+	}
+	if err := h.enter(ctx, h.c, "app", pr); err != nil {
+		return err
+	}
+	if err := h.until(ctx, "the setup pull request's merge", func(q []queuedEntry) (bool, error) { return h.merged(ctx, pr) }); err != nil {
+		return err
+	}
+	if text, found, err = h.mainCI(ctx); err != nil {
+		return err
+	}
+	if !found || text != handoverCI {
+		return fmt.Errorf("main's %s does not read back as the mirror after setup wrote it", handoverCIPath)
+	}
+	return nil
+}
+
+// mainCI reads main's ci.yaml whole, and whether main holds one: GitHub's 404 is none.
+func (h *handoverRunner) mainCI(ctx context.Context) (string, bool, error) {
+	var file struct {
+		SHA      string `json:"sha"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	err := h.c.get(ctx, "/repos/"+h.repo+"/contents/"+handoverCIPath+"?ref=main", &file)
+	var answer *statusError
+	if errors.As(err, &answer) && answer.status == http.StatusNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if file.Encoding != "base64" {
+		return "", false, fmt.Errorf("GitHub sent no content for %s on main (encoding %q)", handoverCIPath, file.Encoding)
+	}
+	text, err := base64.StdEncoding.DecodeString(file.Content)
+	if err != nil {
+		return "", false, fmt.Errorf("%s on main is not valid base64", handoverCIPath)
+	}
+	if blob := gitBlobSHA(string(text)); blob != file.SHA {
+		return "", false, fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", handoverCIPath, blob, file.SHA)
+	}
+	return string(text), true, nil
+}
+
+// firstDifference names the first line where got differs from want.
+func firstDifference(got, want string) string {
+	g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
+	line := func(lines []string, i int) string {
+		if i < len(lines) {
+			return fmt.Sprintf("%q", lines[i])
+		}
+		return "nothing"
+	}
+	for i := range max(len(g), len(w)) {
+		if i >= len(g) || i >= len(w) || g[i] != w[i] {
+			return fmt.Sprintf("line %d: it holds %s, the mirror %s", i+1, line(g, i), line(w, i))
+		}
+	}
+	return "no line"
+}
+
+// measure is the measured run: the queue lands pull requests and empties, the cutover's one write,
+// the bot's route with a landed group, a stopped group and a stack's merge-async call, the bot's
+// waits and failures, the rollback's one write, and a merge group after it.
+func (h *handoverRunner) measure(ctx context.Context) error {
+	h.step(handoverStep{Kind: "measure"})
+	if err := h.workflows(ctx); err != nil {
+		return err
+	}
+	captured, err := h.readRules(ctx)
+	if err != nil {
+		return err
+	}
+	h.captured = captured
+	h.step(handoverStep{Kind: "capture", Rules: captured})
+	var queued, plain []handoverPull
+	for range 2 {
+		pr, err := h.note(ctx, "queued")
+		if err != nil {
+			return err
+		}
+		queued = append(queued, pr)
+		if pr, err = h.note(ctx, "plain"); err != nil {
+			return err
+		}
+		plain = append(plain, pr)
+	}
+	stopped, err := h.note(ctx, "stopped")
+	if err != nil {
+		return err
+	}
+	layers, err := h.openStack(ctx, 2)
+	if err != nil {
+		return err
+	}
+	after, err := h.note(ctx, "after")
+	if err != nil {
+		return err
+	}
+	var extra handoverPull
+	switch h.order {
+	case orderEntryLeft:
+		extra, err = h.note(ctx, "left")
+	case orderEarlyMerge:
+		extra, err = h.note(ctx, "early")
+	case orderRoleInFlight:
+		extra, err = h.note(ctx, "role")
+	}
+	if err != nil {
+		return err
+	}
+	var heads []pullRequest
+	for _, pr := range h.r.PullRequests {
+		if pr.Part != "setup" {
+			heads = append(heads, pullRequest{Number: pr.Number, Head: pr.Head})
+		}
+	}
+	if err := h.c.awaitRequiredChecks(ctx, h.repo, h.required, heads); err != nil {
+		return err
+	}
+	// Before the cutover the queue lands pull requests, each merge group with ci-ok and pr-title.
+	for _, pr := range queued {
+		if err := h.enter(ctx, h.c, "app", pr); err != nil {
+			return err
+		}
+	}
+	if h.order == orderEarlyMerge {
+		// The bot's merge call before the cutover's write, whether or not GitHub refuses it.
+		if _, err := h.merge(ctx, h.c, extra); err != nil {
+			return err
+		}
+	}
+	// The roles' queue steps pause; the run then reads the queue until it holds no entry. In
+	// role-in-flight a role's token enters a pull request as the pause starts, and the run waits for
+	// its own entries alone, so it writes with the role's entry standing.
+	h.step(handoverStep{Kind: "pause"})
+	if h.order == orderRoleInFlight {
+		if err := h.enter(ctx, h.ac, "agent", extra); err != nil {
+			return err
+		}
+	}
+	if err := h.until(ctx, "an empty queue", func(q []queuedEntry) (bool, error) {
+		if len(q) > 0 && h.order != orderRoleInFlight {
+			return false, nil
+		}
+		return h.merged(ctx, queued...)
+	}); err != nil {
+		return err
+	}
+	if h.order == orderEntryLeft {
+		if err := h.enter(ctx, h.c, "app", extra); err != nil {
+			return err
+		}
+		if err := h.until(ctx, "the left entry in the queue", func(q []queuedEntry) (bool, error) {
+			return slices.Contains(numbers(q), extra.Number), nil
+		}); err != nil {
+			return err
+		}
+	}
+	if err := h.openPulls(ctx); err != nil {
+		return err
+	}
+	if err := h.workflows(ctx); err != nil {
+		return err
+	}
+	if _, err := h.read(ctx); err != nil {
+		return err
+	}
+	cutover, err := cutoverRules(captured)
+	if err != nil {
+		return err
+	}
+	if err := h.write(ctx, cutover); err != nil {
+		return err
+	}
+	// The route: a group landed one pull request at a time, a group stopped after its post, and a
+	// stack's one merge-async call.
+	for _, pr := range plain {
+		if err := h.land(ctx, pr); err != nil {
+			return err
+		}
+	}
+	if err := h.readMain(ctx); err != nil {
+		return err
+	}
+	if err := h.post(ctx, stopped.Head, "success"); err != nil {
+		return err
+	}
+	if err := h.readMain(ctx); err != nil {
+		return err
+	}
+	for _, layer := range layers {
+		if err := h.post(ctx, layer.Head, "success"); err != nil {
+			return err
+		}
+	}
+	call, err := h.mergeAsync(ctx, layers)
+	if err != nil {
+		return err
+	}
+	// Before the rollback's write: the pending call resolves, then each standing success fails.
+	if h.order != orderEarlyRevoke {
+		if err := h.resolve(ctx, call); err != nil {
+			return err
+		}
+	}
+	if err := h.revoke(ctx, stopped); err != nil {
+		return err
+	}
+	// Another actor's token tries the stopped group's head.
+	if _, err := h.merge(ctx, h.ac, stopped); err != nil {
+		return err
+	}
+	if err := h.openPulls(ctx); err != nil {
+		return err
+	}
+	if err := h.workflows(ctx); err != nil {
+		return err
+	}
+	back, err := rollbackRules(captured, h.order)
+	if err != nil {
+		return err
+	}
+	if err := h.write(ctx, back); err != nil {
+		return err
+	}
+	if h.order == orderEarlyRevoke {
+		if err := h.resolve(ctx, call); err != nil {
+			return err
+		}
+	}
+	// After the rollback a merge group lands a pull request; with no queue another actor merges it.
+	if hasRule(h.current, ruleMergeQueue) {
+		if err := h.enter(ctx, h.c, "app", after); err != nil {
+			return err
+		}
+		if err := h.until(ctx, "the merge after the rollback", func([]queuedEntry) (bool, error) { return h.merged(ctx, after) }); err != nil {
+			return err
+		}
+	} else if merged, err := h.merge(ctx, h.ac, after); err != nil || !merged {
+		return errors.Join(err, fmt.Errorf("#%d did not merge with no queue after the rollback", after.Number))
+	}
+	if err := h.workflows(ctx); err != nil {
+		return err
+	}
+	if err := h.finish(ctx); err != nil {
+		return err
+	}
+	h.step(handoverStep{Kind: "end"})
+	h.ended = true
+	return nil
+}
+
+// cleanup, on every exit, ends the measured run, removes the entries of its own it left queued from
+// the tail, leaving any other's, and writes the captured rules back where GitHub holds others. It
+// reads the rules afresh: a write whose read-back failed may still have changed them.
+func (h *handoverRunner) cleanup(ctx context.Context) error {
+	if h.current == nil {
+		return nil
+	}
+	if !h.ended {
+		h.step(handoverStep{Kind: "end"})
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	now, errs := h.readRules(ctx)
+	if errs == nil && hasRule(now, ruleMergeQueue) {
+		queue, err := h.c.mergeQueueEntries(ctx, h.repo)
+		if err != nil {
+			errs = fmt.Errorf("read queue for cleanup: %w", err)
+		}
+		for i := len(queue) - 1; i >= 0; i-- {
+			if _, ours := h.pull(queue[i].Number); ours {
+				errs = errors.Join(errs, h.dequeue(ctx, queue[i].Number))
+			}
+		}
+	}
+	if h.captured != nil && (now == nil || len(ruleChanges(h.captured, now)) > 0) {
+		errs = errors.Join(errs, h.write(ctx, h.captured))
+	}
+	return errs
+}
+
+func (h *handoverRunner) pull(number int) (handoverPull, bool) {
 	i := slices.IndexFunc(h.r.PullRequests, func(p handoverPull) bool { return p.Number == number })
 	if i < 0 {
 		return handoverPull{}, false
@@ -188,98 +540,25 @@ func (h *handoverRun) pull(number int) (handoverPull, bool) {
 	return h.r.PullRequests[i], true
 }
 
-// setRuleset writes the merge-queue ruleset's required checks and its entries to build and to
-// merge, and records them as read back.
-func (h *handoverRun) setRuleset(ctx context.Context, want []handoverCheck, build, merge int) error {
-	path := fmt.Sprintf("/repos/%s/rulesets/%d", h.repo, h.rulesetID)
-	var raw map[string]any
-	if err := h.rc.get(ctx, path, &raw); err != nil {
-		return err
-	}
-	rules, ok := raw["rules"].([]any)
-	if !ok {
-		return fmt.Errorf("ruleset %d has no readable rules", h.rulesetID)
-	}
-	checks := make([]any, len(want))
-	for i, check := range want {
-		checks[i] = map[string]any{"context": check.Context, "integration_id": check.App}
-	}
-	foundChecks, foundQueue := false, false
-	for _, rule := range rules {
-		rule, ok := rule.(map[string]any)
-		if !ok {
-			continue
-		}
-		params, _ := rule["parameters"].(map[string]any)
-		switch rule["type"] {
-		case "required_status_checks":
-			if params == nil {
-				params = map[string]any{"strict_required_status_checks_policy": false}
-				rule["parameters"] = params
-			}
-			params["required_status_checks"] = checks
-			foundChecks = true
-		case "merge_queue":
-			if params == nil {
-				return fmt.Errorf("ruleset %d's merge queue rule has no parameters", h.rulesetID)
-			}
-			params["max_entries_to_build"], params["max_entries_to_merge"] = build, merge
-			foundQueue = true
-		}
-	}
-	if !foundQueue {
-		return fmt.Errorf("ruleset %d has no merge queue rule", h.rulesetID)
-	}
-	if !foundChecks {
-		rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": checks}})
-	}
-	if err := h.rc.send(ctx, http.MethodPut, path, map[string]any{"rules": rules}, nil); err != nil {
-		return err
-	}
-	var back ruleset
-	if err := h.rc.get(ctx, path, &back); err != nil {
-		return err
-	}
-	s := handoverStep{Kind: "ruleset"}
-	for _, rule := range back.Rules {
-		switch rule.Type {
-		case "required_status_checks":
-			for _, check := range rule.Parameters.RequiredChecks {
-				var app int64
-				if check.IntegrationID != nil {
-					app = *check.IntegrationID
-				}
-				s.Required = append(s.Required, handoverCheck{check.Context, app})
-			}
-		case "merge_queue":
-			if rule.Parameters.MaxBuild != nil && rule.Parameters.MaxMerge != nil {
-				s.Build, s.Merge = *rule.Parameters.MaxBuild, *rule.Parameters.MaxMerge
-			}
-		}
-	}
-	s.Required = sortedRequired(s.Required)
-	h.rules = back
-	h.step(s)
-	if !slices.Equal(s.Required, sortedRequired(want)) || s.Build != build || s.Merge != merge {
-		return fmt.Errorf("ruleset %d reads back %v, %d to build and %d to merge after the write, want %v, %d and %d", h.rulesetID, s.Required, s.Build, s.Merge, want, build, merge)
-	}
-	return nil
-}
+// layerBelow is the head commit and the branch of the stack layer a pull request goes on.
+type layerBelow struct{ head, branch string }
 
-func (h *handoverRun) setRole(role string) {
-	h.role = role
-	h.step(handoverStep{Kind: "role", Role: role})
-}
-
-// openPull commits files (a nil content deletes the path) on main's current head and opens a pull
-// request of them.
-func (h *handoverRun) openPull(ctx context.Context, part, name string, files map[string]*string) (handoverPull, error) {
-	base, baseTree, err := h.c.mainHead(ctx, h.repo)
+// openPull commits files (a nil content deletes the path) and opens a pull request of them: on
+// main's head against main, or on the layer below against its branch.
+func (h *handoverRunner) openPull(ctx context.Context, part, name string, below *layerBelow, files map[string]*string) (handoverPull, error) {
+	var target, base, baseTree string
+	var err error
+	if below == nil {
+		target = "main"
+		base, baseTree, err = h.c.mainHead(ctx, h.repo)
+	} else {
+		target, base = below.branch, below.head
+		baseTree, err = h.c.tree(ctx, h.repo, base)
+	}
 	if err != nil {
 		return handoverPull{}, err
 	}
-	paths := mapKeys(files)
-	slices.Sort(paths)
+	paths := slices.Sorted(maps.Keys(files))
 	entries := make([]any, 0, len(paths))
 	for _, path := range paths {
 		entry := map[string]any{"path": path, "mode": "100644", "type": "blob"}
@@ -290,7 +569,7 @@ func (h *handoverRun) openPull(ctx context.Context, part, name string, files map
 		}
 		entries = append(entries, entry)
 	}
-	read, err := h.c.openScratchPull(ctx, h.repo, base, baseTree, h.prefix+"/"+name, "test: handover "+name, "A pull request of the merge bot's handover run.", entries)
+	read, err := h.c.openScratchPull(ctx, h.repo, base, baseTree, h.prefix+"/"+name, target, "test: handover "+name, "A pull request of the merge bot's handover run.", entries)
 	if err != nil {
 		return handoverPull{}, err
 	}
@@ -299,35 +578,48 @@ func (h *handoverRun) openPull(ctx context.Context, part, name string, files map
 	return pr, nil
 }
 
-// ready posts the bot's merge-bot on each head and waits until every other required check has
-// succeeded there, so GitHub admits each entry.
-func (h *handoverRun) ready(ctx context.Context, prs ...handoverPull) error {
-	var heads []pullRequest
-	for _, pr := range prs {
-		check, err := h.c.postMeasurementCheck(ctx, h.repo, pr.Head, "merge-bot", "success")
-		if err != nil {
-			return err
-		}
-		if check.App.ID != queueWriterAppID {
-			return fmt.Errorf("merge-bot on #%d's head comes from App %d, not %d", pr.Number, check.App.ID, queueWriterAppID)
-		}
-		heads = append(heads, pullRequest{Number: pr.Number, Head: pr.Head})
-	}
-	return h.c.awaitRequiredChecks(ctx, h.repo, h.rules, heads)
+// note opens a one-file pull request of the given part.
+func (h *handoverRunner) note(ctx context.Context, part string) (handoverPull, error) {
+	h.opened++
+	name := fmt.Sprintf("%s-%d", part, h.opened)
+	return h.openPull(ctx, part, name, nil, map[string]*string{h.prefix + "/" + name + ".txt": new(name + "\n")})
 }
 
-func (h *handoverRun) enter(ctx context.Context, pr handoverPull, by string, jump bool) error {
+// openStack opens layers one-file pull requests, each on the one below it and the first on main,
+// and makes them a GitHub stack.
+func (h *handoverRunner) openStack(ctx context.Context, layers int) ([]handoverPull, error) {
+	var stack []handoverPull
+	var below *layerBelow
+	for range layers {
+		h.opened++
+		name := fmt.Sprintf("layer-%d", h.opened)
+		pr, err := h.openPull(ctx, "layer", name, below, map[string]*string{h.prefix + "/" + name + ".txt": new(name + "\n")})
+		if err != nil {
+			return nil, err
+		}
+		stack, below = append(stack, pr), &layerBelow{head: pr.Head, branch: h.prefix + "/" + name}
+	}
+	numbers := make([]int, len(stack))
+	for i, pr := range stack {
+		numbers[i] = pr.Number
+	}
+	if err := h.c.send(ctx, http.MethodPost, "/repos/"+h.repo+"/stacks", map[string]any{"pull_requests": numbers}, nil); err != nil {
+		return nil, err
+	}
+	return stack, nil
+}
+
+// enter enters pr in the queue with c, whose token by names.
+func (h *handoverRunner) enter(ctx context.Context, c *apiClient, by string, pr handoverPull) error {
 	var answer json.RawMessage
-	err := h.c.graphql(ctx, `mutation($id:ID!,$head:GitObjectID!,$jump:Boolean){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:$jump}){mergeQueueEntry{id}}}`, map[string]any{"id": pr.NodeID, "head": pr.Head, "jump": jump}, &answer)
-	if err != nil {
+	if err := c.graphql(ctx, `mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}}`, map[string]any{"id": pr.NodeID, "head": pr.Head}, &answer); err != nil {
 		return fmt.Errorf("enter #%d: %w", pr.Number, err)
 	}
-	h.journal[pr.Number] = by == "bot"
-	h.step(handoverStep{Kind: "enter", Number: pr.Number, By: by, Jump: jump})
+	h.step(handoverStep{Kind: "enter", Number: pr.Number, By: by})
 	return nil
 }
 
-func (h *handoverRun) remove(ctx context.Context, number int, by, kind string) error {
+func (h *handoverRunner) dequeue(ctx context.Context, number int) error {
 	pr, ok := h.pull(number)
 	if !ok {
 		return fmt.Errorf("the queue holds #%d, which the run did not open", number)
@@ -336,65 +628,39 @@ func (h *handoverRun) remove(ctx context.Context, number int, by, kind string) e
 	if err := h.c.graphql(ctx, `mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
 		return fmt.Errorf("remove #%d: %w", number, err)
 	}
-	delete(h.journal, number)
-	h.step(handoverStep{Kind: kind, Number: number, By: by})
 	return nil
 }
 
-// read reads and records the queue. In land mode the bot posts merge-bot on each new merge group:
-// success when it made every entry the group holds, failure otherwise.
-func (h *handoverRun) read(ctx context.Context) ([]queuedEntry, error) {
+// read reads and records the queue, and each merge group it shows with the entries up to it. An
+// entry the run did not open, a role's, is recorded too: the pause waits for it, and no step of the
+// run removes it.
+func (h *handoverRunner) read(ctx context.Context) ([]queuedEntry, error) {
 	queue, err := h.c.mergeQueueEntries(ctx, h.repo)
 	if err != nil {
 		return nil, err
 	}
 	for i, e := range queue {
-		if _, ok := h.pull(e.Number); !ok {
-			return nil, fmt.Errorf("the scratch queue holds #%d, which the run did not open", e.Number)
-		}
-		if e.Group == "" {
-			continue
-		}
-		if _, ok := h.groups[e.Group]; !ok {
+		if _, ok := h.groups[e.Group]; e.Group != "" && !ok {
 			h.groups[e.Group] = numbers(queue[:i+1])
 		}
-		if h.role != "land" || h.posted[e.Group] {
-			continue
-		}
-		conclusion := "success"
-		for _, member := range queue[:i+1] {
-			if !h.journal[member.Number] {
-				conclusion = "failure"
-			}
-		}
-		if _, err := h.c.postMeasurementCheck(ctx, h.repo, e.Group, "merge-bot", conclusion); err != nil {
-			return nil, err
-		}
-		h.posted[e.Group] = true
 	}
-	h.queue = queue
 	h.step(handoverStep{Kind: "queue", Queue: queue})
 	return queue, nil
 }
 
-// until reads the queue every poll until done holds, within limit. With watch it returns at the
-// limit without an error: a control watches its guarded entries that long.
-func (h *handoverRun) until(ctx context.Context, what string, limit time.Duration, watch bool, done func([]queuedEntry) (bool, error)) error {
-	deadline := time.Now().Add(limit)
+// until reads the queue every poll until done holds, within handoverWait.
+func (h *handoverRunner) until(ctx context.Context, what string, done func([]queuedEntry) (bool, error)) error {
+	deadline := time.Now().Add(handoverWait)
 	for {
 		queue, err := h.read(ctx)
 		if err != nil {
 			return err
 		}
-		ok, err := done(queue)
-		if err != nil || ok {
+		if ok, err := done(queue); err != nil || ok {
 			return err
 		}
 		if time.Now().After(deadline) {
-			if watch {
-				return nil
-			}
-			return fmt.Errorf("%s did not happen within %s", what, limit)
+			return fmt.Errorf("%s did not happen within %s", what, handoverWait)
 		}
 		select {
 		case <-ctx.Done():
@@ -404,61 +670,23 @@ func (h *handoverRun) until(ctx context.Context, what string, limit time.Duratio
 	}
 }
 
-func (h *handoverRun) merged(ctx context.Context, prs ...handoverPull) (bool, error) {
+func (h *handoverRunner) merged(ctx context.Context, prs ...handoverPull) (bool, error) {
 	for _, pr := range prs {
 		read, err := h.c.pullRequest(ctx, h.repo, pr.Number)
-		if err != nil {
+		if err != nil || read.MergedAt == nil {
 			return false, err
-		}
-		if read.MergedAt == nil {
-			return false, nil
 		}
 	}
 	return true, nil
 }
 
-// started is whether the queue holds want entries, each with its merge group and a check run of
-// every required check but the bot's own.
-func (h *handoverRun) started(ctx context.Context, queue []queuedEntry, want int) (bool, error) {
-	if len(queue) != want {
-		return false, nil
-	}
-	for _, e := range queue {
-		if e.Group == "" {
-			return false, nil
-		}
-		runs, err := h.c.checks(ctx, h.repo, e.Group)
-		if err != nil {
-			return false, err
-		}
-		for _, rule := range h.rules.Rules {
-			if rule.Type != "required_status_checks" {
-				continue
-			}
-			for _, check := range rule.Parameters.RequiredChecks {
-				if check.Context != "merge-bot" && !slices.ContainsFunc(runs, func(run checkRun) bool { return run.Name == check.Context }) {
-					return false, nil
-				}
-			}
-		}
-	}
-	return true, nil
-}
-
-// waitStarted reads the queue until it holds want entries whose merge groups have started.
-func (h *handoverRun) waitStarted(ctx context.Context, what string, want int) error {
-	return h.until(ctx, what, handoverWait, false, func(q []queuedEntry) (bool, error) { return h.started(ctx, q, want) })
-}
-
-// setup makes the mirrored ci.yaml main's only workflow, through a pull request the queue lands
-// under ci-ok and pr-title, unless main already holds exactly that. Any other workflow would be a
-// second producer of a required check and hide the one the handover moves.
-func (h *handoverRun) setup(ctx context.Context) error {
-	_, mainTree, err := h.c.mainHead(ctx, h.repo)
+// mainWorkflows reads main's head and its workflow files, each path to its blob.
+func (h *handoverRunner) mainWorkflows(ctx context.Context) (string, map[string]string, error) {
+	head, tree, err := h.c.mainHead(ctx, h.repo)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	var tree struct {
+	var read struct {
 		Truncated bool `json:"truncated"`
 		Tree      []struct {
 			Path string `json:"path"`
@@ -466,244 +694,182 @@ func (h *handoverRun) setup(ctx context.Context) error {
 			SHA  string `json:"sha"`
 		} `json:"tree"`
 	}
-	if err := h.c.get(ctx, "/repos/"+h.repo+"/git/trees/"+mainTree+"?recursive=1", &tree); err != nil {
+	if err := h.c.get(ctx, "/repos/"+h.repo+"/git/trees/"+tree+"?recursive=1", &read); err != nil {
+		return "", nil, err
+	}
+	if read.Truncated {
+		return "", nil, fmt.Errorf("main's tree is too large to read whole")
+	}
+	files := map[string]string{}
+	for _, entry := range read.Tree {
+		if entry.Type == "blob" && strings.HasPrefix(entry.Path, ".github/workflows/") {
+			files[entry.Path] = entry.SHA
+		}
+	}
+	return head, files, nil
+}
+
+func (h *handoverRunner) workflows(ctx context.Context) error {
+	head, files, err := h.mainWorkflows(ctx)
+	if err != nil {
 		return err
 	}
-	if tree.Truncated {
-		return fmt.Errorf("main's tree is too large to read whole")
+	h.step(handoverStep{Kind: "workflows", SHA: head, Files: files})
+	return nil
+}
+
+// openPulls records the open pull requests.
+func (h *handoverRunner) openPulls(ctx context.Context) error {
+	open, err := pageList[struct {
+		Number int `json:"number"`
+	}](ctx, h.c, "/repos/"+h.repo+"/pulls?state=open", "")
+	if err != nil {
+		return err
 	}
-	files := map[string]*string{handoverCIPath: new(handoverCIBefore)}
-	mirrored := false
-	for _, entry := range tree.Tree {
-		if entry.Type != "blob" || !strings.HasPrefix(entry.Path, ".github/workflows/") {
-			continue
-		}
-		if entry.Path == handoverCIPath && entry.SHA == gitBlobSHA(handoverCIBefore) {
-			mirrored = true
-			continue
-		}
-		files[entry.Path] = nil
+	s := handoverStep{Kind: "open"}
+	for _, pr := range open {
+		s.Open = append(s.Open, pr.Number)
 	}
-	if mirrored {
-		if len(files) == 1 {
+	h.step(s)
+	return nil
+}
+
+func (h *handoverRunner) readMain(ctx context.Context) error {
+	head, _, err := h.c.mainHead(ctx, h.repo)
+	if err != nil {
+		return err
+	}
+	h.step(handoverStep{Kind: "main", SHA: head})
+	return nil
+}
+
+// post posts the bot's merge-bot on head from App 5341240.
+func (h *handoverRunner) post(ctx context.Context, head, conclusion string) error {
+	check, err := h.c.postMeasurementCheck(ctx, h.repo, head, mergeBotContext, conclusion)
+	if err != nil {
+		return err
+	}
+	if check.App.ID != queueWriterAppID {
+		return fmt.Errorf("merge-bot on %s comes from App %d, not %d", head, check.App.ID, queueWriterAppID)
+	}
+	if conclusion == "success" && !slices.Contains(h.posted, head) {
+		h.posted = append(h.posted, head)
+	}
+	return nil
+}
+
+// merge squash-merges pr with c at its head, and answers whether GitHub merged it. A refusal is
+// GitHub's answer, recorded as the call's status, not an error.
+func (h *handoverRunner) merge(ctx context.Context, c *apiClient, pr handoverPull) (bool, error) {
+	var answer struct {
+		Merged bool `json:"merged"`
+	}
+	err := c.send(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", h.repo, pr.Number), map[string]string{"merge_method": "squash", "sha": pr.Head}, &answer)
+	var refused *statusError
+	if errors.As(err, &refused) && refused.status < 500 {
+		return false, nil
+	}
+	return err == nil && answer.Merged, err
+}
+
+// land lands pr on the route: a read of main, merge-bot success on its head, then its squash merge
+// with the head pinned.
+func (h *handoverRunner) land(ctx context.Context, pr handoverPull) error {
+	if err := h.readMain(ctx); err != nil {
+		return err
+	}
+	if err := h.post(ctx, pr.Head, "success"); err != nil {
+		return err
+	}
+	merged, err := h.merge(ctx, h.c, pr)
+	if err != nil {
+		return err
+	}
+	if !merged {
+		return fmt.Errorf("GitHub refused the bot's merge of #%d", pr.Number)
+	}
+	return nil
+}
+
+// handoverAsyncAnswer is merge-async's answer and its result endpoint's.
+type handoverAsyncAnswer struct {
+	Status  string `json:"status"`
+	Details struct {
+		UUID string `json:"uuid"`
+	} `json:"details"`
+}
+
+// mergeAsync makes the stack's one merge-async call on its top layer, squash with the top layer's
+// head pinned, and records GitHub's answer.
+func (h *handoverRunner) mergeAsync(ctx context.Context, stack []handoverPull) (handoverStep, error) {
+	top := stack[len(stack)-1]
+	var answer handoverAsyncAnswer
+	if err := h.c.send(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", h.repo, top.Number), map[string]string{"merge_method": "squash", "sha": top.Head}, &answer); err != nil {
+		return handoverStep{}, err
+	}
+	if answer.Status == "" || answer.Details.UUID == "" {
+		return handoverStep{}, fmt.Errorf("merge-async on #%d answered no status or request id", top.Number)
+	}
+	s := handoverStep{Kind: "merge-async", Number: top.Number, UUID: answer.Details.UUID, Result: answer.Status}
+	for _, layer := range stack {
+		s.Layers = append(s.Layers, layer.Number)
+	}
+	h.step(s)
+	return s, nil
+}
+
+// resolve reads the call's result every poll until it reads merged or failed, within handoverWait.
+func (h *handoverRunner) resolve(ctx context.Context, call handoverStep) error {
+	deadline := time.Now().Add(handoverWait)
+	for {
+		var answer handoverAsyncAnswer
+		if err := h.c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/merge-async/%s", h.repo, call.Number, call.UUID), &answer); err != nil {
+			return err
+		}
+		if answer.Status == "" {
+			return fmt.Errorf("merge request %s of #%d has no readable status", call.UUID, call.Number)
+		}
+		h.step(handoverStep{Kind: "merge-async", Number: call.Number, UUID: call.UUID, Result: answer.Status, Layers: call.Layers})
+		if answer.Status == "merged" || answer.Status == "failed" {
 			return nil
 		}
-		delete(files, handoverCIPath)
+		if time.Now().After(deadline) {
+			return fmt.Errorf("merge request %s of #%d still reads %s after %s", call.UUID, call.Number, answer.Status, handoverWait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(handoverPoll):
+		}
 	}
-	pr, err := h.openPull(ctx, "setup", "setup", files)
-	if err != nil {
-		return err
-	}
-	if err := h.ready(ctx, pr); err != nil {
-		return err
-	}
-	if err := h.enter(ctx, pr, "other", false); err != nil {
-		return err
-	}
-	return h.until(ctx, "the setup pull request's merge", handoverWait, false, func([]queuedEntry) (bool, error) { return h.merged(ctx, pr) })
 }
 
-// note opens a one-file pull request of the given part.
-func (h *handoverRun) note(ctx context.Context, part string) (handoverPull, error) {
-	h.opened++
-	name := fmt.Sprintf("%s-%d", part, h.opened)
-	return h.openPull(ctx, part, name, map[string]*string{h.prefix + "/" + name + ".txt": new(name + "\n")})
-}
-
-// cycle plays one cutover and its rollback: the first cycle raises the entries to build alone,
-// the second both sizes. It answers true when a control order ended the run.
-func (h *handoverRun) cycle(ctx context.Context, n int) (bool, error) {
-	if n > 1 {
-		h.setRole("land")
-	}
-	var bot []handoverPull
-	for range 3 {
-		pr, err := h.note(ctx, "bot")
+// revoke posts merge-bot failure on each head where the bot posted success and whose pull request
+// did not merge, as the bot reads each; keep-success leaves the stopped group's head standing.
+func (h *handoverRunner) revoke(ctx context.Context, stopped handoverPull) error {
+	for _, head := range h.posted {
+		i := slices.IndexFunc(h.r.PullRequests, func(p handoverPull) bool { return p.Head == head })
+		if i < 0 {
+			return fmt.Errorf("the bot posted on %s, the head of no pull request of the run", head)
+		}
+		pr := h.r.PullRequests[i]
+		read, err := h.c.pullRequest(ctx, h.repo, pr.Number)
 		if err != nil {
-			return false, err
+			return err
 		}
-		bot = append(bot, pr)
-	}
-	foreign, err := h.note(ctx, "foreign")
-	if err != nil {
-		return false, err
-	}
-	cutover, err := h.openPull(ctx, "cutover", fmt.Sprintf("cutover-%d", n), map[string]*string{handoverCIPath: new(handoverCIAfter), handoverTitlePath: new(handoverTitleAfter)})
-	if err != nil {
-		return false, err
-	}
-	if err := h.ready(ctx, append(slices.Clone(bot), foreign)...); err != nil {
-		return false, err
-	}
-	for _, pr := range bot {
-		if err := h.enter(ctx, pr, "bot", false); err != nil {
-			return false, err
+		if read.MergedAt != nil || h.order == orderKeepSuccess && pr.Number == stopped.Number {
+			continue
+		}
+		if err := h.post(ctx, head, "failure"); err != nil {
+			return err
 		}
 	}
-	if err := h.enter(ctx, foreign, "other", false); err != nil {
-		return false, err
-	}
-	// The foreign entry's group has its checks before it leaves, as the drain's entries do.
-	if err := h.waitStarted(ctx, "the four entries' merge groups and their checks", 4); err != nil {
-		return false, err
-	}
-	// The bot removes the entry it did not make, in land mode, before the ruleset changes.
-	if err := h.remove(ctx, foreign.Number, "bot", "remove"); err != nil {
-		return false, err
-	}
-	if err := h.until(ctx, "the foreign entry's removal", handoverWait, false, func(q []queuedEntry) (bool, error) {
-		return !slices.Contains(numbers(q), foreign.Number), nil
-	}); err != nil {
-		return false, err
-	}
-	if h.order == orderWrong {
-		// The cutover pull request enters while ci-ok is still required.
-		if err := h.ready(ctx, cutover); err != nil {
-			return false, err
-		}
-		if err := h.enter(ctx, cutover, "bot", false); err != nil {
-			return false, err
-		}
-		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, cutover) })
-	}
-	// The cutover: the required checks first, with the bot's entries queued, then the sizes one at
-	// a time.
-	if err := h.setRuleset(ctx, requiredAfterCutover, buildBefore, mergeBefore); err != nil {
-		return false, err
-	}
-	if err := h.setRuleset(ctx, requiredAfterCutover, raisedSize, mergeBefore); err != nil {
-		return false, err
-	}
-	if n == 2 {
-		if err := h.setRuleset(ctx, requiredAfterCutover, raisedSize, raisedSize); err != nil {
-			return false, err
-		}
-	}
-	if err := h.ready(ctx, cutover); err != nil {
-		return false, err
-	}
-	if err := h.enter(ctx, cutover, "bot", false); err != nil {
-		return false, err
-	}
-	if err := h.until(ctx, "the cutover's merge", handoverWait, false, func([]queuedEntry) (bool, error) {
-		return h.merged(ctx, append(slices.Clone(bot), cutover)...)
-	}); err != nil {
-		return false, err
-	}
-	if done, err := h.rollback(ctx, n); err != nil || done {
-		return done, err
-	}
-	build, merge := buildBefore, mergeBefore
-	switch {
-	case h.order == orderKeepBuild:
-		build = raisedSize
-	case h.order == orderKeepMerge && n == 2:
-		merge = raisedSize
-	}
-	if err := h.setRuleset(ctx, requiredBeforeCutover, build, merge); err != nil {
-		return false, err
-	}
-	if build != buildBefore || merge != mergeBefore {
-		return true, nil
-	}
-	return h.revert(ctx, n)
+	return nil
 }
 
-// rollback drains the bot's entries from the tail, one per queue read, then goes to stage mode on
-// an empty queue; drain-from-head goes to stage mode at once and removes the head instead.
-func (h *handoverRun) rollback(ctx context.Context, n int) (bool, error) {
-	var drain []handoverPull
-	for range 3 {
-		pr, err := h.note(ctx, "drain")
-		if err != nil {
-			return false, err
-		}
-		drain = append(drain, pr)
-	}
-	if err := h.ready(ctx, drain...); err != nil {
-		return false, err
-	}
-	for _, pr := range drain {
-		if err := h.enter(ctx, pr, "bot", false); err != nil {
-			return false, err
-		}
-	}
-	if err := h.waitStarted(ctx, "the drain entries' merge groups and their checks", len(drain)); err != nil {
-		return false, err
-	}
-	h.step(handoverStep{Kind: "rollback"})
-	if h.order == orderDrainHead {
-		h.setRole("stage")
-		if err := h.remove(ctx, h.queue[0].Number, "bot", "remove"); err != nil {
-			return false, err
-		}
-		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return false, nil })
-	}
-	pending := 0
-	if err := h.until(ctx, "the drain", handoverWait, false, func(q []queuedEntry) (bool, error) {
-		if pending != 0 && slices.Contains(numbers(q), pending) {
-			return false, nil
-		}
-		if len(q) == 0 {
-			return true, nil
-		}
-		tail := q[len(q)-1].Number
-		if !h.journal[tail] {
-			return false, fmt.Errorf("the queue's tail #%d is not the bot's entry", tail)
-		}
-		pending = tail
-		return false, h.remove(ctx, tail, "bot", "remove")
-	}); err != nil {
-		return false, err
-	}
-	h.setRole("stage")
-	return false, nil
-}
-
-// revert lands the revert as the only entry, after it leaves once unmerged and enters again; the
-// entry-ahead control puts another entry ahead of it instead.
-func (h *handoverRun) revert(ctx context.Context, n int) (bool, error) {
-	revert, err := h.openPull(ctx, "revert", fmt.Sprintf("revert-%d", n), map[string]*string{handoverCIPath: new(handoverCIBefore), handoverTitlePath: nil})
-	if err != nil {
-		return false, err
-	}
-	prs := []handoverPull{revert}
-	var ahead handoverPull
-	if h.order == orderAhead {
-		if ahead, err = h.note(ctx, "ahead"); err != nil {
-			return false, err
-		}
-		prs = append(prs, ahead)
-	}
-	if err := h.ready(ctx, prs...); err != nil {
-		return false, err
-	}
-	if err := h.enter(ctx, revert, "other", false); err != nil {
-		return false, err
-	}
-	if err := h.waitStarted(ctx, "the revert's merge group and its checks", 1); err != nil {
-		return false, err
-	}
-	if h.order == orderAhead {
-		if err := h.enter(ctx, ahead, "other", true); err != nil {
-			return false, err
-		}
-		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert, ahead) })
-	}
-	if err := h.remove(ctx, revert.Number, "other", "remove"); err != nil {
-		return false, err
-	}
-	if err := h.until(ctx, "the revert's removal", handoverWait, false, func(q []queuedEntry) (bool, error) { return len(q) == 0, nil }); err != nil {
-		return false, err
-	}
-	if err := h.enter(ctx, revert, "other", false); err != nil {
-		return false, err
-	}
-	return false, h.until(ctx, "the revert's merge", handoverWait, false, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert) })
-}
-
-// finish records each pull request's head and merge and every check run on each merge group seen.
-func (h *handoverRun) finish(ctx context.Context) error {
+// finish records each pull request's head and merge, and each merge group's check runs and the
+// merge_group workflow runs GitHub lists for it.
+func (h *handoverRunner) finish(ctx context.Context) error {
 	for i, pr := range h.r.PullRequests {
 		read, err := h.c.pullRequest(ctx, h.repo, pr.Number)
 		if err != nil {
@@ -711,14 +877,23 @@ func (h *handoverRun) finish(ctx context.Context) error {
 		}
 		h.r.PullRequests[i].Head, h.r.PullRequests[i].MergedAt = read.Head, read.MergedAt
 	}
-	shas := mapKeys(h.groups)
-	slices.Sort(shas)
+	shas := slices.Sorted(maps.Keys(h.groups))
 	for _, sha := range shas {
-		runs, err := h.c.checks(ctx, h.repo, sha)
+		checks, err := h.c.checks(ctx, h.repo, sha)
 		if err != nil {
 			return err
 		}
-		h.r.Groups = append(h.r.Groups, handoverGroup{SHA: sha, Members: h.groups[sha], Checks: runs})
+		runs, err := pageList[workflowRun](ctx, h.c, "/repos/"+h.repo+"/actions/runs?event=merge_group&head_sha="+sha, "workflow_runs")
+		if err != nil {
+			return err
+		}
+		if checks == nil {
+			checks = []checkRun{}
+		}
+		if runs == nil {
+			runs = []workflowRun{}
+		}
+		h.r.Groups = append(h.r.Groups, handoverGroup{SHA: sha, Members: h.groups[sha], Checks: checks, Runs: runs})
 	}
 	return nil
 }

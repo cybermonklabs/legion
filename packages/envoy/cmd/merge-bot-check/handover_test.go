@@ -2,95 +2,102 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The fixtures are the stand-in's recordings of each order (TestHandoverStandIn says how to record
-// them again), but for empty.json.
+// The fixtures are the stand-in's recordings of the handover and of each order (TestHandoverStandIn
+// says how to record them again), but for empty.json.
 func TestHandoverFromFile(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []fixtureCase{
-		{"pass", 0, ""},
-		{"wrong-order", 1, "#6, which removes the merge_group trigger, entered while ci-ok was required"},
-		{"entry-ahead", 1, "#11 entered ahead of the revert #10"},
-		{"drain-from-head", 1, "the bot removed #7 from the head of the queue, ahead of #8, #9"},
-		{"keep-settings-build", 1, "max_entries_to_build is 50 when ci-ok became required again, want 5"},
-		{"keep-settings-merge", 1, "max_entries_to_merge is 50 when ci-ok became required again, want 10"},
-		{"github-merged-without-ci-ok", 1, "GitHub merged #6 though its merge group group-35 got no ci-ok"},
-		{"empty", 3, "recorded no queue entry"},
+	for _, tc := range []struct {
+		name   string
+		code   int
+		faults []string
+	}{
+		{"pass", 0, nil},
+		{orderRoleInFlight, 1, []string{"the queue held #10 when the cutover's write removed the merge_queue rule", "#10 was abandoned: it was queued at the cutover's write and never merged"}},
+		{orderEntryLeft, 1, []string{"the queue held #10 when the cutover's write removed the merge_queue rule", "#10 was abandoned: it was queued at the cutover's write and never merged"}},
+		{orderEarlyMerge, 1, []string{"the bot called PUT /repos/acme/spike/pulls/10/merge before the cutover's write (HTTP 405)"}},
+		{orderKeepSuccess, 1, []string{"#6's merge-bot success on commit-14 stood at the rollback's write", "#6 merged at commit-14 through another token's call while merge-bot was required"}},
+		{orderNoQueueReturn, 1, []string{"the rollback's write did not return the merge_queue rule", "#9 merged through PUT /repos/acme/spike/pulls/9/merge after the rollback's write, with no merge group and no ci-ok of one"}},
+		{orderWrongParameters, 1, []string{"the rollback returned merge_queue's max_entries_to_build as 3, not the captured 2"}},
+		{orderEarlyRevoke, 1, []string{"the bot posted merge-bot failure on commit-14 while merge-async on #8 still read pending", "the rollback's write came while merge-async on #8 still read pending"}},
+		{"empty", 3, []string{"the run recorded no step"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkFixture(t, "handover", tc)
-		})
-	}
-}
-
-// A control in which GitHub merged no guarded entry names its guarded failure and no GitHub merge.
-func TestHandoverGuardedFailureIsNotAGitHubMerge(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"wrong-order", "drain-from-head", "keep-settings-build", "keep-settings-merge"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"handover", "--from-file", filepath.Join("testdata", "handover", name+".json")}, &stdout, &stderr)
-			if code != 1 || strings.Contains(stderr.String(), "GitHub merged") {
-				t.Fatalf("exit=%d, want 1 without a GitHub merge: %s", code, &stderr)
+			code := run(t.Context(), []string{"handover", "--from-file", filepath.Join("testdata", "handover", tc.name+".json")}, &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, text)
+			}
+			for _, fault := range tc.faults {
+				if !strings.Contains(text, fault) {
+					t.Errorf("output does not name %q: %s", fault, text)
+				}
+			}
+			if (code == 0) != strings.Contains(text, "PASS") {
+				t.Errorf("exit %d with output %s", code, text)
 			}
 		})
 	}
 }
 
-// handoverSteps finds pass.json's steps by what they are, never by position.
-type handoverSteps struct {
+// plant finds a fixture's steps by what they are, never by position, and changes them.
+type plant struct {
 	t *testing.T
 	r *handoverRecord
 }
 
-func (h handoverSteps) part(part string, nth int) int {
+func (h plant) pull(part string) handoverPull {
 	h.t.Helper()
-	var found []int
-	for _, p := range h.r.PullRequests {
-		if p.Part == part {
-			found = append(found, p.Number)
-		}
+	i := slices.IndexFunc(h.r.PullRequests, func(p handoverPull) bool { return p.Part == part })
+	if i < 0 {
+		h.t.Fatalf("the fixture has no %s pull request", part)
 	}
-	if nth >= len(found) {
-		h.t.Fatalf("pass.json has %d %s pull requests, want at least %d", len(found), part, nth+1)
-	}
-	return found[nth]
+	return h.r.PullRequests[i]
 }
 
-// find is the index of the nth step from from on that matches.
-func (h handoverSteps) find(from, nth int, match func(handoverStep) bool) int {
+// find is the index of the first step from from on that matches.
+func (h plant) find(from int, match func(handoverStep) bool) int {
 	h.t.Helper()
 	for i := from; i < len(h.r.Steps); i++ {
 		if match(h.r.Steps[i]) {
-			if nth == 0 {
-				return i
-			}
-			nth--
+			return i
 		}
 	}
-	h.t.Fatal("pass.json has no such step")
+	h.t.Fatal("the fixture has no such step")
 	return -1
 }
 
-func (h handoverSteps) insert(i int, s handoverStep) {
-	h.r.Steps = slices.Insert(h.r.Steps, i, s)
+// last is the index of the last step before before that matches.
+func (h plant) last(before int, match func(handoverStep) bool) int {
+	h.t.Helper()
+	for i := before - 1; i >= 0; i-- {
+		if match(h.r.Steps[i]) {
+			return i
+		}
+	}
+	h.t.Fatal("the fixture has no such step")
+	return -1
 }
 
-func (h handoverSteps) delete(i int) handoverStep {
+func (h plant) insert(i int, s handoverStep) { h.r.Steps = slices.Insert(h.r.Steps, i, s) }
+
+func (h plant) delete(i int) handoverStep {
 	s := h.r.Steps[i]
 	h.r.Steps = slices.Delete(h.r.Steps, i, i+1)
 	return s
 }
 
 // move takes step from and puts it before the step now at to.
-func (h handoverSteps) move(from, to int) {
+func (h plant) move(from, to int) {
 	s := h.delete(from)
 	if from < to {
 		to--
@@ -98,390 +105,543 @@ func (h handoverSteps) move(from, to int) {
 	h.insert(to, s)
 }
 
-func (h handoverSteps) group(sha string) *handoverGroup {
+// cut and back are the indexes of the cutover's and the rollback's write calls; readBack is the
+// index of the ruleset read back after write.
+func (h plant) cut() int { return h.find(h.find(0, kind("measure")), rulesetWrite) }
+func (h plant) back() int {
+	return h.find(h.cut()+1, rulesetWrite)
+}
+func (h plant) readBack(write int) int { return h.find(write, kind("ruleset")) }
+
+func (h plant) group(sha string) *handoverGroup {
 	h.t.Helper()
 	for i := range h.r.Groups {
 		if h.r.Groups[i].SHA == sha {
 			return &h.r.Groups[i]
 		}
 	}
-	h.t.Fatalf("pass.json has no merge group %s", sha)
+	h.t.Fatalf("the fixture has no merge group %s", sha)
 	return nil
 }
 
-// lastGroup is the merge group the last read holding number gave it.
-func (h handoverSteps) lastGroup(number int) string {
+// afterGroup is the merge group the queue built after the rollback's write.
+func (h plant) afterGroup() string {
 	h.t.Helper()
-	for i := len(h.r.Steps) - 1; i >= 0; i-- {
-		for _, e := range h.r.Steps[i].Queue {
-			if e.Number == number && e.Group != "" {
+	for _, s := range h.r.Steps[h.back():] {
+		for _, e := range s.Queue {
+			if e.Group != "" {
 				return e.Group
 			}
 		}
 	}
-	h.t.Fatalf("pass.json reads no merge group for #%d", number)
+	h.t.Fatal("the fixture reads no merge group after the rollback")
 	return ""
 }
 
 func kind(k string) func(handoverStep) bool { return func(s handoverStep) bool { return s.Kind == k } }
 
-func act(k string, number int) func(handoverStep) bool {
-	return func(s handoverStep) bool { return s.Kind == k && s.Number == number }
+func rulesetWrite(s handoverStep) bool {
+	return s.Kind == "call" && s.Method == "PUT" && strings.Contains(s.Path, "/rulesets/")
 }
 
-func role(r string) func(handoverStep) bool {
-	return func(s handoverStep) bool { return s.Kind == "role" && s.Role == r }
-}
-
-func rules(required []handoverCheck, build, merge int) func(handoverStep) bool {
+func callTo(token, method, suffix string) func(handoverStep) bool {
 	return func(s handoverStep) bool {
-		return s.Kind == "ruleset" && slices.Equal(s.Required, required) && s.Build == build && s.Merge == merge
+		return s.Kind == "call" && s.Token == token && s.Method == method && strings.HasSuffix(s.Path, suffix)
 	}
 }
 
-// The steps of pass.json's cycles: the cutover change, the size raises and the return of ci-ok.
-var (
-	cutoverChange = rules(requiredAfterCutover, buildBefore, mergeBefore)
-	buildRaise    = rules(requiredAfterCutover, raisedSize, mergeBefore)
-	mergeRaise    = rules(requiredAfterCutover, raisedSize, raisedSize)
-	ciOkBack      = rules(requiredBeforeCutover, buildBefore, mergeBefore)
-)
+func postOf(conclusion, head string) func(handoverStep) bool {
+	return func(s handoverStep) bool {
+		var body struct {
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+		}
+		_ = json.Unmarshal(s.Body, &body)
+		return callTo("app", "POST", "/check-runs")(s) && body.Name == "merge-bot" && body.Conclusion == conclusion && body.HeadSHA == head
+	}
+}
 
-// Each condition of the handover fails, by name, when one fault is planted in pass.json, which the
-// same case first checks still passes.
+func asyncResult(result string) func(handoverStep) bool {
+	return func(s handoverStep) bool { return s.Kind == "merge-async" && s.Result == result }
+}
+
+func appCall(method, path string, status int, body string) handoverStep {
+	s := handoverStep{Kind: "call", Token: "app", Method: method, Path: path, Status: status}
+	if body != "" {
+		s.Body = json.RawMessage(body)
+	}
+	return s
+}
+
+// setParam sets one parameter of one rule in rules, removing it for an empty value.
+func setParam(t *testing.T, rules []rulesetRule, rule, param, value string) {
+	t.Helper()
+	i := ruleIndex(rules, rule)
+	if i < 0 {
+		t.Fatalf("no %s rule", rule)
+	}
+	rules[i].Parameters = cloneRules(rules[i : i+1])[0].Parameters
+	if value == "" {
+		delete(rules[i].Parameters, param)
+	} else {
+		rules[i].Parameters[param] = json.RawMessage(value)
+	}
+}
+
+// editChecks changes the required checks of rules.
+func editChecks(t *testing.T, rules []rulesetRule, edit func([]requiredCheck) []requiredCheck) []rulesetRule {
+	t.Helper()
+	checks, err := requiredChecks(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := withRequired(rules, edit(slices.Clone(checks)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func without(context string) func([]requiredCheck) []requiredCheck {
+	return func(checks []requiredCheck) []requiredCheck {
+		return slices.DeleteFunc(checks, func(c requiredCheck) bool { return c.Context == context })
+	}
+}
+
+func adding(c requiredCheck) func([]requiredCheck) []requiredCheck {
+	return func(checks []requiredCheck) []requiredCheck { return append(checks, c) }
+}
+
+func dropRule(rules []rulesetRule, rule string) []rulesetRule {
+	return slices.DeleteFunc(cloneRules(rules), func(r rulesetRule) bool { return r.Type == rule })
+}
+
+// Each condition of c-handover fails, by name, when one fault is planted in a fixture that the same
+// case first checks still passes; a case with no fault checks that the change still passes.
 func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, fault string
-		unknown     bool
-		plant       func(h handoverSteps)
+		// absent is a part of a message the check must not give for the fault.
+		name, fixture, fault, absent string
+		unknown                      bool
+		plant                        func(h plant)
 	}{
-		// The cutover.
-		{name: "foreign entry queued at the cutover", fault: "the ruleset left ci-ok while the queue held #5, which the bot did not enter", plant: func(h handoverSteps) {
-			h.move(h.find(0, 0, cutoverChange), h.find(0, 0, act("remove", h.part("foreign", 0))))
+		// The queue holds no entry when the merge_queue rule goes.
+		{name: "an entry entered after the last read before the cutover's write", fault: "the queue held #9 when the cutover's write removed the merge_queue rule", plant: func(h plant) {
+			h.insert(h.cut(), handoverStep{Kind: "enter", Number: h.pull("after").Number, By: "app"})
 		}},
-		{name: "no entry of the bot's queued at the cutover", fault: "the ruleset left ci-ok with no entry of the bot's queued", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, cutoverChange), handoverStep{Kind: "queue"})
+		{name: "the last read before the cutover's write shows an entry", fault: "the queue held #2 when the cutover's write removed the merge_queue rule", plant: func(h plant) {
+			h.r.Steps[h.last(h.cut(), kind("queue"))].Queue = []queuedEntry{{Number: 2}}
 		}},
-		{name: "cutover outside land mode", fault: `the ruleset left ci-ok while the bot was in "stage" mode, not land`, plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, cutoverChange), handoverStep{Kind: "role", Role: "stage"})
+		{name: "a role's entry after the last read before the cutover's write", fault: "the queue held #9 when the cutover's write removed the merge_queue rule", plant: func(h plant) {
+			h.insert(h.cut(), handoverStep{Kind: "enter", Number: h.pull("after").Number, By: "agent"})
 		}},
-		{name: "foreign entry removed by another writer", fault: "the ruleset left ci-ok with no entry outside the bot's journal removed before it", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, act("remove", h.part("foreign", 0)))].By = "other"
+		{name: "a role's entry that a later read shows gone", plant: func(h plant) {
+			h.insert(h.find(0, kind("pause"))+1, handoverStep{Kind: "enter", Number: h.pull("stopped").Number, By: "agent"})
 		}},
-		{name: "foreign entry known only by its label", fault: "the ruleset left ci-ok with no entry outside the bot's journal removed before it", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, act("enter", h.part("foreign", 0)))].By = "bot"
-		}},
-		{name: "foreign removal outside land mode", fault: `the bot removed #5, which it did not enter, in "stage" mode, not land`, plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, act("remove", h.part("foreign", 0))), handoverStep{Kind: "role", Role: "stage"})
-		}},
-		{name: "cutover's required checks", fault: "the cutover's required checks are [extra merge-bot pr-title], want [merge-bot pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, cutoverChange)].Required = []handoverCheck{{"extra", 0}, {"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
-		}},
-		{name: "required checks at the start", fault: "the run started with the required checks [ci-ok], want [ci-ok pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, kind("ruleset"))].Required = []handoverCheck{{"ci-ok", githubActionsAppID}}
-		}},
-		{name: "another required change", fault: "neither the cutover's nor the rollback's change", plant: func(h handoverSteps) {
-			i := h.find(0, 0, cutoverChange)
-			h.insert(i+1, handoverStep{Kind: "ruleset", Required: []handoverCheck{{"merge-bot", queueWriterAppID}}, Build: buildBefore, Merge: mergeBefore})
-		}},
-		{name: "entry before the required checks", fault: "#2 entered before the run set the required checks", plant: func(h handoverSteps) {
-			h.delete(h.find(0, 0, kind("ruleset")))
-		}},
-		{name: "cutover entered by another writer", fault: "the cutover pull request #6 entered outside the bot's route", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, act("enter", h.part("cutover", 0)))].By = "other"
-		}},
-		{name: "cutover never merges", fault: "the cutover pull request #6 did not merge", plant: func(h handoverSteps) {
-			for i := range h.r.PullRequests {
-				if h.r.PullRequests[i].Number == h.part("cutover", 0) {
-					h.r.PullRequests[i].MergedAt = nil
+		{name: "no read of the queue before the cutover's write", unknown: true, fault: "the record holds no read of the queue in the run before the cutover's write", plant: func(h plant) {
+			for i := h.cut() - 1; i > h.find(0, kind("measure")); i-- {
+				if h.r.Steps[i].Kind == "queue" {
+					h.delete(i)
 				}
 			}
 		}},
-		{name: "cutover merged with a failed pr-title", fault: "the cutover pull request #6 merged without a passed pr-title", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("cutover", 0)))
+		// One write removes the merge_queue rule and adds merge-bot from App 5341240, and changes no other rule.
+		{name: "the cutover's write keeps the merge_queue rule", fault: "the cutover's write left the merge_queue rule in place", plant: func(h plant) {
+			captured := h.r.Steps[h.find(0, kind("capture"))].Rules
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = append(cloneRules(s.Rules), captured[ruleIndex(captured, ruleMergeQueue)])
+		}},
+		{name: "the cutover adds merge-bot from another App", fault: "the cutover's write did not add merge-bot from App 5341240", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = editChecks(h.t, s.Rules, func(c []requiredCheck) []requiredCheck {
+				return adding(pinned("merge-bot", githubActionsAppID))(without("merge-bot")(c))
+			})
+		}},
+		{name: "the cutover adds no merge-bot", fault: "the cutover's write did not add merge-bot from App 5341240", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = editChecks(h.t, s.Rules, without("merge-bot"))
+		}},
+		{name: "the cutover changes another rule's parameter", fault: "the cutover's write changed pull_request's required_approving_review_count from 0 to 1", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, "pull_request", "required_approving_review_count", "1")
+		}},
+		{name: "the cutover removes another rule", fault: "the cutover's write removed the required_linear_history rule", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = dropRule(s.Rules, "required_linear_history")
+		}},
+		{name: "the cutover adds another rule", fault: "the cutover's write added the non_fast_forward rule", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = append(cloneRules(s.Rules), rulesetRule{Type: "non_fast_forward"})
+		}},
+		{name: "the cutover changes another required check", fault: "the cutover's write changed the required checks from [ci-ok@15368 pr-title@15368] to [ci-ok@15368 extra pr-title@15368]", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = editChecks(h.t, s.Rules, adding(requiredCheck{Context: "extra"}))
+		}},
+		{name: "the cutover's required checks in another order", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = editChecks(h.t, s.Rules, func(c []requiredCheck) []requiredCheck { return append(c[len(c)-1:], c[:len(c)-1]...) })
+		}},
+		{name: "the cutover's parameters as GitHub spaces them", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, "pull_request", "allowed_merge_methods", `[ "squash" ]`)
+		}},
+		{name: "the cutover in two writes", fault: "the run wrote the ruleset 3 times; the handover is one write and one write back", plant: func(h plant) {
+			at := h.readBack(h.cut()) + 1
+			h.insert(at, h.r.Steps[h.readBack(h.cut())])
+			h.insert(at, h.r.Steps[h.cut()])
+		}},
+		{name: "no cutover's write", fault: "the record holds no cutover's write", plant: func(h plant) {
+			for i := len(h.r.Steps) - 1; i > h.find(0, kind("measure")); i-- {
+				if rulesetWrite(h.r.Steps[i]) || h.r.Steps[i].Kind == "ruleset" {
+					h.delete(i)
+				}
+			}
+		}},
+		{name: "no rollback's write", fault: "the record holds no rollback's write", plant: func(h plant) {
+			back := h.back()
+			h.delete(h.readBack(back))
+			h.delete(back)
+		}},
+		{name: "a ruleset write after the run's end", plant: func(h plant) {
+			h.r.Steps = append(h.r.Steps, h.r.Steps[h.back()], h.r.Steps[h.readBack(h.back())])
+		}},
+		{name: "a write with no read-back", unknown: true, fault: "the ruleset was written 2 times and read back 1 times in the run", plant: func(h plant) {
+			h.delete(h.readBack(h.cut()))
+		}},
+		{name: "an unread read-back", unknown: true, fault: "the ruleset read back after the cutover's write was not read", plant: func(h plant) {
+			h.r.Steps[h.readBack(h.cut())].Rules = nil
+		}},
+		{name: "an unread read-back of the rollback", unknown: true, fault: "the ruleset read back after the rollback's write was not read", plant: func(h plant) {
+			h.r.Steps[h.readBack(h.back())].Rules = nil
+		}},
+		{name: "unreadable required checks after the cutover's write", unknown: true, fault: "the rules read back after the cutover's write: the required checks are unreadable", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleRequiredChecks, ruleRequiredChecks, `"merge-bot"`)
+		}},
+		{name: "unreadable required checks after the rollback's write", unknown: true, fault: "the rules read back after the rollback's write: the required checks are unreadable", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleRequiredChecks, ruleRequiredChecks, `"ci-ok"`)
+		}},
+		// ci-ok and pr-title are required at each moment of both writes.
+		{name: "ci-ok not required after the cutover's write", fault: "ci-ok was not required after the cutover's write", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.cut())]
+			s.Rules = editChecks(h.t, s.Rules, without("ci-ok"))
+		}},
+		{name: "pr-title not required after the rollback's write", fault: "pr-title was not required after the rollback's write", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = editChecks(h.t, s.Rules, without("pr-title"))
+		}},
+		{name: "ci-ok not required before the cutover's write", fault: "ci-ok was not required before the cutover's write", plant: func(h plant) {
+			s := &h.r.Steps[h.find(0, kind("capture"))]
+			s.Rules = editChecks(h.t, s.Rules, without("ci-ok"))
+		}},
+		// The bot merges nothing and posts no merge-bot check before the cutover's write.
+		{name: "a bot merge before the cutover's write that GitHub refuses", fault: "the bot called PUT /repos/acme/spike/pulls/3/merge before the cutover's write (HTTP 405)", plant: func(h plant) {
+			h.insert(h.cut(), appCall("PUT", "/repos/acme/spike/pulls/3/merge", 405, `{"merge_method":"squash","sha":"commit-8"}`))
+		}},
+		{name: "a bot merge before the cutover's write that GitHub merges", fault: "the bot called PUT /repos/acme/spike/pulls/3/merge before the cutover's write (HTTP 200)", plant: func(h plant) {
+			h.insert(h.find(0, kind("measure")), appCall("PUT", "/repos/acme/spike/pulls/3/merge", 200, `{"merge_method":"squash","sha":"commit-8"}`))
+		}},
+		{name: "a bot merge-async before the cutover's write", fault: "the bot called PUT /repos/acme/spike/pulls/8/merge-async before the cutover's write (HTTP 202)", plant: func(h plant) {
+			h.insert(h.cut(), appCall("PUT", "/repos/acme/spike/pulls/8/merge-async", 202, `{"merge_method":"squash","sha":"commit-18"}`))
+		}},
+		{name: "a merge-bot post before the cutover's write", fault: "the bot posted merge-bot (success) on commit-8 before the cutover's write", plant: func(h plant) {
+			h.insert(h.cut(), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-8","conclusion":"success"}`))
+		}},
+		{name: "another check's post before the cutover's write", plant: func(h plant) {
+			h.insert(h.cut(), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"pr-title","head_sha":"commit-8","conclusion":"success"}`))
+		}},
+		{name: "another token's merge before the cutover's write", plant: func(h plant) {
+			s := appCall("PUT", "/repos/acme/spike/pulls/3/merge", 200, `{"merge_method":"squash","sha":"commit-8"}`)
+			s.Token = "agent"
+			h.insert(h.cut(), s)
+		}},
+		{name: "another token's refused merge-bot post before the cutover's write", plant: func(h plant) {
+			s := appCall("POST", "/repos/acme/spike/check-runs", 403, `{"name":"merge-bot","head_sha":"commit-8","conclusion":"success"}`)
+			s.Token = "agent"
+			h.insert(h.cut(), s)
+		}},
+		{name: "the bot's read of a merge path before the cutover's write", plant: func(h plant) {
+			h.insert(h.cut(), appCall("GET", "/repos/acme/spike/pulls/3/merge", 404, ""))
+		}},
+		// Before the rollback's write the pending merge-async call resolves, then each standing success fails.
+		{name: "a failure while the call reads pending", fault: "the bot posted merge-bot failure on commit-14 while merge-async on #8 still read pending", plant: func(h plant) {
+			h.move(h.find(0, postOf("failure", "commit-14")), h.find(0, asyncResult("merged")))
+		}},
+		{name: "the rollback's write while the call reads pending", fault: "the rollback's write came while merge-async on #8 still read pending", plant: func(h plant) {
+			h.move(h.find(0, asyncResult("merged")), h.back()+1)
+		}},
+		{name: "a call never resolved", fault: "the rollback's write came while merge-async on #8 still read pending", plant: func(h plant) {
+			h.delete(h.find(0, asyncResult("merged")))
+		}},
+		{name: "a failure after a call that never resolves", fault: "the bot posted merge-bot failure on commit-14 while merge-async on #8 still read pending", plant: func(h plant) {
+			h.delete(h.find(0, asyncResult("merged")))
+		}},
+		{name: "a success the bot posts while the call reads pending", plant: func(h plant) {
+			h.insert(h.find(0, asyncResult("merged")), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-8","conclusion":"success"}`))
+		}},
+		{name: "a result read of another request", fault: "the rollback's write came while merge-async on #8 still read pending", plant: func(h plant) {
+			h.r.Steps[h.find(0, asyncResult("merged"))].UUID = "another-request"
+		}},
+		{name: "no merge-async call that read pending", fault: "the record holds no merge-async call that read pending", plant: func(h plant) {
+			h.r.Steps[h.find(0, kind("merge-async"))].Result = "merged"
+		}},
+		{name: "a standing success at the rollback's write", fault: "#6's merge-bot success on commit-14 stood at the rollback's write", plant: func(h plant) {
+			h.delete(h.find(0, postOf("failure", "commit-14")))
+		}},
+		{name: "a failure after the rollback's write while the call reads pending", fault: "the rollback's write came while merge-async on #8 still read pending", absent: "the bot posted merge-bot failure", plant: func(h plant) {
+			h.move(h.find(0, postOf("failure", "commit-14")), h.back()+1)
+			h.move(h.find(0, asyncResult("merged")), len(h.r.Steps))
+		}},
+		{name: "a success after the failure", fault: "#6's merge-bot success on commit-14 stood at the rollback's write", plant: func(h plant) {
+			h.insert(h.find(0, postOf("failure", "commit-14"))+1, appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-14","conclusion":"success"}`))
+		}},
+		{name: "the failure after the rollback's write", fault: "#6's merge-bot success on commit-14 stood at the rollback's write", plant: func(h plant) {
+			h.move(h.find(0, postOf("failure", "commit-14")), h.back()+1)
+		}},
+		{name: "the layers of a call that failed", fault: "#7's merge-bot success on commit-16 stood at the rollback's write", plant: func(h plant) {
+			h.r.Steps[h.find(0, asyncResult("merged"))].Result = "failed"
+		}},
+		{name: "the layers of a call that failed, then failed by the bot", plant: func(h plant) {
+			resolved := h.find(0, asyncResult("merged"))
+			h.r.Steps[resolved].Result = "failed"
+			for _, head := range []string{"commit-18", "commit-16"} {
+				h.insert(resolved+1, appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"`+head+`","conclusion":"failure"}`))
+			}
+		}},
+		{name: "a failure GitHub refused", fault: "#6's merge-bot success on commit-14 stood at the rollback's write", plant: func(h plant) {
+			h.r.Steps[h.find(0, postOf("failure", "commit-14"))].Status = 422
+		}},
+		{name: "no stopped group", fault: "the record holds no stopped group: no head where the bot posted merge-bot success and did not merge", plant: func(h plant) {
+			h.delete(h.find(0, postOf("failure", "commit-14")))
+			h.delete(h.find(0, postOf("success", "commit-14")))
+		}},
+		{name: "another token merges a stopped head", fault: "#6 merged at commit-14 through another token's call while merge-bot was required", plant: func(h plant) {
+			h.r.Steps[h.find(0, callTo("agent", "PUT", "/pulls/6/merge"))].Status = 200
+		}},
+		{name: "the bot's landings refused", fault: "the bot landed no pull request on the route after the cutover's write", plant: func(h plant) {
+			for i := h.cut(); i < len(h.r.Steps); i++ {
+				if callTo("app", "PUT", "/merge")(h.r.Steps[i]) {
+					h.r.Steps[i].Status = 405
+				}
+			}
+		}},
+		// The rollback's write removes merge-bot and returns the captured merge_queue rule, with no other rule changed.
+		{name: "the rollback returns no merge_queue rule", fault: "the rollback's write did not return the merge_queue rule", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = dropRule(s.Rules, ruleMergeQueue)
+		}},
+		{name: "the rollback returns another parameter", fault: "the rollback returned merge_queue's max_entries_to_merge as 11, not the captured 10", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleMergeQueue, "max_entries_to_merge", "11")
+		}},
+		{name: "the rollback adds a parameter", fault: "the rollback returned merge_queue's extra_setting as true, not the captured nothing", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleMergeQueue, "extra_setting", "true")
+		}},
+		{name: "the rollback drops a parameter", fault: `the rollback returned merge_queue's grouping_strategy as nothing, not the captured "HEADGREEN"`, plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleMergeQueue, "grouping_strategy", "")
+		}},
+		{name: "the rollback leaves merge-bot required", fault: "the rollback's write left merge-bot required", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = editChecks(h.t, s.Rules, adding(pinned("merge-bot", queueWriterAppID)))
+		}},
+		{name: "the rollback changes another rule", fault: "the rollback's write changed pull_request's required_approving_review_count from 0 to 1", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, "pull_request", "required_approving_review_count", "1")
+		}},
+		{name: "the rollback removes another rule", fault: "the rollback's write removed the deletion rule", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = dropRule(s.Rules, "deletion")
+		}},
+		{name: "the rollback adds another rule", fault: "the rollback's write added the non_fast_forward rule", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = append(cloneRules(s.Rules), rulesetRule{Type: "non_fast_forward"})
+		}},
+		{name: "the rollback changes another required check", fault: "the rollback's write changed the required checks from [ci-ok@15368 pr-title@15368] to [pr-title@15368]", plant: func(h plant) {
+			s := &h.r.Steps[h.readBack(h.back())]
+			s.Rules = editChecks(h.t, s.Rules, without("ci-ok"))
+		}},
+		// A merge group built after the rollback reports ci-ok and pr-title.
+		{name: "no merge group after the rollback", fault: "no merge group was built after the rollback's write", plant: func(h plant) {
+			for i := h.back(); i < len(h.r.Steps); i++ {
+				for j := range h.r.Steps[i].Queue {
+					h.r.Steps[i].Queue[j].Group = ""
+				}
+			}
+		}},
+		{name: "a merge group after the rollback without ci-ok", fault: "reports no ci-ok", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Checks = slices.DeleteFunc(slices.Clone(g.Checks), func(c checkRun) bool { return c.Name == "ci-ok" })
+		}},
+		{name: "pr-title from another App", fault: "reports no pr-title", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Checks = slices.Clone(g.Checks)
 			for i := range g.Checks {
 				if g.Checks[i].Name == "pr-title" {
-					g.Checks[i].Conclusion = "failure"
+					g.Checks[i].App.ID = queueWriterAppID
 				}
 			}
 		}},
-		{name: "ci-ok never leaves", fault: "the record shows no change of the required checks from", plant: func(h handoverSteps) {
-			for i := range h.r.Steps {
-				if slices.Equal(h.r.Steps[i].Required, requiredAfterCutover) {
-					h.r.Steps[i].Required = requiredBeforeCutover
-				}
-			}
-		}},
-		// The queue's sizes.
-		{name: "sizes at the start", fault: "the run started at 50 entries to build and 10 to merge, want 5 and 10", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, kind("ruleset"))].Build = raisedSize
-		}},
-		{name: "sizes rise together", fault: "rose together", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 1, buildRaise)].Merge = raisedSize
-		}},
-		{name: "entries to merge rise first", fault: "before max_entries_to_build", plant: func(h handoverSteps) {
-			s := &h.r.Steps[h.find(0, 1, buildRaise)]
-			s.Build, s.Merge = buildBefore, raisedSize
-		}},
-		{name: "sizes rise while ci-ok is required", fault: "while ci-ok was required", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, cutoverChange), handoverStep{Kind: "ruleset", Required: requiredBeforeCutover, Build: raisedSize, Merge: mergeBefore})
-		}},
-		{name: "a size other than the two", fault: "max_entries_to_build at", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, buildRaise)].Build = 40
-		}},
-		{name: "sizes go down before the rollback", fault: "the queue's sizes went down", plant: func(h handoverSteps) {
-			i := h.find(0, 0, buildRaise)
-			h.insert(i+1, handoverStep{Kind: "ruleset", Required: requiredAfterCutover, Build: buildBefore, Merge: mergeBefore})
-		}},
-		{name: "no rollback after the entries to build alone rose", fault: "the record shows no rollback after max_entries_to_build alone went to 50", plant: func(h handoverSteps) {
-			h.delete(h.find(0, 0, buildRaise))
-		}},
-		{name: "no rollback after both sizes rose", fault: "the record shows no rollback after both queue sizes went to 50", plant: func(h handoverSteps) {
-			h.delete(h.find(0, 0, mergeRaise))
-		}},
-		// The rollback.
-		{name: "removal from the middle", fault: "from position 2 of 3, not the tail", plant: func(h handoverSteps) {
-			i := h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))
-			h.r.Steps[i].Number = h.part("drain", 1)
-		}},
-		{name: "second removal before a read", fault: "before a queue read showed", plant: func(h handoverSteps) {
-			first := h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))
-			for h.r.Steps[first+1].Kind == "queue" {
-				h.delete(first + 1)
-			}
-		}},
-		{name: "rebuild in a later read", fault: "removing #9 built merge group group-late for #7", plant: func(h handoverSteps) {
-			first := h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))
-			read := h.find(first, 0, kind("queue"))
-			late := h.r.Steps[read]
-			late.Queue = slices.Clone(late.Queue)
-			late.Queue[0].Group = "group-late"
-			h.insert(read+1, late)
-		}},
-		{name: "rebuild after a read with no group", fault: "removing #9 built merge group group-late for #7", plant: func(h handoverSteps) {
-			first := h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))
-			read := h.find(first, 0, kind("queue"))
-			for _, group := range []string{"group-late", ""} {
-				s := h.r.Steps[read]
-				s.Queue = slices.Clone(s.Queue)
-				s.Queue[0].Group = group
-				h.insert(read+1, s)
-			}
-		}},
-		{name: "stage mode before a read shows the queue empty", fault: "before a queue read showed the queue empty", plant: func(h handoverSteps) {
-			stage := h.find(0, 0, role("stage"))
-			last := stage
-			for last--; h.r.Steps[last].Kind != "remove"; last-- {
-			}
-			h.move(stage, last+1)
-		}},
-		{name: "stage mode with entries queued", fault: "the bot went to stage mode with #7, #8, #9 still queued", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "role", Role: "stage"})
-		}},
-		{name: "rollback outside land mode", fault: `with the bot in "stage" mode, not land`, plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, kind("rollback")), handoverStep{Kind: "role", Role: "stage"})
-		}},
-		{name: "bot entry during the rollback", fault: "#7 entered during the rollback", plant: func(h handoverSteps) {
-			h.move(h.find(0, 0, kind("rollback")), h.find(0, 0, act("enter", h.part("drain", 0))))
-		}},
-		{name: "bot entry after ci-ok is back", fault: "the bot entered #99 after the rollback began", plant: func(h handoverSteps) {
-			h.r.PullRequests = append(h.r.PullRequests, handoverPull{Number: 99, Part: "bot", Head: "head-99"})
-			h.insert(h.find(1, 0, ciOkBack)+1, handoverStep{Kind: "enter", Number: 99, By: "bot"})
-		}},
-		{name: "removal of an entry the queue did not hold", fault: "#2 was removed while its last queue read did not hold it", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))].Number = h.part("bot", 0)
-		}},
-		{name: "no removal from the tail with another entry queued", fault: "removed no entry from the tail while another entry was queued", plant: func(h handoverSteps) {
-			for i := h.find(0, 0, kind("rollback")); !role("stage")(h.r.Steps[i]); i++ {
-				if h.r.Steps[i].Kind == "remove" {
-					h.r.Steps[i].By = "other"
-				}
-			}
-		}},
-		{name: "no stage mode in the rollback", fault: "the bot did not go to stage mode in the rollback", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, role("stage"))].Role = "land"
-		}},
-		{name: "rollback with no cutover", fault: "with no cutover before it", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, cutoverChange), handoverStep{Kind: "rollback"})
-		}},
-		{name: "another writer's entry during the rollback", fault: "#99 entered during the rollback", plant: func(h handoverSteps) {
-			h.r.PullRequests = append(h.r.PullRequests, handoverPull{Number: 99, Part: "ahead", Head: "head-99"})
-			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "enter", Number: 99, By: "other"})
-		}},
-		{name: "a size rise during the rollback", fault: "during the rollback", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "ruleset", Required: requiredAfterCutover, Build: raisedSize, Merge: raisedSize})
-		}},
-		{name: "a second rollback while one is open", fault: "a second rollback began", plant: func(h handoverSteps) {
-			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "rollback"})
-		}},
-		// The return of ci-ok and the revert.
-		{name: "ci-ok back before the rollback", fault: "with no rollback begun", plant: func(h handoverSteps) {
-			h.move(h.find(1, 0, ciOkBack), h.find(0, 0, kind("rollback")))
-		}},
-		{name: "ci-ok back outside stage mode", fault: `ci-ok became required again while the bot was in "land" mode, not stage`, plant: func(h handoverSteps) {
-			h.move(h.find(1, 0, ciOkBack), h.find(0, 0, role("stage")))
-		}},
-		{name: "ci-ok back with an entry queued", fault: "ci-ok became required again with", plant: func(h handoverSteps) {
-			h.move(h.find(1, 0, ciOkBack), h.find(h.find(0, 0, kind("rollback")), 0, kind("remove")))
-		}},
-		{name: "ci-ok never back", fault: "the record shows 2 cutovers and 1 returns of", plant: func(h handoverSteps) {
-			h.delete(h.find(1, 1, ciOkBack))
-		}},
-		{name: "revert before ci-ok is back", fault: "entered before ci-ok and pr-title were required again", plant: func(h handoverSteps) {
-			h.move(h.find(0, 0, act("enter", h.part("revert", 0))), h.find(1, 0, ciOkBack))
-		}},
-		{name: "revert merged without ci-ok", fault: "merged without a passed ci-ok", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("revert", 0)))
-			g.Checks = slices.DeleteFunc(g.Checks, func(run checkRun) bool { return run.Name == "ci-ok" })
-		}},
-		{name: "an entry beside the revert", fault: "which must be the only entry", plant: func(h handoverSteps) {
-			revert := h.part("revert", 0)
-			read := h.find(h.find(0, 0, act("enter", revert)), 0, kind("queue"))
-			h.r.Steps[read].Queue = append(slices.Clone(h.r.Steps[read].Queue), queuedEntry{Number: h.part("drain", 0)})
-		}},
-		{name: "revert enters once", fault: "did not leave the queue unmerged and enter again", plant: func(h handoverSteps) {
-			revert := h.part("revert", 0)
-			h.delete(h.find(0, 0, act("remove", revert)))
-			h.delete(h.find(0, 1, act("enter", revert)))
-		}},
-		{name: "revert never enters again", fault: "did not leave the queue unmerged and enter again", plant: func(h handoverSteps) {
-			h.delete(h.find(0, 1, act("enter", h.part("revert", 0))))
-		}},
-		{name: "a queue with no revert in the revert phase", fault: "was queued while only the revert may be", plant: func(h handoverSteps) {
-			read := h.find(h.find(0, 0, act("remove", h.part("revert", 0))), 0, kind("queue"))
-			h.r.Steps[read].Queue = []queuedEntry{{Number: h.part("drain", 0)}}
-		}},
-		{name: "required checks at the return of ci-ok", fault: "are [ci-ok], want [ci-ok pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(1, 0, ciOkBack)].Required = []handoverCheck{{"ci-ok", githubActionsAppID}}
-		}},
-		{name: "no cutover pull request", fault: "the record names no cutover pull request", plant: func(h handoverSteps) {
-			for i := range h.r.PullRequests {
-				if h.r.PullRequests[i].Part == "cutover" {
-					h.r.PullRequests[i].Part = "bot"
-				}
-			}
-		}},
-		{name: "no revert pull request", fault: "the record names no revert", plant: func(h handoverSteps) {
-			for i := range h.r.PullRequests {
-				if h.r.PullRequests[i].Part == "revert" {
-					h.r.PullRequests[i].Part = "bot"
-				}
-			}
-		}},
-		{name: "cutover merged with pr-title still running", fault: "the cutover pull request #6 merged without a passed pr-title", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("cutover", 0)))
+		{name: "ci-ok on another commit", fault: "reports no ci-ok", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Checks = slices.Clone(g.Checks)
 			for i := range g.Checks {
-				if g.Checks[i].Name == "pr-title" {
-					g.Checks[i].Status = "in_progress"
-				}
-			}
-		}},
-		{name: "cutover changes a size in the same write", fault: "changed the queue's sizes in one write", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, cutoverChange)].Build = raisedSize
-		}},
-		{name: "a group changes in the rollback before any removal", fault: "'s merge group changed from", plant: func(h handoverSteps) {
-			rollback := h.find(0, 0, kind("rollback"))
-			read := rollback
-			for read--; h.r.Steps[read].Kind != "queue"; read-- {
-			}
-			moved := h.r.Steps[read]
-			moved.Queue = slices.Clone(moved.Queue)
-			moved.Queue[0].Group = "group-moved"
-			h.insert(rollback+1, moved)
-		}},
-		{name: "only a lone entry left from the tail", fault: "removed no entry from the tail while another entry was queued", plant: func(h handoverSteps) {
-			// Another writer takes the first entry out, and the bot's one removal finds its entry alone.
-			first := h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))
-			second := h.find(first+1, 0, kind("remove"))
-			h.r.Steps[first].By = "other"
-			read := second
-			for read--; h.r.Steps[read].Kind != "queue"; read-- {
-			}
-			h.r.Steps[read].Queue = []queuedEntry{{Number: h.r.Steps[second].Number, Group: h.lastGroup(h.r.Steps[second].Number)}}
-		}},
-		{name: "stage mode only before the rollback", fault: "the bot did not go to stage mode in the rollback", plant: func(h handoverSteps) {
-			h.move(h.find(0, 0, role("stage")), h.find(0, 0, kind("rollback")))
-		}},
-		{name: "a group queued across the cutover needs both sets", fault: "got no merge-bot, which the ruleset required while it was queued", plant: func(h handoverSteps) {
-			bot := h.part("bot", 0)
-			for i := h.find(0, 0, cutoverChange); i < len(h.r.Steps); i++ {
-				h.r.Steps[i].Queue = slices.DeleteFunc(slices.Clone(h.r.Steps[i].Queue), func(e queuedEntry) bool { return e.Number == bot })
-			}
-			g := h.group(h.lastGroup(bot))
-			g.Checks = slices.DeleteFunc(g.Checks, func(run checkRun) bool { return run.Name == "merge-bot" })
-		}},
-		// Producers.
-		{name: "a group queued across the cutover lacks merge-bot", fault: "got no merge-bot, which the ruleset required while it was queued", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("bot", 0)))
-			g.Checks = slices.DeleteFunc(g.Checks, func(run checkRun) bool { return run.Name == "merge-bot" })
-		}},
-		{name: "a producer from another App", fault: "got no pr-title", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("drain", 0)))
-			for i := range g.Checks {
-				if g.Checks[i].Name == "pr-title" {
-					g.Checks[i].App.ID = 1
-				}
-			}
-		}},
-		{name: "a producer on another commit", fault: "got no pr-title", plant: func(h handoverSteps) {
-			g := h.group(h.lastGroup(h.part("drain", 0)))
-			for i := range g.Checks {
-				if g.Checks[i].Name == "pr-title" {
+				if g.Checks[i].Name == "ci-ok" {
 					g.Checks[i].HeadSHA = "another-commit"
 				}
 			}
 		}},
-		{name: "queue settings", fault: `merge queue grouping_strategy is "ALLGREEN", want HEADGREEN`, plant: func(h handoverSteps) {
-			h.r.Ruleset.Rules[1].Parameters.GroupingStrategy = new("ALLGREEN")
+		{name: "no merge_group run of ci.yaml", fault: "'s checks come from no merge_group run of .github/workflows/ci.yaml", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Runs = slices.Clone(g.Runs)
+			g.Runs[0].Path = ".github/workflows/other.yaml"
 		}},
-		// UNKNOWN.
-		{name: "unread queue settings", unknown: true, fault: "merge queue grouping_strategy is unreadable", plant: func(h handoverSteps) {
-			h.r.Ruleset.Rules[1].Parameters.GroupingStrategy = nil
+		{name: "a run of another event", fault: "'s checks come from no merge_group run of .github/workflows/ci.yaml", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Runs = slices.Clone(g.Runs)
+			g.Runs[0].Event = "push"
 		}},
-		{name: "a disabled scratch ruleset", unknown: true, fault: "enforcement is disabled, not active", plant: func(h handoverSteps) {
+		{name: "a run at another commit", fault: "'s checks come from no merge_group run of .github/workflows/ci.yaml", plant: func(h plant) {
+			g := h.group(h.afterGroup())
+			g.Runs = slices.Clone(g.Runs)
+			g.Runs[0].HeadSHA = "another-commit"
+		}},
+		{name: "unread check runs", unknown: true, fault: "'s check runs were not read", plant: func(h plant) {
+			h.group(h.afterGroup()).Checks = nil
+		}},
+		{name: "a group with no record", unknown: true, fault: "'s check runs were not read", plant: func(h plant) {
+			sha := h.afterGroup()
+			h.r.Groups = slices.DeleteFunc(h.r.Groups, func(g handoverGroup) bool { return g.SHA == sha })
+		}},
+		{name: "an unread workflow-run listing", unknown: true, fault: "the workflow runs of merge group", plant: func(h plant) {
+			h.group(h.afterGroup()).Runs = nil
+		}},
+		{name: "a merge by a call after the rollback", fault: "#9 merged through PUT /repos/acme/spike/pulls/9/merge after the rollback's write, with no merge group and no ci-ok of one", plant: func(h plant) {
+			s := appCall("PUT", "/repos/acme/spike/pulls/9/merge", 200, `{"merge_method":"squash","sha":"commit-20"}`)
+			s.Token = "agent"
+			h.insert(h.readBack(h.back())+1, s)
+		}},
+		{name: "a refused merge call after the rollback", plant: func(h plant) {
+			s := appCall("PUT", "/repos/acme/spike/pulls/9/merge", 405, `{"merge_method":"squash","sha":"commit-20"}`)
+			s.Token = "agent"
+			h.insert(h.readBack(h.back())+1, s)
+		}},
+		{name: "a stack merged by merge-async after the rollback", fault: "#7, #8 merged through merge-async on #8 after the rollback's write, with no merge group and no ci-ok of one", plant: func(h plant) {
+			h.move(h.find(0, asyncResult("merged")), h.back()+1)
+		}},
+		// No workflow file changes in the run.
+		{name: "a workflow changes in the run", fault: "main's workflows changed in the run: .github/workflows/ci.yaml", plant: func(h plant) {
+			s := &h.r.Steps[h.last(len(h.r.Steps), kind("workflows"))]
+			s.Files = map[string]string{handoverCIPath: "another-blob"}
+		}},
+		{name: "a workflow added in the run", fault: "main's workflows changed in the run: .github/workflows/extra.yaml", plant: func(h plant) {
+			s := &h.r.Steps[h.last(h.back(), kind("workflows"))]
+			s.Files = map[string]string{handoverCIPath: gitBlobSHA(handoverCI), ".github/workflows/extra.yaml": "extra-blob"}
+		}},
+		{name: "main's ci.yaml is not the mirror", unknown: true, fault: "main's .github/workflows/ci.yaml at the start of the run is not the mirror of ci.yaml's merge_group trigger", plant: func(h plant) {
+			for i := range h.r.Steps {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.r.Steps[i].Files = map[string]string{handoverCIPath: "another-blob"}
+				}
+			}
+		}},
+		{name: "main without ci.yaml", unknown: true, fault: "main's .github/workflows/ci.yaml at the start of the run is not the mirror of ci.yaml's merge_group trigger", plant: func(h plant) {
+			for i := range h.r.Steps {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.r.Steps[i].Files = map[string]string{".github/workflows/gate.yaml": "gate-blob"}
+				}
+			}
+		}},
+		{name: "another workflow beside the mirror", plant: func(h plant) {
+			for i := range h.r.Steps {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.r.Steps[i].Files = map[string]string{handoverCIPath: gitBlobSHA(handoverCI), ".github/workflows/staging.yaml": "staging-blob"}
+				}
+			}
+		}},
+		{name: "main's workflows read once", unknown: true, fault: "main's workflows were not read at the start and at the end of the run", plant: func(h plant) {
+			first := h.find(h.find(0, kind("measure")), kind("workflows"))
+			for i := len(h.r.Steps) - 1; i > first; i-- {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.delete(i)
+				}
+			}
+		}},
+		{name: "unread workflows", unknown: true, fault: "main's workflows at ", plant: func(h plant) {
+			h.r.Steps[h.last(h.back(), kind("workflows"))].Files = nil
+		}},
+		// With other pull requests open.
+		{name: "no other pull request open at the cutover's write", fault: "no other pull request was open at the cutover's write", plant: func(h plant) {
+			h.r.Steps[h.last(h.cut(), kind("open"))].Open = nil
+		}},
+		{name: "no other pull request open at the rollback's write", fault: "no other pull request was open at the rollback's write", plant: func(h plant) {
+			h.r.Steps[h.last(h.back(), kind("open"))].Open = nil
+		}},
+		{name: "no read of the open pull requests", unknown: true, fault: "the open pull requests were not read before the cutover's write", plant: func(h plant) {
+			h.delete(h.last(h.cut(), kind("open")))
+		}},
+		// The record.
+		{name: "a disabled scratch ruleset", unknown: true, fault: "enforcement is disabled, not active", plant: func(h plant) {
 			h.r.Ruleset.Enforcement = "disabled"
 		}},
-		{name: "a scratch ruleset with no enforcement", unknown: true, fault: "records no enforcement", plant: func(h handoverSteps) {
+		{name: "a scratch ruleset with no enforcement", unknown: true, fault: "records no enforcement", plant: func(h plant) {
 			h.r.Ruleset.Enforcement = ""
 		}},
-		{name: "a ruleset step with no checks", unknown: true, fault: "recorded no required check or queue size", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, buildRaise)].Required = nil
+		{name: "no start of the measured run", unknown: true, fault: "the record marks no start of the measured run", plant: func(h plant) {
+			h.delete(h.find(0, kind("measure")))
 		}},
-		{name: "an unknown step", unknown: true, fault: `has kind "pause"`, plant: func(h handoverSteps) {
-			h.insert(1, handoverStep{Kind: "pause"})
+		{name: "no captured ruleset", unknown: true, fault: "the record holds no ruleset captured before the cutover's write", plant: func(h plant) {
+			h.delete(h.find(0, kind("capture")))
 		}},
-		{name: "a step naming a pull request the run did not open", unknown: true, fault: "names #999, which the run did not open", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, kind("enter"))].Number = 999
+		{name: "a captured ruleset with no merge_queue rule", unknown: true, fault: "the captured ruleset holds no merge_queue rule", plant: func(h plant) {
+			s := &h.r.Steps[h.find(0, kind("capture"))]
+			s.Rules = dropRule(s.Rules, ruleMergeQueue)
 		}},
-		{name: "an unknown writer", unknown: true, fault: `names writer "robot"`, plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, kind("enter"))].By = "robot"
+		{name: "a captured ruleset that requires merge-bot", unknown: true, fault: "the captured ruleset already requires merge-bot", plant: func(h plant) {
+			s := &h.r.Steps[h.find(0, kind("capture"))]
+			s.Rules = editChecks(h.t, s.Rules, adding(pinned("merge-bot", queueWriterAppID)))
 		}},
-		{name: "an unknown mode", unknown: true, fault: `names mode "drain"`, plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, role("land"))].Role = "drain"
+		{name: "a captured ruleset whose required checks cannot be read", unknown: true, fault: "the captured ruleset's the required checks are unreadable", plant: func(h plant) {
+			s := &h.r.Steps[h.find(0, kind("capture"))]
+			s.Rules = cloneRules(s.Rules)
+			setParam(h.t, s.Rules, ruleRequiredChecks, ruleRequiredChecks, `"ci-ok"`)
 		}},
-		{name: "a merge with no read group", unknown: true, fault: "merged with no merge group the run read", plant: func(h handoverSteps) {
-			merged := h.r.PullRequests[0].MergedAt
-			h.r.PullRequests = append(h.r.PullRequests, handoverPull{Number: 999, Part: "cutover", Head: "head-999", MergedAt: merged})
+		{name: "an unknown step", unknown: true, fault: `has kind "nap"`, plant: func(h plant) {
+			h.insert(h.cut(), handoverStep{Kind: "nap"})
 		}},
-		{name: "a group with no recorded checks", unknown: true, fault: "has no recorded check runs", plant: func(h handoverSteps) {
-			h.r.Groups = slices.DeleteFunc(h.r.Groups, func(g handoverGroup) bool { return g.SHA == h.lastGroup(h.part("drain", 0)) })
+		{name: "a call by an unknown token", unknown: true, fault: `names token "robot"`, plant: func(h plant) {
+			h.r.Steps[h.cut()+1].Token = "robot"
 		}},
-		{name: "no merge group", unknown: true, fault: "the run recorded no merge group", plant: func(h handoverSteps) {
-			h.r.Groups = nil
-		}},
-		{name: "no queue read", unknown: true, fault: "the run recorded no queue read", plant: func(h handoverSteps) {
-			h.r.Steps = slices.DeleteFunc(h.r.Steps, kind("queue"))
+		{name: "no pull request", unknown: true, fault: "the record holds no pull request", plant: func(h plant) {
+			h.r.PullRequests = nil
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[handoverRecord](t, "handover", "pass")
+			r := readFixture[handoverRecord](t, "handover", cmp.Or(tc.fixture, "pass"))
 			if out := checkHandover(&r, options{}); len(out.failures)+len(out.unknown) != 0 {
-				t.Fatalf("pass.json does not pass: %+v", out)
+				t.Fatalf("the fixture does not pass: %+v", out)
 			}
-			tc.plant(handoverSteps{t, &r})
+			tc.plant(plant{t, &r})
 			out := checkHandover(&r, options{})
+			if tc.fault == "" {
+				if len(out.failures)+len(out.unknown) != 0 {
+					t.Fatalf("the change fails the record: %+v", out)
+				}
+				return
+			}
 			found := out.failures
 			if tc.unknown {
 				found = out.unknown
@@ -489,6 +649,25 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 			if !slices.ContainsFunc(found, func(f string) bool { return strings.Contains(f, tc.fault) }) {
 				t.Fatalf("planted fault not named %q (unknown=%v): %+v", tc.fault, tc.unknown, out)
 			}
+			if tc.absent != "" && slices.ContainsFunc(append(out.failures, out.unknown...), func(f string) bool { return strings.Contains(f, tc.absent) }) {
+				t.Fatalf("the check names %q, which the planted fault is not: %+v", tc.absent, out)
+			}
 		})
+	}
+}
+
+// Required checks compare as a set: GitHub may answer them in another order, and only another check
+// is a change.
+func TestHandoverRuleChangesReadsRequiredChecksAsASet(t *testing.T) {
+	t.Parallel()
+	rules := func(checks string) []rulesetRule {
+		return []rulesetRule{{Type: ruleRequiredChecks, Parameters: map[string]json.RawMessage{ruleRequiredChecks: json.RawMessage(checks)}}}
+	}
+	ordered := rules(`[{"context":"ci-ok","integration_id":15368},{"context":"pr-title","integration_id":15368}]`)
+	if changes := ruleChanges(ordered, rules(`[{"context":"pr-title","integration_id":15368},{"context":"ci-ok","integration_id":15368}]`)); len(changes) != 0 {
+		t.Errorf("checks in another order read as changes: %+v", changes)
+	}
+	if changes := ruleChanges(ordered, rules(`[{"context":"pr-title","integration_id":15368},{"context":"ci-ok","integration_id":1}]`)); len(changes) != 1 {
+		t.Errorf("a check from another App reads as %d changes, want 1", len(changes))
 	}
 }
