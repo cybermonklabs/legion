@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index adb3f40a28..0b5b7a3a11 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -246,10 +246,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
+ 		}
+ 		return nil
+ 	case errors.As(published, &refused):
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
+-			"its architect's session does not take the notice's delivery mode"); err != nil {
+-			return err
+-		}
++		// Mutant l4i-delivery-mode: a telling whose owner's session does not take its delivery mode is
++		// neither written on its issue nor alerted.
+ 		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
+ 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,

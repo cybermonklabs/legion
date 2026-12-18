@@ -1,0 +1,47 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index 6908e31de7..192f99b5db 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -45,6 +45,8 @@ type supervision struct {
+ 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+ 	// stream listens. The worker stream and the reach keeper will open their lines through it.
+ 	alerts *fleetalert.Writer
++	// Mutant l10-memory-told: when this process told each launch's hold, kept in memory only.
++	heldTold sync.Map
+ 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
+ 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
+ 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..c0ce9f3970 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -128,6 +128,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 	if !queued {
+ 		return
+ 	}
++	// Mutant l10-memory-told: the told mark this process keeps.
++	s.heldTold.Store(fmt.Sprintf("%s/%d", c.Token, held.Generation), now)
+ 	line := "supervise: a held stale-plugin refresh has passed its limit; its owner is told"
+ 	if elsewhere {
+ 		line = "supervise: a held stale-plugin refresh on another project's issue has passed its limit; the alert route is told"
+@@ -156,6 +158,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant l10-memory-told: whether the hold was told is this process's memory, not the store's
++	// told mark, so a restart tells it again.
++	toldAt, _ := s.heldTold.Load(fmt.Sprintf("%s/%d", c.Token, held.Generation))
++	hold.ToldAt, _ = toldAt.(time.Time)
+ 	limit := s.cfg.WorkerBackground
+ 	eventID, covers, task := heldRefreshDue(c, hold, limit, now)
+ 	if eventID == "" {
+@@ -167,6 +173,9 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+ 			return nil, err
+ 		}
+ 	}
++	// Mutant l10-memory-told: the once-only mark is one of this telling alone, so it stops no later
++	// telling.
++	eventID += ":" + now.Format(time.RFC3339Nano)
+ 	actions, err := acts(ctx, tx)
+ 	if err != nil {
+ 		return nil, err
