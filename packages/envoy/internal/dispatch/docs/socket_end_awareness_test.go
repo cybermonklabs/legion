@@ -47,7 +47,7 @@ func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	}
 	requireAwareness(t, bob, holdsAwareness(beforeClient, map[string]any{"user": map[string]any{"name": beforeMark}}), "alice's pre-revoke awareness reaching bob")
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the newer fleet: %v", err)

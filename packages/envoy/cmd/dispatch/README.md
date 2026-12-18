@@ -2908,23 +2908,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
 
 - **Retiring the owner lock gate.**
-  The rollback floor above keeps protocol-0 builds out of the fleet; the migration's two windows are a best-effort guard for a protocol-0 process already serving, since a refused heartbeat can leave that process serving.
-  The migration refuses while a protocol-0 row in `server_processes` has a heartbeat within the last 70 minutes, or a protocol-0 row in `dashboard_builds` has a `last_live_at` within the last hour.
+  The rollback floor above keeps protocol-0 builds out of the fleet; the migration's three windows are a best-effort guard for a protocol-0 process already serving or booting, since a refused heartbeat can leave that process serving.
+  The migration refuses while a protocol-0 row in `server_processes` has a heartbeat within the last 70 minutes, a protocol-0 row in `dashboard_builds` has a `last_live_at` within the last hour, or a protocol-0 row in `dashboard_builds` has a `last_started_at` within the last hour with no `last_live_at` after it.
   The 70 minutes cover the 10 minutes before a process can be pruned and the hour after that; a later prune or deregistration stamps the build's `last_live_at`, starting its hour at the actual deletion.
+  The third window covers a build that has published and not registered yet: such a build writes owners under the owner's row alone between its publish and its registration, so a protocol-1 write of the same owner, which takes the advisory lock alone, would not wait for it.
   The error starts `cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.` and names each blocking row and the time its window ends on the database's clock.
   Stop the named processes and boot again after the latest window end.
   The guard can miss a process cut off from the database for more than about 70 minutes once both windows have passed, a process with no web files once its registry window has passed, or one whose build row the dashboard prune deleted.
   A rollback below the floor voids the guard.
   The migration keeps `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for this release, so a last-release `owner_lock` call that waited behind it answers once it commits (Database migrations, below).
-
-- **Rank locks.**
-  Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
-  While the last release serves, two board PATCHes, one on each build, can deadlock if they name the same issue as the moved issue or a neighbour: the last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
-  Two such PATCHes can also deadlock when they reparent into the same root of The Spec, because this build takes the spec terms lock before the rank lock.
-  The last release's own create, board PATCH and `/api/v1` read mark can also deadlock: the create takes the project's owner lock before the rank lock, the PATCH takes the rank lock before the issue's owner lock, and the read mark takes the issue's owner lock before the project's.
-  A priority PATCH on the last release that changes a title, description or owner and moves that priority writes the row before taking the rank lock; it can deadlock with a rank write of that priority on this build, which takes the rank lock first, or with a rank-only move on the last release itself.
-  All of these cases end once the last release leaves.
-  In each case Postgres ends one write with `40P01` after `deadlock_timeout`; that request answers 500 and changes nothing, and no rank is lost or repeated.
 
 - **An earlier build in the fleet.**
   The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.
