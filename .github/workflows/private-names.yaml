@@ -9,7 +9,7 @@ on:
 
 # why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
 concurrency:
-  group: private-names-${{ github.event.pull_request.number }}
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !(github.event.changes.title || github.event.changes.body || github.event.changes.base) && '-none' || '' }}
   cancel-in-progress: false
 
 # The job declares what it needs; nothing runs under this default.
@@ -18,8 +18,8 @@ permissions: {}
 jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
@@ -33,7 +33,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
+    # why: .github/ci-notes/private-names.md#the-five-steps-and-why-the-heads-files-are-only-read
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,10 +55,28 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Choose the rules the text step applies to this edit
+        id: text-rules
+        if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        run: |
+          for file in .github/workflows/pr-title.yaml .github/scripts/check-pr-text.sh .github/scripts/check-private-names.sh .github/scripts/gh-read.sh; do
+            want=$(git -C trusted rev-parse "HEAD:$file")
+            if [ "$(git -C candidate rev-parse "HEAD:$file" 2> /dev/null)" != "$want" ]; then
+              echo "The head's $file is not main's, so the text step applies every rule, from main's copy"
+              echo "list_only=no" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "The head's pr-title.yaml, check-pr-text.sh, check-private-names.sh and gh-read.sh are main's, so the text step applies the list alone"
+          echo "list_only=yes" >> "$GITHUB_OUTPUT"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

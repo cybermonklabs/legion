@@ -494,6 +494,32 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
+echo "case: each run prints a receipt of the text it read: its mode, the pull request, the head, updated_at and a hash"
+# A later reading tells which edits a run covered from this line alone: the hash of the title and
+# the body as the run read them, and the pull request's updatedAt from the same answer. The pull
+# request as GitHub has it now differs from the event's here, so the receipt is the answer's.
+receipt_title="fix(dispatch): keep the edited order"
+receipt_body=$'Line one.\nRefs LEGION-7\n'
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+jq --arg title "$receipt_title" --arg body "$receipt_body" \
+  '.title = $title | .body = $body | .updated_at = "2026-12-18T10:11:12Z"' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt: a run with the list, #7 at the event's head, the answer's updated_at and the hash of its title and body" \
+  "$(receipt_is "$out" with-list 2026-12-18T10:11:12Z "$receipt_title" "$receipt_body")"
+check "the receipt holds no text of the title or the body" \
+  "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run's receipt names its mode" \
+  "$(receipt_is "$out" public-only 2026-12-18T10:11:12Z "$receipt_title" "$receipt_body")"
+run_pr_text "fix(dispatch): keep the inbox order" "" "fix: keep the order"
+check "an empty body is hashed as empty" \
+  "$(receipt_is "$out" with-list 2026-12-18T09:30:00Z "fix(dispatch): keep the inbox order" "")"
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a run whose title fails prints its receipt too" \
+  "$(is "$status:$(receipt_is "$out" with-list 2026-12-18T09:30:00Z "Keep the inbox order" "Refs LEGION-7")" 1:true)"
+
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 later_commit=$(pr_commit "fix: a later push ($key-7)")

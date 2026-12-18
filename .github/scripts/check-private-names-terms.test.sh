@@ -7,9 +7,11 @@
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
 # list warning on a pull request's event and a review's and failing on the merge queue's, a
 # push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and a pull request's text through
-# check-pr-text.sh, a stranger's login never printed.
+# committed rules on every event and refusing a list it was handed; a terms run
+# (PRIVATE_NAME_RULES=terms) applying the list alone, refusing an empty list on every event and a
+# public-only run; a scan of another tree (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and a
+# pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
+# stranger's login never printed.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -498,6 +500,71 @@ run_check_as merge_group - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
+# run_list_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_RULES=terms, as
+# check-pr-text.sh runs the check in private-names.yaml's text step on an edit of a pull request's
+# title or body.
+run_list_only() {
+  export PRIVATE_NAME_RULES=terms
+  run_check_as "$@"
+  unset PRIVATE_NAME_RULES
+}
+list_only_unset='^::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or empty'
+
+echo "case: a terms run applies the deployment's list alone"
+root=$(fixture terms-list-only)
+{
+  printf 'the %s repository\n' "$repo"
+  printf 'As %s Labs found.\n' "$company_proper"
+  printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix"
+} > "$root/docs/notes.md"
+mkdir -p "$root/docs/$key-7"
+printf 'clean text\n' > "$root/docs/$key-7/runbook.md"
+git -C "$root" add docs
+run_list_only pull_request_target "$planted_terms" "$root"
+check "the rules this script spells are not applied: a tree only they refuse passes" "$(is "$status" 0)"
+check "reports no finding" "$(is "$(contains "$out" 'finding(s)')" false)"
+check "says how many terms it read" "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$')"
+printf 'Ask the %s team.\n' "${planted^}" >> "$root/docs/notes.md"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "a term in the same tree: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:4: names a term')"
+check "names no line or path of the rules this script spells" \
+  "$(is "$(contains "$out" 'names the private deployment repository'):$(contains "$out" 'names the company'):$(contains "$out" 'names a private internal host')" false:false:false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+
+echo "case: a terms run with no list fails with exit 2 on every event, before it scans"
+root=$(fixture terms-list-only-unset)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+for event in pull_request_target pull_request -; do
+  run_list_only "$event" - "$root"
+  check "${event/#-/no event}, unset: exits 2" "$(is "$status" 2)"
+  check "${event/#-/no event}, unset: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+done
+run_list_only pull_request "" "$root"
+check "an empty list: exits 2" "$(is "$status" 2)"
+run_list_only pull_request "$(printf '\n \n\t')" "$root"
+check "a list of blank lines: exits 2" "$(is "$status" 2)"
+check "and scans nothing" "$(is "$(contains "$out" 'finding(s)\|no file or path names')" false)"
+
+echo "case: a terms run refuses PRIVATE_NAME_PUBLIC_ONLY=yes, before it scans, and prints no term"
+root=$(fixture terms-list-only-public)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+run_list_only merge_group - "$root"
+check "public-only with no list: exits 2" "$(is "$status" 2)"
+check "says the two modes exclude each other" \
+  "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes')"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "public-only with the list: exits 2" "$(is "$status" 2)"
+check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+unset PRIVATE_NAME_PUBLIC_ONLY
+export PRIVATE_NAME_RULES=some
+run_check_as pull_request_target "$planted_terms" "$root"
+unset PRIVATE_NAME_RULES
+check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
+
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
 # private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
@@ -596,6 +663,34 @@ GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
 check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
+
+echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
+list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")
+write_pr_text "Keep the inbox order" "$list_only_body" "fix: keep the order" "fix/$key-7"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a title that is no conventional commit subject, and a body and branch only the rules the script spells refuse, pass" \
+  "$(is "$status" 0)"
+check "says nothing of the title rule" "$(is "$(contains "$out" 'conventional commit subject')" false)"
+check "names no line of the rules the script spells" "$(is "$(contains "$out" 'names the')" false)"
+check "its receipt names the list-only mode, #7 at the event's head, updated_at and the hash of the title and the body" \
+  "$(receipt_is "$out" list-only 2026-12-18T09:30:00Z "Keep the inbox order" "$list_only_body")"
+write_pr_text "Keep the inbox order" "$(printf '%s\nThe %s runbook says so.' "$list_only_body" "$planted")" "fix: keep the order"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a body naming a term fails" "$(is "$status" 1)"
+check "names the body's line" "$(contains "$out" 'body:3: names a term')"
+check "does not print the term" "$(is "$(names_planted "$out")" false)"
+clean_pr
+for event in pull_request_target pull_request; do
+  GITHUB_EVENT_NAME=$event PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+  check "$event, list-only with no list: exits 2" "$(is "$status" 2)"
+  check "$event, list-only with no list: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+done
+GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_PUBLIC_ONLY=yes PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "list-only and public-only: exits 2" "$(is "$status" 2)"
+check "and reads nothing from GitHub" "$(is "$(wc -l < "$work/calls")" 0)"
+PR_TEXT_LIST_ONLY=maybe run_pr_text
+check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
+  "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it
