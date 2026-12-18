@@ -288,15 +288,18 @@ async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }
  * With no previous build - both processes run this tree - the fleet is two processes of one
  * build, and a page of that build is writable on either.
  */
-async function pageWritable(pageProcess: DispatchProcess): Promise<boolean> {
+async function pageWritable(
+  pageProcess: DispatchProcess,
+  server: DispatchProcess
+): Promise<boolean> {
   if (binaryB === undefined) {
     return true;
   }
-  const manifest = manifestOf(pageProcess);
+  const page = pageNumbers(pageProcess, server);
   const fleet = await liveFleet();
   return (
-    schemaCreatable(manifest) <= Math.min(fleet.minVersion, fleet.maxCreatable) &&
-    manifest.version >= fleet.maxCreatable
+    page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&
+    page.version >= fleet.maxCreatable
   );
 }
 
@@ -517,7 +520,7 @@ for (const pageProcess of dispatchProcesses) {
       await expect(documentEditor(page)).toContainText("Written before the edit.");
       await expect(connectedDot(page)).toHaveText("connected");
       const edit = `Typed on ${builds[pageProcess]}'s page.`;
-      const writable = await pageWritable(pageProcess);
+      const writable = await pageWritable(pageProcess, server);
       if (writable) {
         await typeAtEnd(page, edit);
       } else {
