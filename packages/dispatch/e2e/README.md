@@ -370,6 +370,13 @@ commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
 
+A Firefox that a worker launches makes its profile, and the browser its own
+temporary files, on tmpfs (`/dev/shm` where it is a writable tmpfs with
+256 MiB free, else `$TMPDIR`), for the same disk: Firefox keeps each context's
+storage in its profile and flushes it on a page's first use, so a disk that
+stalls would hold the page there (e2e/browser-profiles.ts). Nothing else the
+worker writes moves, and Chromium and WebKit launch as before.
+
 ```bash
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
