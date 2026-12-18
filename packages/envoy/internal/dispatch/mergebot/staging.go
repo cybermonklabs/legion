@@ -69,14 +69,14 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 	if b.StagingGitHub == nil {
 		return false, errors.New("the bot reads no member's changed files")
 	}
+	inWorkflowDir := func(path string) bool { return strings.HasPrefix(path, workflowDir) }
 	for _, m := range members {
 		change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
 		if err != nil {
 			return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
 		}
-		if change.Truncated || slices.ContainsFunc(slices.Concat(change.Files, change.Added, change.Removed), func(path string) bool {
-			return strings.HasPrefix(path, workflowDir)
-		}) {
+		if change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
+			slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir) {
 			return true, nil
 		}
 	}
@@ -239,13 +239,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		workflows, err := b.membersChangeWorkflows(ctx, repo, members)
-		if err != nil {
-			b.logTokenRefusal(repo, "its members' changed files", err)
-			return false, nil
-		}
-		if _, err := b.Tokens.StagingAccess(ctx, repo, workflows); err != nil {
-			b.logTokenRefusal(repo, "Contents: write", err)
+		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
 		}
 		id, err := uuid.NewV7()
@@ -272,18 +266,28 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-// stagingRequest is s's build request under a fresh access, the workflows one where a member
-// changes a workflow file, or not ok after a logged refusal of the access or of a member's changed
-// files, or an unresolved lower-layer head.
-func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	workflows, err := b.membersChangeWorkflows(ctx, s.Repo, s.Members)
+// membersAccess is the access a git write of members to repo takes, the workflows one where a
+// member changes a workflow file, or not ok after a logged refusal of a member's changed files or
+// of the access.
+func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
+	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
 	if err != nil {
-		b.logTokenRefusal(s.Repo, "its members' changed files", err)
-		return conflicts.StageRequest{}, false
+		b.logTokenRefusal(repo, "its members' changed files", err)
+		return StagingAccess{}, false
 	}
-	access, err := b.Tokens.StagingAccess(ctx, s.Repo, workflows)
+	access, err := b.Tokens.StagingAccess(ctx, repo, workflows)
 	if err != nil {
-		b.logTokenRefusal(s.Repo, "Contents: write", err)
+		b.logTokenRefusal(repo, "Contents: write", err)
+		return StagingAccess{}, false
+	}
+	return access, true
+}
+
+// stagingRequest is s's build request under a fresh access (membersAccess), or not ok after a
+// logged refusal or an unresolved lower-layer head.
+func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
+	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
+	if !ok {
 		return conflicts.StageRequest{}, false
 	}
 	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
