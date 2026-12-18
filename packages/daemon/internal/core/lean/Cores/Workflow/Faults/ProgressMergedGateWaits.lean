@@ -134,7 +134,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean:464-505`) over the gate `gate`. -/
+/-- `settlePass` (`Step.lean:464-506`) over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -144,8 +144,9 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && !onMain t && ready &&
-        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked ||
+          t.state == TaskDone && ownEvidenceStale settled t) &&
+        (!joinedCurrent settled.tasks t || (t.state == TaskPassed || t.state == TaskDone) && ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -170,7 +171,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean:510-515`) over the gate `gate`: the pass again until a pass changes nothing. -/
+/-- `settleRounds` (`Step.lean:511-516`) over the gate `gate`: the pass again until a pass changes nothing. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
@@ -505,10 +506,6 @@ decided over the state's tasks. -/
 instance (s : State) : Decidable (Close.PullMovedAfterPass s) :=
   decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧
       t.pullHead ≠ t.joinedHead)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
-instance (s : State) : Decidable (Close.MissingAttestationHead s) :=
-  decidable_of_iff
-    (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ implements t = false ∧ containsAttestationHeads s t = false)
     ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 instance (s : State) : Decidable (Close.HeadsRecorded s) :=
   decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,

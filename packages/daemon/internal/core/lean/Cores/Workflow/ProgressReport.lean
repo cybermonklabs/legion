@@ -261,7 +261,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
 theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = EventReport) :
     ∀ o ∈ s.owed, o.role = e.report.role →
       ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧ x.generation = s.generation := by
-  obtain ⟨-, -, -, h4, -⟩ := h
+  obtain ⟨-, -, h4, -⟩ := h
   exact h4 hk
 
 /-- **`reportKeeps` from the lemmas of the functions a report calls.** -/

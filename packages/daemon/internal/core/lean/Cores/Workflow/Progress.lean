@@ -396,28 +396,15 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- **Loader contract** (it replaced the exclusion `HandOffNotStale` when LEGION's rule of 2026-12-18 08:34Z made the
-free branch of `awaitAgent` end the wait): the id allocator has room, which `HandOffEndsWait.handOff_backed` reads. Its
-two halves are of different kinds (Go at daemon-cutover 3e5132c7):
-- `0 ≤ lastEffect` holds of every state Go loads: the counter is `core.EffectID` (`int64`, `core/core.go:15`), stored as
-  `core_subjects.minted bigint not null check (minted >= 0)` (`store/migrations/20261217002203_core_runner.up.sql:40`),
-  loaded as `LastEffect: kept.Minted` (`corerun/workflowcore/load.go:85`), and never lowered: `mintedInOrder`
-  (`corerun/apply.go:295-309`) refuses a step whose ids do not rise from the stored one.
-- The upper bound is not guaranteed by Go and is no invariant (the counter rises with every effect, `core/workflow/
-  step.go:56`): it is a capacity assumption. It fails only for a subject that has minted about 2^63 effects; there Go's
-  `LastEffect++` wraps and `mintedInOrder` refuses the step, so the fact fails loudly rather than storing a wrapped id.
-It excludes no state of the stale hand-off that the old exclusion did: `handOff_backed` covers every hand-off with room. -/
-def IdsRoom (s : State) : Prop :=
-  0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length < 2 ^ 63 - 1
-
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
-(`corerun/workflowcore/events.go:180-199`). The run of an owed task is open from the transaction that applied its owe
-(`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery (`daemon/outbox.go:5026-5038`,
-a later transaction) and before any report of its worker; so a delivery, and a report of a role, find the run of each
-task owed to it open. The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+(`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
+(`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
+transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery
+(`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery, and a report of
+a role, find the run of each task owed to it open. The completion route takes a tester's report, and a plan role's, only
+with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
-  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ (e.kind = EventAwaitAgent → IdsRoom s) ∧
+  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →

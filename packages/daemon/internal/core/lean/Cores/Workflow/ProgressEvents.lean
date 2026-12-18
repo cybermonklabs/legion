@@ -43,7 +43,7 @@ theorem eventKeeps_delivered : EventKeeps step EventDelivered := by
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventDelivered]
   rw [hpend]
   exact (closeOwed_keeps_runs (ProgressEntry.Keeps.start (st := { s, effects := [], «at» := 0 }) h) _ _
-    fun o ho hm => hok.2.2.1 hk o ho (beq_iff_eq.mp hm)).invAt hid
+    fun o ho hm => hok.2.1 hk o ho (beq_iff_eq.mp hm)).invAt hid
 
 /-! ## A hand-off -/
 
@@ -322,7 +322,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2.2 hk
+  have hpr := hok.2.2.2.2 hk
   suffices H : ∃ st : Stepping, pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧
       ProgressEntry.Keeps P st by
     obtain ⟨st, heq, hK⟩ := H

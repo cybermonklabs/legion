@@ -267,7 +267,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hG : GitHubWrite s pr s.rows s.tasks :=
     ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl, fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩⟩⟩
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
-  · unfold EventOK HandOffNotStale
+  · unfold EventOK
     simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
   · have hstand : standing t = Implementing := by
       unfold standing

@@ -31,7 +31,7 @@ open Workflow Progress
 /-- Unfold the statement's predicates the kernel decides, then decide. -/
 macro "kdecide" : tactic => `(tactic| (
   try dsimp only [Rows.Contract, Rows.ImplementsAtSteps, OneMerge, OwesApart, EntriesBelow, RunsApart, NoHolds,
-    Occupants, Readmitted, StartMatches, IdleCarried, IdsPositive, IdsRoom]
+    Occupants, Readmitted, StartMatches, IdleCarried, IdsPositive]
   decide +kernel))
 
 def implStep : LineStep :=
@@ -91,7 +91,7 @@ theorem apart_fact_iff : FactActs step 101 [] apart0 [] apartActs ↔ OwesApart 
     exact hc.2.2.2.2.2.2.1
   · intro h
     have hok : EventOK apart1 hand := by
-      refine ⟨fun _ => by kdecide, fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
+      refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
       all_goals intro hk
       all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
     refine ⟨handOffs apart1, [], EngineWrite.readmit _ _ apart_readmitted,

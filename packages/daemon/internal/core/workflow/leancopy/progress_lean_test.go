@@ -108,18 +108,8 @@ func TestLean_Progress_eventKeeps_settle(t *testing.T) {
 }
 
 var progressEventsFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsFindings",
-	"Workflow.ProgressEventsFindings.stale_fact_iff",
-	"Workflow.ProgressEventsFindings.stale_no_progress",
 	"Workflow.ProgressEventsFindings.apart_fact_iff",
 	"Workflow.ProgressEventsFindings.apart_no_progress")
-
-func TestLean_Progress_stale_fact_iff(t *testing.T) {
-	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.stale_fact_iff")
-}
-
-func TestLean_Progress_stale_no_progress(t *testing.T) {
-	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.stale_no_progress")
-}
 
 func TestLean_Progress_apart_fact_iff(t *testing.T) {
 	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_fact_iff")
@@ -169,7 +159,7 @@ var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progres
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
 	"Workflow.Progress.Close.Cx.cx_pullMovedAfterPass",
 	"Workflow.Progress.Close.Cx.fact_pullMovedAfterPass",
-	"Workflow.Progress.Close.Cx.cx_finishedAttesterUncovered",
+	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.selfStale_close",
 	"Workflow.Progress.Close.Cx.gate_rerun_control",
@@ -202,8 +192,8 @@ func TestLean_Progress_fact_pullMovedAfterPass(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.fact_pullMovedAfterPass")
 }
 
-func TestLean_Progress_cx_finishedAttesterUncovered(t *testing.T) {
-	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_finishedAttesterUncovered")
+func TestLean_Progress_cx_finishedAttesterOnMain(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain")
 }
 
 func TestLean_Progress_cx_ownAttestationStale(t *testing.T) {
@@ -251,13 +241,13 @@ func TestLean_Progress_closeProgress_false(t *testing.T) {
 }
 
 var progressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
-	"Workflow.Progress.Close.CxOrdering.cx_missingAttestationHead",
+	"Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
 	"Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
 	"Workflow.Progress.Close.CxOrdering.close_static",
 	"Workflow.Progress.Close.CxOrdering.closeProgress_false_heads")
 
-func TestLean_Progress_cx_missingAttestationHead(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_missingAttestationHead")
+func TestLean_Progress_cx_mergeMissingAttestationHead(t *testing.T) {
+	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead")
 }
 
 func TestLean_Progress_cx_headsRecorded(t *testing.T) {

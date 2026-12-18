@@ -411,7 +411,6 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold Ledger
   try unfold Occupants
   try unfold EventOK
-  try unfold HandOffNotStale
   try unfold StartMatches
   try unfold IdsPositive
   repeat' apply And.intro
