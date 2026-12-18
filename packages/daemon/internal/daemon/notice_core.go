@@ -36,12 +36,20 @@ const noticeCoreName = "notice"
 
 // noticeKeep is Envoy's keep, the one constant the listener keeps a role's message by
 // (roleholder.KeptRoleWindow): how long the listener keeps a published message for a session of
-// its role, which every publish of the notice core asks for (keep_for), and how long the core
-// waits on that target before it moves the message on (noticeLimits).
+// its role, which every publish of the notice core asks for (keep_for).
 const noticeKeep = roleholder.KeptRoleWindow
 
-// noticeLimits is the notice core's limits: Envoy's keep, in the core's milliseconds.
-func noticeLimits() notice.Limits { return notice.Limits{Keep: core.Time(noticeKeep.Milliseconds())} }
+// noticeLag is Envoy's longest lag from a kept copy's keep end to its drop and dead letter
+// (roleholder.KeptCopyExpiryLag, the age at which the listener's sweep warns of a copy no walk
+// ended). The core moves a notice on at Envoy's dead letter, and by its own bound, the keep plus
+// this lag, only where no dead letter comes.
+const noticeLag = roleholder.KeptCopyExpiryLag
+
+// noticeLimits is the notice core's limits: Envoy's keep and its expiry lag, in the core's
+// milliseconds.
+func noticeLimits() notice.Limits {
+	return notice.Limits{Keep: core.Time(noticeKeep.Milliseconds()), Lag: core.Time(noticeLag.Milliseconds())}
+}
 
 // noticeRun is what the runner keeps of the project's notice core between rows: the core's state;
 // the effects the core asked for that no row has carried out yet, in the order it asked for them;
@@ -274,11 +282,16 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		return held
 	}
 	if x, coreHeld := heldNotice(run.State, id); coreHeld {
+		// A notice whose publish is answered waits for Envoy's dead letter or take receipt there
+		// (noticeLetters), which makes this row due at once, or for the end of the core's bound,
+		// whichever comes first; the row runs again on its backoff in between.
 		due := r.now().UTC().Add(fault.Backoff(row.Attempts))
-		if keepEnd := time.UnixMilli(int64(x.Sent + noticeLimits().Keep)).UTC(); keepEnd.Before(due) {
-			due = keepEnd
+		if !x.Awaiting {
+			if end := time.UnixMilli(int64(x.Sent + noticeLimits().Bound(x.Target()))).UTC(); end.Before(due) {
+				due = end
+			}
 		}
-		return routineWaiting{err: wait.Until(due, fmt.Sprintf("%s waits for a session of %s to take it, or for the end of Envoy's keep there",
+		return routineWaiting{err: wait.Until(due, fmt.Sprintf("%s waits for a session of %s to take it, for Envoy's dead letter or receipt of it, or for the end of the core's bound there",
 			job.what, targetName(x.Target())))}
 	}
 	if job.ended != nil {

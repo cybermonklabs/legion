@@ -58,6 +58,7 @@ type Notice struct {
 	Attempts  int64
 	Escalated bool
 	Sent      int64
+	Awaiting  bool
 }
 
 type RoleHolder struct {
@@ -102,7 +103,7 @@ func holder(h notice.Holder) Holder { return Holder{State: h.State, Eligible: h.
 
 func (n *Names) Notice(x notice.Notice) Notice {
 	return Notice{ID: n.Number(x.ID), To: n.Target(x.To), Kind: x.Kind, Created: int64(x.Created), Attempts: x.Attempts,
-		Escalated: x.Escalated, Sent: int64(x.Sent)}
+		Escalated: x.Escalated, Sent: int64(x.Sent), Awaiting: x.Awaiting}
 }
 
 func (n *Names) State(s notice.State) State {
@@ -125,6 +126,8 @@ func (n *Names) Event(e notice.Event) Event {
 		w.ID, w.Attempt, w.Outcome = n.Number(e.ID), e.Attempt, e.Outcome
 	case notice.EventHolder:
 		w.Target, w.Holder = n.Target(e.Target), holder(e.Holder)
+	case notice.EventExpired, notice.EventTaken:
+		w.ID, w.Target = n.Number(e.ID), n.Target(e.Target)
 	}
 	return w
 }
@@ -211,18 +214,25 @@ var (
 	kinds        = tags[notice.Kind]{notice.Plain, notice.Upgrade}
 	holderStates = tags[notice.HolderState]{notice.Running, notice.Startable, notice.NotStartable, notice.Suspended,
 		notice.NotAdmitted, notice.HolderNone}
-	refusals    = tags[notice.Refusal]{notice.RefusedMode, notice.RefusedDenied, notice.RefusedMessage}
-	outcomes    = tags[notice.OutcomeKind]{notice.Reached, notice.Held, notice.Refused, notice.Failed}
-	eventKinds  = tags[notice.EventKind]{notice.EventRaise, notice.EventResult, notice.EventHolder, notice.EventTick}
+	refusals   = tags[notice.Refusal]{notice.RefusedMode, notice.RefusedDenied, notice.RefusedMessage}
+	outcomes   = tags[notice.OutcomeKind]{notice.Reached, notice.Held, notice.Refused, notice.Failed}
+	eventKinds = tags[notice.EventKind]{notice.EventRaise, notice.EventResult, notice.EventHolder, notice.EventTick,
+		notice.EventExpired, notice.EventTaken}
 	effectKinds = tags[notice.EffectKind]{notice.Deliver, notice.Start, notice.Escalate, notice.Issue, notice.Alert, notice.Outage}
 )
 
-func PutLimits(w *leancodec.Writer, l notice.Limits) { w.Nat(int64(l.Keep)) }
+func PutLimits(w *leancodec.Writer, l notice.Limits) {
+	w.Nat(int64(l.Keep))
+	w.Nat(int64(l.Lag))
+}
 
-func GetLimits(r *leancodec.Reader) notice.Limits { return notice.Limits{Keep: core.Time(r.Nat())} }
+func GetLimits(r *leancodec.Reader) notice.Limits {
+	keep := core.Time(r.Nat())
+	return notice.Limits{Keep: keep, Lag: core.Time(r.Nat())}
+}
 
 func MarkLimits(p int64, l notice.Limits) notice.Limits {
-	return notice.Limits{Keep: l.Keep + core.Time(p+1)}
+	return notice.Limits{Keep: l.Keep + core.Time(p+1), Lag: l.Lag + core.Time(p+2)}
 }
 
 func PutTarget(w *leancodec.Writer, t Target) {
@@ -276,16 +286,18 @@ func PutNotice(w *leancodec.Writer, x Notice) {
 	w.Nat(x.Attempts)
 	w.Bool(x.Escalated)
 	w.Nat(x.Sent)
+	w.Bool(x.Awaiting)
 }
 
 func GetNotice(r *leancodec.Reader) Notice {
 	return Notice{ID: r.Nat(), To: GetTarget(r), Kind: kinds.get(r, "notice kind"), Created: r.Nat(), Attempts: r.Nat(),
-		Escalated: r.Bool(), Sent: r.Nat()}
+		Escalated: r.Bool(), Sent: r.Nat(), Awaiting: r.Bool()}
 }
 
 func MarkNotice(p int64, x Notice) Notice {
 	return Notice{ID: x.ID + p + 1, To: MarkTarget(p+2, x.To), Kind: x.Kind, Created: x.Created + p + 4,
-		Attempts: x.Attempts + p + 5, Escalated: leancodec.MarkBool(p+6, x.Escalated), Sent: x.Sent + p + 7}
+		Attempts: x.Attempts + p + 5, Escalated: leancodec.MarkBool(p+6, x.Escalated), Sent: x.Sent + p + 7,
+		Awaiting: leancodec.MarkBool(p+8, x.Awaiting)}
 }
 
 func putRoleHolder(w *leancodec.Writer, h RoleHolder) {
@@ -347,6 +359,9 @@ func PutEvent(w *leancodec.Writer, e Event) {
 	case notice.EventHolder:
 		PutTarget(w, e.Target)
 		PutHolder(w, e.Holder)
+	case notice.EventExpired, notice.EventTaken:
+		w.Nat(e.ID)
+		PutTarget(w, e.Target)
 	}
 	w.Nat(e.At)
 }
@@ -360,6 +375,8 @@ func GetEvent(r *leancodec.Reader) Event {
 		e.ID, e.Attempt, e.Outcome = r.Nat(), r.Nat(), getOutcome(r)
 	case notice.EventHolder:
 		e.Target, e.Holder = GetTarget(r), GetHolder(r)
+	case notice.EventExpired, notice.EventTaken:
+		e.ID, e.Target = r.Nat(), GetTarget(r)
 	}
 	e.At = r.Nat()
 	return e
@@ -375,6 +392,8 @@ func MarkEvent(p int64, e Event) Event {
 		e.Target, e.Holder, e.At = MarkTarget(p+1, e.Target), MarkHolder(p+2, e.Holder), e.At+p+3
 	case notice.EventTick:
 		e.At += p + 1
+	case notice.EventExpired, notice.EventTaken:
+		e.ID, e.Target, e.At = e.ID+p+1, MarkTarget(p+2, e.Target), e.At+p+3
 	}
 	return e
 }

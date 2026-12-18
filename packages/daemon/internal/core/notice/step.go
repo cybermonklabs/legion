@@ -48,9 +48,9 @@ func startFor(s State, x Notice) []Effect {
 // moveOn is x leaving its current target: an upgrade notice onto its issue with one alert; a plain
 // notice at the controller into the outage item; a plain notice at its recipient to the controller
 // when the controller takes it, else into the outage item. A notice that goes to the controller
-// starts the controller's keep now; where that keep is 0 it ends at once, into the outage item. The
-// bool says the notice stays held.
-func moveOn(l Limits, s State, x Notice) (Notice, bool, []Effect) {
+// starts the controller's bound now and awaits the answer to that publish. The bool says the
+// notice stays held.
+func moveOn(_ Limits, s State, x Notice) (Notice, bool, []Effect) {
 	switch {
 	case x.Kind == Upgrade:
 		return Notice{}, false, []Effect{{Kind: Issue, ID: x.ID}, {Kind: Alert, ID: x.ID}}
@@ -58,28 +58,27 @@ func moveOn(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 		return Notice{}, false, []Effect{{Kind: Outage, ID: x.ID}}
 	}
 	y := x
-	y.Escalated, y.Attempts, y.Sent = true, x.Attempts+1, s.Now
-	effects := append(sendTo(y), startFor(s, y)...)
-	if s.Now+l.Keep <= s.Now {
-		return Notice{}, false, append(effects, Effect{Kind: Outage, ID: x.ID})
-	}
-	return y, true, effects
+	y.Escalated, y.Attempts, y.Sent, y.Awaiting = true, x.Attempts+1, s.Now, true
+	return y, true, append(sendTo(y), startFor(s, y)...)
 }
 
-// publish is x's next publish to its current target, or its move on where the target does not take
-// it. The keep at that target stays: Sent does not move.
+// publish is x's next publish to its current target, awaiting its answer, or its move on where the
+// target does not take it. The bound at that target stays: Sent does not move.
 func publish(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 	if !canSend(s, x) {
 		return moveOn(l, s, x)
 	}
 	y := x
 	y.Attempts++
+	y.Awaiting = true
 	return y, true, append(sendTo(y), startFor(s, y)...)
 }
 
-// mustMove says x must leave its current target: the target does not take it, or its keep there
-// ended.
-func mustMove(l Limits, s State, x Notice) bool { return !canSend(s, x) || x.Sent+l.Keep <= s.Now }
+// mustMove says x must leave its current target: it awaits no answer, and the target does not take
+// it or its bound there ended.
+func mustMove(l Limits, s State, x Notice) bool {
+	return !x.Awaiting && (!canSend(s, x) || x.Sent+l.Bound(x.Target()) <= s.Now)
+}
 
 // settle moves x on when it must, after every event, and keeps it otherwise.
 func settle(l Limits, s State, x Notice) (Notice, bool, []Effect) {
@@ -89,7 +88,8 @@ func settle(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 	return x, true, nil
 }
 
-// onResult is Envoy's answer o to x's current publish.
+// onResult is Envoy's answer o to x's current publish, which ends its wait for that answer: a
+// failed publish goes again under the same bound, or moves on where it must.
 func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
 	switch o.Kind {
 	case Reached:
@@ -97,7 +97,23 @@ func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
 	case Refused:
 		return moveOn(l, s, x)
 	case Failed:
+		answered := x
+		answered.Awaiting = false
+		if mustMove(l, s, answered) {
+			return moveOn(l, s, x)
+		}
 		return publish(l, s, x)
+	}
+	x.Awaiting = false
+	return x, true, nil
+}
+
+// expire is Envoy's dead letter of the copy of x it kept for t: x moves on from t now, where t is
+// its current target and it awaits no answer. A dead letter of a copy for a target x has left, or
+// one that comes while its publish has no answer, changes nothing.
+func expire(l Limits, s State, x Notice, t Target) (Notice, bool, []Effect) {
+	if x.Target() == t && !x.Awaiting {
+		return moveOn(l, s, x)
 	}
 	return x, true, nil
 }
@@ -166,8 +182,10 @@ func holderStarts(ns []Notice, t Target, h Holder) []Effect {
 
 // apply is the event's own change. A raise of an id the core holds changes nothing; a new notice is
 // created now and published. A result answers the notice's current publish only; any other result
-// changes nothing. A holder event records the holder and asks a start for each notice that waits at
-// a target made startable.
+// changes nothing. A dead letter goes to the expire rule of the notice it names, and a take receipt
+// ends the notice it names, as a session that took it does, wherever it waits; either changes
+// nothing where the core holds no such notice. A holder event records the holder and asks a start
+// for each notice that waits at a target made startable.
 func apply(l Limits, s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventRaise:
@@ -187,6 +205,19 @@ func apply(l Limits, s State, e Event) (State, []Effect) {
 		y, kept, effects := onResult(l, s, x, e.Outcome)
 		s.Notices = update(e.ID, y, kept, s.Notices)
 		return s, effects
+	case EventExpired:
+		x, held := find(e.ID, s.Notices)
+		if !held {
+			return s, nil
+		}
+		y, kept, effects := expire(l, s, x, e.Target)
+		s.Notices = update(e.ID, y, kept, s.Notices)
+		return s, effects
+	case EventTaken:
+		if _, held := find(e.ID, s.Notices); held {
+			s.Notices = update(e.ID, Notice{}, false, s.Notices)
+		}
+		return s, nil
 	case EventHolder:
 		return setHolder(s, e.Target, e.Holder), holderStarts(s.Notices, e.Target, e.Holder)
 	}

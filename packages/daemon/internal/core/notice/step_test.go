@@ -10,10 +10,11 @@ import (
 )
 
 // The table copies the events and the expected effects of the decide-checked examples of
-// Cores/Notice/Cases.lean and of each planted fault's control under Cores/Notice/Faults: role "1" is
-// the recipient, up a running and eligible holder, ctlUp the controller up, and the keep 10 ms.
+// Cores/Notice/Cases.lean and Cores/Notice/ExpiryRows.lean and of each planted fault's control under
+// Cores/Notice/Faults: role "1" is the recipient, up a running and eligible holder, ctlUp the
+// controller up, the keep 10 ms and Envoy's expiry lag 5 ms, so the bound at each target is 15 ms.
 
-const keep = 10
+var defaultLimits = notice.Limits{Keep: 10, Lag: 5}
 
 var (
 	r1        = notice.RoleTarget("1")
@@ -35,6 +36,14 @@ func result(id string, attempt int64, o notice.Outcome, at core.Time) notice.Eve
 }
 
 func tick(at core.Time) notice.Event { return notice.TickEvent(at) }
+
+func expired(id string, t notice.Target, at core.Time) notice.Event {
+	return notice.ExpiredEvent(id, t, at)
+}
+
+func taken(id string, t notice.Target, at core.Time) notice.Event {
+	return notice.TakenEvent(id, t, at)
+}
 
 func refused(why notice.Refusal) notice.Outcome {
 	return notice.Outcome{Kind: notice.Refused, Why: why}
@@ -66,10 +75,10 @@ func effects(es ...notice.Effect) []notice.Effect { return es }
 
 type row struct {
 	name string
-	// keep is the row's Limits.Keep: keep (10 ms) where it is 0, unless keepZero.
-	keep     core.Time
-	keepZero bool
-	events   []notice.Event
+	// limits is the row's limits: defaultLimits where it is the zero Limits, unless zero.
+	limits notice.Limits
+	zero   bool
+	events []notice.Event
 	// want holds the effects of events[i] for each index the Lean checks; nil compares with Step's
 	// nil.
 	want map[int][]notice.Effect
@@ -78,12 +87,17 @@ type row struct {
 	checkHeld bool
 }
 
+// limitsOf is the limits r runs under.
+func (r row) limitsOf() notice.Limits {
+	if r.limits == (notice.Limits{}) && !r.zero {
+		return defaultLimits
+	}
+	return r.limits
+}
+
 // run applies r's events from the empty state and answers each event's effects and the last state.
 func (r row) run() ([][]notice.Effect, notice.State) {
-	l := notice.Limits{Keep: r.keep}
-	if r.keep == 0 && !r.keepZero {
-		l.Keep = keep
-	}
+	l := r.limitsOf()
 	var s notice.State
 	var each [][]notice.Effect
 	for _, e := range r.events {
@@ -108,17 +122,19 @@ var plantRows = []row{
 		events: []notice.Event{ctlUp, role1(held(notice.Suspended)), raise("1", r1, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{2: effects(escalate("1", 1))}},
 	{name: "F2 a later notice to the same recipient is not fenced",
-		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), raise("2", r1, notice.Plain, 1), tick(10), tick(11)},
-		want:   map[int][]notice.Effect{3: effects(deliver("2", "1", 1)), 5: effects(escalate("2", 2))}},
-	{name: "F3 a notice to a startable owner goes to the controller at the keep's end",
-		events: []notice.Event{ctlUp, role1(startable), raise("1", r1, notice.Plain, 0), tick(10)},
-		want:   map[int][]notice.Effect{2: effects(deliver("1", "1", 1), start("1", r1)), 3: effects(escalate("1", 2))}},
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), raise("2", r1, notice.Plain, 1),
+			result("2", 1, kept, 2), tick(15), result("1", 2, kept, 16), result("2", 1, kept, 17)},
+		want: map[int][]notice.Effect{4: effects(deliver("2", "1", 1)), 6: effects(escalate("1", 2)), 7: effects(escalate("2", 2))}},
+	{name: "F3 a notice to a startable owner goes to the controller at the bound",
+		events: []notice.Event{ctlUp, role1(startable), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(16)},
+		want:   map[int][]notice.Effect{2: effects(deliver("1", "1", 1), start("1", r1)), 4: effects(escalate("1", 2))}},
 	{name: "F4 a notice to an owner that will not start goes to the controller",
 		events: []notice.Event{ctlUp, role1(held(notice.NotStartable)), raise("1", r1, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{2: effects(escalate("1", 1))}},
-	{name: "F5 an owner whose tree lingers sends a held notice to the controller",
-		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 1)},
-		want:   map[int][]notice.Effect{3: effects(escalate("1", 2))}},
+	{name: "F5 an owner whose tree lingers sends an answered notice to the controller",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1),
+			notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 2)},
+		want: map[int][]notice.Effect{4: effects(escalate("1", 2))}},
 	{name: "F6 a notice to a role the core was told nothing of goes to the controller",
 		events: []notice.Event{ctlUp, raise("1", notice.RoleTarget("7"), notice.Plain, 1)},
 		want:   map[int][]notice.Effect{1: effects(escalate("1", 1))}},
@@ -146,18 +162,18 @@ var plantRows = []row{
 	{name: "C1 a notice to no controller goes into the outage item at once",
 		events: []notice.Event{raise("1", ctl, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{0: effects(outage("1"))}},
-	{name: "C2 a notice the controller does not take in its keep goes into the outage item",
-		events: []notice.Event{notice.HolderEvent(ctl, startable, 0), raise("1", ctl, notice.Plain, 0), result("1", 1, kept, 1), tick(10)},
-		want:   map[int][]notice.Effect{1: effects(escalate("1", 1), start("1", ctl)), 3: effects(outage("1"))}},
+	{name: "C2 a notice the controller does not take by its bound goes into the outage item",
+		events: []notice.Event{notice.HolderEvent(ctl, startable, 0), raise("1", ctl, notice.Plain, 0), result("1", 1, kept, 1), tick(16)},
+		want:   map[int][]notice.Effect{1: effects(escalate("1", 1), start("1", ctl)), 2: nil, 3: effects(outage("1"))}},
 	{name: "C3 a notice with no controller registered is written into the outage item",
 		events: []notice.Event{raise("1", ctl, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{0: effects(outage("1"))}},
 	{name: "R1 a role message to a released role is delivered and its role started",
 		events: []notice.Event{ctlUp, role1(startable), raise("1", r1, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{2: effects(deliver("1", "1", 1), start("1", r1))}},
-	{name: "R2 a message no session took in its keep goes to the controller",
-		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), tick(10)},
-		want:   map[int][]notice.Effect{3: effects(escalate("1", 2))}},
+	{name: "R2 a message no session took by its bound goes to the controller",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(15)},
+		want:   map[int][]notice.Effect{4: effects(escalate("1", 2))}},
 	{name: "R3 a conflict notice to a role nobody holds goes to the controller at once",
 		events: []notice.Event{ctlUp, role1(held(notice.HolderNone)), raise("1", r1, notice.Plain, 1)},
 		want:   map[int][]notice.Effect{2: effects(escalate("1", 1))}},
@@ -167,10 +183,38 @@ var plantRows = []row{
 	{name: "U1 an upgrade notice its owner cannot take is written on the issue with one alert",
 		events: []notice.Event{ctlUp, role1(held(notice.NotStartable)), raise("1", r1, notice.Upgrade, 1)},
 		want:   map[int][]notice.Effect{2: effects(issue("1"), alert("1"))}},
-	{name: "a notice waits at its running recipient until the keep, not until the table's controller point",
-		keep:   3_600_000,
+	{name: "a notice waits at its running recipient until the bound, not until the table's controller point",
+		limits: notice.Limits{Keep: 3_600_000, Lag: 3_600_000},
 		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), tick(1_880_000)},
 		want:   map[int][]notice.Effect{3: nil}},
+	{name: "A1 a notice whose publish has no answer stays put at the bound",
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), tick(15)},
+		want:      map[int][]notice.Effect{3: nil},
+		held:      []string{"1"},
+		checkHeld: true},
+	{name: "E1 the keep's end alone moves nothing, and a session that takes the copy later ends it",
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(10), result("1", 1, reached, 12)},
+		want:      map[int][]notice.Effect{4: nil, 5: nil},
+		checkHeld: true},
+	{name: "E2 a millisecond before the bound moves nothing",
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(14), result("1", 1, reached, 14)},
+		want:      map[int][]notice.Effect{4: nil, 5: nil},
+		checkHeld: true},
+	{name: "E3 a second dead letter of the recipient's copy changes nothing",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), expired("1", r1, 12),
+			expired("1", r1, 13)},
+		want: map[int][]notice.Effect{4: effects(escalate("1", 2)), 5: nil}, held: []string{"1"}, checkHeld: true},
+	{name: "E3 a dead letter of the recipient's copy after the bound changes nothing",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(15), expired("1", r1, 18)},
+		want:   map[int][]notice.Effect{4: effects(escalate("1", 2)), 5: nil}, held: []string{"1"}, checkHeld: true},
+	{name: "E4 the controller's keep end alone moves nothing, and its take receipt ends the notice",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), expired("1", r1, 12),
+			result("1", 2, kept, 13), tick(22), taken("1", ctl, 24)},
+		want: map[int][]notice.Effect{4: effects(escalate("1", 2)), 6: nil, 7: nil}, checkHeld: true},
+	{name: "T1 a take receipt ends the notice before the bound",
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), taken("1", r1, 5), tick(15)},
+		want:      map[int][]notice.Effect{4: nil, 5: nil},
+		checkHeld: true},
 }
 
 func lastOnly(events []notice.Event, want []notice.Effect) map[int][]notice.Effect {
@@ -191,7 +235,10 @@ func then(es []notice.Event, more ...notice.Event) []notice.Event {
 
 var delivered = []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0)}
 
-// The rows of Cores/Notice/Cases.lean: the model's behaviour by holder, keep, result and holder
+// answered is delivered with Envoy's answer held to its publish, at 1.
+var answered = then(delivered, result("1", 1, kept, 1))
+
+// The rows of Cores/Notice/Cases.lean: the model's behaviour by holder, bound, answer and holder
 // change.
 var caseRows = []row{
 	caseRow("a running recipient takes the delivery", delivered, effects(deliver("1", "1", 1))),
@@ -224,14 +271,31 @@ var caseRows = []row{
 	caseRow("an upgrade notice its recipient takes is delivered",
 		[]notice.Event{ctlUp, role1(up), raise("1", r1, notice.Upgrade, 0)}, effects(deliver("1", "1", 1))),
 	caseRow("a raise of a held id changes nothing", then(delivered, raise("1", r1, notice.Plain, 1)), nil),
-	caseRow("before the recipient's keep ends nothing moves", then(delivered, tick(9)), nil),
-	caseRow("at the recipient's keep it goes to the controller", then(delivered, tick(10)), effects(escalate("1", 2))),
-	caseRow("before the controller's keep ends nothing moves", then(delivered, tick(10), tick(19)), nil),
-	caseRow("at the controller's keep it goes into the outage item", then(delivered, tick(10), tick(20)), effects(outage("1"))),
-	caseRow("at its recipient's keep an upgrade notice is written on the issue",
-		[]notice.Event{ctlUp, role1(up), raise("1", r1, notice.Upgrade, 0), tick(10)}, effects(issue("1"), alert("1"))),
-	{name: "a keep of 0 moves the notice through the controller into the outage item in one step", keepZero: true,
-		events: delivered, want: lastOnly(delivered, effects(deliver("1", "1", 1), escalate("1", 2), outage("1")))},
+	caseRow("before the recipient's bound nothing moves", then(answered, tick(14)), nil),
+	caseRow("at the recipient's bound it goes to the controller", then(answered, tick(15)), effects(escalate("1", 2))),
+	caseRow("before the controller's bound nothing moves", then(answered, tick(15), result("1", 2, kept, 16), tick(29)), nil),
+	caseRow("at the controller's bound it goes into the outage item",
+		then(answered, tick(15), result("1", 2, kept, 16), tick(30)), effects(outage("1"))),
+	caseRow("at its recipient's bound an upgrade notice is written on the issue",
+		[]notice.Event{ctlUp, role1(up), raise("1", r1, notice.Upgrade, 0), result("1", 1, kept, 1), tick(15)}, effects(issue("1"), alert("1"))),
+	caseRowHeld("a notice whose publish has no answer stays put at the bound", then(delivered, tick(15)), nil, []string{"1"}),
+	caseRow("the answer that comes after the bound moves it on", then(delivered, tick(15), result("1", 1, kept, 16)), effects(escalate("1", 2))),
+	caseRowHeld("a notice whose publish has no answer stays put when its recipient stops taking it",
+		then(delivered, notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 1)), nil, []string{"1"}),
+	caseRow("the answer that comes after its recipient stopped taking it moves it on",
+		then(delivered, notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 1), result("1", 1, kept, 2)), effects(escalate("1", 2))),
+	caseRow("a later notice to the same recipient is delivered at once", then(delivered, raise("2", r1, notice.Plain, 1)),
+		effects(deliver("2", "1", 1))),
+	caseRow("a later notice to the same recipient has its own bound",
+		then(delivered, raise("2", r1, notice.Plain, 1), result("1", 1, kept, 1), result("2", 1, kept, 2), tick(15), tick(16)),
+		effects(escalate("2", 2))),
+	{name: "a keep and a lag of 0: the publish waits for its answer", zero: true,
+		events: delivered, want: lastOnly(delivered, effects(deliver("1", "1", 1)))},
+	{name: "a keep and a lag of 0: the answer moves it to the controller", zero: true,
+		events: then(delivered, result("1", 1, kept, 0)), want: lastOnly(then(delivered, result("1", 1, kept, 0)), effects(escalate("1", 2)))},
+	{name: "a keep and a lag of 0: the controller's answer moves it into the outage item", zero: true,
+		events: then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)),
+		want:   lastOnly(then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)), effects(outage("1")))},
 	caseRowHeld("a session took it, so it leaves", then(delivered, result("1", 1, reached, 1)), nil, nil),
 	caseRowHeld("Envoy keeps it, so it waits", then(delivered, result("1", 1, kept, 1)), nil, []string{"1"}),
 	caseRow("a refusal of the mode sends it to the controller",
@@ -242,35 +306,96 @@ var caseRows = []row{
 		then(delivered, result("1", 1, refused(notice.RefusedMessage), 1)), effects(escalate("1", 2))),
 	caseRow("a refusal at the controller sends it into the outage item",
 		[]notice.Event{ctlUp, raise("1", ctl, notice.Plain, 0), result("1", 1, refused(notice.RefusedMessage), 1)}, effects(outage("1"))),
-	caseRow("a failed publish keeps its keep",
-		then(delivered, result("1", 1, failed, 1), result("1", 2, failed, 2), tick(10)), effects(escalate("1", 4))),
+	caseRow("a failed publish at the bound moves it on instead of going again",
+		then(delivered, result("1", 1, failed, 1), result("1", 2, failed, 2), result("1", 3, failed, 15)), effects(escalate("1", 4))),
 	caseRowHeld("an answer to an earlier publish changes nothing",
 		then(delivered, result("1", 1, failed, 1), result("1", 1, reached, 2)), nil, []string{"1"}),
-	caseRow("a recipient made startable is started", then(delivered, notice.HolderEvent(r1, startable, 1)), effects(start("1", r1))),
+	caseRow("a recipient made startable is started", then(answered, notice.HolderEvent(r1, startable, 2)), effects(start("1", r1))),
 	caseRow("a recipient suspended sends it to the controller",
-		then(delivered, notice.HolderEvent(r1, held(notice.Suspended), 1)), effects(escalate("1", 2))),
+		then(answered, notice.HolderEvent(r1, held(notice.Suspended), 2)), effects(escalate("1", 2))),
 	caseRow("a recipient made ineligible sends it to the controller",
-		then(delivered, notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 1)), effects(escalate("1", 2))),
+		then(answered, notice.HolderEvent(r1, notice.Holder{State: notice.Running}, 2)), effects(escalate("1", 2))),
 	caseRow("a recipient whose start fails while it waits sends it to the controller",
-		then(delivered, notice.HolderEvent(r1, held(notice.NotStartable), 1)), effects(escalate("1", 2))),
+		then(answered, notice.HolderEvent(r1, held(notice.NotStartable), 2)), effects(escalate("1", 2))),
 	caseRow("a controller that stops sends it into the outage item",
-		[]notice.Event{ctlUp, raise("1", ctl, notice.Plain, 0), notice.HolderEvent(ctl, held(notice.HolderNone), 1)}, effects(outage("1"))),
+		[]notice.Event{ctlUp, raise("1", ctl, notice.Plain, 0), result("1", 1, kept, 1), notice.HolderEvent(ctl, held(notice.HolderNone), 2)},
+		effects(outage("1"))),
+}
+
+// keptAt1 is notice 1 raised to role 1, whose session runs, and kept by Envoy at 1; atController
+// the same notice sent to the controller on role 1's dead letter at 12, and kept there by Envoy at 13.
+var (
+	keptAt1      = answered
+	atController = then(answered, expired("1", r1, 12), result("1", 2, kept, 13))
+)
+
+// The rows of Cores/Notice/ExpiryRows.lean: Envoy's dead letter of a target's kept copy and its
+// receipt that a session took one, each row naming its theorem.
+var expiryRows = []row{
+	// dead_letter_in_time
+	caseRowHeld("the recipient's dead letter before the bound sends it to the controller",
+		then(keptAt1, expired("1", r1, 12)), effects(escalate("1", 2)), []string{"1"}),
+	caseRowHeld("the bound after the recipient's dead letter changes nothing",
+		then(keptAt1, expired("1", r1, 12), tick(15)), nil, []string{"1"}),
+	// dead_letter_by_existing_rules
+	caseRowHeld("a dead letter writes an upgrade notice on its issue with one alert",
+		[]notice.Event{ctlUp, role1(up), raise("1", r1, notice.Upgrade, 0), result("1", 1, kept, 1), expired("1", r1, 12)},
+		effects(issue("1"), alert("1")), nil),
+	caseRowHeld("a dead letter with no controller writes the notice into the outage item",
+		[]notice.Event{role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), expired("1", r1, 12)},
+		effects(outage("1")), nil),
+	// envoy_down_bound
+	caseRow("with no dead letter the keep's end moves nothing", then(keptAt1, tick(10)), nil),
+	caseRowHeld("with no dead letter nothing moves before the bound", then(keptAt1, tick(14)), nil, []string{"1"}),
+	caseRowHeld("with no dead letter the bound sends it to the controller", then(keptAt1, tick(15)), effects(escalate("1", 2)), []string{"1"}),
+	// late_dead_letter_no_change
+	caseRowHeld("a dead letter of the recipient's copy after the bound's move changes nothing",
+		then(keptAt1, tick(15), expired("1", r1, 18)), nil, []string{"1"}),
+	caseRowHeld("a second dead letter changes nothing", then(keptAt1, expired("1", r1, 12), expired("1", r1, 13)), nil, []string{"1"}),
+	// taken_before_expiry
+	caseRowHeld("a session that takes the publish ends it", then(keptAt1, result("1", 1, reached, 5)), nil, nil),
+	caseRow("after a session took the publish the bound changes nothing", then(keptAt1, result("1", 1, reached, 5), tick(15)), nil),
+	caseRowHeld("Envoy's receipt that a later holder took the copy ends it", then(keptAt1, taken("1", r1, 5)), nil, nil),
+	caseRowHeld("after Envoy's take receipt the bound changes nothing", then(keptAt1, taken("1", r1, 5), tick(15)), nil, nil),
+	// controller_dead_letter
+	caseRowHeld("the controller's dead letter writes it into the outage item", then(atController, expired("1", ctl, 25)),
+		effects(outage("1")), nil),
+	caseRow("at the controller the keep's end moves nothing", then(atController, tick(22)), nil),
+	caseRow("at the controller nothing moves before the bound", then(atController, tick(26)), nil),
+	caseRowHeld("at the controller the bound writes it into the outage item", then(atController, tick(27)), effects(outage("1")), nil),
+	caseRowHeld("at the controller a dead letter of the recipient's copy changes nothing", then(atController, expired("1", r1, 20)),
+		nil, []string{"1"}),
+	// taken_at_controller
+	caseRowHeld("Envoy's receipt that a controller session took the copy ends it", then(atController, taken("1", ctl, 20)), nil, nil),
+	caseRowHeld("after the controller's take receipt its bound writes nothing", then(atController, taken("1", ctl, 20), tick(27)), nil, nil),
+	// dead_letter_while_awaiting
+	caseRowHeld("a dead letter while the publish has no answer changes nothing",
+		then(delivered, expired("1", r1, 12)), nil, []string{"1"}),
+	caseRowHeld("the answer after that dead letter waits for the bound",
+		then(delivered, expired("1", r1, 12), result("1", 1, kept, 13)), nil, []string{"1"}),
+	caseRow("the bound after that answer sends it to the controller",
+		then(delivered, expired("1", r1, 12), result("1", 1, kept, 13), tick(15)), effects(escalate("1", 2))),
 }
 
 // The conflict notice (a phase owner told that its pull request conflicts with its base) under each
 // answer the delivery replay of the stall-notice model put to the outbox, as the theorems of
 // Cores/Notice/ConflictRows.lean state them, each row naming its theorem: the owner's live session;
 // a live claim whose topic no session holds, which is a running holder whose notice Envoy keeps, so
-// the controller gets it only at the keep's end; a role with no claim, at the raise or while the
-// notice waits; a released claim, which is the replay's pause that has ended too; a project's
-// active pause, whose owner is not eligible, with its controller running or paused too, and told
-// controller first as the runner tells it; a receipt that did not come in time and a forward that
-// failed; a holder that refuses the delivery mode; and a forward the listener's grant denies.
-// Whether the conflict is still owed is asked before the raise, since the core withdraws no notice.
+// the controller gets it only at the bound; a role with no claim, at the raise or while the notice
+// waits, its publish answered; a released claim, which is the replay's pause that has ended too; a
+// project's active pause, whose owner is not eligible, with its controller running or paused too,
+// and told controller first as the runner tells it; a receipt that did not come in time and a
+// forward that failed; a holder that refuses the delivery mode; and a forward the listener's grant
+// denies. Whether the conflict is still owed is asked before the raise, since the core withdraws no
+// notice.
 var (
-	conflict = raise("conflict", r1, notice.Plain, 0)
-	paused   = notice.Holder{State: notice.Running}
-	sent     = []notice.Event{ctlUp, role1(up), conflict}
+	conflict       = raise("conflict", r1, notice.Plain, 0)
+	paused         = notice.Holder{State: notice.Running}
+	sent           = []notice.Event{ctlUp, role1(up), conflict}
+	conflictKept   = then(sent, result("conflict", 1, kept, 1))
+	ctlPaused      = notice.HolderEvent(ctl, paused, 2)
+	ownerPaused    = notice.HolderEvent(r1, paused, 2)
+	conflictPaused = then(conflictKept, ownerPaused, ctlPaused)
 )
 
 var conflictReplayRows = []row{
@@ -278,8 +403,8 @@ var conflictReplayRows = []row{
 	{name: "the owner's live session takes the conflict notice", events: then(sent, result("conflict", 1, reached, 1)),
 		want: map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil}, checkHeld: true},
 	// no_subscriber_kept_then_controller
-	{name: "a conflict notice to a live claim with no subscriber is kept, then goes to the controller at the keep's end",
-		events: then(sent, result("conflict", 1, kept, 1), tick(9), tick(10)),
+	{name: "a conflict notice to a live claim with no subscriber is kept, then goes to the controller at the bound",
+		events: then(conflictKept, tick(14), tick(15)),
 		want:   map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil, 4: nil, 5: effects(escalate("conflict", 2))},
 		held:   []string{"conflict"}, checkHeld: true},
 	// no_claim_to_controller
@@ -288,7 +413,9 @@ var conflictReplayRows = []row{
 	caseRowHeld("a conflict notice to an owner with no claim in a paused project goes to the controller at once",
 		[]notice.Event{ctlUp, role1(notice.Holder{}), conflict}, effects(escalate("conflict", 1)), []string{"conflict"}),
 	caseRowHeld("a conflict notice whose owner's claim goes while it waits goes to the controller",
-		then(sent, notice.HolderEvent(r1, held(notice.HolderNone), 1)), effects(escalate("conflict", 2)), []string{"conflict"}),
+		then(conflictKept, notice.HolderEvent(r1, held(notice.HolderNone), 2)), effects(escalate("conflict", 2)), []string{"conflict"}),
+	caseRowHeld("a conflict notice whose owner's claim goes while it waits in a paused project goes to the controller",
+		then(conflictKept, notice.HolderEvent(r1, notice.Holder{}, 2)), effects(escalate("conflict", 2)), []string{"conflict"}),
 	// released_delivers_and_starts
 	caseRow("a conflict notice to a released owner is delivered and the owner started",
 		[]notice.Event{ctlUp, role1(startable), conflict}, effects(deliver("conflict", "1", 1), start("conflict", r1))),
@@ -298,7 +425,7 @@ var conflictReplayRows = []row{
 	caseRowHeld("a conflict notice to a paused owner whose controller runs goes to the controller",
 		[]notice.Event{ctlUp, role1(paused), conflict}, effects(escalate("conflict", 1)), []string{"conflict"}),
 	caseRowHeld("a conflict notice whose owner is paused while it waits goes to the controller",
-		then(sent, notice.HolderEvent(r1, paused, 1)), effects(escalate("conflict", 2)), []string{"conflict"}),
+		then(conflictKept, ownerPaused), effects(escalate("conflict", 2)), []string{"conflict"}),
 	// paused_with_controller_to_outage
 	caseRowHeld("a conflict notice to a live paused owner, its controller paused too, goes into the outage item",
 		[]notice.Event{notice.HolderEvent(ctl, paused, 0), role1(paused), conflict}, effects(outage("conflict")), nil),
@@ -307,21 +434,21 @@ var conflictReplayRows = []row{
 		effects(outage("conflict")), nil),
 	// paused_controller_first_never_published
 	{name: "a pause told controller first while the conflict notice waits never publishes to the controller",
-		events: then(sent, notice.HolderEvent(ctl, paused, 1), notice.HolderEvent(r1, paused, 1)),
-		want:   map[int][]notice.Effect{3: nil, 4: effects(outage("conflict"))}, checkHeld: true},
+		events: then(conflictKept, ctlPaused, ownerPaused),
+		want:   map[int][]notice.Effect{4: nil, 5: effects(outage("conflict"))}, checkHeld: true},
 	// paused_owner_first_publishes
-	{name: "a pause told owner first publishes to the paused controller, then the outage item",
-		events: then(sent, notice.HolderEvent(r1, paused, 1), notice.HolderEvent(ctl, paused, 1)),
-		want:   map[int][]notice.Effect{3: effects(escalate("conflict", 2)), 4: effects(outage("conflict"))}, checkHeld: true},
+	{name: "a pause told owner first publishes to the paused controller, then its answer the outage item",
+		events: then(conflictPaused, result("conflict", 2, kept, 2)),
+		want:   map[int][]notice.Effect{4: effects(escalate("conflict", 2)), 5: nil, 6: effects(outage("conflict"))}, checkHeld: true},
 	// not_delivered_publishes_again
 	caseRowHeld("a conflict notice whose receipt did not come in time goes again",
 		then(sent, result("conflict", 1, failed, 1)), effects(deliver("conflict", "1", 2)), []string{"conflict"}),
 	caseRowHeld("a conflict notice whose forward failed twice goes a third time",
 		then(sent, result("conflict", 1, failed, 1), result("conflict", 2, failed, 2)), effects(deliver("conflict", "1", 3)), []string{"conflict"}),
-	{name: "a conflict notice published again after a failure goes to the controller at its first keep's end",
-		events: then(sent, result("conflict", 1, failed, 1), tick(9), tick(10)),
-		want: map[int][]notice.Effect{3: effects(deliver("conflict", "1", 2)), 4: nil,
-			5: effects(escalate("conflict", 3))},
+	{name: "a conflict notice published again after a failure goes to the controller at its first bound",
+		events: then(sent, result("conflict", 1, failed, 1), result("conflict", 2, kept, 2), tick(14), tick(15)),
+		want: map[int][]notice.Effect{3: effects(deliver("conflict", "1", 2)), 4: nil, 5: nil,
+			6: effects(escalate("conflict", 3))},
 		held: []string{"conflict"}, checkHeld: true},
 	// holder_refusal_to_controller
 	caseRow("a conflict notice its owner's session refuses for its mode goes to the controller",
@@ -331,9 +458,12 @@ var conflictReplayRows = []row{
 		then(sent, result("conflict", 1, refused(notice.RefusedDenied), 1)), effects(escalate("conflict", 2))),
 }
 
+// tableRows is every row of the table.
+func tableRows() []row { return slices.Concat(plantRows, caseRows, expiryRows, conflictReplayRows) }
+
 func TestStepMatchesTheModelsCases(t *testing.T) {
 	t.Parallel()
-	for _, r := range slices.Concat(plantRows, caseRows, conflictReplayRows) {
+	for _, r := range tableRows() {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
 			each, s := r.run()
