@@ -322,7 +322,7 @@ func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
 			Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
 	})
 	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
-		StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer"})
+		StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer", StatusBefore: "triage"})
 	if got := issueRecord(t, rig.pool, waitChild); got != nil {
 		t.Fatalf("%s after its tree's implementer's todo = %+v, want no record", waitChild, got)
 	}
