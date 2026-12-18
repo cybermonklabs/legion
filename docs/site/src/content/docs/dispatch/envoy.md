@@ -461,12 +461,12 @@ project's role. A listener that names no Dispatch principal takes it from a Legi
 alone. A publish to a topic that is not a role's and a send with no role are
 refused `400` naming `keep_for`, and so is a value that does not parse, is not a whole number of
 minutes, or is below 1 minute or above the caller's bound, whose refusal names both bounds. When no
-live session holds the role and no Legion daemon takes the message, the listener keeps Dispatch's
-message for that time though it names no `source_session`, and answers `202` with `kept_until` at
-the end of that time; a marked send whose role's claim names the target while the target is not
-live is kept the same way. A daemon names its own session as the sender of the message it asks a
-keep time for, and a daemon's message that names none is refused `404`, as any such publish to a
-role nobody holds is.
+live session holds the role and no Legion daemon takes the message, the listener keeps a message
+under source `dispatch` for that time though it names no `source_session`, and answers `202` with
+`kept_until` at the end of that time; a marked send whose role's claim names the target while the
+target is not live is kept the same way. A daemon names its own session as the sender of the
+message it asks a keep time for, and a daemon's message that names none is refused `404`, as any
+such publish to a role nobody holds is, unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`.
 Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
 so a message ends at its own end and never waits behind one kept for longer. A session that holds
 the role live before then is handed the message, and a session that takes the role from it before

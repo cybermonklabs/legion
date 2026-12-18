@@ -179,7 +179,7 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 	fromDispatch := refusal == ""
 	if !fromDispatch && !daemonCaller(r) {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
-			refusal+"; a Legion daemon's own broker token may send it too, and this request's credential is none", keepForField)
+			refusal+"; a Legion daemon's own broker token may send it too, and this request's credential is not one", keepForField)
 		return 0, true
 	}
 	if role == "" {

@@ -1713,9 +1713,11 @@ func publisherSourceRefusal(source string) string {
 // (roleSend.keepTellsNobody). Both are answered that 404. ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 // (listenerDeps.keepRoleWithoutSourceSession) keeps such a send all the same and answers 202, for
 // a daemon of an earlier release, and its copy ends telling no one. Dispatch's delivery of a post
-// (dispatch_post, refuseDispatchPost) and a send that asks for a keep time (keep_for,
-// parseKeepFor) are kept whatever that setting says, though they name no source session: the
-// walk tells Dispatch of their copies' ends with an expiry notice instead. A Dispatch of an
+// (dispatch_post, refuseDispatchPost) and Dispatch's send that asks for a keep time under source
+// dispatch (keep_for, parseKeepFor) are kept whatever that setting says, though they name no
+// source session: the walk tells Dispatch of their copies' ends with an expiry notice instead. A
+// Legion daemon's keep time is no such exception: its publish names its own session, or it is
+// refused that 404 like any other. A Dispatch of an
 // earlier release sends neither field, and its publish under source dispatch is the 400 naming
 // source every publish under a publisher's source gets. A publish that an earlier listener
 // refuses for naming no source session still gets that 404, since it ignores these fields. A
