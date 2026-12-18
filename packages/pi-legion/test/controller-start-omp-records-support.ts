@@ -35,7 +35,7 @@ import {
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
-import { prebuiltProgram } from "./prebuilt-program";
+import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
@@ -79,9 +79,11 @@ const { setup } = ompNatsGuard();
 // each request from the moment the compaction is asked for, as a controller with the re-read
 // turned off sends them, and the case fails on the first request after the compaction, by name.
 //
-// The case needs a real Dispatch, which builds ./cmd/dispatch with Go and makes a database on the
-// Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where LEGION_E2E_DISPATCH_STACK=1
-// says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP and LEGION_TEST_NATS_URL.
+// The case needs a real Dispatch, the server Bazel builds from this checkout
+// (`useControllerDispatchServer`) or, outside Bazel, one ./cmd/dispatch the file builds with Go,
+// and a database on the Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where
+// LEGION_E2E_DISPATCH_STACK=1 says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP
+// and LEGION_TEST_NATS_URL.
 const REREAD_ARMS = ["off"] as const;
 const rereadArm = ((): (typeof REREAD_ARMS)[number] | undefined => {
   const given = process.env.LEGION_TEST_CONTROLLER_REREAD;
@@ -120,30 +122,29 @@ const DISPATCH_PROJECT = PROJECT.toUpperCase();
 const PEER_SESSION = "ses-peer-agent";
 
 /**
+ * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it: the one
+ * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
+ * //packages/envoy/cmd/dispatch, which Bazel builds from this checkout's sources and caches), so no
+ * row links a server of its own; elsewhere the one ./cmd/dispatch the file builds once with the host
+ * go (`useDispatchServerBuild`). Called once per file, at its own module scope, as
+ * `useDispatchServerBuild` is.
+ */
+function useControllerDispatchServer(): () => Promise<string> {
+  const server = prebuiltProgram("LEGION_TEST_DISPATCH_SERVER");
+  if (server === undefined) return useDispatchServerBuild();
+  return async () => server;
+}
+
+/**
  * What the records cases run on beside the controller harness: the harness's own cleanup list
- * (`ControllerFixture`), on which every step here registers its cleanups, the Dispatch server the
- * test file starts each stack on (`useRecordsDispatchServer`), and the person whose requests the
- * cases send.
+ * (`ControllerFixture`), on which every step here registers its cleanups, the test file's Dispatch
+ * server (`useControllerDispatchServer`), and the person whose requests the cases send.
  */
 interface RecordsFixture extends ControllerFixture {
   /** The person the controller's requests come from (`dispatchCliLive`'s `person`). */
   readonly person: string;
-  /** The test file's one Dispatch server (`useRecordsDispatchServer`): answers the binary. */
+  /** The test file's one Dispatch server (`useControllerDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
-}
-
-/**
- * The Dispatch server a records test file starts every stack on, called once at the file's module
- * scope: the `./cmd/dispatch` Bazel builds from this checkout where the run names it in
- * SKILL_SCENARIOS_PREBUILT_DISPATCH (//packages/pi-legion:bun_test does, as a path under
- * TEST_SRCDIR), else this checkout's own build, linked at the first call and shared by every later
- * one (`useDispatchServerBuild`). The prebuilt binary spares each file a `go build` of the server
- * inside its first row, which on a 4-CPU runner outlasted the row's own work several times over.
- */
-function useRecordsDispatchServer(): () => Promise<string> {
-  const server = prebuiltProgram("SKILL_SCENARIOS_PREBUILT_DISPATCH");
-  if (server === undefined) return useDispatchServerBuild();
-  return () => Promise.resolve(server);
 }
 
 function createRecordsFixture(fixture: RecordsFixture) {
@@ -840,5 +841,5 @@ export {
   recordProof,
   rereadArm,
   rereadIn,
-  useRecordsDispatchServer,
+  useControllerDispatchServer,
 };

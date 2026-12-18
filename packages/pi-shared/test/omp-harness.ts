@@ -7,7 +7,6 @@
 // test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -25,6 +24,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -46,35 +46,12 @@ export type Reply = readonly Block[] | ((request: Request) => readonly Block[]);
 export type Cleanup = (() => Promise<void>)[];
 
 /**
- * Oh My Pi's cache of its analysis of each extension module it loads, under the profile root
- * (`cache/legacy-pi-extension-cache.db`, getLegacyPiExtensionCacheDbPath in @oh-my-pi/pi-utils):
- * it parses and rewrites every module of an extension's import graph as it loads it, keyed by a
- * hash of the module's source, and a home with no cache paid that in full, about 6 s of a CPU for
- * the Legion and Envoy entries at the pin, measured from spawn to omp's RPC `ready`.
- */
-const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
-
-/** Per binary, a snapshot of the parse cache the last case of this process left in its home. */
-const parseCaches = new Map<string, Uint8Array>();
-
-/** Takes a snapshot of the parse cache in `home`, where the case's omp left one. */
-function keepParseCache(binary: string, home: string): void {
-  const file = path.join(home, PARSE_CACHE);
-  if (!existsSync(file)) return;
-  const db = new Database(file);
-  try {
-    parseCaches.set(binary, db.serialize());
-  } finally {
-    db.close();
-  }
-}
-
-/**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
- * a case writes none of them. The home starts with a copy of the parse cache the last case of this
- * process left (`PARSE_CACHE`), taken again as the case's cleanup removes the root: a copy, so each
- * case's omp writes a cache of its own and no other file of its profile is shared.
+ * a case writes none of them, and its extension loader's parse cache starts as the fullest one an
+ * earlier home of the same binary left (omp-parse-cache.ts), so a start parses no extension source
+ * an earlier start parsed. The home leaves its own parse cache for the next once the case's later
+ * cleanup steps, which stop its Oh My Pi, have run.
  *
  * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
  * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
@@ -96,22 +73,19 @@ export async function ompRoot(
   readonly root: string;
 }> {
   const root = ompScratch(prefix);
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
-  cleanup.push(async () => {
-    keepParseCache(binary, home);
-    await rm(root, { recursive: true, force: true });
-  });
   const workspace = path.join(root, "workspace");
   const sessions = path.join(root, "sessions");
-  const kept = parseCaches.get(binary);
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
-  if (kept !== undefined) {
-    await mkdir(path.dirname(path.join(home, PARSE_CACHE)), { recursive: true });
-    await writeFile(path.join(home, PARSE_CACHE), kept);
-  }
   await linkOmpNatives(binary, home);
+  const kept = await keptParseCache(binary);
+  await seedParseCache(kept, home);
+  // After the root's removal in the list, so it runs before it, and after every step a later call
+  // pushes, which stop the home's Oh My Pi.
+  cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
 

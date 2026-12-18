@@ -98,7 +98,9 @@ go_library(
         "contract_20261214162916_open-steps-task-required.go",
         "contract_20261214231304_repository-visibility.go",
         "contract_20261215031312_gh-session-rest-budget-removed.go",
+        "contract_20261215201949_stable-delivery-id.go",
         "contract_20261216100342_narrowed-github-credentials.go",
+        "contract_20261217042417_failed-inputs-on-main.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -165,6 +167,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
@@ -437,11 +440,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -466,6 +466,7 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/prompts",
@@ -530,6 +531,7 @@ go_test_part(
         ]),
     ],
     deadline = 60,
+    services = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
@@ -548,6 +550,7 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    services = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

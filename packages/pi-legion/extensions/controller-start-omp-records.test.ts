@@ -24,7 +24,7 @@ import {
   recordProof,
   rereadArm,
   rereadIn,
-  useRecordsDispatchServer,
+  useControllerDispatchServer,
 } from "../test/controller-start-omp-records-support";
 import {
   COLD_PANE_GUARD_MS,
@@ -47,7 +47,7 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 const recordsDirectories = useDispatchCliDirectories();
-const dispatchServer = useRecordsDispatchServer();
+const dispatchServer = useControllerDispatchServer();
 
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes",
