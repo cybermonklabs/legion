@@ -11,44 +11,58 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// stuckWorkflowRun is one GitHub Actions workflow run GitHub left in_progress after the one job in
-// it completed, as read from GitHub at 16:09Z on 2026-12-11: the run's id, which stands in for its
-// check suite's, the moment it has stood in_progress since, its job's name and when that job
-// completed. The read did not name the jobs' conclusions; success stands for them here.
+// stuckWorkflowRun is one GitHub Actions workflow run GitHub left in_progress, as read from
+// GitHub at about 16:00Z on 2026-12-11: the run, its check suite and the suite's newest change
+// (updated_at), and the completed check runs a step of it posted through the Checks API, each a
+// name and its conclusion. The read gave no check run's own completion time; each is taken at the
+// suite's newest change, which no completion can follow.
 type stuckWorkflowRun struct {
-	id          int64
-	since       string
-	job         string
-	completedAt string
+	run       int64
+	suite     int64
+	updatedAt string
+	checks    []stuckCheck
 }
 
-// A GitHub Actions workflow run can stand in_progress for days after every job in it completed,
-// and nothing GitHub offers closes it: on 2026-12-11 three heads held such runs open from
-// 2026-12-07, one of them beside a run GitHub held queued with no job, and the verify loop of the
-// time held its answer to each head's verify request while the suite stayed open. This replays
-// those suites on the GitHub stand-in, each on a head of its own kind: the current head of an open
-// pull request (the open legion head), a merged pull request's head (the merged legion head) and a
-// head its open pull request moved past (the merged grading-tools head, with its queued run): the
-// row of that pull request learns another head after the listener asked, and no push names the
-// asked head a former one, so the head is read and answered rather than stopped as a former head.
-// One verify pass, read at 16:09Z, reads each head whole once, writes the request's revision as
-// the record's VerifiedRev, deletes the request and holds no answer; the listener then settles
-// each head on what its record holds, by its own rule.
+type stuckCheck struct {
+	name, conclusion string
+}
+
+// A GitHub Actions workflow run can stand in_progress for days, its check suite in_progress
+// beside it, while every check run in that suite has completed, and nothing GitHub offers closes
+// it. On 2026-12-11 three heads held one such run each, open since 2026-12-07, and the verify loop
+// of the time held its answer to each head's verify request while the suite stayed open. This
+// replays those three suites on the GitHub stand-in, each on a head of one kind: a merged pull
+// request's head (legion #7010, run 47899819869), a head its open pull request moved past (legion
+// #7796, which moved on; run 47900314099, its check run neutral), and the current head of an open
+// pull request (run 47900080474, three check runs of one name; its pull request had merged by
+// then, and no open head of this shape was seen, so it stands for one). The moved-on head's row
+// learns another head after the listener asked, and no push names the asked head a former one,
+// so the head is read and answered rather than stopped as a former head.
+//
+// One verify pass, at 16:09Z, days past each suite's newest change and actionsSuiteQuiet, reads
+// each head whole once, keeps each check run's conclusion as GitHub gave it, writes the request's
+// revision as the record's VerifiedRev, deletes the request and holds no answer. The listener then
+// settles each head on what its record holds, by its own rule: a neutral run counts as skipped, and
+// the record keeps one check of each name.
 func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 	t.Parallel()
 	const answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
 	h := newVerifyHarness(t, verdictAppID)
-	open, merged, moved := head(7796), head(7010), head(2511)
+	merged, moved, open := head(7010), head(7796), head(2511)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.seedHead(gitHubRepository, open.number, open.sha, "open", longAgo)
 	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", longAgo)
 	h.seedHead(gitHubRepository, moved.number, moved.sha, "open", longAgo)
-	pulls := []fakePull{open, merged, moved}
+	h.seedHead(gitHubRepository, open.number, open.sha, "open", longAgo)
+	pulls := []fakePull{merged, moved, open}
 	stuck := []stuckWorkflowRun{
-		{id: 47900314099, since: "2026-12-07T19:23:18Z", job: "quality-report", completedAt: "2026-12-07T20:07:18Z"},
-		{id: 47899819869, since: "2026-12-07T19:15:53Z", job: "quality-report", completedAt: "2026-12-07T19:38:06Z"},
-		{id: 47900080474, since: "2026-12-07T19:20:03Z", job: "pr-body", completedAt: "2026-12-07T19:45:32Z"},
+		{run: 47899819869, suite: 129499110207, updatedAt: "2026-12-07T19:38:06Z", checks: []stuckCheck{{"quality-report", "success"}}},
+		{run: 47900314099, suite: 129501895526, updatedAt: "2026-12-07T20:07:18Z", checks: []stuckCheck{{"quality-report", "neutral"}}},
+		{run: 47900080474, suite: 129500685725, updatedAt: "2026-12-07T19:40:53Z", checks: []stuckCheck{
+			{"reason reminder", "success"}, {"reason reminder", "success"}, {"reason reminder", "success"},
+		}},
 	}
+	// What the listener's settlement of each head counts (classify), from what its record holds.
+	settled := []struct{ passed, skipped int }{{passed: 1}, {skipped: 1}, {passed: 1}}
 	readAt, err := time.Parse(time.RFC3339, "2026-12-11T16:09:00Z")
 	if err != nil {
 		t.Fatal(err)
@@ -58,30 +72,28 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 	requests := make([]contracts.CIVerifyRequest, len(pulls))
 	settlements := make([]*nats.Subscription, len(pulls))
 	for i, pull := range pulls {
-		suite := checkSuite(stuck[i].id, "in_progress", "", actionsApp, stuck[i].since)
+		suite := checkSuite(stuck[i].suite, "in_progress", "", actionsApp, stuck[i].updatedAt)
 		suite["head_sha"] = pull.sha
 		suite["app"] = object{"id": actionsApp, "slug": githubActionsSlug}
-		suite["latest_check_runs_count"] = 1
-		suites := []object{suite}
-		if pull == moved {
-			queued := checkSuite(47900080527, "queued", "", actionsApp, "2026-12-07T19:20:04Z")
-			queued["head_sha"] = pull.sha
-			queued["app"] = object{"id": actionsApp, "slug": githubActionsSlug}
-			queued["latest_check_runs_count"] = 0
-			suites = append(suites, queued)
+		suite["latest_check_runs_count"] = len(stuck[i].checks)
+		var runs []object
+		for j, check := range stuck[i].checks {
+			run := atHead(gitHubRepository, pull.sha, checkRun(stuck[i].run+int64(j)+1, check.name, "completed", check.conclusion, actionsApp, stuck[i].updatedAt))
+			run["check_suite"] = object{"id": stuck[i].suite, "head_branch": fmt.Sprintf("topic-%d", pull.number)}
+			runs = append(runs, run)
 		}
-		job := atHead(gitHubRepository, pull.sha, checkRun(stuck[i].id+1, stuck[i].job, "completed", "success", actionsApp, stuck[i].completedAt))
-		job["check_suite"] = object{"id": stuck[i].id, "head_branch": fmt.Sprintf("topic-%d", pull.number)}
-		h.github.setCheckRuns(gitHubRepository, pull.sha, job)
-		h.github.setCheckSuites(gitHubRepository, pull.sha, suites...)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, runs...)
+		h.github.setCheckSuites(gitHubRepository, pull.sha, suite)
 		settlements[i] = h.subscribeTo(pull.number)
-		h.post("check_run", webhookFor("check_run", job, pull.number), fmt.Sprintf("d%d", i))
+		for j, run := range runs {
+			h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d-%d", i, j))
+		}
 	}
 	for i, pull := range pulls {
 		requests[i] = h.waitForRequestOf(pull.sha, 0)
 	}
 	// The pull request moves on after the listener asked, with no push that lists the asked head.
-	movedOn := head(2512)
+	movedOn := head(7797)
 	h.seedHead(gitHubRepository, moved.number, movedOn.sha, "open", h.databaseTime(0))
 	var rowSHA string
 	var former bool
@@ -115,6 +127,11 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		if state.VerifiedRev != requests[i].Revision {
 			t.Errorf("the record of #%d has VerifiedRev %d, want its request's revision %d", pull.number, state.VerifiedRev, requests[i].Revision)
 		}
+		for _, check := range stuck[i].checks {
+			if got := state.Checks[check.name]; got.Status != "completed" || got.Conclusion != check.conclusion {
+				t.Errorf("the record of #%d holds %s %s concluded %q, want completed and %q", pull.number, check.name, got.Status, got.Conclusion, check.conclusion)
+			}
+		}
 		if _, err := h.ci.Get(verifyRequestKey(requests[i].Head)); !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Errorf("the bucket still holds the verify request of #%d (read: %v), want it answered and deleted", pull.number, err)
 		}
@@ -124,9 +141,10 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		t.FailNow()
 	}
 	for i, pull := range pulls {
-		settled := h.settlement(settlements[i], fmt.Sprintf("the listener's settlement of #%d once its request is answered", pull.number))
-		if settled.Passed.Count != 1 || settled.Running.Count != 0 {
-			t.Errorf("the settlement of #%d is %+v, want its %s passed and nothing running", pull.number, settled, stuck[i].job)
+		got := h.settlement(settlements[i], fmt.Sprintf("the listener's settlement of #%d once its request is answered", pull.number))
+		if got.Passed.Count != settled[i].passed || got.Skipped.Count != settled[i].skipped ||
+			got.Failed.Count != 0 || got.Running.Count != 0 || got.Queued.Count != 0 {
+			t.Errorf("the settlement of #%d is %+v, want %d passed and %d skipped, and nothing failed, running or queued", pull.number, got, settled[i].passed, settled[i].skipped)
 		}
 	}
 }
