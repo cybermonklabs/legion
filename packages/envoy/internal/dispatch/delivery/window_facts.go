@@ -208,8 +208,9 @@ func windowCauses(cause string, facts ...string) map[string]string {
 	if cause == "" {
 		return causes
 	}
+	stored := windowStoredCause(cause)
 	for _, fact := range facts {
-		causes[fact] = windowStoredCause(cause)
+		causes[fact] = stored
 	}
 	return causes
 }
@@ -956,8 +957,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
-		// A cause counts only beside its fact's own mark: a release before unread_causes leaves
-		// the causes as they were when it clears a fact.
 		for _, fact := range f.Unread {
 			if cause := causes[fact]; cause != "" {
 				f.addCause(fact, cause)

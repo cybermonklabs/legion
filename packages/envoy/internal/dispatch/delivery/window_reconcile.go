@@ -217,21 +217,15 @@ type windowPassCost struct {
 	requests                                     githubapp.RequestCounter
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
-	unread map[windowPull]map[string]string
-}
-
-// windowPull is a pull request of a repository of the setting, as the setting spells it.
-type windowPull struct {
-	repo   string
-	number int
+	unread map[PullRequestKey]map[string]string
 }
 
 // leftUnread records that a read left facts of repo's pull request number unread, for cause; a
 // later record of a fact keeps the later cause.
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
-	pull := windowPull{repo, number}
+	pull := PullRequestKey{Repo: repo, Number: number}
 	if c.unread == nil {
-		c.unread = map[windowPull]map[string]string{}
+		c.unread = map[PullRequestKey]map[string]string{}
 	}
 	if c.unread[pull] == nil {
 		c.unread[pull] = map[string]string{}
@@ -245,8 +239,8 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 // repository and number order: the repository, the number and, under unread, each fact with the
 // whole answer that left it unread.
 func (r *WindowReconcile) logUnread(cost *windowPassCost) {
-	pulls := slices.SortedFunc(maps.Keys(cost.unread), func(a, b windowPull) int {
-		return cmp.Or(strings.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number))
+	pulls := slices.SortedFunc(maps.Keys(cost.unread), func(a, b PullRequestKey) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
 	})
 	for _, pull := range pulls {
 		facts := cost.unread[pull]
@@ -255,7 +249,7 @@ func (r *WindowReconcile) logUnread(cost *windowPassCost) {
 			attrs = append(attrs, slog.String(fact, facts[fact]))
 		}
 		r.logger.Warn("dispatch: merge window reconcile: a pull request's facts are left unread",
-			"repo", pull.repo, "number", pull.number, slog.Group("unread", attrs...))
+			"repo", pull.Repo, "number", pull.Number, slog.Group("unread", attrs...))
 	}
 }
 
@@ -588,7 +582,7 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	stored := make([]string, len(asks.numbers))
 	for i, number := range asks.numbers {
 		causes[number] = "GitHub answered no open pull request for it"
-		if failure := cost.unread[windowPull{repo, number}][mergewindow.UnreadReviews]; failure != "" {
+		if failure := cost.unread[PullRequestKey{Repo: repo, Number: number}][mergewindow.UnreadReviews]; failure != "" {
 			causes[number] = "the read of it failed: " + failure
 		}
 		stored[i] = windowStoredCause(causes[number])
@@ -1802,9 +1796,6 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
-			// The facts this read wrote and the head row still hold different heads: the state
-			// takes this failure as its reason, and keeps one it holds already as it is, so the
-			// same failure on each pass writes nothing.
 			markErr := r.pool.QueryRow(writeCtx, `
 				with apart as (
 					select f.repo, f.number from pull_request_window_facts f
@@ -2128,6 +2119,11 @@ const windowChecksCauses = `(coalesce(unread_causes, '{}'::jsonb)
 	- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
 	|| case when $5::text is null then '{}'::jsonb else jsonb_build_object($3::text, $5::text) end`
 
+// windowChecksCausesSet writes windowChecksCauses into #$2's facts row where that changes it.
+const windowChecksCausesSet = `
+		update pull_request_window_facts set unread_causes = ` + windowChecksCauses + `
+		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from ` + windowChecksCauses
+
 // keepChecksFailure leaves a head's checks unread with failure, unless an answer of those checks
 // committed after the read took held. Where the row was there, the row's lock makes an open answer
 // commit first; a changed version stops both the mark and the reason. Where none was, the facts
@@ -2172,9 +2168,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 			return nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_facts set unread_causes = `+windowChecksCauses+`
-		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+windowChecksCauses,
+	if _, err := tx.Exec(ctx, windowChecksCausesSet,
 		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure); err != nil {
 		return err
 	}
@@ -2184,10 +2178,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 // clearChecksReasons takes every checks reason, any head's, out of #number's facts row: a read of
 // its head's CI record answered. It runs in the transaction that answers the checks row.
 func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
-	_, err := tx.Exec(ctx, `
-		update pull_request_window_facts set unread_causes = `+windowChecksCauses+`
-		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+windowChecksCauses,
-		repo.full, number, "", windowChecksCauseKey(""), nil)
+	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksCauseKey(""), nil)
 	return err
 }
 
@@ -2282,7 +2273,6 @@ func nextWindowCursor(cursor *string, page windowPage) (*string, error) {
 // read, refuses the read.
 func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 	for _, e := range errs {
-		// part is the field the path names at i, "" where it names none.
 		part := func(i int) string {
 			if len(e.Path) > i {
 				field, _ := e.Path[i].(string)
