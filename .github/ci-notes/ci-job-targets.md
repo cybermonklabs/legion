@@ -59,7 +59,7 @@ There are no workflow-level path filters: every change starts the workflow and t
 A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs and fails rather than passing an untested draft.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 There is no push trigger because the merge queue tests the tree it merges.
-The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
+The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, and is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check (`.github/scripts/main-bypass-check.sh`).
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
