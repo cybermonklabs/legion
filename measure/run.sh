@@ -44,7 +44,9 @@ for label in "$@"; do
   package=${package%%:*}
   [ -d "$testlogs/$package" ] || { echo "no test logs for $package" | tee -a "$out/run.txt"; continue; }
   mkdir -p "$out/testlogs/$package"
-  cp -a "$testlogs/$package/." "$out/testlogs/$package/"
+  # Bazel's output directories are read-only, so their modes stay behind.
+  cp -R --no-preserve=mode,ownership "$testlogs/$package/." "$out/testlogs/$package/" ||
+    echo "copy of $package test logs failed" | tee -a "$out/run.txt"
 done
 
 # The shared server's log, the one the external targets used through LEGION_TEST_PG_DSN: its files
