@@ -30,7 +30,7 @@ git init -q repo
 cd repo
 git fetch -q --depth 1 https://github.com/cybermonklabs/legion "$1"
 git checkout -q --detach FETCH_HEAD
-GITHUB_ENV=/scratch/go.env GITHUB_PATH=/scratch/go.path RUNNER_TEMP=/scratch bash .github/scripts/go-install-archive.sh tools/go.mod
+GITHUB_ENV=/scratch/go.env GITHUB_PATH=/scratch/go.path RUNNER_TEMP=/scratch bash .github/scripts/go-install-archive.sh go.work
 set -a; . /scratch/go.env; set +a
 export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off
 go -C tools build -o /scratch/models ./models/cmd/models

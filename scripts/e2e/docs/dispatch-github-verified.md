@@ -21,7 +21,7 @@ Needs:
 - a user other than root, such as the image's `pwuser` (uid 1001), which CI's container jobs run as:
   `initdb` refuses root, and the run and the browser harness both run it
 
-- `go` on `PATH`, a binary and not a shim that reads the caller's `HOME`; the version `packages/envoy/go.mod` names at the Dispatch commit, or a `go` whose `GOTOOLCHAIN` fetches it
+- `go` on `PATH`, a binary and not a shim that reads the caller's `HOME`; the version the root `go.work` names at the Dispatch commit, or a `go` whose `GOTOOLCHAIN` fetches it
 
 - `bun` on `PATH`, a binary too, at the version `.bun-version` pins at the Dispatch commit: the `toolchain` step fails on any other
 

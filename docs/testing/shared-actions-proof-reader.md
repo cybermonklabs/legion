@@ -147,7 +147,7 @@ A window invocation adds `-f reading=true`.
 This command is a route, not authorization to dispatch it.
 The provider refuses live `proof` outside its main-only Actions workflow.
 Only the read step receives `GH_TOKEN` and `GITHUB_TOKEN`, both from that job's `github.token`.
-Checkout persists no credentials; setup-go uses `tools/go.mod`, the `go.dev` download base, an empty token and no setup cache.
+Checkout persists no credentials; setup-go uses the root `go.work`, the `go.dev` download base, an empty token and no setup cache.
 The job requires Python 3 and PyYAML and builds the single native reader once.
 
 ### The provider identity a proof enforces

@@ -11,7 +11,7 @@
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
 #
-# It holds two more rules, each about one action's inputs. Every step that uses actions/setup-go
+# It holds three more rules, each about one action's inputs. Every step that uses actions/setup-go
 # carries `go-download-base-url: https://go.dev/dl` and `token: ''` under `with:`. Without them,
 # setup-go reads its list of Go versions through the GitHub REST API (a tree and a blob of
 # actions/go-versions, two calls) with the job's GITHUB_TOKEN. Every workflow run of this
@@ -22,6 +22,15 @@
 # URL, setup-go lists the versions and downloads Go from go.dev and makes no GitHub API call. The
 # empty token is needed too: setup-go sends its token with every download, so with the base URL
 # alone the job's GITHUB_TOKEN would go to go.dev.
+#
+# Every actions/setup-go step reads Go's version from go.work at the repository root, the one file
+# that names Go for this repository: MODULE.bazel's go_sdk reads it too, so CI and Bazel build with
+# one Go, and each module's go.mod keeps its go line as that module's language version. A
+# workflow's step sets `go-version-file: go.work`. A composite action's sets
+# `${{ github.action_path }}/` and the path from its own directory to that file: a relative path in
+# a composite action reads the caller's checkout, which is another repository's when another
+# repository calls the action. The step sets no `go-version`, which setup-go reads in place of the
+# file. Any other expression is refused, since the check cannot tell which file it names.
 #
 # Every docker/setup-buildx-action step carries `cleanup: false` under `with:`.
 # The check accepts YAML 1.2 false literals and the strings 'false', 'False' and 'FALSE',
@@ -49,6 +58,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 python3 <<'PY'
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -116,15 +126,19 @@ targets = [
 ]
 
 problems: list[str] = []
-# The setup-go rule's refusals, apart from the pin refusals so the summary counts each kind, and
-# the number of setup-go steps read, so a pass says how many it held to the rule.
+# The setup-go rules' refusals, apart from the pin refusals so the summary counts each kind, and
+# the number of setup-go steps read, so a pass says how many it held to the rules.
 setup_go_problems: list[str] = []
+go_work_problems: list[str] = []
 setup_go_steps = 0
-# The action the second rule is about, and the two inputs it must carry, as the header says.
+# The action the second and third rules are about, the two inputs the second requires, and the
+# file the third requires, with the one expression it resolves, as the header says.
 SETUP_GO = "actions/setup-go"
 GO_DEV = "https://go.dev/dl"
+GO_WORK = "go.work"
+ACTION_PATH = re.compile(r"\$\{\{\s*github\.action_path\s*\}\}/(.*)", re.IGNORECASE | re.DOTALL)
 # The buildx rule's refusals and the number of buildx steps read, kept apart the same way, and the
-# action that third rule is about, which must carry cleanup: false, as the header says.
+# action that fourth rule is about, which must carry cleanup: false, as the header says.
 buildx_problems: list[str] = []
 buildx_steps = 0
 BUILDX = "docker/setup-buildx-action"
@@ -159,9 +173,36 @@ def uses_action(uses: object, action: str) -> bool:
     return isinstance(uses, str) and uses.split("@", 1)[0].strip().lower() == action
 
 
-def check_setup_go(path: Path, step: Mapping) -> None:
-    """A step of actions/setup-go reads Go from go.dev and sends no token. The input values are not
-    printed: a YAML value can hold a newline, which would start a workflow command of its own."""
+def go_work_problem(path: Path, inputs: dict, composite: bool) -> tuple[str | None, str] | None:
+    """What keeps a setup-go step from reading Go's version from the root go.work, with the input
+    whose line the refusal names (None where the input is missing), or None. <composite> is whether
+    <path> is a composite action, whose ${{ github.action_path }} is <path>'s directory."""
+    if inputs.get("go-version") not in (None, ""):
+        return "go-version", "sets go-version, which setup-go reads in place of go-version-file"
+    value = inputs.get("go-version-file")
+    if value in (None, ""):
+        return None, "sets no go-version-file under with:"
+    value = str(value)
+    if composite:
+        match = ACTION_PATH.fullmatch(value)
+        if match is not None:
+            value = posixpath.join(path.parent.as_posix(), match.group(1))
+        elif "${{" not in value:
+            return (
+                "go-version-file",
+                "sets go-version-file to a path that does not start with ${{ github.action_path }}",
+            )
+    if "${{" in value:
+        return "go-version-file", "sets go-version-file to an expression this check cannot resolve"
+    if posixpath.normpath(value) != GO_WORK:
+        return "go-version-file", "sets go-version-file to a file other than the root go.work"
+    return None
+
+
+def check_setup_go(path: Path, step: Mapping, composite: bool) -> None:
+    """A step of actions/setup-go reads Go from go.dev, sends no token and reads Go's version from
+    the root go.work. The input values are not printed: a YAML value can hold a newline, which
+    would start a workflow command of its own."""
     global setup_go_steps
     uses = step["uses"]
     if not uses_action(uses, SETUP_GO):
@@ -169,7 +210,8 @@ def check_setup_go(path: Path, step: Mapping) -> None:
     setup_go_steps += 1
     inputs = step.get("with")
     if not isinstance(inputs, Mapping):
-        inputs = {}
+        inputs = Mapping()
+        inputs.lines = {}
     missing = []
     if inputs.get("go-download-base-url") != GO_DEV:
         missing.append(f"go-download-base-url: {GO_DEV}")
@@ -182,6 +224,17 @@ def check_setup_go(path: Path, step: Mapping) -> None:
             f"GITHUB_TOKEN, from the one budget of 15,000 calls an hour every workflow run of this "
             f"repository draws on. With go-download-base-url: {GO_DEV} and token: '' it lists and "
             f"downloads Go from go.dev, makes no GitHub API call and sends no token there"
+        )
+    problem = go_work_problem(path, inputs, composite)
+    if problem is not None:
+        key, what = problem
+        line = inputs.lines.get(key) if key is not None else step.lines.get("uses", 0)
+        go_work_problems.append(
+            f"{path}:{line}: '{uses}' {what}, so it can install a Go other than the one the root "
+            f"go.work names, which Bazel's go_sdk builds with too. A workflow's step sets "
+            f"go-version-file: go.work, and a composite action's sets "
+            f"${{{{ github.action_path }}}}/ and the path from its directory to the root go.work, "
+            f"since a relative path there reads the caller's checkout"
         )
 
 
@@ -215,7 +268,7 @@ def walk_steps(path: Path, steps: object, job: str | None = None) -> None:
     for step in steps:
         if isinstance(step, Mapping) and "uses" in step:
             check_uses(path, step.lines.get("uses", 0), step["uses"])
-            check_setup_go(path, step)
+            check_setup_go(path, step, job is None)
             check_buildx(path, job, step)
 
 
@@ -244,20 +297,21 @@ for path in targets:
             check_uses(path, job.lines.get("uses", 0), job["uses"])
         walk_steps(path, job.get("steps"), str(job_id))
 
-if problems or setup_go_problems or buildx_problems:
-    for problem in problems + setup_go_problems + buildx_problems:
+if problems or setup_go_problems or go_work_problems or buildx_problems:
+    for problem in problems + setup_go_problems + go_work_problems + buildx_problems:
         print(f"::error::{problem}")
     print(
         f"{len(problems)} remote action(s) not pinned to a commit SHA, "
         f"{len(setup_go_problems)} of {setup_go_steps} {SETUP_GO} step(s) not reading Go from "
-        f"go.dev, and {len(buildx_problems)} of {buildx_steps} {BUILDX} step(s) not setting "
-        f"cleanup: false",
+        f"go.dev, {len(go_work_problems)} of {setup_go_steps} {SETUP_GO} step(s) not reading Go's "
+        f"version from go.work, and {len(buildx_problems)} of {buildx_steps} {BUILDX} step(s) not "
+        f"setting cleanup: false",
         file=sys.stderr,
     )
     sys.exit(1)
 
 setup_go_summary = (
-    f"all {setup_go_steps} {SETUP_GO} steps read Go from go.dev"
+    f"all {setup_go_steps} {SETUP_GO} steps read Go from go.dev and its version from go.work"
     if setup_go_steps
     else f"no step uses {SETUP_GO}"
 )

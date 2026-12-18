@@ -24,7 +24,8 @@ _TREE_CHECKS = {
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin"
     "check_ci_tools": ["check-ci-tools.sh"],
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
-    # go.dev, and every buildx step skips the builder's teardown"
+    # go.dev and its version from the root go.work, and every buildx step skips the builder's
+    # teardown"
     "check_action_pins": ["check-action-pins.sh"],
     # "Check every fireEvent call of the Dispatch suite carries its own reason"
     "check_fireevent_reasons": ["check-fireevent-reasons.sh"],

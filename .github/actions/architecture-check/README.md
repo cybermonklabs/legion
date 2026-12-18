@@ -48,10 +48,10 @@ So a note set that the action accepts is a note set that the server accepts, exc
 
 - `go`: `setup-go` or `path`, used only when `binary` is empty.
   The default is `setup-go`.
-  With `setup-go`, the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
+  With `setup-go`, the action installs the Go version that the root `go.work` of this repository names, with `actions/setup-go`.
   With `path`, the action uses the Go already on `PATH` and does not install Go.
-  It refuses when the release of the Go on `PATH` differs from the release `packages/envoy/go.mod` names: the `toolchain` line if present, else the `go` line, compared with `go env GOVERSION`.
-  The refusal names both releases and says to install `go.mod`'s release before the action.
+  It refuses when the release of the Go on `PATH` differs from the release that `go.work` names: the `toolchain` line if present, else the `go` line, compared with `go env GOVERSION`.
+  The refusal names both releases and says to install `go.work`'s release before the action.
   Any other value stops the action with exit 2 and a line that names the input.
   GitHub compares the input without regard to case, so `Path` acts as `path`.
 
@@ -142,15 +142,15 @@ That is one more reason to run the action in a job of its own, beside the reason
 
 ## The Go toolchain
 
-With no `binary` input and `go: setup-go` (the defaults), the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
+With no `binary` input and `go: setup-go` (the defaults), the action installs the Go version that the root `go.work` of this repository names, with `actions/setup-go`.
 That action adds this Go to `PATH` and sets `GOTOOLCHAIN=local` for the rest of the caller's job.
 When it has added the Go `bin`, it also adds `$(go env GOPATH)/bin` to `PATH`.
 The runner puts each new entry at the start of `PATH`, so this Go comes before a Go that an earlier step added, and `$(go env GOPATH)/bin` (by default `~/go/bin`) comes before the Go `bin` for the rest of the job.
 In `actions/setup-go` at commit `b7ad1dad31e06c5925ef5d2fc7ad053ef454303e`, `addBinToPath` calls `core.addPath` on `<GOPATH>/bin` after the install added `<installDir>/bin` ([`src/main.ts`](https://github.com/actions/setup-go/blob/b7ad1dad31e06c5925ef5d2fc7ad053ef454303e/src/main.ts)).
 
 With no `binary` input and `go: path`, the action uses the Go already on `PATH` and installs no Go.
-It refuses when the release of that Go differs from the release `packages/envoy/go.mod` names: the `toolchain` line if present, else the `go` line, compared with `go env GOVERSION`.
-The refusal names both releases and says to install `go.mod`'s release before the action.
+It refuses when the release of that Go differs from the release that the root `go.work` of this repository names: the `toolchain` line if present, else the `go` line, compared with `go env GOVERSION`.
+The refusal names both releases and says to install `go.work`'s release before the action.
 A caller sets `go: path` when it has already installed a checked Go, for example with a digest-verified download, and wants the action to use that Go rather than installing another.
 
 With `binary`, the caller supplies the executable and the action needs no Go.

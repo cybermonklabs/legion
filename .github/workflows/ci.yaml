@@ -222,7 +222,7 @@ jobs:
       # where this job runs them.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/daemon/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -359,7 +359,7 @@ jobs:
         continue-on-error: true
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/daemon/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -542,7 +542,7 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -761,7 +761,7 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

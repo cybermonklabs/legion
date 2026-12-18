@@ -441,7 +441,7 @@ go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive 
 
 Replace `<the build namespace>` with your build namespace before submitting the Job.
 The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
-It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
+It fetches the specified commit, installs the Go version named in that commit's root `go.work` after checking the archive against Go's published SHA-256, and builds the command.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.

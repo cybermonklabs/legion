@@ -10,16 +10,14 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/../../scripts/test-lib.sh"
 
-gomod_go() {
+gowork_go() {
   mkdir -p "$1/.github/actions/architecture-check"
-  mkdir -p "$1/packages/envoy"
-  printf 'module example\n\ngo %s\n' "$2" > "$1/packages/envoy/go.mod"
+  printf 'go %s\n\nuse ./packages/envoy\n' "$2" > "$1/go.work"
 }
 
-gomod_toolchain() {
+gowork_toolchain() {
   mkdir -p "$1/.github/actions/architecture-check"
-  mkdir -p "$1/packages/envoy"
-  printf 'module example\n\ngo %s\n\ntoolchain go%s\n' "$2" "$3" > "$1/packages/envoy/go.mod"
+  printf 'go %s\n\ntoolchain go%s\n\nuse ./packages/envoy\n' "$2" "$3" > "$1/go.work"
 }
 
 standin_go() {
@@ -54,36 +52,57 @@ SCRIPT
   chmod +x "$1/bin/go"
 }
 
-echo "case: the Go on PATH matches go.mod's go line"
+echo "case: the Go on PATH matches go.work's go line"
 d="$work/match"
-gomod_go "$d" "1.27.3"
+gowork_go "$d" "1.27.3"
 standin_go "$d" "go1.27.3"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: the Go on PATH differs from go.mod's go line"
+echo "case: the Go on PATH differs from go.work's go line"
 d="$work/mismatch"
-gomod_go "$d" "1.27.3"
+gowork_go "$d" "1.27.3"
 standin_go "$d" "go1.26.0"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the Go on PATH" "$(contains "$out" 'go1.26.0')"
-check "names the go.mod release" "$(contains "$out" 'go1.27.3')"
-check "says to install the go.mod release" "$(contains "$out" 'install go1.27.3 before the action')"
+check "names the go.work release" "$(contains "$out" 'go1.27.3')"
+check "names go.work as its source" "$(contains "$out" 'go.work names go1.27.3')"
+check "says to install the go.work release" "$(contains "$out" 'install go1.27.3 before the action')"
 
-echo "case: go.mod has a toolchain line and the Go on PATH matches it"
+echo "case: a module's go.mod names an older language version, and go.work's release still decides"
+d="$work/module-language-version"
+gowork_go "$d" "1.27.3"
+mkdir -p "$d/packages/envoy"
+printf 'module example\n\ngo 1.26.0\n' > "$d/packages/envoy/go.mod"
+standin_go "$d" "go1.27.3"
+out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
+  bash "$check_script" go-path 2>&1) && status=0 || status=$?
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a tree with no go.work at its root is refused"
+d="$work/no-go-work"
+mkdir -p "$d/.github/actions/architecture-check" "$d/packages/envoy"
+printf 'module example\n\ngo 1.27.3\n' > "$d/packages/envoy/go.mod"
+standin_go "$d" "go1.27.3"
+out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
+  bash "$check_script" go-path 2>&1) && status=0 || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "names the missing go.work" "$(contains "$out" 'go.work not found')"
+
+echo "case: go.work has a toolchain line and the Go on PATH matches it"
 d="$work/toolchain-match"
-gomod_toolchain "$d" "1.27.0" "1.27.3"
+gowork_toolchain "$d" "1.27.0" "1.27.3"
 standin_go "$d" "go1.27.3"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
 check "exits 0 when Go matches the toolchain line" "$(is "$status" 0)"
 
-echo "case: go.mod has a toolchain line and the Go on PATH matches the go line, not the toolchain"
+echo "case: go.work has a toolchain line and the Go on PATH matches the go line, not the toolchain"
 d="$work/toolchain-mismatch"
-gomod_toolchain "$d" "1.27.0" "1.27.3"
+gowork_toolchain "$d" "1.27.0" "1.27.3"
 standin_go "$d" "go1.27.0"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
@@ -93,7 +112,7 @@ check "says to install the toolchain release" "$(contains "$out" 'install go1.27
 
 echo "case: the caller's GOTOOLCHAIN/GOWORK/GOENV cannot change the version"
 d="$work/env-pinned"
-gomod_go "$d" "1.27.3"
+gowork_go "$d" "1.27.3"
 standin_go_env "$d" "go1.27.3" "go1.28.0"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
@@ -105,7 +124,7 @@ check "still exits 0 even when the caller sets GOTOOLCHAIN=auto" "$(is "$status"
 
 echo "case: a go line without a patch number is refused"
 d="$work/no-patch"
-gomod_go "$d" "1.27"
+gowork_go "$d" "1.27"
 standin_go "$d" "go1.27.0"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?

@@ -3,8 +3,8 @@ description: >-
   Checks a repository's Dispatch spec files by the rules of package specgraph: which entries of the
   directory are spec files, how large one may be, and whether the tree of statements, checks,
   components and terms they hold is valid. Unless given a binary, it builds packages/envoy's
-  spec-check command from this repository, with the Go that packages/envoy/go.mod names, and runs
-  `spec-check tree` over a directory of the caller's checkout.
+  spec-check command from this repository, with the Go that this repository's go.work names, and
+  runs `spec-check tree` over a directory of the caller's checkout.
 
   Other repositories call it, pinned by a full commit SHA, in a job without `container:`. Its
   README.md says why, and gives the inputs, the output, the exit statuses and a job to copy.
@@ -39,14 +39,14 @@ runs:
   using: composite
   steps:
     # The runner fetches this whole repository for the action, and github.action_path is
-    # .github/actions/spec-check inside it, so the version comes from this repository's
-    # packages/envoy/go.mod and never from the caller's tree.
+    # .github/actions/spec-check inside it, so the version comes from this repository's go.work and
+    # never from the caller's tree.
     - id: setup-go
-      name: Install the Go that packages/envoy/go.mod names
+      name: Install the Go that go.work names
       if: inputs.binary == ''
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        go-version-file: ${{ github.action_path }}/../../../packages/envoy/go.mod
+        go-version-file: ${{ github.action_path }}/../../../go.work
         go-download-base-url: https://go.dev/dl
         token: ''
         cache: false

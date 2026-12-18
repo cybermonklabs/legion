@@ -108,7 +108,7 @@ The driver waits at most 2 hours for the build Job and 4 hours for the browser J
 
 The Jobs install Bun and Go as CI does, with the measured checkout's own scripts.
 Bun is the version its `.bun-version` locks, fetched by `ci_tools_fetch_fallback` of its `.github/scripts/ci-tools.sh`, which refuses a binary whose digest is not its `.github/ci-tools.yaml` row's.
-Go is the version its `packages/envoy/go.mod` names, `toolchain` line first, installed by its `.github/scripts/go-install-archive.sh`.
+Go is the version its root `go.work` names, `toolchain` line first, installed by its `.github/scripts/go-install-archive.sh`.
 
 ## What it writes
 
