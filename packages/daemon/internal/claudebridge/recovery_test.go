@@ -1248,6 +1248,52 @@ func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt
 	handedInOrder(t, r)
 }
 
+// Only the lines that waited with a restart's owed Send wait for its decision. A Send the journal
+// proves new that comes once a read of the native transcript has loaded the restored transcript,
+// while the read that decides the owed Send still fails, goes to Claude Code at once, as any line
+// the journal proves new goes past the owed Send at its bound; the owed Send stays owed, and the
+// line that waited with it stays held, until a read of the restored transcript decides the owed
+// Send. Then the owed Send is handed over once more and the line that waited after it, each once,
+// and the new Send is not handed over again. A build that holds the new Send with the waiting
+// lines hands it over only after that read.
+func TestANewSendGoesPastARestartsOwedSendWhileWhatWaitedWithItStaysHeld(t *testing.T) {
+	var subagent string
+	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
+		// A directory where a subagent file goes fails each read of the restored transcript, which
+		// reads the subagent files, and no read of the native transcript, which does not.
+		subagent = sidechainFile(config)
+		if err := os.MkdirAll(subagent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.RemoveAll(sibling); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(unreadBound + 2*rereadDelay)
+	r.logged("bytes of the native transcript in")
+	// The read of the restored transcript that read starts fails on the subagent file.
+	r.owedReadEnds(6, true)
+	later := r.dialInbox()
+	later.writeLine(publishedSend("later", otherUUID, "dispatch-later", time.Now().Add(time.Minute)))
+	within(t, r, "the new Send handed over past the owed Send", func() bool { return r.writes(otherUUID) == 1 })
+	r.stepEnds()
+	if n := r.writes(dispatchUUID) + r.writes(oldSendUUID); n != 0 || strings.Contains(r.log.String(), "a read of the restored transcript succeeded") {
+		t.Fatalf("the owed Send was decided, or the line that waited with it handed over, while the read of the restored transcript failed:\n%s", claudeRead(r.recorded()))
+	}
+	if err := os.RemoveAll(subagent); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(2*unreadBound + rereadDelay)
+	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+	within(t, r, "the Send that waited with it handed over", func() bool { return r.writes(oldSendUUID) == 1 })
+	r.stepEnds()
+	r.quiet()
+	handedInOrder(t, r)
+	if n := r.writes(otherUUID); n != 1 {
+		t.Fatalf("Claude Code read the new Send %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
 // A restart's owed Send lets no later Send past it without the read of the restored transcript
 // where the first-start rule may need that read: the journal holds no earlier start's record of
 // such a read, so a hand-over before this start's read would make this run's rows the rule's at
