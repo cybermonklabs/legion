@@ -17,23 +17,47 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-/** One `log/slog` text line: its message and every other field, quotes taken off. */
+/** One line of the server's log: its message and every other field as text, quotes taken off. */
 export interface ServerLine {
   readonly line: string;
   readonly msg: string;
   readonly fields: Readonly<Record<string, string>>;
+  /** Whether the line's time is the instant itself (the JSON form) rather than a bucket of its
+   *  last digit (the text form, whose handler floors the time to milliseconds). */
+  readonly exactTime: boolean;
 }
 
-/** The fields of a `log/slog` text handler line (`key=value`, a value with a space quoted as Go
- *  quotes it), or undefined for a line that is no such record. */
+/** The fields of a server log line in either form it takes: one JSON object of
+ *  `logging.NewCloudHandler` (`message`, a string member as it is and any other as its JSON
+ *  text), or a `log/slog` text handler line (`msg`, `key=value`, a value with a space quoted as Go
+ *  quotes it), which a pinned earlier build writes (a two-process run's B). Undefined for a line
+ *  that is no such record. */
 export function parseServerLine(line: string): ServerLine | undefined {
+  if (line.startsWith("{")) return parseJSONServerLine(line);
   const fields: Record<string, string> = {};
   const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
   for (const [, key, raw] of line.matchAll(field)) {
     fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
   }
   if (fields.time === undefined || fields.msg === undefined) return undefined;
-  return { fields, line, msg: fields.msg };
+  return { exactTime: false, fields, line, msg: fields.msg };
+}
+
+function parseJSONServerLine(line: string): ServerLine | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const fields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    fields[key] = typeof value === "string" ? value : JSON.stringify(value);
+  }
+  const { message, time } = parsed as Record<string, unknown>;
+  if (typeof time !== "string" || typeof message !== "string") return undefined;
+  return { exactTime: true, fields, line, msg: message };
 }
 
 interface OwedEvent {
@@ -184,15 +208,16 @@ function serverLines(log: string): (ServerLine & { lineNumber: number })[] {
   });
 }
 
-function timestampInterval(time: string): Interval | undefined {
+function timestampInterval(time: string, exact: boolean): Interval | undefined {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(time);
   if (match === null) return undefined;
   const [, seconds, fraction = "", zone] = match;
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
-  // slog truncates its timestamp: a millisecond label is a bucket, not an exact instant.
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
-  return { end: start + 10n ** BigInt(9 - fraction.length), start };
+  // The text handler truncates its timestamp: a millisecond label is a bucket, not an exact
+  // instant. The JSON form writes the instant to the nanosecond.
+  return { end: start + (exact ? 1n : 10n ** BigInt(9 - fraction.length)), start };
 }
 
 function requestInterval(read: OwedRead): Interval | undefined {
@@ -310,7 +335,7 @@ export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
   }
   const obligations = [...pending.values()];
   for (const line of serverLines(log)) {
-    const time = timestampInterval(line.fields.time);
+    const time = timestampInterval(line.fields.time, line.exactTime);
     const record: MatchedRecord = {
       line: line.line,
       lineNumber: line.lineNumber,
@@ -419,10 +444,10 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
           const interval = read === undefined ? undefined : requestInterval(read);
           const node = read?.node;
           const owedSomewhere = owing.has(`${message}\n${node}`);
-          const logged = lines.filter(({ fields, msg }) => {
+          const logged = lines.filter(({ exactTime, fields, msg }) => {
             if (msg !== message || fields.node !== node) return false;
             if (!owedSomewhere) return true;
-            const time = timestampInterval(fields.time);
+            const time = timestampInterval(fields.time, exactTime);
             return interval === undefined || time === undefined || overlaps(time, interval);
           });
           absent.push({

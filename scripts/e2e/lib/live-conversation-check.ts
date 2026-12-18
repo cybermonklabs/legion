@@ -1154,18 +1154,74 @@ export class MainReference {
   }
 }
 
+/** One line of Dispatch's log: its severity, its message and its other fields. */
+export interface DispatchLogLine {
+  /** The line's level by Cloud Logging's name: DEBUG, INFO, WARNING or ERROR. */
+  readonly severity: string;
+  readonly message: string;
+  /** Every other field: a JSON line's values as JSON gives them, a text line's as strings. */
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * A line of Dispatch's log in either form a Dispatch the rig runs writes: one JSON object of
+ * `logging.NewCloudHandler` (`severity`, `message`, then each field), or the slog text of an
+ * earlier build (`level=… msg="…" key=value`, a value with a space quoted as Go quotes it), which
+ * `--older-dispatch` runs. Undefined for any other line.
+ */
+export function dispatchLogLine(line: string): DispatchLogLine | undefined {
+  if (line.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const { severity, message, ...fields } = parsed as Record<string, unknown>;
+    if (typeof severity !== "string" || typeof message !== "string") return undefined;
+    return { fields, message, severity };
+  }
+  const fields: Record<string, string> = {};
+  for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
+    if (key === undefined || value === undefined) continue;
+    fields[key] = value.startsWith('"') ? goQuoted(value) : value;
+  }
+  const { level, msg, ...rest } = fields;
+  if (level === undefined || msg === undefined) return undefined;
+  return { fields: rest, message: msg, severity: level === "WARN" ? "WARNING" : level };
+}
+
+/** A value slog quoted as Go quotes it, unquoted; one with an escape JSON lacks keeps its text. */
+function goQuoted(value: string): string {
+  try {
+    return JSON.parse(value) as string;
+  } catch {
+    return value.slice(1, -1);
+  }
+}
+
+/** Whether `parsed` names an HTTP answer of 400 to 599 in its `status`. */
+function refusedStatus(parsed: DispatchLogLine): boolean {
+  const status = Number(parsed.fields.status);
+  return status >= 400 && status <= 599;
+}
+
 /**
  * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
- * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx.
+ * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx,
+ * in either form `dispatchLogLine` reads.
  */
 export function dispatchLogRefusals(log: string): string[] {
-  const lines = log.split("\n");
-  return lines.filter(
-    (line) =>
-      line.includes("level=ERROR") ||
-      (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
-      /\bstatus=[45]\d\d\b/.test(line)
-  );
+  return log.split("\n").filter((line) => {
+    const parsed = dispatchLogLine(line);
+    if (parsed === undefined) return false;
+    return (
+      parsed.severity === "ERROR" ||
+      (parsed.severity === "WARNING" && /agent|frame|stream/i.test(line)) ||
+      refusedStatus(parsed)
+    );
+  });
 }
 
 /** What a page recorded of its browser errors and of its history support probe, for its session. */

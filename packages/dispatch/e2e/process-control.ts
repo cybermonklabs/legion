@@ -125,18 +125,22 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
 /** The instance Dispatch `target` registered under at its last start, from the last
  *  `dispatch: registered this server process` line of its copied log (`processLogLines`). */
 function registeredInstance(target: DispatchProcess): string {
-  const registered = processLogLines(target)
-    .map((line) =>
-      /msg="dispatch: registered this server process" instance=([0-9a-f-]{36})(?:\s|$)/u.exec(line)
-    )
-    .filter((match) => match !== null)
+  const instance = processLogLines(target)
+    .flatMap((line) => {
+      const fields = processLogFields(line);
+      return fields?.message === "dispatch: registered this server process" &&
+        typeof fields.instance === "string" &&
+        /^[0-9a-f-]{36}$/u.test(fields.instance)
+        ? [fields.instance]
+        : [];
+    })
     .at(-1);
-  if (registered === undefined) {
+  if (instance === undefined) {
     throw new Error(
       `Dispatch ${target.toUpperCase()} logged no registration, so its registry row cannot be named`
     );
   }
-  return registered[1] as string;
+  return instance;
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
@@ -179,6 +183,22 @@ export function processLogLines(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
+  }
+}
+
+/** The fields of one line of `processLogLines`: the JSON object of `logging.NewCloudHandler` that
+ *  this tree's server writes for each log line, or undefined for any other line. A row reads the
+ *  lines of a process that runs this tree's build; a process given another `binary` writes them
+ *  in the form of its own build. */
+export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
+  if (!line.startsWith("{")) return undefined;
+  try {
+    const fields: unknown = JSON.parse(line);
+    return typeof fields === "object" && fields !== null && !Array.isArray(fields)
+      ? (fields as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
   }
 }
 

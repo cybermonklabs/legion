@@ -6,6 +6,7 @@ import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversatio
 import {
   type Check,
   checkPhase,
+  dispatchLogLine,
   dispatchLogRefusals,
   type HistoryProbeRecord,
   historyProbeExcused,
@@ -1036,11 +1037,13 @@ export function oldPluginRefusals(
   if (!referenceRun || !historyProbeExcused(page)) return refused;
   let excused = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   const session = encodeURIComponent(page.session);
+  const probePaths = [1, 2].map((version) => `/api/v${version}/agents/${session}/stream/history`);
   return refused.filter((line) => {
+    const fields = dispatchLogLine(line)?.fields;
     const probe =
-      [1, 2].some((version) =>
-        line.includes(` path=/api/v${version}/agents/${session}/stream/history `)
-      ) && /\bstatus=409\b/.test(line);
+      typeof fields?.path === "string" &&
+      probePaths.includes(fields.path) &&
+      Number(fields.status) === 409;
     if (!probe || excused === 0) return true;
     excused--;
     return false;

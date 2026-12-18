@@ -1519,24 +1519,30 @@ async function oldPage(proof: Proof): Promise<void> {
   );
 }
 
+/** The stop lines each Dispatch of the rig wrote, all three this checkout's build (`$work/dispatch`). */
 function routeStopLines(proof: Proof): string[] {
   return ["dispatch", "old_dispatch", "no_responder_dispatch"].flatMap((name) => {
     const file = `${proof.rig.evidence}/logs/${name}.log`;
     return existsSync(file)
       ? readFileSync(file, "utf8")
           .split("\n")
-          .filter((line) => line.includes('msg="dispatch: agent stop"'))
+          .filter((line) => stopLogFields(line)?.message === "dispatch: agent stop")
       : [];
   });
 }
 
-function stopLogFields(line: string): Record<string, string> {
-  return Object.fromEntries(
-    Array.from(line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/g), ([, key, value]) => [
-      key,
-      value?.startsWith('"') ? JSON.parse(value) : value,
-    ])
-  );
+/** A line of Dispatch's log, one JSON object of `logging.NewCloudHandler`, or undefined for any
+ *  other line. */
+function stopLogFields(line: string): Record<string, unknown> | undefined {
+  if (!line.startsWith("{")) return undefined;
+  try {
+    const fields: unknown = JSON.parse(line);
+    return typeof fields === "object" && fields !== null && !Array.isArray(fields)
+      ? (fields as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function noResponderPage(proof: Proof, control = false): Promise<void> {
@@ -1576,7 +1582,7 @@ async function noResponderPage(proof: Proof, control = false): Promise<void> {
       routeStopLines(proof).find((line) => {
         const fields = stopLogFields(line);
         return (
-          fields.session_id === host.id &&
+          fields?.session_id === host.id &&
           fields.turn_id === turn.id &&
           fields.outcome === "no_answer" &&
           fields.cause === "no_responder"
@@ -1684,7 +1690,7 @@ async function logLines(proof: Proof): Promise<void> {
   for (const row of proof.stopLogs) {
     const i = remaining.findIndex(
       (observed) =>
-        observed.session_id === row.session_id &&
+        observed?.session_id === row.session_id &&
         observed.turn_id === row.turn_id &&
         observed.outcome === row.outcome &&
         observed.person === row.person
@@ -1697,17 +1703,18 @@ async function logLines(proof: Proof): Promise<void> {
       ...row,
     })) {
       expect(
-        observed?.[key] === String(expected),
+        observed?.[key] === expected,
         `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${observed?.[key]}`
       );
     }
     expect(
-      observed?.level === "INFO" &&
+      observed?.severity === "INFO" &&
         observed.acting_session === "" &&
         Boolean(observed.session_plugin_version) &&
-        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every((field) =>
-          /^\d+$/.test(observed[field] ?? "")
-        ),
+        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every((field) => {
+          const value = observed[field];
+          return typeof value === "number" && Number.isInteger(value) && value >= 0;
+        }),
       `incomplete stop log fields: ${JSON.stringify(observed)}`
     );
     expect(

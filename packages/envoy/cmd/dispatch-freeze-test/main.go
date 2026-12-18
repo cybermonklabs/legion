@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -546,7 +547,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			say("stage=%s/%s/readiness port-discovered", which, label)
 		}
 		if !listening {
-			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+			if !slices.ContainsFunc(logtest.ServerLinesEitherForm(logs()), isListeningLine) {
 				return false, nil
 			}
 			say("stage=%s/%s/readiness listening", which, label)
@@ -570,3 +571,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
+
+// isListeningLine is whether line is the one a server writes once it serves. The seed control's
+// build of main (--main-binary) can write it in slog's text form, so start reads both forms.
+func isListeningLine(line logtest.Line) bool { return line.Message == "dispatch: listening" }

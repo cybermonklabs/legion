@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 )
 
 // loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
-// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
-// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
+// step's dispatch.log: the one line each served request writes, "dispatch: request"
+// (internal/dispatch/accesslog, recorder.write), in either form the server writes: one JSON object,
+// as cmd/dispatch installs logging.NewCloudHandler, or slog's text form, which a build before it
+// writes (run-step.sh's --dispatch-commit, a cluster's image).
 //
 //	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
 //	  [--scheduled <summary.json>]
@@ -49,10 +52,13 @@ const (
 	slowRequestMs     = 1000
 )
 
-// requestLineMarker is the request line's msg field, quotes and all, so that a message that starts
-// with the same words (the previous-shared-token warning, "dispatch: request closed by its client")
-// is no request line.
-const requestLineMarker = `msg="dispatch: request"`
+// requestLineMessage is the request line's message, whole, so that a message that starts with the
+// same words (the previous-shared-token warning, "dispatch: request closed by its client") is no
+// request line.
+const requestLineMessage = "dispatch: request"
+
+// requestLineMarker is the request line's msg field in slog's text form, quotes and all.
+const requestLineMarker = `msg="` + requestLineMessage + `"`
 
 // routeKey is a request line's method and route pattern, which the reduction groups by.
 type routeKey struct{ method, route string }
@@ -68,8 +74,15 @@ type requestLine struct {
 	dbMs      int64
 }
 
-// isRequestLine reports whether line carries the request line's msg field whole.
+// isRequestLine reports whether line is a request line: a JSON object whose message is the
+// request line's, or a text line that carries the request line's msg field whole.
 func isRequestLine(line string) bool {
+	if strings.HasPrefix(line, "{") {
+		var head struct {
+			Message string `json:"message"`
+		}
+		return json.Unmarshal([]byte(line), &head) == nil && head.Message == requestLineMessage
+	}
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
 		if i < 0 {
@@ -83,9 +96,14 @@ func isRequestLine(line string) bool {
 	}
 }
 
-// eachField calls fn with each key=value field of a line slog's text handler wrote: a value is
-// bare up to the next space, or quoted as strconv.Quote quotes it, and then passed still quoted.
+// eachField calls fn with each field of a request line: each member of a JSON object, its value a
+// string's text or, for any other value, its JSON text, passed unquoted; or each key=value field
+// of a line slog's text handler wrote, a value bare up to the next space, or quoted as
+// strconv.Quote quotes it and then passed still quoted.
 func eachField(line string, fn func(key, value string, quoted bool) error) error {
+	if strings.HasPrefix(line, "{") {
+		return eachJSONField(line, fn)
+	}
 	rest := strings.TrimSpace(line)
 	for rest != "" {
 		eq := strings.IndexByte(rest, '=')
@@ -112,6 +130,25 @@ func eachField(line string, fn func(key, value string, quoted bool) error) error
 			return err
 		}
 		rest = strings.TrimLeft(rest, " ")
+	}
+	return nil
+}
+
+func eachJSONField(line string, fn func(key, value string, quoted bool) error) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &members); err != nil {
+		return fmt.Errorf("not one JSON object: %w", err)
+	}
+	for _, key := range slices.Sorted(maps.Keys(members)) {
+		value := string(members[key])
+		if strings.HasPrefix(value, `"`) {
+			if err := json.Unmarshal(members[key], &value); err != nil {
+				return fmt.Errorf("field %s: %w", key, err)
+			}
+		}
+		if err := fn(key, value, false); err != nil {
+			return err
+		}
 	}
 	return nil
 }

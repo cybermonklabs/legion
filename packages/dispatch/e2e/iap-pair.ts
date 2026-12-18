@@ -132,7 +132,9 @@ export async function startIapPair(
     deployed: false,
     health: "/healthz",
     heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_SERVER_PORT" },
-    report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+    // The IAP entry is this tree's cmd/dispatch test binary, which logs each line as one JSON
+    // object of logging.NewCloudHandler.
+    report: /"message":"dispatch: listening","addr":"127\.0\.0\.1:(\d+)"/,
   } as const;
   const listeners: HarnessListener[] = [
     {
