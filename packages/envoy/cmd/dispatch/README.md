@@ -6190,6 +6190,7 @@ A key migration (`<version>_rls_key_<table>.up.sql`) that adds a foreign key to 
 Requests take `issues` and its children in both orders (an issue create writes the issue and then its children; a handoff inserts its row and then its event updates the issue), so no order rules out a cycle with the migration.
 The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration the side that gives up, with `55P03` and nothing applied, as `0066` does: the request goes on, and the runner tries the migration again within its retry budget.
 It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
+The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
 
 ### Migration guardrails
 

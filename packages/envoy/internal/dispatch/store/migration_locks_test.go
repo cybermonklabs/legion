@@ -35,13 +35,14 @@ import (
 // keys from <t> added not valid, whose column add takes ACCESS EXCLUSIVE on t for a catalog write.
 // The admission is safe because it is one table per migration: such a migration holds no other
 // table's ACCESS EXCLUSIVE lock while it waits, it waits for its parent before it takes its own
-// table's lock, and where it waits for its parent its own 500 ms bound, shorter than Postgres's
-// deadlock_timeout, makes it the side that gives up in any cycle with a request that takes the two
-// tables in the other order (readKeyMigration). The runner bounds each other wait by
-// pgmigrate.LockTimeout, which such a migration cannot raise, and a wait that times out is tried
-// again within the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the
-// table stalls the requests queued behind it for one bounded wait at a time and no other table's
-// requests at all, but the parent's writes for at most 500 ms. A migration of any other shape, or
+// table's lock, and its own 500 ms bound, shorter than Postgres's deadlock_timeout, which a
+// migration that adds a foreign key sets first and which bounds each of its waits, its own
+// table's included, makes it the side that gives up in any cycle with a request that takes the
+// two tables in the other order (readKeyMigration). A key migration that adds no foreign key waits
+// under pgmigrate.LockTimeout, which it cannot raise. A wait that times out is tried again within
+// the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the table stalls
+// the requests queued behind it for one bounded wait at a time and no other table's requests at
+// all, but the parent's writes for at most 500 ms. A migration of any other shape, or
 // one that names a second table, keeps the refusal. The
 // held list is this test's own rule. Each of this change's migrations that wantAboveAccessRead
 // names has an exact list of locks above ACCESS SHARE; a later migration added to migrations/
