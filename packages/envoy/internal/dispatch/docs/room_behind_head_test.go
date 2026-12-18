@@ -1780,19 +1780,8 @@ func TestAClientThatHangsUpAfterItsWriteCommitsLeavesThePublishWhole(t *testing.
 		if err := service.roomFailure(artifactID); err != nil {
 			t.Fatalf("the room failed after a client hung up: %v", err)
 		}
-		room := service.srv.GetDoc(artifactID)
-		if room == nil {
-			t.Fatal("the service holds no room after the writes")
-		}
-		if parks(room) {
-			t.Fatal("the room holds items it cannot place after the writes")
-		}
-		markdown := liveMarkdownOf(t, service, artifactID)
-		for _, paragraph := range want {
-			if !strings.Contains(markdown, paragraph) {
-				t.Fatalf("the room renders %q, want it to hold %q", markdown, paragraph)
-			}
-		}
+		requireRoomHolds(t, service, artifactID, "the service holds no room after the writes",
+			"the room holds items it cannot place after the writes", "the room", want...)
 	}
 	t.Run("at the head", func(t *testing.T) {
 		t.Parallel()
@@ -1999,19 +1988,22 @@ func loadHeldBeforeAWrite(t *testing.T, fail error) (fake *clocktest.Fake, pair 
 	return fake, pair, release, answer
 }
 
-func requireRoomLeftHoldsBoth(t *testing.T, pair processPair, which string) {
+// requireRoomHolds fails t unless service holds a room of artifactID that parks nothing and renders
+// each of want. noRoom and parked are the failures for no room and for a room holding items it
+// cannot place; room names the room in the failure to render one of want.
+func requireRoomHolds(t *testing.T, service *Service, artifactID, noRoom, parked, room string, want ...string) {
 	t.Helper()
-	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	if room == nil {
-		t.Fatalf("task A holds no room after %s", which)
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		t.Fatal(noRoom)
 	}
-	if parks(room) {
-		t.Fatal("the room holds items it cannot place")
+	if parks(live) {
+		t.Fatal(parked)
 	}
-	markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID)
-	for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
-		if !strings.Contains(markdown, want) {
-			t.Fatalf("task A's room renders %q, want it to hold %q", markdown, want)
+	markdown := liveMarkdownOf(t, service, artifactID)
+	for _, paragraph := range want {
+		if !strings.Contains(markdown, paragraph) {
+			t.Fatalf("%s renders %q, want it to hold %q", room, markdown, paragraph)
 		}
 	}
 }
@@ -2106,7 +2098,8 @@ func TestAPublishThatGivesUpOnALoadBegunAfterItsCommitLeavesThatLoadAlone(t *tes
 	if err := <-loadedAgain; err != nil {
 		t.Fatalf("the load that began after the write's commit: %v, want it left to load", err)
 	}
-	requireRoomLeftHoldsBoth(t, pair, "the load that began after the write's commit")
+	requireRoomHolds(t, pair.taskA, pair.artifactID, "task A holds no room after the load that began after the write's commit",
+		"the room holds items it cannot place", "task A's room", "Bob's paragraph.", "Agent's paragraph.")
 }
 
 // A load the publish's own wait starts keeps its context when the publish gives up waiting for it
@@ -2169,7 +2162,8 @@ func TestALoadAPublishsOwnWaitStartsOutlivesThePublishThatGivesUpOnIt(t *testing
 	if ownEnded() {
 		t.Fatal("the load the publish's own wait started had its context ended by the publish that gave up waiting for it")
 	}
-	requireRoomLeftHoldsBoth(t, pair, "the load the publish's wait started")
+	requireRoomHolds(t, pair.taskA, pair.artifactID, "task A holds no room after the load the publish's wait started",
+		"the room holds items it cannot place", "task A's room", "Bob's paragraph.", "Agent's paragraph.")
 }
 
 // A publish whose room stands at the version before its write's first reads nothing and waits for

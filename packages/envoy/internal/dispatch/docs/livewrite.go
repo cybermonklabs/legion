@@ -1174,10 +1174,11 @@ const publishCatchUpTimeout = 10 * time.Second
 // first.
 //
 // So this waits for a room still loading to finish (awaitRoomLoad). A room whose cursor stands
-// at the version before the write's first reads nothing and takes no lock: a catch-up advances the
-// cursor only once its batch is sent (catchUpLocked), so nothing at or below that version is
-// applied and unsent, and a publish that waited for the mutex there would wait, up to its bound,
-// behind a follower catch-up that has nothing to give it. A room short of that version takes the
+// at the version before the write's first reads nothing, takes no lock and asks for no pool, so a
+// closed pool fails no write such a room can take: a catch-up advances the cursor only once its
+// batch is sent (catchUpLocked), so nothing at or below that version is applied and unsent, and a
+// publish that waited for the mutex there would wait, up to its bound, behind a follower catch-up
+// that has nothing to give it. A room short of that version takes the
 // instance's catch-up mutex, which waits for a catch-up in flight to finish its broadcast, and
 // applies the rows up to that version and broadcasts them (catchUpToBase), reading the store
 // once, on the rooms pool, since writers waiting for this write's slot hold the shared pool's
