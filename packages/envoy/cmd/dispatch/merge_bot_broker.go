@@ -61,12 +61,33 @@ func (w mergeBotWriter) Grant(ctx context.Context, profile string) (brokertokens
 	return w.grants.Grant(ctx, profile)
 }
 
+// mergeBotNeedsAppKey refuses the start where a repository of the merge window is in a mode that
+// writes and app holds no private key: the window, which runs the bot, does not run without the
+// key, so such a mode would leave undone what it was set for, a drain the successes it clears
+// among them. Off and print start without the key, the window then off.
+func mergeBotNeedsAppKey(boot bootConfig, app *auth.AppConfig) error {
+	if app != nil && app.PEM != "" {
+		return nil
+	}
+	var writing []string
+	for _, repo := range boot.MergeWindowRepos {
+		if mode := boot.MergeBotModes.Of(repo); mergeBotModeProfiles(mode) != nil {
+			writing = append(writing, repo+" in "+mode+" mode")
+		}
+	}
+	if len(writing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the merge bot of %s runs only in the merge window, which needs the GitHub App private key: set the key, or set the repository's mode to off or print", strings.Join(writing, ", "))
+}
+
 // openMergeBotWriter is the merge bot's writer for repos, the repositories the merge window runs,
 // with the App client's options. Where no repository's mode writes, it is the zero writer and the
-// broker is asked nothing. Else it asks the broker once for each of its profiles and reads each
-// writing repository through it, logging `merge bot profile served` or `merge bot profile
-// refused` for each, and refuses, naming each, a profile a repository's mode needs that failed; a
-// writing mode with no broker configured is refused too.
+// broker is asked nothing. Else it asks the broker for each of its profiles and reads each writing
+// repository through it, one repository at a time, logging `merge bot profile served` or `merge
+// bot profile refused` for each repository and profile, and refuses, naming each, a profile that
+// a repository's mode needs and that failed for that repository; a writing mode with no broker
+// configured is refused too.
 func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
 	var writing []string
 	for _, repo := range repos {
@@ -86,19 +107,18 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 	if err != nil {
 		return mergeBotWriter{}, err
 	}
-	failed := broker.Probe(ctx, boot.GitHubAPIBase, writing, brokertokens.Profiles)
-	for _, profile := range brokertokens.Profiles {
-		if err, refused := failed[profile]; refused {
-			log.WarnContext(ctx, "dispatch: merge bot profile refused", "profile", profile, "repositories", writing, "error", err)
-		} else {
-			log.InfoContext(ctx, "dispatch: merge bot profile served", "profile", profile, "repositories", writing)
-		}
-	}
 	var refusals []string
 	for _, repo := range writing {
 		mode := boot.MergeBotModes.Of(repo)
-		for _, profile := range mergeBotModeProfiles(mode) {
-			if err, refused := failed[profile]; refused {
+		failed := broker.Probe(ctx, boot.GitHubAPIBase, []string{repo}, brokertokens.Profiles)
+		for _, profile := range brokertokens.Profiles {
+			err, refused := failed[profile]
+			if !refused {
+				log.InfoContext(ctx, "dispatch: merge bot profile served", "repository", repo, "profile", profile)
+				continue
+			}
+			log.WarnContext(ctx, "dispatch: merge bot profile refused", "repository", repo, "profile", profile, "error", err)
+			if slices.Contains(mergeBotModeProfiles(mode), profile) {
 				refusals = append(refusals, fmt.Sprintf("%s in %s mode needs %s: %v", repo, mode, profile, err))
 			}
 		}

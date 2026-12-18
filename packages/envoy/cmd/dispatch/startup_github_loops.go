@@ -125,6 +125,12 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
+	// against the configured list, before the switch below would only log the window off.
+	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
+		slog.Error("dispatch: start the merge bot", "error", err)
+		os.Exit(1)
+	}
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).

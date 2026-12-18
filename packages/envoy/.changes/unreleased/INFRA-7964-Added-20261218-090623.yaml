@@ -10,9 +10,10 @@ body: |-
   push carries the grant's placeholder through the airlock proxy, the conflict worker's included,
   and the bot reads the push runs and `merge-bot` runs of App 5341240 as its own. While a
   repository is in stage, drain or land mode, startup asks for each of the broker's profiles and
-  reads the repository through each, logs `merge bot profile served` or `merge bot profile
-  refused`, and refuses to start when a profile the mode needs failed, or when no broker is
-  configured.
+  reads each such repository through each, one repository at a time, logs `merge bot profile
+  served` or `merge bot profile refused` for each repository and profile, and refuses to start
+  when a profile a repository's mode needs failed for that repository, when no broker is
+  configured, or when the GitHub App's private key is missing.
 time: 2026-12-18T09:06:23Z
 custom:
     Issue: INFRA-7964

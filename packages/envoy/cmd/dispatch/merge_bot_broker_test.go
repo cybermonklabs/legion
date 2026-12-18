@@ -1,15 +1,20 @@
 package main
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -17,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // brokerBotRepo is the repository the broker's profiles write to.
@@ -107,8 +114,7 @@ func (g *brokerGitHub) last() brokerCall {
 // check carries GITHUB_DISPATCH_CHECKS's token; a squash merge or a stack merge carries
 // GITHUB_MERGE_BOT_LAND's, or its _WORKFLOWS profile's for a unit that changes a workflow file.
 // Each grant is a request that names its profile alone, from the one session of the service
-// dispatch-writer. The control: a bot built with no broker writes nothing and refuses every
-// access.
+// dispatch-writer.
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	github := newBrokerGitHub(rig)
@@ -188,13 +194,321 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 			t.Fatalf("the broker took no request of %s: %+v", profile, requests)
 		}
 	}
+}
 
-	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModePrint}}, pool, nil, api.Deps{}, nil, mergeBotWriter{})
-	if access, err := unbrokered.Tokens.StagingAccess(t.Context(), brokerBotRepo, false); err == nil {
-		t.Fatalf("a bot with no broker handed out access %+v", access)
+// ownAppGitHub is GitHub as Dispatch's own App reaches it: it answers each repository's
+// installation and each read, mints the installation's tokens and takes the merge bot's writes,
+// keeping each mint and each write.
+type ownAppGitHub struct {
+	mu            sync.Mutex
+	mints, writes []string
+}
+
+func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/installation") || r.URL.Path == "/app/installations/7"):
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"write","contents":"write","metadata":"read","pull_requests":"write"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		g.mints = append(g.mints, r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_dispatch_own_app","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/merge-async/request-1"):
+		_, _ = fmt.Fprint(w, `{"status":"pending"}`)
+	case r.Method == http.MethodGet:
+		_, _ = fmt.Fprintf(w, `{"full_name":%q}`, brokerBotRepo)
+	default:
+		g.writes = append(g.writes, r.Method+" "+r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":501}`)
+		case strings.HasSuffix(r.URL.Path, "/merge-async"):
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
+		default:
+			_, _ = fmt.Fprintf(w, `{"sha":"%040d","merged":true}`, 70)
+		}
 	}
-	if _, err := unbrokered.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, false); err == nil {
-		t.Fatal("a bot with no broker merged")
+}
+
+// counts is how many mints and writes g took.
+func (g *ownAppGitHub) counts() (int, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.mints), len(g.writes)
+}
+
+// A bot built with no broker writes nothing and refuses every access, though it holds a working
+// client of Dispatch's own App: no staging access, check post, squash merge, stack merge or read
+// of a stack merge goes out, and no token of that App is minted for one. The controls: the same
+// App client mints a token and takes each write when a caller asks it to, so a fallback to it
+// would be seen.
+func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
+	github := &ownAppGitHub{}
+	_, pem := githubtest.Key(t)
+	primary, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-bot-no-broker", PEM: pem}, githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := storetest.Open(t).Pool
+	head := fmt.Sprintf("%040d", 7)
+	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, api.Deps{}, nil, mergeBotWriter{})
+	for _, workflows := range []bool{false, true} {
+		if access, err := unbrokered.Tokens.StagingAccess(t.Context(), brokerBotRepo, workflows); err == nil {
+			t.Fatalf("a bot with no broker handed out access %+v", access)
+		}
+	}
+	writes := func(w mergebot.LandWrites) []error {
+		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, false)
+		_, stacked := w.MergeStack(t.Context(), brokerBotRepo, 8, head, true)
+		_, read := w.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
+		return []error{posted, merged, stacked, read}
+	}
+	for i, err := range writes(unbrokered.Writes) {
+		if err == nil {
+			t.Fatalf("write %d of a bot with no broker went out", i)
+		}
+	}
+	if mints, sent := github.counts(); mints != 0 || sent != 0 {
+		t.Fatalf("a bot with no broker minted %d tokens of Dispatch's App and sent %d writes with it: %+v", mints, sent, github)
+	}
+
+	if _, err := primary.CheckSource(t.Context(), "cybermonklabs", "legion"); err != nil {
+		t.Fatalf("control: the App client read the repository: %v", err)
+	}
+	for i, err := range writes(mergebotgithub.NewLandWrites(primary, pool, censusGrants{})) {
+		if err != nil {
+			t.Fatalf("control: write %d through the App client: %v", i, err)
+		}
+	}
+	if mints, sent := github.counts(); mints == 0 || sent != 3 {
+		t.Fatalf("control: the App client's mint and its three writes were counted as %d mints and %d writes; want a mint and 3 writes", mints, sent)
+	}
+}
+
+// A repository of the merge window in stage, drain or land mode refuses the start where the
+// GitHub App holds no private key, naming the repository and its mode: the merge window, which
+// runs the bot, needs the key. Off and print start without it, and every mode starts with it.
+func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
+	keyed := brokerApp(t)
+	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeDrain, mergebot.ModeLand} {
+		boot := bootConfig{MergeWindowRepos: []string{"acme/widgets", brokerBotRepo}, MergeBotModes: mergebot.Modes{brokerBotRepo: mode}}
+		writes := mode == mergebot.ModeStage || mode == mergebot.ModeDrain || mode == mergebot.ModeLand
+		for _, app := range []*auth.AppConfig{nil, {ClientID: keyed.ClientID}} {
+			err := mergeBotNeedsAppKey(boot, app)
+			if !writes {
+				if err != nil {
+					t.Fatalf("%s mode with no App key answered %v; want it to start", mode, err)
+				}
+				continue
+			}
+			if err == nil || !strings.Contains(err.Error(), brokerBotRepo+" in "+mode+" mode") || !strings.Contains(err.Error(), "private key") || strings.Contains(err.Error(), "acme/widgets") {
+				t.Fatalf("%s mode with no App key answered %v; want a refusal naming %s in %s mode and the private key", mode, err, brokerBotRepo, mode)
+			}
+		}
+		if err := mergeBotNeedsAppKey(boot, keyed); err != nil {
+			t.Fatalf("%s mode with the App key answered %v; want it to start", mode, err)
+		}
+	}
+}
+
+// A Dispatch process whose merge window runs a repository in drain mode, and which holds no GitHub
+// App private key, refuses to start, naming the repository, its mode and the key. The control:
+// in print mode the same process starts, the merge window off.
+func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModePrint} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			_, natsURL := testnats.Start(t)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mode,
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
+			}})
+			if mode == mergebot.ModePrint {
+				process.waitHealthy(t)
+				if !process.logged(`msg="dispatch: merge window off`) {
+					t.Fatalf("the print-mode process did not log the merge window off:\n%s", process.Output.String())
+				}
+				return
+			}
+			process.WaitExit(t, "its boot in drain mode with no App key")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, brokerBotRepo+" in drain mode", "private key") {
+				t.Fatalf("the drain-mode process with no App key exited %d; want 1, naming the repository, its mode and the key:\n%s", code, process.Output.String())
+			}
+		})
+	}
+}
+
+// Each writing repository is probed on its own, and a profile's failure counts against the
+// repository it failed on: a land repository starts though GITHUB_MERGE_BOT_LAND, which it needs,
+// fails on a stage repository, which does not, and each profile's line names the repository it
+// is of. The control: the same failure on the land repository refuses the start, naming it.
+func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
+	const stageRepo, landRepo = "cybermonklabs/stage-only", brokerBotRepo
+	for _, deniedOn := range []string{stageRepo, landRepo} {
+		t.Run("denied on "+deniedOn, func(t *testing.T) {
+			rig := accountsessiontest.NewRig(t, brokertokens.Account)
+			rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+				repo, _ := strings.CutPrefix(r.URL.Path, "/repos/")
+				profile := rig.TokenProfile(token)
+				if profile == "" || r.Method != http.MethodGet || repo == deniedOn && profile == brokertokens.GITHUB_MERGE_BOT_LAND {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"full_name":%q}`, repo)
+			}))
+			boot := brokerBoot(rig, mergebot.ModeLand)
+			boot.MergeBotModes = mergebot.Modes{stageRepo: mergebot.ModeStage, landRepo: mergebot.ModeLand}
+			var logged logtest.Buffer
+			_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{stageRepo, landRepo}, slog.New(slog.NewJSONHandler(&logged, nil)))
+			switch {
+			case deniedOn == stageRepo && err != nil:
+				t.Fatalf("the land repository's start with %s denied on the stage repository alone answered %v; want it to start", brokertokens.GITHUB_MERGE_BOT_LAND, err)
+			case deniedOn == landRepo && (err == nil || !strings.Contains(err.Error(), landRepo+" in land mode needs "+brokertokens.GITHUB_MERGE_BOT_LAND) || strings.Contains(err.Error(), stageRepo)):
+				t.Fatalf("the start with %s denied on the land repository answered %v; want a refusal of the land repository alone", brokertokens.GITHUB_MERGE_BOT_LAND, err)
+			}
+			lines := logtest.JSONLines(t, logged.String())
+			for _, repo := range []string{stageRepo, landRepo} {
+				for _, profile := range brokertokens.Profiles {
+					want := "merge bot profile served"
+					if repo == deniedOn && profile == brokertokens.GITHUB_MERGE_BOT_LAND {
+						want = "merge bot profile refused"
+					}
+					if _, ok := logtest.LineWhere(lines, func(line map[string]any) bool {
+						return strings.HasSuffix(fmt.Sprint(line["msg"]), want) && line["profile"] == profile && line["repository"] == repo
+					}); !ok {
+						t.Fatalf("no line %q names %s of %s:\n%s", want, profile, repo, logged.String())
+					}
+				}
+			}
+		})
+	}
+}
+
+// echoingProxy is an airlock proxy that repeats the credentials each write carries, the grant's
+// placeholder and the proxy's password and Basic credential, in its answer as mode says: in the
+// body and the status line of a refusal or of a server error, or in a status line the client
+// cannot read. It answers a startup probe's repository read. seen is every credential it
+// repeated.
+type echoingProxy struct {
+	mu   sync.Mutex
+	mode string
+	seen map[string]bool
+}
+
+func (p *echoingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/repos/"+brokerBotRepo {
+		_, _ = fmt.Fprintf(w, `{"full_name":%q}`, brokerBotRepo)
+		return
+	}
+	basic, _ := strings.CutPrefix(r.Header.Get("Proxy-Authorization"), "Basic ")
+	decoded, _ := base64.StdEncoding.DecodeString(basic)
+	_, password, _ := strings.Cut(string(decoded), ":")
+	placeholder, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	echo := placeholder + " " + password + " " + basic
+	p.mu.Lock()
+	mode := p.mode
+	for _, credential := range []string{placeholder, password, basic} {
+		p.seen[credential] = true
+	}
+	p.mu.Unlock()
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	body := `{"message":"` + echo + `"}`
+	switch mode {
+	case "refusal":
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 422 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", echo, len(body), body)
+	case "failure":
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 502 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", echo, len(body), body)
+	default:
+		_, _ = fmt.Fprintf(conn, "XHTTP %s\r\n\r\n", echo)
+	}
+}
+
+// No error of a land write carries a credential of its grant, where the airlock proxy repeats the
+// placeholder, the proxy password and the Basic credential in a refusal, in a server error or in
+// a status line the client cannot read: the check post, the squash merge, the stack merge and the
+// read of a stack merge alike. A refusal of a merge is still a refusal, and a server error is not.
+// The control: each error says a credential was taken out of it, so the proxy's echo reached it.
+func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	proxy := &echoingProxy{seen: map[string]bool{}}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	boot := brokerBoot(rig, mergebot.ModeLand)
+	boot.GitHubAPIBase = "http://" + brokerGitHubHost
+	boot.MergeBotBroker.ProxyURL = server.URL
+	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("open the merge bot's writer: %v", err)
+	}
+	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, api.Deps{}, nil, writer)
+	head := fmt.Sprintf("%040d", 7)
+	for _, mode := range []string{"refusal", "failure", "unreadable"} {
+		proxy.mu.Lock()
+		proxy.mode = mode
+		proxy.mu.Unlock()
+		for _, write := range []struct {
+			name  string
+			merge bool
+			do    func() error
+		}{
+			{"post the merge-bot check", false, func() error {
+				_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+				return err
+			}},
+			{"squash merge", true, func() error {
+				_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, false)
+				return err
+			}},
+			{"stack merge", true, func() error {
+				_, err := bot.Writes.MergeStack(t.Context(), brokerBotRepo, 8, head, true)
+				return err
+			}},
+			{"read a stack merge", false, func() error {
+				_, err := bot.Writes.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
+				return err
+			}},
+		} {
+			proxy.mu.Lock()
+			proxy.seen = map[string]bool{}
+			proxy.mu.Unlock()
+			err := write.do()
+			if err == nil {
+				t.Fatalf("%s with the proxy's %s answered no error", write.name, mode)
+			}
+			proxy.mu.Lock()
+			seen := maps.Clone(proxy.seen)
+			proxy.mu.Unlock()
+			// The rig releases a grant whose proxy password is its placeholder, so two differ.
+			if len(seen) != 2 || seen[""] {
+				t.Fatalf("the proxy repeated %d credentials, an empty one %t; want the placeholder, which is the rig's proxy password, and the Basic credential", len(seen), seen[""])
+			}
+			for credential := range seen {
+				if strings.Contains(err.Error(), credential) {
+					t.Fatalf("%s with the proxy's %s answered an error carrying a credential of its grant: %v", write.name, mode, err)
+				}
+			}
+			if !strings.Contains(err.Error(), "[redacted]") {
+				t.Fatalf("control: %s with the proxy's %s answered %v, which says nothing was taken out: the echo did not reach it", write.name, mode, err)
+			}
+			var refusal *mergebot.MergeRefusal
+			if refused := errors.As(err, &refusal); write.merge && refused != (mode == "refusal") {
+				t.Fatalf("%s with the proxy's %s answered %v, a refusal %t; want a refusal for a 4xx alone", write.name, mode, err, refused)
+			}
+		}
 	}
 }
 

@@ -38,6 +38,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   merge. A staging that passes in drain ends with its passing verdict and lands nothing, whatever
   mode it started under, recorded as ended in `drain`. Drain records no group and starts no
   staging. A repository is drained when the two in-flight reads below show nothing unfinished.
+  A repository in `stage`, `drain` or `land` mode refuses startup where the GitHub App's private
+  key is missing, naming the repository and its mode: the merge window, which runs the bot, needs
+  the key. In `off` or `print` mode the process starts without it, the merge window off.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
@@ -75,10 +78,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
   push carries the grant's placeholder through the proxy, which swaps in the token, and the bot
   reads the push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
-  stage, drain or land mode, startup asks for each of the broker's profiles once and reads the
-  repository through each, logs `merge bot profile served` or `merge bot profile refused` for
-  each, and refuses to start when a profile the mode needs failed, or when no broker is
-  configured: stage needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
+  stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
+  repository through each, one repository at a time, logs `merge bot profile served` or `merge
+  bot profile refused` for each repository and profile, and refuses to start when a profile a
+  repository's mode needs failed for that repository, or when no broker is configured: stage
+  needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
