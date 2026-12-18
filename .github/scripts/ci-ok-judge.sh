@@ -22,9 +22,14 @@
 #
 # Env: NEEDS (toJSON(needs)), MERGE_BOT_STAGING, UNTOUCHED (the untouched step's verdict, empty
 # where it did not run), DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and
-# GITHUB_EVENT_NAME.
+# GITHUB_EVENT_NAME. A NEEDS that is not a non-empty JSON object fails before anything is judged:
+# it would judge no job and pass.
 set -euo pipefail
 
+if ! jq -e 'type == "object" and length > 0' <<< "${NEEDS:-}" > /dev/null 2>&1; then
+  echo "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
+  exit 1
+fi
 jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
 summary() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '**%s**: %s\n' "$1" "${WHY:-}" >> "$GITHUB_STEP_SUMMARY"; fi

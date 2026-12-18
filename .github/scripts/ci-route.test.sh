@@ -12,7 +12,7 @@
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
 # every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
 # failure and on no cancelled run, every job of ci.yaml is in ci-ok's needs or exempt by name,
-# with why, and no job of any workflow but ci.yaml's ci-ok can carry the verdict's name. The same
+# with why, and no job of any workflow but ci.yaml's ci-ok names the verdict in its name. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -1144,8 +1144,10 @@ class Shape(unittest.TestCase):
 
     @staticmethod
     def verdict_name_carriers(documents):
-        """Each (file, job) whose check run can carry the verdict's name: a plain name, the job's id where it
-        names none, that is `ci-ok` or starts `ci-ok (`, or a name expression that holds `ci-ok`."""
+        """Each (file, job) whose name's text can carry the verdict's name: a plain name, the job's id where it
+        names none, that is `ci-ok` or starts `ci-ok (`, or a name expression that holds `ci-ok`. It reads every
+        workflow file on purpose, those that run only when another calls them too, though GitHub prefixes their
+        checks with the caller's job. A name built another way, by format() or from a matrix value, is not read."""
         found = set()
         for file, document in documents.items():
             for job_id, job in (document.get("jobs") or {}).items():
@@ -1183,6 +1185,37 @@ class Shape(unittest.TestCase):
         for label, (changed, carrier) in controls.items():
             with self.subTest(control=label):
                 self.assertEqual(self.verdict_name_carriers(changed), {("ci.yaml", "ci-ok"), carrier})
+
+    @staticmethod
+    def ci_ok_names_on_dispatch(document):
+        """For each admitted dispatch on which ci-ok starts: its ref, and the name ci-ok posts there."""
+        names = []
+        for case in CASES:
+            if case.event != "workflow_dispatch" or case.refusal is not None:
+                continue
+            if started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            context = {**case.context(document), "needs": gate_needs("", "")}
+            names.append((case.name, case.ref, interpolate(document["jobs"]["ci-ok"]["name"], Evaluator(context))))
+        return names
+
+    def test_only_a_dispatch_of_main_posts_a_plain_ci_ok(self):
+        # main's ruleset reads the plain name ci-ok: a dispatch of main posts it as the bypass verdict on
+        # main's tip, and every other dispatch, the train's and the merge bot's among them, posts ci-ok
+        # (dispatch), so its branch-tree result is never read as a pull request's.
+        names = self.ci_ok_names_on_dispatch(load(CI_TEXT))
+        queue_ref = f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"
+        self.assertLessEqual({"refs/heads/main", "refs/heads/force-march/train-1",
+                              f"refs/heads/automation/merge-bot/{INTENT}/1", queue_ref},
+                             {ref for _, ref, _ in names})
+        for case, ref, name in names:
+            with self.subTest(case=case):
+                self.assertEqual(name, "ci-ok" if ref == "refs/heads/main" else "ci-ok (dispatch)", ref)
+        # The control: the arm keyed on the train's prefix posts a plain ci-ok on the merge bot's dispatch
+        # of a merge group's ref.
+        broken = mutate(("github.ref != 'refs/heads/main' && 'ci-ok (dispatch)'",
+                         "startsWith(github.ref, 'refs/heads/force-march/') && 'ci-ok (dispatch)'"))
+        self.assertIn((queue_ref, "ci-ok"), {(ref, name) for _, ref, name in self.ci_ok_names_on_dispatch(broken)})
 
     # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
     # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
@@ -1398,10 +1431,11 @@ class MergeBotDispatch(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
-    def script(self):
-        step = next(step for step in load(CI_TEXT)["jobs"]["ci-ok"]["steps"]
+    def script(self, document=None):
+        step = next(step for step in (document or load(CI_TEXT))["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Judge every job of this run")
         self.assertEqual(step["run"], ".github/scripts/ci-ok-judge.sh")
+        self.assertEqual(step["env"]["NEEDS"], "${{ toJSON(needs) }}")
         self.assertEqual(step["env"]["UNTOUCHED"], "${{ steps.untouched.outputs.verdict }}")
         self.assertEqual(step["env"]["DECISION"], "${{ needs.gate.outputs.decision }}")
         self.assertEqual(step["env"]["CHECK"], "${{ needs.gate.outputs.check }}")
@@ -1410,14 +1444,21 @@ class Verdict(unittest.TestCase):
 
     def verdict(self, results, text=None, event="pull_request", staging="", untouched="", decision="", why="", check=""):
         needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
+        return self.judged(json.dumps(needs), text, event=event, staging=staging, untouched=untouched,
+                           decision=decision, why=why, check=check)
+
+    def judged(self, needs, text=None, event="pull_request", staging="", untouched="", decision="", why="", check=""):
+        """The judge run with NEEDS exactly as given; None leaves it unset."""
         with tempfile.TemporaryDirectory(prefix="ci-route-verdict-") as directory:
             script = Path(directory) / "ci-ok-judge.sh"
             script.write_text(self.script() if text is None else text)
-            return subprocess.run(["bash", str(script)],
-                                  env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
-                                       "MERGE_BOT_STAGING": staging, "UNTOUCHED": untouched, "DECISION": decision,
-                                       "CHECK": check, "WHY": why, "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary")},
-                                  capture_output=True, text=True)
+            env = {**os.environ, "GITHUB_EVENT_NAME": event, "MERGE_BOT_STAGING": staging, "UNTOUCHED": untouched,
+                   "DECISION": decision, "CHECK": check, "WHY": why,
+                   "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary")}
+            env.pop("NEEDS", None)
+            if needs is not None:
+                env["NEEDS"] = needs
+            return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
 
     def broken(self, old, new):
         text = self.script()
@@ -1530,6 +1571,30 @@ class Verdict(unittest.TestCase):
                 ran = self.leg_steps_run(broken, cancelled=True)
                 jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
                 self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
+
+    NEEDS_REFUSED = "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
+
+    def test_a_needs_that_is_no_non_empty_object_fails_before_any_job_is_judged(self):
+        # An empty NEEDS would judge no job and pass, so a step whose NEEDS evaluated to nothing would pass
+        # every run.
+        for needs in ("", "{}", "null", "[]", None):
+            with self.subTest(needs=needs):
+                ran = self.judged(needs)
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertIn(self.NEEDS_REFUSED, ran.stdout)
+        # The control: the judge without its refusal passes an empty NEEDS and an empty object.
+        broken = self.broken("""if ! jq -e 'type == "object" and length > 0'""", "if false && ! jq -e '.'")
+        for needs in ("", "{}"):
+            with self.subTest(control=needs):
+                self.assertEqual(self.judged(needs, broken).returncode, 0)
+
+    def test_the_judge_step_hands_it_every_needed_jobs_result(self):
+        self.script()
+        # The control: a copy of ci.yaml whose step hands the judge anything but toJSON(needs) is refused.
+        for changed in ("${{ toJSON(needs.targets) }}", "${{ toJSON(steps) }}", "''"):
+            with self.subTest(needs=changed):
+                with self.assertRaises(AssertionError):
+                    self.script(mutate(("NEEDS: ${{ toJSON(needs) }}", f"NEEDS: {changed}")))
 
     def test_a_failed_private_names_fails_the_verdict_wherever_it_ran(self):
         # main's ruleset requires ci-ok, not the scan's own check run, so ci-ok fails wherever the scan
