@@ -33,11 +33,6 @@ func (g Grant) ProxyURL() string { return g.proxy.String() }
 // alone.
 func (g Grant) CAPEM() []byte { return g.caPEM }
 
-// Scope is the scope GitHub budgets this grant's writes under, which no App installation of
-// Dispatch's own shares: one per profile, since Dispatch does not read which installation of the
-// broker's App the profile's token is.
-func (g Grant) Scope() string { return "broker:" + g.Profile }
-
 type grantKey struct{}
 
 // WithGrant is ctx carrying g, which a call of the Client's HTTPClient made under it goes through
@@ -53,8 +48,9 @@ var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock pro
 // the grant its context carries (WithGrant), and trusts the airlock authority alone: the proxy
 // answers each GitHub host with a certificate that authority signed, and no call of this client is
 // meant for any other host. A call whose context carries no grant is refused before it is sent.
-// The transport keeps its connections by the proxy's URL, password included, so a tunnel one
-// grant opened never carries another grant's call.
+// The transport speaks HTTP/1.1 alone and keeps its connections by the proxy's URL, password
+// included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
+// connection would be pooled by its target host, and taken before the proxy is chosen.
 func (c *Client) HTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -65,5 +61,7 @@ func (c *Client) HTTPClient() *http.Client {
 		return g.proxy, nil
 	}
 	transport.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
 	return &http.Client{Transport: transport}
 }

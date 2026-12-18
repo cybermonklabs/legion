@@ -24,6 +24,23 @@ func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSessio
 	return session
 }
 
+// The session sends the account's identity token to the broker and takes a grant's placeholder and
+// the proxy's password back, so a broker URL in plain http is taken on a loopback host alone.
+func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
+	t.Parallel()
+	for broker, refused := range map[string]bool{
+		"http://secrets.example": true, "http://10.0.0.7:8443": true,
+		"http://127.0.0.1:8443": false, "http://[::1]:8443": false, "http://localhost:8443": false, "https://secrets.example": false,
+	} {
+		_, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "s", Reason: "r"})
+		if refused {
+			require.ErrorContains(t, err, "an https URL, or http on a loopback host", broker)
+		} else {
+			require.NoError(t, err, broker)
+		}
+	}
+}
+
 // A release says Registered where its call registered the session: the first call, and the first
 // after the broker ended the session, whether the request or the renewal found that out, and
 // beside the error of a request that failed on the new session. A release from the live session

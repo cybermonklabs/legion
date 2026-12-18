@@ -86,6 +86,7 @@ func TestDispatchBrokerInputsRefuseWhatTheAppRefuses(t *testing.T) {
 	}{
 		{"a broker URL with a password", "brokerUrl", "https://user:hunter2-broker@secrets.example-tailnet.ts.net", "brokerUrl"},
 		{"a proxy URL that is no http(s) URL", "brokerProxyUrl", "socks5://secrets.example-tailnet.ts.net:1080", "brokerProxyUrl"},
+		{"a plain-http broker URL on the network", "brokerUrl", "http://secrets.example-tailnet.ts.net", "brokerUrl must be an https URL"},
 		{"a ConfigMap name that is no name", "brokerCaConfigMap", "Not_A_Name", "brokerCaConfigMap"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

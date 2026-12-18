@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -93,6 +94,8 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	switch {
 	case cfg.Broker.Empty():
 		return nil, errors.New("cipherclient: an account session names no broker")
+	case !TrustedBrokerURL(cfg.Broker.Raw()):
+		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
 	case cfg.Account == "":
 		return nil, errors.New("cipherclient: an account session names no account")
 	case cfg.Session == "":
@@ -116,6 +119,28 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		cfg: cfg, http: redirects.Refused(httpClient), log: log, runtime: runtime, now: time.Now,
 		access: oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()),
 	}, nil
+}
+
+// TrustedBrokerURL is whether raw is a broker URL a session may send an identity token to: https,
+// or plain http on a loopback host. The broker names the audience the token is minted for, so
+// whoever answers a plain-http URL on the network could take a token good for themselves.
+func TrustedBrokerURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		addr, err := netip.ParseAddr(host)
+		return err == nil && addr.IsLoopback()
+	}
+	return false
 }
 
 // AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A

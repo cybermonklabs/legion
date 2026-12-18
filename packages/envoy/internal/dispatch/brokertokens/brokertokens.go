@@ -45,14 +45,6 @@ var Profiles = []string{
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
 }
 
-// WriterAppID and WriterAppSlug name App 5341240, legion-implementer, whose installation token
-// each of the profiles above holds: GitHub names it as the actor of every push, check run and
-// merge made with one of them.
-const (
-	WriterAppID   int64 = 5341240
-	WriterAppSlug       = "legion-implementer"
-)
-
 // Account is the service account whose identity token Dispatch trades: the broker lists it as the
 // one account of the service dispatch-writer.
 const Account = "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"

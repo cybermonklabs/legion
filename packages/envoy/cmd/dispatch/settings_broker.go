@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 )
 
@@ -12,7 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 55,
 	Settings: []setting{
 		{Name: "DISPATCH_BROKER_URL", Required: "no",
-			Description: "Base URL of the secrets broker the merge bot is to take its GitHub profiles from, an absolute http(s) URL. With it, Dispatch can mint the identity token of its purpose account at IAM Credentials, trade it for a session the broker serves as `dispatch-writer`, and ask that session for each profile's grant (`internal/dispatch/brokertokens`); the merge bot does not write with it yet. Set with `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` or not at all. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
+			Description: "Base URL of the secrets broker the merge bot is to take its GitHub profiles from: an https URL, or http on a loopback host, since Dispatch sends its identity token there. With it, Dispatch can mint the identity token of its purpose account at IAM Credentials, trade it for a session the broker serves as `dispatch-writer`, and ask that session for each profile's grant (`internal/dispatch/brokertokens`); the merge bot does not write with it yet. Set with `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` or not at all. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_BROKER_PROXY_URL", Required: "when DISPATCH_BROKER_URL is set",
 			Description: "URL of the broker's airlock proxy, an absolute http(s) URL with no credential. A call made with a broker grant goes through it with the grant's placeholder, which the proxy swaps for the token it holds."},
 		{Name: "DISPATCH_BROKER_CA_FILE", Required: "when DISPATCH_BROKER_URL is set",
@@ -54,6 +55,9 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Conf
 	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", values[0])
 	if err != nil {
 		return brokertokens.Config{}, err
+	}
+	if !cipherclient.TrustedBrokerURL(broker) {
+		return brokertokens.Config{}, errors.New("DISPATCH_BROKER_URL must be an https URL, or http on a loopback host: Dispatch sends its identity token there")
 	}
 	proxy, err := httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
 	if err != nil {

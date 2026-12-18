@@ -10,7 +10,8 @@ body: |-
   its proxy and the proxy's authority, all three or none, and the `gcp:Dispatch` inputs
   `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` render them. The conflict worker's stage,
   ref delete and forward merge take an optional proxy URL and authority for their git calls.
-  Dispatch reads and checks the settings at startup; the merge bot does not write with them yet.
+  Dispatch reads and checks the settings at startup, and refuses a broker URL that is plain http
+  on the network; the merge bot does not write with them yet.
 time: 2026-12-18T04:55:00Z
 custom:
-    Issue: INFRA-7964
+    Issue: pr10323

@@ -157,6 +157,19 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	require.ErrorContains(t, err, "carries no grant")
 }
 
+// The client speaks HTTP/1.1 alone: an HTTP/2 connection is pooled by its target host and taken
+// before the transport chooses the proxy, so a call under another grant, or under none, would ride
+// the first grant's tunnel.
+func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	transport, ok := newClient(t, rig).HTTPClient().Transport.(*http.Transport)
+	require.True(t, ok, "the client's transport is an *http.Transport")
+	require.NotNil(t, transport.Protocols)
+	require.True(t, transport.Protocols.HTTP1(), "HTTP/1.1")
+	require.False(t, transport.Protocols.HTTP2(), "no HTTP/2")
+	require.False(t, transport.Protocols.UnencryptedHTTP2(), "no unencrypted HTTP/2")
+}
+
 // A git push to a local origin goes through the proxy with the placeholder: the conflict worker,
 // given the grant's proxy and the airlock authority, fetches a member and pushes its staging through
 // the proxy, which swaps the placeholder for the token, and the origin sees the token alone. Without
