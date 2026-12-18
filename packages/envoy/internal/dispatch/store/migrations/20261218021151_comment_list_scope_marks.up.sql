@@ -43,9 +43,10 @@ set local lock_timeout = '500ms';
 
 -- comment_quoted_item is the id of the item whose block a comment quotes, read from the comment's
 -- replies_to_block as refs.replyBlockHolder reads it (`<kind>/<uuid>#<block>`), and null where
--- that part is no uuid, as an id ScopeOf cannot read names no item. A cast that fails is caught
+-- that part is no uuid, as an id ScopeOf cannot read names none. A cast that fails is caught
 -- rather than tested with pg_input_is_valid, which is stable, so the function is immutable and an
--- index can hold it.
+-- index can hold it: comments_quoted_item (20261218052022), built concurrently in a migration of
+-- its own, by which comment_list_mark_scope finds the comments quoting a block of one item.
 create function public.comment_quoted_item(replies_to_block text) returns uuid
 language plpgsql immutable strict as $$
 begin
@@ -53,9 +54,6 @@ begin
 exception when invalid_text_representation then
   return null;
 end $$;
-
--- The comments quoting a block of one item, as comment_list_mark_scope finds them on each write.
-create index comments_quoted_item on comments (public.comment_quoted_item(replies_to_block)) where replies_to_block is not null;
 
 -- comment_list_mark_scope marks each comment of seeds, and each comment whose scope reads one of
 -- them: every reply down its chain and every comment that quotes a block of it, and theirs, to
