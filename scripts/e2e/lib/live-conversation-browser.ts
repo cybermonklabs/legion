@@ -1111,8 +1111,12 @@ export class ConversationPage {
    * The thread's rows in its order, each with its folds open. Once "Load earlier turns" has added
    * pages to more than a replay of turns, the thread draws only the turns around the reader and
    * holds every other one in its place undrawn; each such turn is scrolled into view, read once it
-   * has drawn there, and never read as a row while held. A held turn that does not draw fails the
-   * read with its id.
+   * has drawn there, and never read as a row while held. A held turn that does not draw, or that
+   * draws away from its placeholder's place among the thread's turns, fails the read with its id.
+   * Its folds open with a click in the page, so before each the read makes the checks Playwright
+   * waits on before its own click, that the fold is visible, is enabled and takes the pointer, and
+   * a fold that still fails one at the read's bound fails the read with its turn's id and that
+   * check.
    */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
@@ -1191,6 +1195,7 @@ export class ConversationPage {
             ({ node }) => held(node) || node.getClientRects().length > 0
           );
           const order = opening.map(({ key }) => key);
+          const places = new Map(order.map((key, index) => [key, index]));
           const rows = new Map<string, Row>();
           const pending = new Set<string>();
           for (const { key, node } of opening) {
@@ -1204,7 +1209,27 @@ export class ConversationPage {
           // A fold's state is its turn's own and goes when the window lets the turn go, so each
           // read opens every held turn's folds again. They open here, in the page, the folds
           // `#openFolds` opens with the browser's clicks, which on every held turn of a long
-          // thread would outlast an observation's bound.
+          // thread would outlast an observation's bound. So before each click it makes the checks
+          // Playwright waits on before its own: the fold has a box, is enabled, and is what the
+          // pointer finds at its centre once scrolled into view, first as little as that takes and
+          // then centred, as Playwright scrolls again where something covers the fold. Answers
+          // the check it fails, and a later pass clicks the fold once it passes them.
+          const unclickable = (fold: HTMLElement): string | undefined => {
+            if (fold.getClientRects().length === 0) return "is visible";
+            if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
+              return "is enabled";
+            }
+            for (const block of ["nearest", "center"] as const) {
+              fold.scrollIntoView({ block, inline: "nearest" });
+              const box = fold.getBoundingClientRect();
+              const hit = root.ownerDocument.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2
+              );
+              if (hit !== null && fold.contains(hit)) return undefined;
+            }
+            return "takes the pointer";
+          };
           const events = new Set(openEvents);
           const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
           const folds = [
@@ -1244,8 +1269,26 @@ export class ConversationPage {
                   }
                 }
                 let opened = false;
-                for (const { id, key: drawnKey, node } of turns()) {
+                // A fold that fails a check this pass: Playwright would wait on it, and so the
+                // read waits, until its bound.
+                let refused: { id: string; check: string } | undefined;
+                const drawnTurns = turns();
+                // Each of the opening's turns by its place among them alone, so a turn drawn since
+                // the opening moves none of them.
+                const standing = drawnTurns.flatMap(({ key: drawnKey }) =>
+                  places.has(drawnKey) ? [drawnKey] : []
+                );
+                if (standing.length !== order.length) return { kind: "changed" as const };
+                for (const { id, key: drawnKey, node } of drawnTurns) {
                   if (!pending.has(drawnKey) || held(node)) continue;
+                  if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
+                    return { kind: "misplaced" as const, id };
+                  }
+                  // A turn the window let go as a fold's check scrolled: the next pass reads it.
+                  if (!node.isConnected) {
+                    opened = true;
+                    continue;
+                  }
                   if (node.getClientRects().length === 0) {
                     pending.delete(drawnKey);
                     continue;
@@ -1264,11 +1307,28 @@ export class ConversationPage {
                   if (eventClosed !== null && preview !== null) {
                     previews.push([id, preview.textContent ?? ""]);
                   }
-                  for (const fold of closed) if (fold instanceof HTMLElement) fold.click();
+                  for (const fold of closed) {
+                    // A fold an earlier click took out of the turn, or opened, is not one to click
+                    // now: the next pass finds what the turn holds then.
+                    if (
+                      !(fold instanceof HTMLElement) ||
+                      !node.contains(fold) ||
+                      fold.getAttribute("aria-expanded") !== "false"
+                    ) {
+                      continue;
+                    }
+                    const check = unclickable(fold);
+                    if (check === undefined) fold.click();
+                    else refused = { id, check };
+                  }
                   opened = true;
                 }
                 if (opened) {
-                  if (performance.now() >= end) return { kind: "late" as const, id: turn.id };
+                  if (performance.now() >= end) {
+                    return refused === undefined
+                      ? { kind: "late" as const, id: turn.id }
+                      : { kind: "unclickable" as const, ...refused };
+                  }
                   await tick();
                 }
               }
@@ -1294,6 +1354,16 @@ export class ConversationPage {
       if (read.kind === "undrawn") {
         throw new Error(
           `The thread's turn ${read.id} did not draw within ${WINDOWED_TURN_DRAW_MS} ms of being scrolled into view`
+        );
+      }
+      if (read.kind === "misplaced") {
+        throw new Error(
+          `The thread's turn ${read.id} drew away from the place its placeholder held among the thread's turns`
+        );
+      }
+      if (read.kind === "unclickable") {
+        throw new Error(
+          `A fold of the thread's turn ${read.id} still failed, at the read's bound, the check Playwright waits on before a click: that it ${read.check}`
         );
       }
       for (const [id, preview] of read.previews) {

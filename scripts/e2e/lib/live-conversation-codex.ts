@@ -48,8 +48,10 @@ export const codexFixtureFrames = join(
   repository,
   "packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"
 );
-/** The fixture's entries whose sender is a delivery or a hook of the plugin's: a run makes each of
- *  them through the plugin itself rather than writing its line. */
+/** The fixture's entries a run writes no line of, since its own session makes each in its place:
+ *  each delivery, which the plugin makes itself, and the context of the plugin's SessionStart
+ *  hook, for which the run writes what the session's own SessionStart hooks printed
+ *  (`sessionStart`). */
 const fixtureDeliveries: Record<string, true> = {
   "idle-envoy": true,
   "idle-dispatch": true,
@@ -299,7 +301,8 @@ export type CodexDelivery = {
   itemId?: string;
   /** The client id the plugin gave the line it queued, which names its record. */
   clientId?: string;
-  /** What the plugin kept of the delivery (`recordQueued`, or the hook context's record). */
+  /** What the plugin kept of the delivery: `recordQueued`'s record, the earlier release's `.queued`
+   *  record (`earlierQueuedRecord`), or the hook context's record. */
   record: Fields[];
 };
 
@@ -527,10 +530,25 @@ async function inTurn<T>(
   throw new Error("The plugin's follower never read a turn's start before its card arrived");
 }
 
+/** A hook's context as Codex writes it into the rollout: a message of its own holding one
+ *  developer item of kind `hooks.additional_context`, word for word, under the running turn
+ *  `turnId` where one runs. */
+function hookContextLine(payloadId: string, context: string, turnId?: string): string {
+  return rolloutLine("response_item", {
+    type: "message",
+    id: payloadId,
+    role: "developer",
+    content: [{ type: "input_text", text: context }],
+    internal_chat_message_metadata_passthrough: {
+      ...(turnId !== undefined && { turn_id: turnId }),
+      content_item_kinds: ["hooks.additional_context"],
+    },
+  });
+}
+
 /** One tool call of the running turn `turnId` and the plugin's `PostToolUse` hooks after it, as
- *  Codex writes them: the call, the one context the hooks printed, as a developer item of kind
- *  `hooks.additional_context` word for word, and the call's output. Answers the context's entry id
- *  and its text. */
+ *  Codex writes them: the call, the one context the hooks printed (`hookContextLine`), and the
+ *  call's output. Answers the context's entry id and its text. */
 async function hookCall(
   step: CodexStep,
   turnId: string
@@ -563,16 +581,7 @@ async function hookCall(
   }
   const payloadId = `msg-conversation-hook-${randomUUID()}`;
   await appendRollout(step.codex, [
-    rolloutLine("response_item", {
-      type: "message",
-      id: payloadId,
-      role: "developer",
-      content: [{ type: "input_text", text: context }],
-      internal_chat_message_metadata_passthrough: {
-        turn_id: turnId,
-        content_item_kinds: ["hooks.additional_context"],
-      },
-    }),
+    hookContextLine(payloadId, context, turnId),
     rolloutLine("response_item", { type: "function_call_output", call_id: callId, output: "" }),
   ]);
   return { payloadId, context };
@@ -595,6 +604,73 @@ async function hookContext(
     join(inboxOf(step.codex), "contexts", `${digest(taken.context)}.json`)
   );
   return { line: row.line, record };
+}
+
+/** `printed` as a JSON object, or undefined where it is none. */
+function jsonObject(printed: string): Fields | undefined {
+  try {
+    const value: unknown = JSON.parse(printed);
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? fields(value)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Each context the plugin's `SessionStart` hooks gave Codex when the stand-in started the session,
+ * with its hook's command, in the order they ran. The stand-in runs them as Codex runs them and
+ * writes what each printed, and its exit status, only to its hook log (`hookLog`,
+ * `CodexRuntime.hookLog`). A hook that exited 0 gives the `additionalContext` of its JSON output,
+ * or else its whole output trimmed, which Codex takes as the context, as
+ * `codex-hook.js session-start` prints it.
+ */
+export async function sessionStartContexts(
+  hookLog: string
+): Promise<{ command: string; context: string }[]> {
+  const log = await readFile(hookLog, "utf8");
+  return log.split("\n").flatMap((line) => {
+    const ran = readObject(line);
+    if (ran.event !== "SessionStart" || ran.code !== 0) return [];
+    const printed = text(ran.stdout).trim();
+    const output = jsonObject(printed);
+    const context =
+      output === undefined ? printed : text(fields(output.hookSpecificOutput).additionalContext);
+    return context === "" ? [] : [{ command: text(ran.command), context }];
+  });
+}
+
+/**
+ * Writes each context the session's own `SessionStart` hooks gave Codex (`sessionStartContexts`)
+ * into the rollout as Codex writes a hook's context (`hookContextLine`), in the order the hooks
+ * ran, under entry ids that name `tag`. Answers each with its entry id, its hook's command, its
+ * text and what the plugin kept of that text (`contexts/<sha256>.json`).
+ */
+async function sessionStart(
+  codex: CodexRuntime,
+  tag: string
+): Promise<{ payloadId: string; command: string; context: string; record: Fields[] }[]> {
+  const contexts = await sessionStartContexts(codex.hookLog);
+  if (contexts.length === 0) {
+    throw new Error("The session's SessionStart hooks gave Codex no context");
+  }
+  const written = contexts.map((started, index) => ({
+    ...started,
+    payloadId: `msg-conversation-session-start-${tag}-${index + 1}`,
+  }));
+  await appendRollout(
+    codex,
+    written.map(({ payloadId, context }) => hookContextLine(payloadId, context))
+  );
+  return Promise.all(
+    written.map(async (started) => ({
+      ...started,
+      record: await inboxRecord(
+        join(inboxOf(codex), "contexts", `${digest(started.context)}.json`)
+      ),
+    }))
+  );
 }
 
 /** A delivery the `PostToolUse` hook took into a running turn, with the entry id of the context
@@ -787,9 +863,11 @@ function fixtureRow(rows: readonly TranscriptRow[], id: string): TranscriptRow |
   );
 }
 
-/** Each event row the head's host publishes for the fixture's entries that no delivery made: its
+/** Each event row the head's host publishes for the fixture's entries: the entry it came from, its
  *  id, sender and words, as c-codex-frames' committed frames hold them. */
-async function fixtureEvents(): Promise<{ id: string; source: string; body: string[] }[]> {
+async function fixtureEvents(): Promise<
+  { entry: string; id: string; source: string; body: string[] }[]
+> {
   const frames = blocks(JSON.parse(await readFile(codexFixtureFrames, "utf8")));
   return frames.flatMap((frame) => {
     const message = fields(frame.message);
@@ -797,24 +875,25 @@ async function fixtureEvents(): Promise<{ id: string; source: string; body: stri
     if (frame.kind !== "message" || !id.startsWith("e:")) return [];
     const core = id.slice(2);
     const entry = core.includes(":") ? core.slice(0, core.indexOf(":")) : core;
-    if (Object.hasOwn(fixtureDeliveries, entry)) return [];
     const parts = blocks(message.parts).map((part) => text(part.text));
     const heading = parts[0] ?? "";
     if (!heading.endsWith(":")) return [];
-    return [{ id, source: heading.slice(0, -1), body: parts.slice(1) }];
+    return [{ entry, id, source: heading.slice(0, -1), body: parts.slice(1) }];
   });
 }
 
 /**
  * c-codex-history: a Codex session whose event rows of each kind, and rows of each delivery the
  * plugin makes, are older than the replay window, opened only after them. The fixture's entries
- * are written as Codex writes them; each delivery is made through the plugin itself: an Envoy card
- * and a person's message by `codex queue`, and both inside one running turn, each by its own call
- * of the `PostToolUse` hook. Once the host has published the frame of the hook's person's message,
- * so that it is older than the replay window on every run, more drawable rows than the replay
- * keeps messages follow, then the view opens, each row must be absent from the opening replay, and
- * pressing "Load earlier turns" must draw each once under its sender with its exact words, live
- * and after a reload. A baseline host answers no history, so each row is an omission there.
+ * are written as Codex writes them, but the context of the plugin's SessionStart hook, for which
+ * the session's own SessionStart contexts are written (`sessionStart`). Each delivery is made
+ * through the plugin itself: an Envoy card and a person's message by `codex queue`, and both
+ * inside one running turn, each by its own call of the `PostToolUse` hook. Once the host has
+ * published the frame of the hook's person's message, so that it is older than the replay window
+ * on every run, more drawable rows than the replay keeps messages follow, then the view opens,
+ * each row must be absent from the opening replay, and pressing "Load earlier turns" must draw
+ * each once under its sender with its exact words, live and after a reload. A baseline host
+ * answers no history, so each row is an omission there.
  */
 export async function codexHistoryScenario(
   view: ConversationPage,
@@ -847,16 +926,44 @@ export async function codexHistoryScenario(
       )
     )
   );
-  const cases: Check[] = (await fixtureEvents()).map((target) => ({
-    baseline: "missing",
-    eventBody: () => target.body,
-    id: target.id,
-    kind: `${target.source} (${target.id})`,
-    operation: fixtureOperation,
-    select: (rows) => fixtureRow(rows, target.id),
-    source: target.source,
-    testId: user,
-  }));
+  const events = await fixtureEvents();
+  const cases: Check[] = events
+    .filter(({ entry }) => !Object.hasOwn(fixtureDeliveries, entry))
+    .map((target) => ({
+      baseline: "missing",
+      eventBody: () => target.body,
+      id: target.id,
+      kind: `${target.source} (${target.id})`,
+      operation: fixtureOperation,
+      select: (rows) => fixtureRow(rows, target.id),
+      source: target.source,
+      testId: user,
+    }));
+  const startOperation = "the session's own SessionStart contexts";
+  const started: { payloadId: string; command: string; record: Fields[] }[] = [];
+  await attempt(startOperation, async () => {
+    // The sender the head's host names a context of the plugin's SessionStart hooks by, from the
+    // plugin's `contexts/` record of it, as the fixture's committed frame of one holds it.
+    const source = events.find(({ entry }) => entry === "session-start")?.source;
+    if (source === undefined) {
+      throw new Error(
+        "c-codex-frames' committed frames hold no row of the fixture's SessionStart context"
+      );
+    }
+    for (const [index, { context, ...kept }] of (await sessionStart(codex, tag)).entries()) {
+      started.push(kept);
+      cases.push({
+        baseline: "missing",
+        eventBody: () => [context],
+        id: `e:${kept.payloadId}`,
+        kind: `SessionStart context ${index + 1} (${kept.command})`,
+        operation: startOperation,
+        select: (rows) => rows.find((row) => payloadIdOf(row) === kept.payloadId),
+        source,
+        testId: user,
+      });
+    }
+  });
   const deliveries: CodexDelivery[] = [];
   const queueCardOperation = "Envoy card the idle Codex session takes by codex queue";
   await attempt(queueCardOperation, async () => {
@@ -962,6 +1069,7 @@ export async function codexHistoryScenario(
       report.evidence = {
         fixture: { path: codexFixture, sha256: fixture.sha256, lines: fixture.lines.length },
         deliveries,
+        sessionStart: started,
         host: { plugins: rig.plugins, version: codex.pluginVersion },
       };
     }

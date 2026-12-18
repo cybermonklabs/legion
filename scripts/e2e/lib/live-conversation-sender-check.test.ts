@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -45,6 +46,7 @@ import {
   oldHostWitness,
   oldPluginRefusals,
   personLiveSocket,
+  sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
 import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
@@ -209,7 +211,7 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   ]);
 });
 
-test("A tool card is judged by the header that names its call and its kind, and main's older card only on a run whose web may be main's", () => {
+test("A tool card is judged by the header that names its call and the case's kind, or its tool's name on a baseline's older plugins, and main's older card only on a run whose web may be main's", () => {
   const argsText = JSON.stringify({ command: "printf hi" }, null, 2);
   const turn = (kind?: string): Fields => ({
     v: 1,
@@ -259,6 +261,7 @@ test("A tool card is judged by the header that names its call and its kind, and 
     kind: "result" as const,
     name: "bash",
     output: "hi\n",
+    toolKind: "execute" as const,
   };
   const judge = (
     frame: Fields,
@@ -295,12 +298,20 @@ test("A tool card is judged by the header that names its call and its kind, and 
   expect(judge(turn("execute"), { ...head, callId: "call-2" })).toEqual(wrong);
   expect(judge(turn("execute"), { ...head, args: "hi" })).toEqual(wrong);
   expect(judge(turn("execute"), { ...head, output: "" })).toEqual(wrong);
-  // A frame with no kind, as an older plugin sends, or with one the web does not know, is headed
-  // by its tool's name.
+  // A head run's plugin must send the shell call as the case's kind: sent as `other`, with no kind
+  // or with one the web does not know, it fails under the header the web draws for it, and under
+  // the case's.
+  expect(judge(turn("other"), { ...head, name: "Tool" })).toEqual(wrong);
   for (const frame of [turn(), turn("shell")]) {
-    expect(judge(frame, { ...head, name: "bash" })).toEqual([]);
+    expect(judge(frame, { ...head, name: "bash" })).toEqual(wrong);
+  }
+  for (const frame of [turn("other"), turn(), turn("shell")]) {
     expect(judge(frame, head)).toEqual(wrong);
   }
+  // A baseline runs an older release's plugins, which send no kind: the card heads the call with
+  // its tool's name.
+  expect(judge(turn(), { ...head, name: "bash" }, { baseline: true })).toEqual([]);
+  expect(judge(turn(), head, { baseline: true })).toEqual(wrong);
   // `main`'s older card names no call and names its tool: a run on this checkout's web refuses
   // it, and a run on an older web or a baseline's passes it.
   const older = { callId: null, name: "bash", args: argsText, output: "hi\n" };
@@ -308,6 +319,8 @@ test("A tool card is judged by the header that names its call and its kind, and 
   expect(judge(turn("execute"), older, { olderWeb: true })).toEqual([]);
   expect(judge(turn("execute"), older, { baseline: true })).toEqual([]);
   expect(judge(turn("execute"), { ...older, name: "Run" }, { olderWeb: true })).toEqual(wrong);
+  // The head's plugins on an older web still send the case's kind.
+  expect(judge(turn(), older, { olderWeb: true })).toEqual(wrong);
 });
 
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
@@ -1698,6 +1711,130 @@ test("The older Codex host's step reads Dispatch's log only once the page's docu
   ).toEqual({ refused: both, owed: [] });
 });
 
+/** happy-dom, the DOM Dispatch's web tests draw on, from that package's own install. */
+const happyDom: {
+  Window: new () => {
+    document: Document;
+    HTMLElement: typeof HTMLElement;
+    happyDOM: { close: () => Promise<void> };
+  };
+} = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url))("happy-dom");
+
+/**
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
+ * `a2`, in its place undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2`
+ * draws with its reasoning folded, in its placeholder's place or, with `elsewhere`, below the
+ * third turn, and a click of its fold opens it. `fold` sets up that fold, and `pointer` answers
+ * what the pointer finds at a point: by default a part of the fold. `bound` is the read's bound in
+ * ms, which the page function keeps on the page's own clock, so a case that must reach it waits
+ * that long.
+ */
+async function readHeld({
+  elsewhere = false,
+  fold = () => {},
+  pointer = (toggle) => toggle.firstElementChild,
+  bound = 5000,
+}: {
+  elsewhere?: boolean;
+  fold?: (toggle: HTMLElement) => void;
+  pointer?: (toggle: HTMLElement, document: Document) => Element | null;
+  bound?: number;
+} = {}): Promise<Row[]> {
+  const window = new happyDom.Window();
+  const { document } = window;
+  // The page function's own globals, which Bun has none of.
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  try {
+    document.body.innerHTML = [
+      '<div data-testid="agent-thread">',
+      '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
+      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
+      "</div>",
+    ].join("");
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    const drawn = document.createElement("div");
+    drawn.setAttribute("data-message-id", "a2");
+    drawn.setAttribute("data-testid", "agent-message-assistant");
+    drawn.innerHTML =
+      '<button data-testid="agent-reasoning-toggle" aria-expanded="false"><span>Thinking</span></button><div class="dispatch-markdown">second</div>';
+    const toggle = drawn.querySelector("button") as HTMLElement;
+    toggle.addEventListener("click", () => {
+      toggle.setAttribute("aria-expanded", "true");
+      const reasoning = document.createElement("div");
+      reasoning.setAttribute("data-testid", "agent-reasoning");
+      reasoning.innerHTML = '<div class="dispatch-markdown">reasoned</div>';
+      toggle.after(reasoning);
+    });
+    fold(toggle);
+    Object.assign(document, { elementFromPoint: () => pointer(toggle, document) });
+    placeholder.scrollIntoView = () => {
+      if (!elsewhere) return placeholder.replaceWith(drawn);
+      placeholder.remove();
+      root.append(drawn);
+    };
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      // No fold of a turn drawn at the opening is closed, so the browser's clicks find none.
+      getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => bound };
+    return await view.rows(budget, false, new Set());
+  } finally {
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+}
+
+test("A turn read from its held place must draw where its placeholder stood among the thread's turns, or the read fails naming it", async () => {
+  const rows = await readHeld();
+  expect(rows.map(({ id }) => id)).toEqual(["a1", "a2", "a3"]);
+  expect(rows[1]?.reasoning).toEqual(["reasoned"]);
+  await expect(readHeld({ elsewhere: true })).rejects.toThrow(
+    "The thread's turn a2 drew away from the place its placeholder held among the thread's turns"
+  );
+});
+
+test("A held turn's fold opens only once a person could click it, or the read fails at its bound naming the turn and the check", async () => {
+  const refused = (check: string) =>
+    `A fold of the thread's turn a2 still failed, at the read's bound, the check Playwright waits on before a click: that it ${check}`;
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => Object.assign(toggle, { getClientRects: () => [] }) })
+  ).rejects.toThrow(refused("is visible"));
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => toggle.setAttribute("disabled", "") })
+  ).rejects.toThrow(refused("is enabled"));
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => toggle.setAttribute("aria-disabled", "true") })
+  ).rejects.toThrow(refused("is enabled"));
+  // Another turn covers the fold's centre.
+  await expect(
+    readHeld({
+      bound: 50,
+      pointer: (_toggle, document) => document.querySelector('[data-message-id="a3"]'),
+    })
+  ).rejects.toThrow(refused("takes the pointer"));
+  // The fold itself under the pointer, as well as a part of it, takes the click.
+  expect((await readHeld({ pointer: (toggle) => toggle }))[1]?.reasoning).toEqual(["reasoned"]);
+  // A fold hidden at its first check, as a call's fold is inside a run of calls until the run
+  // opens, is waited on, and clicked once it shows.
+  const shownLater = (toggle: HTMLElement) => {
+    let checks = 0;
+    Object.assign(toggle, {
+      getClientRects: () => (checks++ === 0 ? [] : [toggle.getBoundingClientRect()]),
+    });
+  };
+  expect((await readHeld({ fold: shownLater }))[1]?.reasoning).toEqual(["reasoned"]);
+});
+
 test("The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base", () => {
   const mergeBase = "41c4cb205bd10c29ca5af3219fbe3de985dc4195";
   const host = { revision: mergeBase, mergeBase };
@@ -2585,4 +2722,32 @@ test("The earlier release's queued record names a line by its position and order
   expect(earlierQueuedRecord(rows, records, 9)?.take).toEqual({ messageId: "send-1" });
   expect(earlierQueuedRecord(rows, records, 12)?.take).toEqual({ messageId: "send-2" });
   expect(earlierQueuedRecord(rows, records, 15)).toBeUndefined();
+});
+
+// The stand-in runs the plugin's SessionStart hooks and logs each one's command, exit status and
+// output; c-codex-history writes into the rollout each context Codex takes from them.
+test("The session's SessionStart contexts are a JSON hook's additionalContext word for word and a plain hook's output trimmed, in their order, and none of a hook that failed or printed nothing", async () => {
+  const log = join(temporary(), "hooks.jsonl");
+  const ran = (event: string, command: string, code: number, stdout: string) =>
+    JSON.stringify({ event, command, code, stdout, stderr: "" });
+  const start = "bun dist/codex-hook.js session-start";
+  const first = "bun dist/session-hook.js dispatch-first --host codex";
+  const answers = "bun dist/session-hook.js answers --host codex";
+  const json = (additionalContext: string) =>
+    JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+  writeFileSync(
+    log,
+    [
+      ran("SessionStart", start, 0, "\nThis Codex session reaches Dispatch.\n\nNo asks.\n"),
+      ran("SessionStart", first, 0, json("<dispatch-first-skill>\nwords\n")),
+      ran("SessionStart", answers, 0, ""),
+      ran("SessionStart", answers, 1, json("printed before it failed")),
+      ran("PostToolUse", "bun dist/codex-tool-hook.js", 0, json("a tool call's context")),
+      "",
+    ].join("\n")
+  );
+  expect(await sessionStartContexts(log)).toEqual([
+    { command: start, context: "This Codex session reaches Dispatch.\n\nNo asks." },
+    { command: first, context: "<dispatch-first-skill>\nwords\n" },
+  ]);
 });

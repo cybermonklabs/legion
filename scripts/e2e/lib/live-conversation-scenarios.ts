@@ -354,7 +354,7 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
       if (!call) return undefined;
       const id = bashCall(call, runtime, command);
       if (!id) return undefined;
-      if (kind === "call") return { command, id, kind, name };
+      if (kind === "call") return { command, id, kind, name, toolKind: "execute" };
       const message = fields(row.message);
       const content =
         runtime === "pi"
@@ -368,7 +368,7 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
           : blocks(content)
               .map((part) => text(part.text))
               .join("\n");
-      return { command, id, kind, name, output };
+      return { command, id, kind, name, output, toolKind: "execute" };
     },
   }));
 }

@@ -4,7 +4,6 @@ import {
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
-  readAgentStreamToolKind,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
@@ -85,7 +84,11 @@ export type HookWitness =
       modelJournalEntries: number;
     };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
-type Tool = { name: string; command: string; id: string } & (
+/**
+ * A tool call a case names by its tool's name and its `command` argument, and `toolKind`, the
+ * kind a plugin of this checkout sends it as, whose words head its card.
+ */
+type Tool = { name: string; command: string; id: string; toolKind: AgentStreamToolKind } & (
   | { kind: "call" }
   | { kind: "result"; output: string }
 );
@@ -755,19 +758,20 @@ export function assess(
   ) {
     if (tool) {
       // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
-      // renders that call's name, command and result. This checkout's card names its call and
-      // heads it with its kind's name, or its tool's where the frame gives no kind the web knows.
-      // `main`'s older card names no call and names its tool, and passes only on a run whose web
-      // may be that old: an older Dispatch's, or a baseline's, which is `main`'s unless the run
-      // names another.
+      // renders that call's name, command and result. A plugin of this checkout sends the call as
+      // the case's kind, and this checkout's card names the call and heads it with that kind's
+      // words. A baseline runs an older release's plugins, which send no kind, so the card heads
+      // the call with its tool's name. `main`'s older card names no call and names its tool, and
+      // passes only on a run whose web may be that old: an older Dispatch's, or a baseline's,
+      // which is `main`'s unless the run names another.
       const card = dom.tools[slot];
       const args = text(call?.argsText);
-      const kind = readAgentStreamToolKind(call?.kind);
+      const sent = baseline || call?.kind === tool.toolKind;
+      const header = baseline ? tool.name : KIND_WORDS[tool.toolKind];
       const named =
         card?.callId === null
           ? (olderWeb || baseline) && card.name === tool.name
-          : card?.callId === tool.id &&
-            card.name === (kind === undefined ? tool.name : KIND_WORDS[kind]);
+          : card?.callId === tool.id && card.name === header;
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
@@ -776,6 +780,7 @@ export function assess(
         call?.toolName === tool.name &&
         readObject(args).command === tool.command &&
         card !== undefined &&
+        sent &&
         named &&
         normalize(card.args) === normalize(args) &&
         (tool.kind === "call" ||
