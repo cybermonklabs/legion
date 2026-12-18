@@ -203,7 +203,7 @@ function DecisionBlocks({
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // The tree's blocks have no id of their own, so each is keyed by its place.
+        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
         key={index}
       >
         <MarkdownBody
@@ -219,7 +219,7 @@ function DecisionBlocks({
     ) : (
       <MarkdownBody
         taskComments={EMPTY_CUT}
-        // The tree's blocks have no id of their own, so each is keyed by its place.
+        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
         key={index}
         markdown={block.text}
         referenceText={block.references}
