@@ -156,22 +156,23 @@ func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 
 // Postgres's tsquery parser holds each dash before a word as a NOT on a stack of 32 operators and
 // refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres refuses the
-// query, which a 500 answered before (searchQueryTooComplex): for each spelling and each count of
-// dashes from 28 to 34, the route answers 200 where websearch_to_tsquery reads the query and 400
-// where it refuses it, and both happen in every spelling.
+// query as search gives it (searchWebsearchText), which a 500 answered before
+// (searchQueryTooComplex): for each spelling and each count of dashes from 28 to 34, the route
+// answers 200 where websearch_to_tsquery reads the query and 400 where it refuses it, and both
+// happen in every spelling. An OR in capitals is an operator on that stack too.
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	spellings := []func(dashes string) string{
-		func(d string) string { return "x or y z " + d + "w" },
+		func(d string) string { return "x OR y z " + d + "w" },
 		func(d string) string { return d + "w" },
-		func(d string) string { return "x or " + d + `"w v"` },
+		func(d string) string { return "x OR " + d + `"w v"` },
 	}
 	for _, spelling := range spellings {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
 			q := spelling(strings.Repeat("-", n))
-			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", q)
+			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchWebsearchText+")", q)
 			if parseErr == nil {
 				accepted++
 			} else {
@@ -419,7 +420,23 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`spec -the`, `spec -the`, ``, []string{}},
 		{`legion -spec`, `legion`, `'legion' & !'spec'`, []string{"exclude"}},
 		{`signal -"segmentation fault"`, `signal`, `'signal' & !( 'segment' <-> 'fault' )`, []string{"phrase", "exclude"}},
-		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		{`"sad cat" OR "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		// Only OR in capitals is the operator (searchWebsearchText). An or in any other case is a
+		// word, which the english configuration drops as a stop word, so the query beside it reads
+		// as it would without it: plain words, or the phrases side by side that it requires.
+		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' & 'fat' <-> 'rat'`, []string{"phrase"}},
+		{`in a day or two`, `in a day or two`, ``, []string{}},
+		{`alpha OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
+		{`alpha Or beta`, `alpha Or beta`, ``, []string{}},
+		{`alpha oR beta`, `alpha oR beta`, ``, []string{}},
+		{`alpha (or) beta`, `alpha (or) beta`, ``, []string{}},
+		{`alpha or, beta`, `alpha or, beta`, ``, []string{}},
+		{`alpha or -beta`, `alpha`, `'alpha' & !'beta'`, []string{"exclude"}},
+		{`alpha or OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
+		// Inside double quotes an or is the phrase's own word, as it always was.
+		{`"x or y"`, `x y`, `'x' <2> 'y'`, []string{"phrase"}},
+		{`-or`, `-or`, ``, []string{}},
+		{`or`, `or`, ``, []string{}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
@@ -432,7 +449,8 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`search_items fill`, `search_items fill`, ``, []string{}},
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
-		{`search.go or bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
+		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
+		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
 		// A full-width space, which a Japanese input method types, is inside a word to
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
@@ -471,16 +489,16 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		refused []string
 	}{
 		{`signal -"segmentation fault"`, []string{"signal lost overnight"}, []string{"signal segmentation fault report"}},
-		{`"sad cat" or "fat rat"`, []string{"the fat rat sleeps"}, nil},
+		{`"sad cat" OR "fat rat"`, []string{"the fat rat sleeps"}, nil},
 		{`spec -the`, []string{"spec review notes"}, nil},
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
 		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
 		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the agreed archive plan"}},
 		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
-		{`database or postgres`, []string{"the database restarted"}, nil},
-		{`node.js or deno`, []string{"the node.js runtime"}, nil},
-		{`1.5.1 or ferry`, []string{"pin 1.5.1 everywhere"}, nil},
-		{`search.go or bm25`, []string{"edit search.go first"}, nil},
+		{`database OR postgres`, []string{"the database restarted"}, nil},
+		{`node.js OR deno`, []string{"the node.js runtime"}, nil},
+		{`1.5.1 OR ferry`, []string{"pin 1.5.1 everywhere"}, nil},
+		{`search.go OR bm25`, []string{"edit search.go first"}, nil},
 		// Quoted, a compound word is the phrase Postgres reads it as, not a plain word whose parts
 		// any item may hold.
 		{`"search_items"`, []string{"search_items fill finished"}, []string{"the search ran"}},
@@ -560,6 +578,48 @@ func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 		}
 		if searchResultOf(body, "comment", one) == nil {
 			t.Errorf("q=%q answered %+v; want the comment %s, which holds fill", q, body.Results, one)
+		}
+	}
+}
+
+// Only OR in capitals is an operator (searchWebsearchText): an or in any other case is a word, as
+// in a sentence. websearch_to_tsquery reads an or in any case between two words as OR, so
+// `lantern or harbor ferry` asked for lantern, or harbor and ferry together, which the comment
+// that holds harbor alone does not hold; read as plain words it holds one of them, and the answer
+// names no operator. `lantern OR harbor ferry` keeps that reading. A query of or alone, or of
+// -or, holds no lexeme, so it answers no hit.
+func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
+	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
+	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
+	for _, c := range []struct {
+		q         string
+		operators []string
+		found     []string
+		missing   []string
+	}{
+		{"lantern or harbor ferry", []string{}, []string{lantern, harbor}, nil},
+		{"lantern Or harbor ferry", []string{}, []string{lantern, harbor}, nil},
+		{"lantern OR harbor ferry", []string{"or"}, []string{lantern}, []string{harbor}},
+		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
+		{"or", []string{}, nil, []string{lantern, harbor}},
+		{"-or", []string{}, nil, []string{lantern, harbor}},
+	} {
+		body := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		if !slices.Equal(body.Query.Operators, c.operators) {
+			t.Errorf("q=%q names the operators %q; want %q", c.q, body.Query.Operators, c.operators)
+		}
+		for _, id := range c.found {
+			if searchResultOf(body, "comment", id) == nil {
+				t.Errorf("q=%q answered %+v; want the comment %s", c.q, body.Results, id)
+			}
+		}
+		for _, id := range c.missing {
+			if searchResultOf(body, "comment", id) != nil {
+				t.Errorf("q=%q answered the comment %s; want it left out", c.q, id)
+			}
 		}
 	}
 }
