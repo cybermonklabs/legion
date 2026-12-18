@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// LockTimeout bounds every lock wait of every transactional migration a production runner applies,
-// and of the runner's own statements: it is the zero Locking's Timeout (Locking), which the package
+// LockTimeout bounds every lock wait of every transactional migration a runner applies under a
+// Locking whose Timeout is zero, as the broker's (internal/cipher/store) does, and of the runner's
+// own statements: it is the zero Locking's Timeout (Locking), which the package
 // functions Exec, ExecNonTransactional, Pin and PinSession run under. A non-transactional
 // migration's concurrent index build or drop, and the drop of a build's leftover, wait under
 // IndexBuildLockTimeout instead. A migration's statements take locks production's reads and
@@ -36,11 +37,13 @@ const LockTimeout = 5 * time.Second
 
 // FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
 // transactional migration locks in a mode an autovacuum blocks (FirstLockTables), which
-// Locking.Exec takes before the migration's own statements run, under its Locking's
-// firstLockTimeout, min(Locking.Timeout, FirstLockTimeout): 2 s in production, shorter only under a
-// test's shorter Timeout. Two seconds is longer than production's deadlock_timeout (1 s), so
-// Postgres cancels a routine autovacuum that holds one of those tables, even when the migration's
-// own statements set a 500 ms lock_timeout.
+// Locking.Exec takes before the migration's own statements run, whatever its Locking's Timeout.
+// Two seconds is longer than production's deadlock_timeout (1 s), so Postgres cancels a routine
+// autovacuum that holds one of those tables, even under a Timeout or a migration's own
+// lock_timeout of 500 ms. A shorter Timeout does not shorten it: the first lock queues no plain
+// read or write (below), so its wait holds up no request, while a wait under deadlock_timeout ends
+// before Postgres cancels the autovacuum for it, and a boot could spend its whole retry budget
+// behind one autovacuum.
 //
 // Why the first lock is safe: SHARE UPDATE EXCLUSIVE conflicts with autovacuum's lock (and with
 // VACUUM, ANALYZE, CREATE INDEX [CONCURRENTLY], some ALTER TABLE forms and another migration),
@@ -380,16 +383,6 @@ func (l Locking) indexBuildTimeout() time.Duration {
 // Locking. It is exact for each IndexBuildTimeout that timeoutRefusal takes.
 func (l Locking) indexBuildTimeoutSetting() string {
 	return millisecondsSetting(l.indexBuildTimeout())
-}
-
-// firstLockTimeout is the lock_timeout Locking.Exec sets for its first lock (FirstLockTimeout says
-// why): min(l.timeout(), FirstLockTimeout), so a test's shorter Locking.Timeout shortens it.
-func (l Locking) firstLockTimeout() time.Duration { return min(l.timeout(), FirstLockTimeout) }
-
-// firstLockTimeoutSetting is l's firstLockTimeout as lock_timeout takes it, 2000ms for the zero
-// Locking.
-func (l Locking) firstLockTimeoutSetting() string {
-	return millisecondsSetting(l.firstLockTimeout())
 }
 
 // millisecondsSetting is d as a setting in milliseconds takes it, such as 5000ms: exact for a
@@ -950,7 +943,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // first statement.
 //
 // Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
+// UPDATE EXCLUSIVE on each table of FirstLockTables, under FirstLockTimeout. Why that wait
 // outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
 // and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
 // and runs the migration's statements while a watch reads what tx's backend waits for, at the
@@ -1004,9 +997,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
 // table FirstLockTables answers for the migration, read on tx, in their order, in one LOCK TABLE,
 // which Postgres takes table by table in the order given, each wait bounded by lock_timeout on its
-// own. It waits under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by
-// watchExec as the migration's own statements are, and sets tx's lock_timeout back to l's Timeout
-// before returning.
+// own. It waits under FirstLockTimeout, whatever l's Timeout (FirstLockTimeout says why), watched
+// and diagnosed by watchExec as the migration's own statements are, and sets tx's lock_timeout
+// back to l's Timeout before returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	tables, err := FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
@@ -1015,10 +1008,10 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	if len(tables) == 0 {
 		return nil
 	}
-	firstTimeout := l.firstLockTimeout()
+	firstTimeout := FirstLockTimeout
 	changedTimeout := firstTimeout != l.timeout()
 	if changedTimeout {
-		set, args := setConfig(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})
+		set, args := setConfig(true, []setting{{"lock_timeout", millisecondsSetting(firstTimeout)}})
 		if _, err := tx.Exec(ctx, set, args...); err != nil {
 			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
 		}
@@ -1178,7 +1171,7 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 // read-only transaction, within LockTimeout on c. The attempt has ended before the diagnosis
 // runs (DiagnoseLockTimeout). Rollback and close share diagnosisCleanupTimeout, and dial's release
 // follows the close. A failed dial returns one diagnosis saying why. The read's bound is
-// LockTimeout whatever the Locking's Timeout, so a test's shorter lock bound does not cut it.
+// LockTimeout whatever the Locking's Timeout, so a shorter lock bound does not cut it.
 // The Deadline d may replace both durations with its own end, armed on c (Locking.Deadline).
 func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session) []string {
 	if len(holders) == 0 {
@@ -1527,9 +1520,9 @@ const watchReadings = 25
 // timeout: a 25th of the wait's lock_timeout: 200 ms for the statements at LockTimeout, 80 ms for
 // the first lock at FirstLockTimeout, 12 s for a concurrent build or its drop at
 // IndexBuildLockTimeout, so the last reading before Postgres gives up names the wait. The shortest
-// Timeout or IndexBuildTimeout a Locking takes (timeoutRefusal), and so the shortest first-lock
-// timeout, is a millisecond, so the interval is at least 40 µs, never the zero or negative
-// interval that clock.NewTicker refuses with a panic.
+// Timeout or IndexBuildTimeout a Locking takes (timeoutRefusal) is a millisecond, so the interval
+// is at least 40 µs, never the zero or negative interval that clock.NewTicker refuses with a
+// panic.
 func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }
 
 // lockWaitColumns and lockWaitRows make lockWaitQuery: the columns of a reading of the lock backend

@@ -985,7 +985,7 @@ earlier version again.
 
 Dispatch applies its database migrations every time it starts, before it serves anything.
 Servers starting together take turns, so a migration runs once.
-Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+Each migration waits for a lock up to the [migration lock timeout](/legion/dispatch/reference/limits/).
 When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 

@@ -167,7 +167,8 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 // 0066 bounds its own lock wait below deadlock_timeout. A comment write that goes on to write asks
 // while 0066 waits for comments closes a cycle with it, and 0066 gives up first, applying nothing,
 // before Postgres's deadlock check runs on either side: the write commits, and the runner's next
-// attempt applies 0066. Under the runner's five-second bound that cycle aborts one side with 40P01.
+// attempt applies 0066. Under pgmigrate.LockTimeout's five seconds that cycle aborts one side with
+// 40P01.
 //
 // The store runs under production's Timeout on a fake clock: 0066 sets its own 500 ms, and the
 // runner's pause before its next attempt runs on the store's clock, which the test moves past once

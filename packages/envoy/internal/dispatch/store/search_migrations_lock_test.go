@@ -86,12 +86,13 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 // gives up on 0061 after three attempts rather than go on for production's three minutes
 // (pgmigrate.LockTimeoutRetryBudget).
 //
-// The store runs under production's Timeout on a fake clock. While the runner waits for messages,
+// The store runs under pgmigrate.LockTimeout on a fake clock. While the runner waits for messages,
 // one reading of pg_locks shows that its backend holds no lock a read of issues waits behind
 // (runnerHoldsWhileItWaits), and a read of issues and schema_migrations answers without waiting
 // for any lock (readWhileTheRunnerWaits, whose lock_timeout of 1 ms fails a read that waits at
-// once). Both must land inside the runner's wait, so the Timeout is production's, which no slowed
-// step outlasts. The runner's pauses between its attempts run on the fake clock, which the test
+// once). Both must land inside the runner's wait, so the Timeout is pgmigrate.LockTimeout's 5 s,
+// which no slowed step outlasts, rather than production's MigrationLockTimeout. The runner's
+// pauses between its attempts run on the fake clock, which the test
 // moves past each (movePastEveryPause), and its give-up is the error it returns after the last.
 // Once the holder has ended, the runner applies the rest of the set under production's retry
 // budget, concurrent builds among it, and the test moves the fake past each pause the runner arms
@@ -103,7 +104,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
 	store.locking = threeAttempts
-	fake := underLocking(store, 0)
+	fake := underLocking(store, pgmigrate.LockTimeout)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)

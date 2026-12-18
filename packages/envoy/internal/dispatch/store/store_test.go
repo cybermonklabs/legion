@@ -1066,7 +1066,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // set that holds one, which the alter widens and gives the columns; and a bigint version, which
 // it gives the columns alone.
 //
-// The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout an
+// The store runs under pgmigrate.LockTimeout, 5 s, on a fake clock. Under a shorter Timeout an
 // alter that gives up sooner passes - one under a shorter lock_timeout set after the pin, one
 // that locks NOWAIT, or one bounded by anything else short of 5 s - and no assertion that ends
 // sooner fails on each of those. So each row waits out the 5 s of each attempt that times out.
@@ -1106,7 +1106,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			ctx := context.Background()
 			store := openIsolatedStoreWithPool(t, poolOf(4))
 			store.locking = threeAttempts
-			fake := underLocking(store, 0)
+			fake := underLocking(store, pgmigrate.LockTimeout)
 			if _, err := store.Pool.Exec(ctx, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
 			}
