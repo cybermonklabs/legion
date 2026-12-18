@@ -50,8 +50,8 @@ filegroup(
 )
 
 # go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
-# modules it links, which //packages/envoy:merge_window_image's build reads in place of a module
-# proxy.
+# modules it links, which the builds of //packages/envoy:merge_window_image and
+# //packages/envoy:smoke_image read in place of a module proxy.
 # keep
 filegroup(
     name = "pinned_go_licenses",
