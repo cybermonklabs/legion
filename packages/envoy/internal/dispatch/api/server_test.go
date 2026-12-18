@@ -97,7 +97,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	code := storetest.Run(func() int { return testnats.Main(m) })
 	removeCountedWalkBuild()
 	os.Exit(code)

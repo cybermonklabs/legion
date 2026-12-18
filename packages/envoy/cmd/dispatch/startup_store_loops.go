@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -27,6 +28,10 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
+	// The history fills this process has read done, read from their progress rows now and every
+	// 30 s until all are done; until an entity's is, its reads at a cut keep its payload
+	// derivation (store.RunHistoryGate, asof.WithCutDecorator).
+	go store.RunHistoryGate(ctx, database, startup.histories)
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place

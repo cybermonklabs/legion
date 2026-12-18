@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -131,7 +132,7 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator())
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	if err != nil {
 		t.Fatalf("open the measurement database: %v", err)
 	}

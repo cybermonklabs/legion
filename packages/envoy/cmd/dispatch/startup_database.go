@@ -80,15 +80,16 @@ func connectionsPerProcess() int {
 
 // openServerStore opens the server's database (store.Open) under the cut decorator, so every
 // handler and every callee it hands this store's pool to (the API, the document service, the
-// session answers, the display trees) reads at a request's cut through it (asof.Decorate); the
-// subcommands' stores serve no request and open undecorated. It applies any test-only pool options
+// session answers, the display trees) reads at a request's cut through it (asof.Decorate), with
+// histories, the history fills this process has read done; the subcommands' stores serve no
+// request and open undecorated. It applies any test-only pool options
 // boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithBudget), whose scaled pool sizes it logs so a
 // test can read them and answers for the pools the process declares (store.Budget.Of), and
 // DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it answers the zero
 // Budget and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
 // else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, store.Budget, error) {
-	opts := []store.PoolOption{asof.WithCutDecorator()}
+func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate) (*store.Store, store.Budget, error) {
+	opts := []store.PoolOption{asof.WithCutDecorator(histories)}
 	var budget store.Budget
 	if boot.PoolBudget > 0 {
 		var err error
@@ -117,7 +118,8 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, store.
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, budget, err := openServerStore(ctx, boot)
+	startup.histories = store.NewHistoryGate()
+	database, budget, err := openServerStore(ctx, boot, startup.histories)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)

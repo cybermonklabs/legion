@@ -37,12 +37,12 @@ import (
 // for its description, at a cut as at the present.
 
 // WithCutDecorator is the pool option that composes the cut decorator (Decorate) over a pool's
-// Conn (store.Open, store.NewPool). The server opens the pool it serves from with it
-// (cmd/dispatch), so each handler that reads at a cut, and each callee it hands the pool to, reads
-// through the decorator. A package whose tests read at a cut opens their stores with it
-// (storetest.SetDefaultPoolOptions).
-func WithCutDecorator() store.PoolOption {
-	return store.WithDecorator(Decorate)
+// Conn (store.Open, store.NewPool), reading which history fills are done from histories. The
+// server opens the pool it serves from with it (cmd/dispatch), so each handler that reads at a cut,
+// and each callee it hands the pool to, reads through the decorator. A package whose tests read at
+// a cut opens their stores with it (storetest.SetDefaultPoolOptions).
+func WithCutDecorator(histories *store.HistoryGate) store.PoolOption {
+	return store.WithDecorator(func(inner store.Conn) store.Conn { return Decorate(inner, histories) })
 }
 
 // Decorate is inner under the cut decorator. Under a context that carries no cut (CutFrom), each
@@ -56,13 +56,15 @@ func WithCutDecorator() store.PoolOption {
 // (AcquireAllIdle), and refuses the connections dialled beside a store.Pool, store.Hijack's and
 // store.Dedicated's, before they are dialled (CheckContext). The pool runs its nested-acquire guard
 // before it calls the decorator, so a caller that holds a connection is refused that way first.
-func Decorate(inner store.Conn) store.Conn {
-	return decorator{inner: inner}
+func Decorate(inner store.Conn, histories *store.HistoryGate) store.Conn {
+	return decorator{inner: inner, histories: histories}
 }
 
-// decorator is the cut decorator over inner (Decorate).
+// decorator is the cut decorator over inner (Decorate). histories is the set of history fills
+// the process has read done.
 type decorator struct {
-	inner store.Conn
+	inner     store.Conn
+	histories *store.HistoryGate
 }
 
 // CheckContext refuses method under a context that carries a cut, and answers nil under one that

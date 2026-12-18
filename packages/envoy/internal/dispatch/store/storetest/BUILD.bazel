@@ -41,6 +41,7 @@ go_library(
         "clones.go",
         "document_storage.go",
         "event_history.go",
+        "history_gate.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",

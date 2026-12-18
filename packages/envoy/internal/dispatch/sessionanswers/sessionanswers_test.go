@@ -26,7 +26,7 @@ import (
 // pool it serves from (asof.WithCutDecorator).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
