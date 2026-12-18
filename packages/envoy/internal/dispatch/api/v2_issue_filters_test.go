@@ -2222,13 +2222,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	}
 	for _, set := range []struct {
 		prefix, query string
-		keep          func(storedIssueMeta) bool
+		keep          func(accessCred, storedIssueMeta) bool
 	}{
-		{"plain", "", func(storedIssueMeta) bool { return true }},
-		{"plain_project", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
-		{"key", keyPair, isKeyPair},
-		{"ancestor", "ancestor=" + corpus.Root, func(m storedIssueMeta) bool { return rootSub[m.Key] }},
-		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
+		{"plain", "", func(accessCred, storedIssueMeta) bool { return true }},
+		{"plain_project", "project=" + corpus.PrivateProject, func(_ accessCred, m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+		{"key", keyPair, func(_ accessCred, m storedIssueMeta) bool { return isKeyPair(m) }},
+		{"ancestor", "ancestor=" + corpus.Root, func(c accessCred, m storedIssueMeta) bool { return underRoot[c.seesPB][m.Key] }},
+		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(c accessCred, m storedIssueMeta) bool { return underRoot[c.seesPB][m.Key] && isKeyPair(m) }},
 	} {
 		for _, pinned := range []bool{false, true} {
 			for _, form := range []struct{ priority, advances, own bool }{
@@ -2254,7 +2254,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						pinned: pinned, continued: true,
 						expected: func(c accessCred) []storedIssueMeta {
 							return filterOracle(c, func(m storedIssueMeta) bool {
-								return set.keep(m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
+								return set.keep(c, m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
 									(!form.priority || keptPriority(c, m)) &&
 									(!form.advances || keptAdvances(c, m, form.own))
 							})
@@ -2319,7 +2319,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 							return got, -1
 						}
 						if row.continued {
-							return readContinuedList(t, database, cred.send(target))
+							return readContinuedList(t, database, cred.send, target)
 						}
 						return fetchAllV2IssuePages(t, cred.send, target, 250)
 					}

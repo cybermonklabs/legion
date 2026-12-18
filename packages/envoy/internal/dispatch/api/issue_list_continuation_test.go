@@ -307,12 +307,14 @@ func (stored storedContinuation) keptKeys() []string {
 	return slices.Concat(stored.chunks...)
 }
 
-// readContinuedList is the list a first page with continuation=true answered and kept: resp's
-// total, and the keys its continuation kept, read from its key rows, where it carries a
-// Link rel="next", whose first keys must be the page's items; or the page's own items where it
+// readContinuedList is the list a first page with continuation=true answered and kept, read as
+// send reads it: the first page's total, and, where it carries a Link rel="next", the items of
+// every page the links name, each later page asking limit=250, which must be the keys its
+// continuation kept, read from its key rows, in their order; or the page's own items where it
 // carries none, a page that holds its whole list.
-func readContinuedList(t *testing.T, database *store.Store, resp *httptest.ResponseRecorder) ([]v2IssueListTestItem, int) {
+func readContinuedList(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) ([]v2IssueListTestItem, int) {
 	t.Helper()
+	resp := send(first)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("a first page with continuation=true: status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -325,12 +327,17 @@ func readContinuedList(t *testing.T, database *store.Store, resp *httptest.Respo
 	}
 	_, token := nextLinkOf(t, resp)
 	kept := readStoredContinuation(t, database, token.ID).keptKeys()
-	if got := pageKeys(page); len(got) > len(kept) || !slices.Equal(got, kept[:len(got)]) {
-		t.Fatalf("the page answers %v, which are not the first keys its continuation kept, %v", got, kept)
+	items := slices.Clone(page.Items)
+	for hasNextLink(resp) {
+		next, _ := nextTargetOf(t, resp)
+		resp = send(targetWith(t, next, "limit", "250"))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("a later page of %s: status=%d body=%s", first, resp.Code, resp.Body.String())
+		}
+		items = append(items, decodeV2IssueListPage(t, resp).Items...)
 	}
-	items := make([]v2IssueListTestItem, len(kept))
-	for i, key := range kept {
-		items[i].Key = key
+	if got := v2ItemKeys(items); !slices.Equal(got, kept) {
+		t.Fatalf("the pages of %s answer %v, not the keys its continuation kept, %v", first, got, kept)
 	}
 	return items, *page.Total
 }
@@ -604,9 +611,11 @@ func oracleAdvances(issues map[string]storedIssueMeta, stated map[string][]strin
 // pageItemRows sums, under planKind, the rows rep's scans read for the page's items themselves
 // (issueScanPageItem): own, the items' own rows of issues read through issues_pkey (alias i);
 // children, each item's children counted for progress through issues_parent_key (alias c), which
-// classifyIssueScan puts in the same part; and lastEvent, each item's last_event_id read from
-// issue_last_event by its key (issueLastEventIDColumn), which the report puts in that part too.
-func pageItemRows(rep issueScanReport, planKind string) (own, children, lastEvent float64) {
+// classifyIssueScan puts in the same part; blockers, each item's blockers' rows read through
+// issues_pkey for their projects (alias blocker), which it puts there too; and lastEvent, each
+// item's last_event_id read from issue_last_event by its key (issueLastEventIDColumn), which the
+// report puts in that part too.
+func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers, lastEvent float64) {
 	scans := rep.Custom
 	if planKind == "generic" {
 		scans = rep.Generic
@@ -618,11 +627,13 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, lastEven
 			lastEvent += scan.RowsRead
 		case scan.Node.Alias == "c" || strings.HasPrefix(scan.Node.Alias, "c_"):
 			children += scan.RowsRead
+		case scan.Node.Alias == "blocker" || strings.HasPrefix(scan.Node.Alias, "blocker_"):
+			blockers += scan.RowsRead
 		default:
 			own += scan.RowsRead
 		}
 	}
-	return own, children, lastEvent
+	return own, children, blockers, lastEvent
 }
 
 // keyStatementName is the inventory name (v2IssueListTextKey.name) of the key statement of a first
@@ -987,7 +998,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 			rep := analyzeStatementsIssuesScans(t, database, measured, true)
 			for _, kind := range []string{"custom", "generic"} {
-				own, children, lastEvent := pageItemRows(rep, kind)
+				own, children, blockers, lastEvent := pageItemRows(rep, kind)
 				if own > float64(len(page.Items)) {
 					t.Errorf("(%s) the statements read %.0f page items' own rows through issues_pkey, more than the page's %d: a summary past the page\n%s",
 						kind, own, len(page.Items), rep.summary())
@@ -996,7 +1007,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 					t.Errorf("(%s) the statements read %.0f rows of issue_last_event for the page's items, more than the page's %d: a last_event_id past the page\n%s",
 						kind, lastEvent, len(page.Items), rep.summary())
 				}
-				t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, their rows of issue_last_event %.0f, the page %d", kind, own, children, lastEvent, len(page.Items))
+				t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, their blockers' rows %.0f, their rows of issue_last_event %.0f, the page %d", kind, own, children, blockers, lastEvent, len(page.Items))
 			}
 		})
 	}
