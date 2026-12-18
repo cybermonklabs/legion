@@ -341,7 +341,7 @@ func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind dur
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	process := &durableProcess{
-		leases:  &cuttableLeases{pool: storetest.Leases(t, second.Pool)},
+		leases:  &cuttableLeases{pool: storetest.RawLeases(t, second.Pool)},
 		handled: map[uint64]int{},
 	}
 	for _, option := range options {
@@ -442,7 +442,7 @@ func seedPreviousHolder(t *testing.T, hub *freshHub, pool *store.Pool, kind dura
 // process died leaves it.
 func lapsedHoldToken(t *testing.T, pool *store.Pool, logical, subject string) {
 	t.Helper()
-	leases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
+	leases := storetest.RawLeases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	hold, err := duty.TryHold(t.Context(), leases, intakeHoldName(logical), uuid.New(),
 		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: subject})
 	if err != nil || hold == nil {

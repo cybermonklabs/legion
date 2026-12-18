@@ -882,6 +882,8 @@ func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, err
 }
 
 // takeOverFresh is the fresh mode's take-over, under the hold and the durable's consumer lease: it
+// first runs the owner's step before a take-over (runBeforeTakeOver), as the fixed take-over does,
+// and goes no further when that step fails, with the record and the durable as they were. Then it
 // settles the record (Step 0, consumernames.Names.Ensure), creating the durable's first generation
 // when the record selects none, and replaces a current that was there before this take-over with a
 // fresh generation at the current's ack floor + 1, or at the hold token's start where that is
@@ -912,6 +914,9 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	f := d.fresh
 	defer func() { f.replaced, f.adopted = nil, nil }()
 	if !d.admitted(ctx) {
+		return
+	}
+	if !d.runBeforeTakeOver(ctx) {
 		return
 	}
 	sel, _, err := f.names.Ensure(ctx, f.logical, consumernames.CreateRequest{Create: d.createFresh, First: d.firstCreate})

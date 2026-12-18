@@ -80,7 +80,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	if _, err := bindListenerDurable(ctx, clock.Real(), client, durable, handler, logger, 100*time.Millisecond, 30*time.Second); err != nil {
 		t.Fatalf("the bind loop did not bind the durable on Dispatch's grant: %v", err)
 	}
-	terminated, _ := startUnboundDurableMonitor(t, client, durable, logger, handler)
+	monitor := startUnboundDurableMonitor(t, client, durable, logger, handler)
 
 	// /healthz over the listener's deps; the caches are the admin's, which every grant reads.
 	registry, err := store.Open(ctx, hub.admin, store.WithReplicas(1))
@@ -227,7 +227,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	if current := connsOf(client, durable).held(record.Current); current != held {
 		t.Fatalf("the durable moved off the connection that reconnected: %p, want %p", current, held)
 	}
-	if terminated.Load() {
+	if monitor.terminated.Load() {
 		t.Fatal("the self-health monitor terminated the listener over the drop")
 	}
 }

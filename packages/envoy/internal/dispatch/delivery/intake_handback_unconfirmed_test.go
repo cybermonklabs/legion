@@ -907,7 +907,7 @@ func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReache
 		<-letGo
 		return errKilled
 	}
-	if !durable.takeHold(t.Context()) {
+	if durable.takeHold(t.Context()); !durable.holds() {
 		t.Fatal("control: the holder did not take the durable's hold")
 	}
 	tookOver := make(chan struct{})
@@ -965,7 +965,7 @@ func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReache
 
 	leases.cut.Store(true)
 	records.cut.Store(true)
-	waitFor(t, 60*time.Second, func() bool { return loggedMessage(logs(), intakeHandBacksSevered) && holderConn.IsClosed() }, func() string {
+	waitFor(t, func() bool { return loggedMessage(logs(), intakeHandBacksSevered) && holderConn.IsClosed() }, func() string {
 		return fmt.Sprintf("the holder's hold was lost with the candidate's hand-back unconfirmed, and the candidate's connection is not severed (status %v); logged %q",
 			holderConn.Status(), loggedMessages(logs()))
 	})
