@@ -405,9 +405,9 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"x7: rules that require two approvals", func(r map[string]any) {
 			stackSet(r, 2, "main_rules", 0, "parameters", "required_approving_review_count")
 		}, nil, 3, []string{"required_approving_review_count 2"}},
-		{"rules that require one approval and a code owner's review, as ruleset 12331919 does", func(r map[string]any) {
+		{"rules that require one approval and a code owner's review, as ruleset 12331919 does, with no CODEOWNERS", func(r map[string]any) {
 			stackSet(r, 1, "main_rules", 0, "parameters", "required_approving_review_count")
-			stackSet(r, true, "main_rules", 0, "parameters", "require_code_owner_review")
+			requireCodeOwners(r, stackRunPaths, noOwnersFile(".github/CODEOWNERS"), noOwnersFile("CODEOWNERS"), noOwnersFile("docs/CODEOWNERS"))
 		}, nil, 0, nil},
 		{"rules that name required reviewers", func(r map[string]any) {
 			stackSet(r, []any{map[string]any{"minimum_approvals": 1, "file_patterns": []any{"*"}, "reviewer": map[string]any{"id": 3351051, "type": "Team"}}}, "main_rules", 0, "parameters", "required_reviewers")

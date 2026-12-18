@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -51,6 +52,10 @@ type stackStandIn struct {
 	checksWait         time.Duration
 	reviewToken        string // GH_REVIEWER_TOKEN for the run; newStackStandIn sets standReviewToken
 	authorToken        string // GH_AUTHOR_TOKEN for the run; newStackStandIn sets standAuthorToken
+	// codeOwners is CODEOWNERS on main by its place; a place without one answers 404.
+	// codeOwnersStatus, when set, answers every read of CODEOWNERS instead.
+	codeOwners       map[string]string
+	codeOwnersStatus int
 
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
@@ -65,6 +70,8 @@ type stackStandIn struct {
 
 	requests   []string         // every request, as its method and path
 	asyncCalls []map[string]any // every merge-async body, with its number
+	written    []string         // every path a tree write added, in order
+	record     string           // the live run's record
 }
 
 type standCommit struct {
@@ -241,8 +248,28 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			paths := slices.Clone(s.trees[body["base_tree"].(string)])
 			for _, entry := range body["tree"].([]any) {
 				paths = append(paths, entry.(map[string]any)["path"].(string))
+				s.written = append(s.written, entry.(map[string]any)["path"].(string))
 			}
 			answer(http.StatusCreated, map[string]string{"sha": s.treeOf(paths)})
+		case strings.HasPrefix(path, "/contents/") && r.Method == http.MethodGet:
+			place := strings.TrimPrefix(path, "/contents/")
+			if ref := r.URL.Query().Get("ref"); ref != s.main {
+				t.Errorf("%s read at %q, not at main's head %s", place, ref, s.main)
+			}
+			text, found := s.codeOwners[place]
+			switch {
+			case s.codeOwnersStatus != 0:
+				answer(s.codeOwnersStatus, map[string]string{"message": "Resource not accessible by integration"})
+			case !found:
+				answer(http.StatusNotFound, map[string]string{"message": "Not Found"})
+			default:
+				// GitHub breaks a file's base64 content into lines of 60 characters.
+				encoded, content := base64.StdEncoding.EncodeToString([]byte(text)), ""
+				for len(encoded) > 60 {
+					content, encoded = content+encoded[:60]+"\n", encoded[60:]
+				}
+				answer(http.StatusOK, map[string]any{"type": "file", "encoding": "base64", "path": place, "content": content + encoded + "\n"})
+			}
 		case path == "/git/commits":
 			var parents []string
 			for _, p := range body["parents"].([]any) {
@@ -432,6 +459,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn, args ...string) (int, string
 	t.Setenv("GH_REVIEWER_TOKEN", s.reviewToken)
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
+	s.record = record
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), append([]string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}, args...), &stdout, &stderr)
 	out := stdout.String() + stderr.String()
@@ -701,6 +729,121 @@ func TestGithubStackStandIn(t *testing.T) {
 			code, out, _ := runStackAgainst(t, s)
 			if code != 3 || !strings.Contains(out, tc.refusal) || !slices.Equal(s.requests, []string{"GET /repos/acme/spike"}) {
 				t.Fatalf("live exit %d, requests %v: %s", code, s.requests, out)
+			}
+		})
+	}
+}
+
+// codeOwnerRules answers pass.json's rules on main with its pull_request rule requiring a code
+// owner's review, as ruleset 12331919 does.
+func codeOwnerRules(t *testing.T) []any {
+	rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
+	stackValue(rules, 0, "parameters").(map[string]any)["require_code_owner_review"] = true
+	return rules
+}
+
+// codeOwnersReads answers each place the run read CODEOWNERS from, in order, and whether every
+// read came before the run's first write.
+func (s *stackStandIn) codeOwnersReads() ([]string, bool) {
+	var places []string
+	early := true
+	wrote := false
+	for _, request := range s.requests {
+		if place, ok := strings.CutPrefix(request, "GET /repos/acme/spike/contents/"); ok {
+			places = append(places, place)
+			early = early && !wrote
+		}
+		wrote = wrote || !strings.HasPrefix(request, "GET ")
+	}
+	return places, early
+}
+
+// When main's rules require a code owner's review, the run reads CODEOWNERS at main's head where
+// GitHub looks for it, in GitHub's order, before its first write, and refuses when the first file
+// found gives any of the run's files a code owner or cannot be read.
+func TestGithubStackStandInCodeOwners(t *testing.T) {
+	t.Run("with no CODEOWNERS the group lands, and the read names every file the run writes", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.rules = codeOwnerRules(t)
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 {
+			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
+		}
+		if reads, early := s.codeOwnersReads(); !early || !slices.Equal(reads, []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}) {
+			t.Errorf("read CODEOWNERS at %v (before the first write: %v), want .github/, the root and docs/ before it", reads, early)
+		}
+		b, err := os.ReadFile(s.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct {
+			CodeOwners struct {
+				Main  string   `json:"main"`
+				Paths []string `json:"paths"`
+			} `json:"code_owners"`
+		}
+		if err := json.Unmarshal(b, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.CodeOwners.Main != "base" {
+			t.Errorf("the record reads CODEOWNERS at %q, not main's head base", record.CodeOwners.Main)
+		}
+		written := slices.Compact(slices.Sorted(slices.Values(s.written)))
+		if paths := slices.Sorted(slices.Values(record.CodeOwners.Paths)); len(written) == 0 || !slices.Equal(paths, written) {
+			t.Errorf("CODEOWNERS was judged on %v, but the run wrote %v", paths, written)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		owners map[string]string
+		status int
+		reads  []string
+		names  []string
+	}{
+		{"a .github/CODEOWNERS whose * owns every file", map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}, 0,
+			[]string{".github/CODEOWNERS"}, []string{".github/CODEOWNERS line 1 gives merge-bot-stack-", `(pattern "*")`}},
+		{"a root CODEOWNERS whose pattern names the run's prefix", map[string]string{"CODEOWNERS": "/docs/ @acme/docs\n/merge-bot-stack-*/ @acme/owners\n"}, 0,
+			[]string{".github/CODEOWNERS", "CODEOWNERS"}, []string{"CODEOWNERS line 2 gives merge-bot-stack-", `(pattern "/merge-bot-stack-*/")`}},
+		{"a CODEOWNERS GitHub does not let the run read", nil, http.StatusForbidden,
+			[]string{".github/CODEOWNERS"}, []string{".github/CODEOWNERS on main is unreadable (HTTP 403)"}},
+	} {
+		t.Run(tc.name+" refuses the run before any write", func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.rules, s.codeOwners, s.codeOwnersStatus = codeOwnerRules(t), tc.owners, tc.status
+			code, out, replay := runStackAgainst(t, s)
+			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+			if reads, _ := s.codeOwnersReads(); code != 3 || replay != 3 || len(writes) != 0 || !slices.Equal(reads, tc.reads) {
+				t.Fatalf("live exit %d, replay exit %d, writes %v, CODEOWNERS read at %v, want %v: %s", code, replay, writes, reads, tc.reads, out)
+			}
+			for _, name := range tc.names {
+				if !strings.Contains(out, name) {
+					t.Errorf("output does not name %q: %s", name, out)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		rules  func(*testing.T) []any
+		owners map[string]string
+		reads  []string
+	}{
+		{"the first CODEOWNERS found decides: a .github one that misses the run's files, beside a root one that owns every file,", codeOwnerRules,
+			map[string]string{".github/CODEOWNERS": "/docs/ @acme/docs\n", "CODEOWNERS": "* @acme/owners\n"}, []string{".github/CODEOWNERS"}},
+		{"a docs/CODEOWNERS whose patterns miss the run's files", codeOwnerRules,
+			map[string]string{"docs/CODEOWNERS": "*.go @acme/go\n/docs/ @acme/docs\n"}, []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}},
+		{"with no code owner's review required, a CODEOWNERS that owns every file is not read, and", func(*testing.T) []any { return nil },
+			map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}, nil},
+	} {
+		t.Run(tc.name+" lets the group land", func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.codeOwners = tc.owners
+			if rules := tc.rules(t); rules != nil {
+				s.rules = rules
+			}
+			code, out, replay := runStackAgainst(t, s)
+			if reads, early := s.codeOwnersReads(); code != 0 || replay != 0 || !early || !slices.Equal(reads, tc.reads) {
+				t.Fatalf("live exit %d, replay exit %d, CODEOWNERS read at %v (before the first write: %v), want %v: %s", code, replay, reads, early, tc.reads, out)
 			}
 		})
 	}
