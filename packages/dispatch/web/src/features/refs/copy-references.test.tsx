@@ -3,7 +3,6 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { api } from "../../__tests__/shared-api";
@@ -18,6 +17,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
+import { WHOLE_TEXT } from "./task-comments";
 
 /**
  * A copy of a selection that holds a reference the body renderer drew writes the reference's
@@ -121,7 +121,7 @@ function page(content: ReactNode) {
 
 /** `markdown` drawn by the body renderer, as a comment, a message or a document's body is. */
 function body(markdown: string) {
-  return page(<MarkdownBody markdown={markdown} />);
+  return page(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 }
 
 /** The `n`th paragraph the body drew. */
@@ -270,7 +270,7 @@ test("a selection that starts in a turn's head, outside every body, copies the b
   const view = page(
     <article>
       <header>alice replied</header>
-      <MarkdownBody markdown={`See ${COMMENT} first.`} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`See ${COMMENT} first.`} />
     </article>
   );
   try {
@@ -303,8 +303,8 @@ test("a selection that starts in a turn's head, outside every body, copies the b
 test("a selection that runs from one body into the next copies each body's references as their addresses", async () => {
   const view = page(
     <>
-      <MarkdownBody markdown={`See ${COMMENT} first.`} />
-      <MarkdownBody markdown={`Ask ${PERSON} about the mirror.`} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`See ${COMMENT} first.`} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Ask ${PERSON} about the mirror.`} />
     </>
   );
   try {
@@ -339,7 +339,7 @@ test("a selection that runs from one body into the next copies each body's refer
 test("a reference a preview drew, as the Conversation's collapsed card draws a comment, is copied as its address", async () => {
   const view = page(
     <button type="button">
-      <MarkdownPreview lines={2} markdown={`See ${COMMENT} first.`} />
+      <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown={`See ${COMMENT} first.`} />
     </button>
   );
   try {

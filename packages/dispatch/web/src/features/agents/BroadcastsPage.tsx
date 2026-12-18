@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
@@ -22,6 +21,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 /** Every broadcast this Dispatch has sent, newest first, so one sent minutes ago is reachable
@@ -93,6 +93,7 @@ export function BroadcastsPage(): ReactNode {
                   {/* No `source`: why a broadcast is no record is the reading list's
                       `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
                   <MarkdownPreview
+                    taskComments={WHOLE_TEXT}
                     className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}
                     fullTitle
                     lines={1}

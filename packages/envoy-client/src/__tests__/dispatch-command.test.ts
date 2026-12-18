@@ -358,7 +358,7 @@ describe("the dispatch command surface", () => {
 
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login"]);
+    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     // A name of more than one word is read whole: its words are one space apart, and the row's
     // two or more spaces end it.

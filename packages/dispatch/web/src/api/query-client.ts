@@ -33,6 +33,7 @@ import {
   isSearchTimeout,
   type WriteOnlyApiClient,
 } from "./client";
+import { firstAttemptFunction } from "./first-attempt-function";
 import {
   BACKGROUND_READ,
   callerRead,
@@ -259,12 +260,13 @@ export class DispatchQueryClient extends QueryClient {
    *  of the fetch it belongs to (`read-purpose.ts`: decided on the fetch's first call and kept for
    *  the fetch, so each retry and each page of it reads alike), and then waits while a write holds
    *  the query's reads (`holdBackReads`); the wrapper hands the function that same context and
-   *  returns what the function returns, and a listener that throws fails no read. It reads
-   *  nothing of the context but its key, never the `signal` TanStack counts a read of. `skipToken`,
-   *  an absent function and a wrapped one are left as they are. Each observer's render passes a
-   *  function of its own, so a wrapper is made for each call rather than kept. The query's
-   *  `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval` answer `false` for a
-   *  search that ran past its bound (`heldAfterSearchTimeout`). */
+   *  returns what the function returns, and a listener that throws fails no read. Each attempt
+   *  runs the function `firstAttemptFunction` gives it. It reads nothing of the context but its
+   *  key, never the `signal` TanStack counts a read of. `skipToken`, an absent function and a
+   *  wrapped one are left as they are. Each observer's render passes a function of its own, so a
+   *  wrapper is made for each call rather than kept. The query's `refetchOnWindowFocus`,
+   *  `refetchOnReconnect` and `refetchInterval` answer `false` for a search that ran past its
+   *  bound (`heldAfterSearchTimeout`). */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -302,9 +304,10 @@ export class DispatchQueryClient extends QueryClient {
         }
       }
       this.#purposes.bind(this.getQueryCache().get(queryHash), context);
+      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return queryFn(context);
-      return holdEnded(holds, context).then(() => queryFn(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
+      return holdEnded(holds, context).then(() => run(context));
     };
     this.#told.add(telling);
     // A fresh object is the parent's own copy, which no caller holds yet.

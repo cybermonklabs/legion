@@ -10,6 +10,7 @@ import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
+import { appendToDraft } from "../conversation/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
@@ -17,7 +18,6 @@ import {
   ArtifactDropZone,
   type ArtifactUpload,
   ArtifactUploadRow,
-  appendToDraft,
   DraftUploadStatus,
   useArtifactUpload,
   useDraftUpload,

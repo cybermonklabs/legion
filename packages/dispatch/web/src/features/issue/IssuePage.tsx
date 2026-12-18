@@ -38,6 +38,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -305,6 +306,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const stateRetry = useReadRetry(state, userStateQuery().queryKey);
   const issueFailed = drawsFailure(issue);
   const stateFailed = drawsFailure(state);
+  // Keep the margin's opening reads with the document while this page still waits to mount it:
+  // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
+  // error or an item landing has no document to wait for.
+  usePageReadsPending(
+    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+  );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);

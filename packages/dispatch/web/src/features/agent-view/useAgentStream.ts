@@ -41,10 +41,10 @@ import {
   type AgentConversation,
   applyRenderableFrame,
   EMPTY_CONVERSATION,
-  isRenderableFrame,
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
+import { isRenderableFrame } from "./renderable-frame";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
  *  answers on the session's control subject (`responding === false`). */
@@ -514,10 +514,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // background read: a person's read takes its place while it waits for its start.
     const purpose = replays === 1 ? "initial" : "background";
     const reader = historyReader(purpose, request, (waiting) => current.hold(request, waiting));
+    // A Dispatch that reads the probe header answers a session with no history 200 with
+    // `supported: false`; an older one answers 409 AGENT_HISTORY_NO_ANSWER. Both mean no support.
     void reader
       .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
       .then(
-        () => reportSupport(true),
+        (page) => reportSupport(page.supported !== false),
         (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
       );
   }, [connection, history, refused, replays, scope, update]);

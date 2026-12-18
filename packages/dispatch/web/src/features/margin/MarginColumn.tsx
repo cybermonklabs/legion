@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { useReadScopeHold } from "../../api/read-purpose";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
@@ -59,6 +60,8 @@ export function MarginColumn(props: MarginProps): ReactNode {
  *  the margin mounts once it comes (`useReadScopeHold`). */
 export function MarginColumnFallback(props: MarginProps): ReactNode {
   useReadScopeHold();
+  // The document and the cards this chunk will mount share their opening reads.
+  usePageReadsPending(true);
   const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
   return columnShown && drawer === undefined && !isCompactViewport ? (
     <div

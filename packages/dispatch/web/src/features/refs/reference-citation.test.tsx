@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../__tests__/shared-api";
@@ -26,6 +25,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
 import { askQuery, blockQuery } from "./reference-target";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -325,7 +325,7 @@ function body(markdown: string, client: QueryClient = freshClient(), source?: Te
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MarkdownBody markdown={markdown} source={source} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
       </MemoryRouter>
     </QueryClientProvider>
   );

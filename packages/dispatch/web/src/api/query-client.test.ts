@@ -1351,8 +1351,7 @@ test("a busy search honors Retry-After and stops after two retries", async () =>
 
 test("a read refused without Retry-After is retried at 500 ms", async () => {
   const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+  expect(starts[1]).toBe(500);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {

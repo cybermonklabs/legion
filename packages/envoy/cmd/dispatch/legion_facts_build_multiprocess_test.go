@@ -14,8 +14,9 @@
 // real binaries of given builds (multiprocess_test.go, cmdtest.BuildStamped). The row builds the
 // server twice, once per stamped commit, because go build relinks the whole binary into each -o
 // path (cmdtest.BuildCommand), and it waits out two process boots and two consumer passes. The
-// untagged tests of this package share go test's ten-minute package deadline, and the
-// dispatch-multiprocess job exists so a row of this shape need not.
+// untagged tests of this package share go test's ten-minute package deadline, and the tag's own
+// target, //packages/envoy/cmd/dispatch:dispatch_multiprocess_test, exists so a row of this shape
+// need not.
 
 package main
 

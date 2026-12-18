@@ -691,6 +691,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           agents={agents}
           body={body}
           delivery={delivery}
+          fieldRef={composition.field}
           held={out !== null}
           issuePicker={
             <AgentIssuePicker

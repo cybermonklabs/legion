@@ -10,6 +10,7 @@ import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
@@ -101,6 +102,7 @@ export function ArtifactDocument({
   version: number | undefined;
 }): ReactNode {
   const user = useQuery(whoAmIQuery());
+  usePageReadsPending(user.isPending);
   const selected: SelectedItem | undefined =
     commentId === undefined
       ? askId === undefined

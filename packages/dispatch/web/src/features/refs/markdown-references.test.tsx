@@ -5,7 +5,6 @@ import { render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -13,6 +12,7 @@ import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from 
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { readTextReferences, type TextSource } from "./text-references";
 
 const origin = "https://dispatch.test";
@@ -195,12 +195,21 @@ test.each(
     questionsOf(row.questions ?? {})
   );
   const bodyView = render(
-    withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} wholeText />)
+    withQueries(
+      cacheOf(row, server),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={body} source={source} wholeText />
+    )
   );
   const previewView = render(
     withQueries(
       cacheOf(row, server),
-      <MarkdownPreview lines={3} markdown={body} source={source} wholeText />
+      <MarkdownPreview
+        taskComments={WHOLE_TEXT}
+        lines={3}
+        markdown={body}
+        source={source}
+        wholeText
+      />
     )
   );
 

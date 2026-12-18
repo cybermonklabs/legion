@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { drawsLoading } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
@@ -35,6 +34,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
@@ -203,6 +203,7 @@ export function IssueComponentsLine({
   // (`components_reason_tree`).
   const reasonBody = (
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={components.reason ?? ""}
       surface="issue-components-reason"
       tree={issue.components_reason_tree}

@@ -26,6 +26,9 @@ export interface ArtifactQueryStatesProps {
   /** Where the not-found state's link leads: the list the artifact would have been in. */
   notFoundTo: string;
   notFoundLinkText: string;
+  /** What the not-found state shows beside its heading and link: on a document's page, the edits
+   *  this browser kept of the document this tab had open there (`KeptEditsNotFound`). */
+  notFoundBeside?: ReactNode;
   /** Any other failure's message, offered with a Retry. */
   errorMessage: string;
   /** What the page shows where the server answers that the document was deleted
@@ -36,25 +39,29 @@ export interface ArtifactQueryStatesProps {
 }
 
 /** The heading a page of an artifact draws where Dispatch holds none at its address, with the way
- *  back to the list the artifact would have been in. */
+ *  back to the list the artifact would have been in, and what the page shows beside them
+ *  (`children`). */
 export function ArtifactNotFound({
+  children,
   label,
   linkText: text,
   to,
 }: {
+  readonly children?: ReactNode;
   readonly label: string;
   readonly linkText: string;
   readonly to: string;
 }): ReactNode {
   return (
-    <section>
+    <section className="space-y-4">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>{label}</h1>
       <Link
-        className={`mt-4 inline-flex min-h-11 items-center text-sm font-medium underline ${linkText} ${linkHoverText}`}
+        className={`inline-flex min-h-11 items-center text-sm font-medium underline ${linkText} ${linkHoverText}`}
         to={to}
       >
         {text}
       </Link>
+      {children}
     </section>
   );
 }
@@ -74,6 +81,7 @@ export function ArtifactQueryStates({
   notFoundLabel,
   notFoundTo,
   notFoundLinkText,
+  notFoundBeside,
   errorMessage,
   deleted,
 }: ArtifactQueryStatesProps): ReactNode {
@@ -82,7 +90,11 @@ export function ArtifactQueryStates({
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
   }
   if (retry.error instanceof ApiError && retry.error.status === 404) {
-    return <ArtifactNotFound label={notFoundLabel} linkText={notFoundLinkText} to={notFoundTo} />;
+    return (
+      <ArtifactNotFound label={notFoundLabel} linkText={notFoundLinkText} to={notFoundTo}>
+        {notFoundBeside}
+      </ArtifactNotFound>
+    );
   }
   if (deleted !== undefined && isArtifactDeleted(retry.error)) {
     return deleted;

@@ -2,7 +2,7 @@ import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { type DispatchApiClient, isGitHubTokenUnavailable } from "../../api/client";
+import { type DispatchApiClient, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
 import type { ExternalLink } from "../../api/types";
@@ -235,7 +235,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   // workflow-runs read shows the checks as unavailable, and never takes the title and state
   // already loaded.
   const reference = githubReference.isError ? undefined : githubReference.data;
-  const unavailable = reference === undefined && isGitHubTokenUnavailable(githubReference.error);
+  const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
   const state =
     reference === undefined
       ? undefined

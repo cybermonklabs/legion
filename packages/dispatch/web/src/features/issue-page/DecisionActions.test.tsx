@@ -11,6 +11,11 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -603,6 +608,26 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
     } finally {
       unmount();
     }
+  }
+});
+
+// The Change is a comment of the issue the decision is on (`createCommentRequest`), so its
+// mention of the issue's own role nobody holds is kept for the role's next session
+// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// of the issue does.
+test("the Change's box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const user = userEvent.setup();
+  const { unmount } = renderActions();
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(user, field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    unmount();
+    restore();
   }
 });
 

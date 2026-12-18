@@ -27,7 +27,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { MentionField } from "../conversation/MentionField";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -77,6 +78,7 @@ export function CreateIssueDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const titleRef = useRef<HTMLInputElement>(null);
+  const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
   const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
@@ -110,6 +112,7 @@ export function CreateIssueDialog({
       // Made, with no answer to open: the draft goes, so a second press makes nothing, and the
       // dialog says what was made (`mutation.unanswered`).
       setTitle("");
+      resetTextareaHistory(specRef.current?.textarea() ?? null, "");
       setSpec("");
     },
   });
@@ -124,7 +127,6 @@ export function CreateIssueDialog({
     available[0]?.key ??
     "";
   const trimmedTitle = title.trim();
-  const trimmedSpec = spec.trim();
   // What the draft still lacks, which refuses Create and Create anyway alike; a create already
   // in flight is the other thing that holds them, and that one is each button's `busy`.
   const refusal =
@@ -134,7 +136,7 @@ export function CreateIssueDialog({
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
-        ...(trimmedSpec === "" ? {} : { spec: trimmedSpec }),
+        ...(spec.trim() === "" ? {} : { spec }),
         ...(force ? { force } : {}),
       })
     );
@@ -228,6 +230,7 @@ export function CreateIssueDialog({
           <MentionField
             body={spec}
             className="text-sm"
+            fieldRef={specRef}
             held={mutation.isPending}
             label="Spec (optional)"
             onChange={(change) => setSpec(change.body)}
