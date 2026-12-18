@@ -649,6 +649,44 @@ func TestABootListingRecordsAnUnrecordedTodoChildByWhoSetItTodo(t *testing.T) {
 	}
 }
 
+// A todo child that waited on a parent the daemon recorded since (workflow's readWaitingChildren)
+// is read by the issue reconcile and applied as the boot's listing applies it, its todo's writer
+// read from its event log: a person's todo records it, and another session's records nothing and is
+// owed no further read.
+func TestTheIssueReconcileRecordsAChildThatWaitedOnItsParent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by string
+		recorded bool
+	}{
+		{name: "a person's todo", by: "person", recorded: true},
+		{name: "another session's todo", by: "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			if _, err := w.pool.Exec(context.Background(), `delete from issues where key = $1`, writeChild); err != nil {
+				t.Fatalf("take %s's record away: %v", writeChild, err)
+			}
+			under := writeRoot
+			client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, Title: writeChild, Status: "todo", Parent: &under, Rank: "B",
+				LastSeq: 2, ResolvedRepo: "acme/widgets"}}
+
+			w.readWaitingChildren([]string{writeChild})
+			w.reconcileOwed(context.Background())
+
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			if got := readIssue(t, w.pool, writeChild); (got != nil) != tc.recorded {
+				t.Fatalf("%s after the reconcile of %s = %+v, want recorded %t", writeChild, tc.name, got, tc.recorded)
+			}
+			if w.owesIssueReconcile() {
+				t.Fatalf("the reconcile owes %+v after its pass, want nothing", w.issueReconcileOwed)
+			}
+		})
+	}
+}
+
 // A person's backlog that the boot listing shows on a closed child whose merge the record cannot
 // prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
 // event would: the listing names the person whose status change the issue's event log shows

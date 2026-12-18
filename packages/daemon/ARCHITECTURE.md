@@ -71,8 +71,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write, the managing architect's `todo` on its unstarted child in Dispatch, and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - A Dispatch status write by a tree session on its root, or by any other session on a running root, is set back (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
-  Dispatch judges every status write on a child (`DISPATCH_PARENT_STATUS_RULE`): it takes from an agent session only the managing architect's `todo` from triage, so the daemon acts on each write on a child it hears.
-  A person's move or the daemon's own status write takes effect, and can take a running tree out of the workflow.
+  A session's status write on a child is taken where Dispatch judged its writer, which its event says (`status_rights`): with `DISPATCH_PARENT_STATUS_RULE` on, Dispatch takes from an agent session only the managing architect's `todo` from triage.
+  Where the event says no such thing, the daemon judges the write by the same rights (`childWriteTaken`, `internal/workflow/engine_children.go`): it takes the project controller's write and the managing architect's `todo`, and sets back every other session's write on a child as on a root.
+  A `todo` on a child the daemon holds no record of records the child only from those writers, the boot's listing reading who set it `todo` from its log; another session's `todo` records nothing, and the tree's architect is told why.
+  A child set `todo` before its parent entered the tree is recorded when the parent enters it (`readWaitingChildren`).
+  A person's move, a session's that acts for its person, or the daemon's own status write takes effect, and can take a running tree out of the workflow.
   Enable `DISPATCH_PARENT_STATUS_RULE` before moving a project to this engine: without it, closing a parent can leave open children unable to start.
   Enable it only with the Dispatch release that replaces the rule's boot repair (#9762): the repair this release carries unlinks each open issue from its `done` parent, and this engine admits each child it unlinks as a root of its own.
 

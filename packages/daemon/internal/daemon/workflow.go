@@ -635,7 +635,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
-	engineCfg.FollowIssue = w.requestFollowOf
+	engineCfg.FollowIssue, engineCfg.ReadWaitingChildren = w.requestFollowOf, w.readWaitingChildren
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
@@ -898,12 +898,21 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// A session's change other than the daemon's own names that session
 			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
 			// so the engine sets its lifecycle status back as it sets back that change's own event
-			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
+			// (workflow's sessionStatusWrite), rather than taking it as a person's move, and the
+			// change's status_rights says whether Dispatch judged its writer
+			// (intake.DispatchIssue.StatusRights).
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
+			//
+			// An unrecorded todo child is the engine's to record, as its todo's own event would be
+			// (workflow's recordChildUnderLiveTree), and the engine records it only from a writer that
+			// sets a child todo, so its fact takes the writer of the status change that made it todo,
+			// read from the start of its log (listedTodo), as a labelled triage root's takes its
+			// label's setter, and a log the daemon cannot read leaves it out the same way.
+			var change *intake.StatusChange
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
+				change, err = w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -911,17 +920,23 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
-					}
+			} else if fact.Parent != "" {
+				change, err = w.listedTodo(ctx, fact)
+				if w.leftOutOfListing(summary.Key, err) {
+					continue
+				}
+				if err != nil {
+					return nil, nil, fmt.Errorf("prepare who set %s todo for admission: %w", summary.Key, err)
+				}
+			}
+			if change != nil {
+				fact.DaemonActor = change.DaemonActor
+				if person := change.Person(); person != "" {
+					fact.StatusMoveSeq, fact.PersonActor = change.Seq, person
+				}
+				fact.ActorSession, fact.StatusRights = change.Session(), change.StatusRights
+				if change.WriteID != "" {
+					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 				}
 			}
 		case labelledTriageRoot:

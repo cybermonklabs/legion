@@ -18,11 +18,13 @@ import (
 )
 
 // The causes of an issue reconcile's pass (reconcileIssues), which each of its lines names: the
-// intake's give-up of a Dispatch event (wakeIssueReconcile), and the Dispatch consumer created past
-// a gap (wakeIssueRelist).
+// intake's give-up of a Dispatch event (wakeIssueReconcile), the Dispatch consumer created past a
+// gap (wakeIssueRelist), and a parent's entry into its tree, which the todo children waiting on it
+// follow (readWaitingChildren).
 const (
-	issueReconcileOnGiveUp = "give-up"
-	issueReconcileOnGap    = "consumer gap"
+	issueReconcileOnGiveUp      = "give-up"
+	issueReconcileOnGap         = "consumer gap"
+	issueReconcileOnParentEntry = "parent entry"
 )
 
 // issueRepairedLine is the Warn line the issue reconcile writes for each field of a record its
@@ -39,15 +41,28 @@ const issueLeftLine = "workflow: the issue reconcile changed nothing of a record
 // left out of admission's decision, which it owes a read of again.
 const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a stale issue out of admission's decision; it reads it again"
 
+// waitingChildRecordedLine is the Info line the issue reconcile writes for each unrecorded todo
+// child it applied (waitingChild), saying whether the listing's transaction recorded it.
+const waitingChildRecordedLine = "workflow: the issue reconcile applied a todo child the daemon held no record of"
+
+// waitingChild says whether summary, Dispatch's reading of an issue the daemon holds no record of
+// (recorded nil), shows a todo child: a child set todo while its parent had no record, which only
+// a listing records once its parent has entered the tree (readWaitingChildren).
+func waitingChild(recorded *record.Issue, summary dispatch.IssueSummary) bool {
+	return recorded == nil && summary.Status == "todo" && intake.ParentKey(summary.Parent) != ""
+}
+
 // issueReconcileOwed is what the issue reconcile's next pass owes (reconcileOwed): the issues whose
-// Dispatch event the intake gave up, by key, and whether every issue of the project is owed a read.
-// after is the key a pass stopped on at a read Dispatch did not answer, empty for none: the next
-// pass reads the keys sorted after it first, so one issue whose read never answers does not keep
-// every issue sorted after it unread.
+// Dispatch event the intake gave up, by key, the todo children waiting on a parent that entered its
+// tree (waiting), by key, and whether every issue of the project is owed a read. after is the key a
+// pass stopped on at a read Dispatch did not answer, empty for none: the next pass reads the keys
+// sorted after it first, so one issue whose read never answers does not keep every issue sorted
+// after it unread.
 type issueReconcileOwed struct {
-	issues map[string]bool
-	all    bool
-	after  string
+	issues  map[string]bool
+	waiting map[string]bool
+	all     bool
+	after   string
 }
 
 // wakeIssueReconcile owes the issue reconcile a read of issue and asks the refresher for its pass
@@ -59,6 +74,23 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 		w.issueReconcileOwed.issues = map[string]bool{}
 	}
 	w.issueReconcileOwed.issues[issue] = true
+	w.issueReconcileMu.Unlock()
+	wake(w.issueReconcileWake)
+}
+
+// readWaitingChildren is the workflow's Config.ReadWaitingChildren: it owes the issue reconcile a
+// read of each of keys, a todo child that waits on a parent that has entered its tree, and asks the
+// refresher for its pass at once. The reconcile applies each such child as the boot's listing does,
+// its todo's writer read from its log (listedTodo), so the engine records it under its parent by the
+// rule its own todo meets.
+func (w *workflowRuntime) readWaitingChildren(keys []string) {
+	w.issueReconcileMu.Lock()
+	if w.issueReconcileOwed.waiting == nil {
+		w.issueReconcileOwed.waiting = map[string]bool{}
+	}
+	for _, key := range keys {
+		w.issueReconcileOwed.waiting[key] = true
+	}
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
 }
@@ -88,13 +120,14 @@ func (w *workflowRuntime) relistCovered() {
 func (w *workflowRuntime) owesIssueReconcile() bool {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
-	return w.issueReconcileOwed.all || len(w.issueReconcileOwed.issues) != 0
+	return w.issueReconcileOwed.all || len(w.issueReconcileOwed.issues) != 0 || len(w.issueReconcileOwed.waiting) != 0
 }
 
 // reconcileOwed is the refresher's ninth job: one pass of the issue reconcile over what it owes,
 // taken whole under issueReconcileMu, so what is owed after is owed to the next pass. A read of
-// every issue covers each owed issue too. A read the pass could not make is owed again, and the
-// keys are read from the one after the key the last pass stopped on (issueReconcileOwed.after).
+// every issue covers each owed issue, and each waiting child, too. A read the pass could not make
+// is owed again, and the keys are read from the one after the key the last pass stopped on
+// (issueReconcileOwed.after).
 func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	w.issueReconcileMu.Lock()
 	owed := w.issueReconcileOwed
@@ -114,10 +147,13 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 			keys = slices.Concat(keys[at:], keys[:at])
 		}
 		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
-	default:
-		return
 	}
-	if !left.all && len(left.issues) == 0 {
+	if !owed.all && len(owed.waiting) != 0 {
+		waiting := w.reconcileIssues(ctx, issueReconcileOnParentEntry, slices.Sorted(maps.Keys(owed.waiting)))
+		left.all = left.all || waiting.all
+		left.waiting = waiting.issues
+	}
+	if !left.all && len(left.issues) == 0 && len(left.waiting) == 0 {
 		return
 	}
 	w.issueReconcileMu.Lock()
@@ -131,6 +167,12 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 			w.issueReconcileOwed.issues = map[string]bool{}
 		}
 		w.issueReconcileOwed.issues[issue] = true
+	}
+	for issue := range left.waiting {
+		if w.issueReconcileOwed.waiting == nil {
+			w.issueReconcileOwed.waiting = map[string]bool{}
+		}
+		w.issueReconcileOwed.waiting[issue] = true
 	}
 }
 
@@ -227,6 +269,11 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // stale record the transaction changed nothing of is logged at Info (issueLeftLine): a summary
 // admission holds for the consumer is applied at its release, which counts no repair.
 //
+// An unrecorded todo child the reading shows (waitingChild) is applied the same way: its todo,
+// applied while its parent had no record, recorded nothing, and makes no event again, so only a
+// listing records it now its parent has entered the tree, its todo's writer read from its log
+// (listedTodo). The line says whether the transaction recorded it (waitingChildRecordedLine).
+//
 // It answers what the pass could not read or apply, for the refresher to owe again: every issue,
 // where the listing, the records or the apply failed; each issue whose own read failed, and, where
 // a read answered nothing at all (a dispatch.TransientError, which is no answer about that issue),
@@ -306,7 +353,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	stale := map[string]dispatch.IssueSummary{}
 	for _, summary := range issues {
-		if recorded := records[summary.Key]; recorded != nil && issueStale(*recorded, summary) {
+		if recorded := records[summary.Key]; recorded != nil && issueStale(*recorded, summary) || waitingChild(recorded, summary) {
 			stale[summary.Key] = summary
 		}
 	}
@@ -322,7 +369,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	if _, _, err := w.reconcileListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 		_, isStale := stale[summary.Key]
 		recorded := records[summary.Key]
-		keep := isStale && recorded != nil && issueStale(*recorded, summary)
+		keep := isStale && (recorded != nil && issueStale(*recorded, summary) || waitingChild(recorded, summary))
 		if keep {
 			kept[summary.Key] = true
 		}
@@ -344,6 +391,10 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			// nothing applied what it showed and no later listing is due: the pass owes it again.
 			w.log.Info(leftOutOfAdmissionLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
 			owe(key)
+			continue
+		}
+		if watch.before[key] == nil {
+			w.log.Info(waitingChildRecordedLine, "issue", key, "recorded", watch.after[key] != nil, "sequence", summary.LastSeq, "cause", cause)
 			continue
 		}
 		changed := issueChanges(watch.before[key], watch.after[key])

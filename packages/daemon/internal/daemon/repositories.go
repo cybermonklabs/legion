@@ -2414,9 +2414,12 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 				return issue, fmt.Errorf("read %s's writer at event %d: %w", issue.Key, issue.Seq, err)
 			}
 			issue.DaemonActor = daemon
-			if actor.Person() {
+			switch {
+			case actor.Person():
 				issue.PersonActor = actor.ID
-			} else if actor.Kind == "session" && !daemon {
+			case actor.Kind == "session" && actor.ActsFor != "":
+				issue.PersonActor = actor.ActsFor
+			case actor.Kind == "session" && !daemon:
 				issue.ActorSession = actor.ID
 			}
 		}

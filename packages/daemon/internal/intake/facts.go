@@ -78,10 +78,18 @@ type DispatchIssue struct {
 	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
 	// listing, the session that made the status change the listing's preparation read from the
 	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
-	// the change's own event.
+	// the change's own event. A session that acts for its person (dispatch.Actor.ActsFor) is that
+	// person, named in PersonActor, and no ActorSession.
 	ActorSession string
 	// ActorMissing means a delivered event did not identify its writer.
 	ActorMissing bool
+	// StatusRights is Dispatch's word that it judged the writer of this status write on a child by
+	// its rights on a child's status (the event's `status_rights`), or, for a listing, the word on
+	// the status change its preparation read: the writer had the right to the status it wrote, so
+	// the engine takes the write as written. A write whose event carries none, every write of a
+	// Dispatch before the rights and every write where the parent-status rule does not hold, the
+	// engine judges by its own copy of the rights (workflow's childWriteTaken).
+	StatusRights bool
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
@@ -90,12 +98,13 @@ type DispatchIssue struct {
 	// PersonActor nor authority to confirm never-merged work.
 	DaemonActor bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
-	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
-	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
-	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
-	// system actor, for an event naming no actor, for a view, and for a listing whose issue's event
-	// log shows no person's status change; a listing whose log shows a person's newest status change
-	// carries that person (the daemon's reconcileListing). A Dispatch user's own event is
+	// nonempty id as decoded, the person a session acts for (dispatch.Actor.ActsFor), or the name a
+	// route's own write through the operator's grant gives (api's recordOwnStatusWrite). A later
+	// request of either takes over a request that waits for its merge read (workflow's
+	// pendingRequestEvent). It is empty for an agent session, for Dispatch's own system actor, for
+	// an event naming no actor, for a view, and for a listing whose issue's event log shows no
+	// person's status change; a listing whose log shows a person's newest status change carries
+	// that person (the daemon's reconcileListing). A Dispatch user's own event is
 	// DispatchUser: a confirmation that work never merged and the asker of a request need that,
 	// never PersonActor alone.
 	PersonActor string

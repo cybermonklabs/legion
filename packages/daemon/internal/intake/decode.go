@@ -527,6 +527,12 @@ type dispatchEvent struct {
 	Actor    struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
+		// Owner and Act are what Dispatch records of a session's credential: its person, and the
+		// scopes the credential held (actor).
+		Owner string `json:"owner"`
+		Act   *struct {
+			Scopes []string `json:"scopes"`
+		} `json:"act"`
 	} `json:"actor"`
 	Notify *bool  `json:"notify"`
 	Type   string `json:"type"`
@@ -539,6 +545,20 @@ type dispatchEvent struct {
 // mark is the event's place in its issue's event log.
 func (e dispatchEvent) mark() record.EventMark {
 	return record.EventMark{Seq: e.Seq, At: e.CreatedAt.UTC()}
+}
+
+// actor is the event's actor as dispatch.Actor reads it: its kind and id, and, for a session whose
+// credential held the person scope, the person it acts for (dispatch.Actor.ActsFor), which Dispatch
+// records as the act's scopes beside the session's owner (its bearerSessionActor). Dispatch counts
+// such a session as its person for every right (a credential that holds person), so the daemon
+// does too. A session named in the body of a credential that proves no session carries no act, so
+// it reads as a session, whatever its credential held.
+func (e dispatchEvent) actor() dispatch.Actor {
+	actor := dispatch.Actor{Kind: e.Actor.Kind, ID: e.Actor.ID}
+	if e.Actor.Kind == "session" && e.Actor.Owner != "" && e.Actor.Act != nil && slices.Contains(e.Actor.Act.Scopes, dispatch.PersonScope) {
+		actor.ActsFor = e.Actor.Owner
+	}
+	return actor
 }
 
 // daemonActor says whether the daemon made the event: its actor is the session the daemon writes
@@ -672,6 +692,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			// WriteID is on the issue of the event of a marked status write alone
 			// (DispatchIssue.WriteID), and absent from every other event.
 			WriteID string `json:"write_id"`
+			// StatusRights is true on the event of a status write on a child that Dispatch judged
+			// by its rights on a child's status (DispatchIssue.StatusRights), absent from every
+			// other event.
+			StatusRights bool `json:"status_rights"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -703,12 +727,13 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				parent = *parsed
 			}
 		}
+		actor := event.actor()
 		actorSession := ""
 		daemonActor := event.daemonActor()
-		if event.Actor.Kind == "session" && !daemonActor {
-			actorSession = event.Actor.ID
+		if actor.Kind == "session" && actor.ActsFor == "" && !daemonActor {
+			actorSession = actor.ID
 		}
-		personActor := personOf(dispatch.Actor(event.Actor))
+		personActor := personOf(actor)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -722,7 +747,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, ActorMissing: event.Actor.Kind != "system" && ((event.Actor.Kind != "user" && event.Actor.Kind != "session") || event.Actor.ID == ""), DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed), StatusRights: issue.StatusRights}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -758,7 +783,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			Actor: event.actor(), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
@@ -782,7 +807,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+			Mark: event.mark(), Actor: event.actor(), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
 		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
 		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
@@ -808,7 +833,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
+			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: event.actor(), ContentSHA256: digest.ContentSHA256,
 			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
@@ -861,7 +886,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
+			Actor: event.actor(), Mark: event.mark()}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -878,7 +903,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, err
 		}
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
+			Actor: event.actor(), Mark: event.mark()}, nil
 	case "ask.edited":
 		// An edit changes an ask's turn only when it moves an approval request: Dispatch appends
 		// ask.edited in a version's own transaction for the document's open approval request
@@ -932,7 +957,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
 			return nil, nil
 		}
-		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: dispatch.Actor(event.Actor),
+		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: event.actor(),
 			Mark: event.mark(), Comment: comment.ID}, nil
 	case "issue.claimed", "issue.released":
 		var payload struct {

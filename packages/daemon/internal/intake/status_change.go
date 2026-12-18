@@ -34,6 +34,9 @@ type StatusChange struct {
 	// issue.closed, empty on every other event and on the event of every other write. The outbox's
 	// recovery read of a next change's todo looks for its own write's UUID among them.
 	WriteID string
+	// StatusRights is the event's status_rights, as the decoder reads it on the same event
+	// (DispatchIssue.StatusRights): Dispatch judged the writer of this status change on a child.
+	StatusRights bool
 }
 
 // Person is the Dispatch user who made the change, by the rule the decoder names its event's
@@ -42,10 +45,24 @@ func (c StatusChange) Person() string {
 	return personOf(c.Actor)
 }
 
-// personOf is the person actor names as an event's author: only a user actor with an id is one.
+// Session is the session that made the change, by the rule the decoder names its event's session
+// by (DispatchIssue.ActorSession): "" for a person, a person's own session among them, for the
+// daemon's own change and for Dispatch itself.
+func (c StatusChange) Session() string {
+	if c.Actor.Kind != "session" || c.Actor.ActsFor != "" || c.DaemonActor {
+		return ""
+	}
+	return c.Actor.ID
+}
+
+// personOf is the person actor names as an event's author: a user actor with an id, or a session
+// that acts for its person (dispatch.Actor.ActsFor), as Dispatch counts it.
 func personOf(actor dispatch.Actor) string {
-	if actor.Person() && actor.ID != "" {
+	switch {
+	case actor.Person() && actor.ID != "":
 		return actor.ID
+	case actor.Kind == "session":
+		return actor.ActsFor
 	}
 	return ""
 }
@@ -61,20 +78,21 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: event.actor(), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed      []string `json:"changed"`
+		WriteID      string   `json:"write_id"`
+		StatusRights bool     `json:"status_rights"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
 		}
 	}
-	change.WriteID = issue.WriteID
+	change.WriteID, change.StatusRights = issue.WriteID, issue.StatusRights
 	change.Changed = statusChanged(event.Type, issue.Changed)
 	return change, nil
 }
@@ -435,7 +453,7 @@ func IssueActorAt(events []json.RawMessage, seq int64, key, eventType, status, p
 				return dispatch.Actor{}, false, fmt.Errorf("event %d does not match %s's parent", seq, key)
 			}
 		}
-		actor := dispatch.Actor(event.Actor)
+		actor := event.actor()
 		if actor.Kind != "user" && actor.Kind != "session" && actor.Kind != "system" || (actor.Kind == "user" || actor.Kind == "session") && actor.ID == "" {
 			return dispatch.Actor{}, false, fmt.Errorf("event %d of %s does not identify its writer", seq, key)
 		}

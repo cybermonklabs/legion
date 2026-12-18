@@ -329,6 +329,10 @@ type actor struct {
 	ID   string `json:"id"`
 }
 
+// actor is a as the client's readers take it: its kind and id. A review, an approval and an ask's
+// resolution name a person or a session by these alone.
+func (a actor) actor() Actor { return Actor{Kind: a.Kind, ID: a.ID} }
+
 type daemonWrite struct {
 	Status                    string   `json:"status,omitempty"`
 	Labels                    []string `json:"labels,omitempty"`

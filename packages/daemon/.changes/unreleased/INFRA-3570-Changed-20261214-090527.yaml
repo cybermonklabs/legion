@@ -4,9 +4,13 @@ body: |-
     `POST /legion/v1/children/rerun` (`rerun_child`) and `POST /legion/v1/children/todo` answer every
     call `410 ROUTE_REMOVED` with what the architect does instead: it sets its unstarted child todo in
     Dispatch itself, and only a person or the controller reopens a closed child, so for new work the
-    architect adds a task to its plan or asks a person to file a new child. Dispatch judges every
-    status write on a child, so the daemon sets back no session's write on a child; it still sets back
-    a session's write on the root of its tree, and any other session's write on a running root. A
+    architect adds a task to its plan or asks a person to file a new child. A session's status write
+    on a child is taken where Dispatch judged its writer (`status_rights` on its event); where it did
+    not, the daemon takes the project controller's write and the managing architect's `todo` from
+    triage, and sets back every other session's write on a child, as on the root of its tree and on
+    any running root. A `todo` on an unrecorded child records it only from those writers or a
+    person, a session acting as its person among them, and otherwise tells the tree's architect why;
+    a child set `todo` before its parent entered the tree is recorded as the parent enters it. A
     child closes from its merge and checks, and the controller or a person cancels, defers or
     redistributes it. The table `child_release_retries` is dropped (migration 20261214065846, whose
     header holds the way back), and the `child-release-stalled` notice is gone. Daemon API contract

@@ -1118,7 +1118,7 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		approved.Seq = *response.Approval.Seq
 	}
 	if response.Approval.By != nil {
-		approved.By = Actor(*response.Approval.By)
+		approved.By = response.Approval.By.actor()
 	}
 	// Only an open request is named: Dispatch names the ask an older review answered too, which is
 	// no request anyone is asked to act on now.
@@ -1145,7 +1145,7 @@ func (c *HTTPClient) Ask(ctx context.Context, id string) (Ask, error) {
 	case read.State == "answered" && answer != nil && answer.User != "":
 		read.ClosedBy = Actor{Kind: "user", ID: answer.User}
 	case resolution != nil:
-		read.ClosedBy = Actor(resolution.Actor)
+		read.ClosedBy = resolution.Actor.actor()
 	}
 	return read, nil
 }
@@ -1172,7 +1172,7 @@ func decodeReviews(artifactID string, response []reviewResponse) ([]Review, erro
 		if err != nil {
 			return nil, fmt.Errorf("Dispatch artifact %q review %d of the list: %w", artifactID, i+1, err)
 		}
-		reviews[i] = Review{Version: review.Version, State: review.State, Actor: Actor(review.Actor), At: review.CreatedAt.UTC(),
+		reviews[i] = Review{Version: review.Version, State: review.State, Actor: review.Actor.actor(), At: review.CreatedAt.UTC(),
 			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
 	}
 	return reviews, nil

@@ -451,7 +451,8 @@ func reassertsOf(t *testing.T, rig *waitRig, issue string) int {
 // Dispatch judged it. The daemon sets it back as it sets back an agent's write on a root: the
 // record keeps its status and the daemon queues the set-back. The project controller's write of the
 // same status, which Dispatch takes where it judges, is taken: the child leaves the workflow and
-// nothing is set back.
+// nothing is set back, and so is a write whose event says Dispatch judged its writer
+// (intake.DispatchIssue.StatusRights), whoever the daemon reads it from.
 func TestAnAgentsWriteOnARecordedChildDispatchDidNotJudgeIsSetBack(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"done", "backlog"} {
@@ -477,5 +478,51 @@ func TestAnAgentsWriteOnARecordedChildDispatchDidNotJudgeIsSetBack(t *testing.T)
 				t.Fatalf("set-backs of %s after the controller's %s = %d, want none", waitChild, status, got)
 			}
 		})
+		t.Run("the implementer's "+status+" Dispatch judged", func(t *testing.T) {
+			rig := childWriteRig(t)
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: status,
+				StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer", StatusRights: true})
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Status != status {
+				t.Fatalf("%s after a %s Dispatch judged = %+v, want the %s taken", waitChild, status, got, status)
+			}
+			if got := reassertsOf(t, rig, waitChild); got != 0 {
+				t.Fatalf("set-backs of %s after a %s Dispatch judged = %d, want none", waitChild, status, got)
+			}
+		})
+	}
+}
+
+// A todo child set todo while its parent had no record waits for its parent, and its todo makes no
+// event again, so the parent's entry into its tree asks, on its commit, for a read of each todo
+// child the daemon's copy of Dispatch shows under it with no record of its own
+// (Config.ReadWaitingChildren). A child of another status, and a child the daemon records, are not
+// read.
+func TestAParentsEntryAsksForTheTodoChildrenThatWaitOnIt(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.engine.cfg.Repositories = testRepositories
+	var asked [][]string
+	rig.engine.cfg.ReadWaitingChildren = func(keys []string) { asked = append(asked, keys) }
+	rig.seedRoot(phase.Implementing, "in_progress")
+	const parent, waiting, triaged, recorded = "LEGION-220", "LEGION-221", "LEGION-222", "LEGION-223"
+	up := parent
+	seedIssue(t, rig.pool, record.Issue{Key: recorded, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: recorded, Parent: &up, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "X", LastDispatchSeq: 1})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		for _, row := range []struct{ key, status string }{{waiting, "todo"}, {triaged, "triage"}, {recorded, "todo"}} {
+			if err := record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: row.key, Project: "LEGION", Seq: 1,
+				Status: record.Carry(row.status), Parent: record.Carry(parent)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	rig.fact(intake.DispatchIssue{Key: parent, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: parent, Parent: waitRoot, Rank: "W", PersonActor: "person-1"})
+	if got := issueRecord(t, rig.pool, parent); got == nil || got.Tree != waitRoot {
+		t.Fatalf("%s after a person's todo = %+v, want it recorded in %s's tree", parent, got, waitRoot)
+	}
+	if len(asked) != 1 || len(asked[0]) != 1 || asked[0][0] != waiting {
+		t.Fatalf("the reads asked on %s's entry = %v, want one read of %s alone", parent, asked, waiting)
 	}
 }

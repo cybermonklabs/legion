@@ -144,6 +144,14 @@ type Config struct {
 	// prepareRecorded, requestFollow). Nil asks for none, which is a test that drives its follows
 	// itself.
 	FollowIssue func(key string)
+	// ReadWaitingChildren is asked, on the commit of a fact that enters an issue into its tree
+	// (enterChild), for a read of each todo child the daemon's copy of Dispatch shows under that
+	// issue with no record of its own (readWaitingChildren): the daemon reads each from Dispatch and
+	// applies it as the boot's listing does, its todo's writer read from its log (the daemon's
+	// readWaitingChildren). A process that stops between that commit and the read loses only the
+	// ask: its next boot's listing applies every unrecorded todo child the same way. Nil asks for
+	// none.
+	ReadWaitingChildren func(keys []string)
 	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
 	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull request's
 	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review

@@ -624,11 +624,18 @@ const (
 
 // Actor is who Dispatch names as having made a change: Kind `user` is a person, `session` an agent
 // session, and `system` Dispatch itself (its document settlement among them). Every Dispatch event
-// carries one.
+// carries one. ActsFor is the person a session acts for, where its credential held the person scope
+// (PersonScope): Dispatch counts such a session as its person for every right, so the daemon reads
+// its status writes as that person's. It is "" for every other actor.
 type Actor struct {
-	Kind string
-	ID   string
+	Kind    string
+	ID      string
+	ActsFor string
 }
+
+// PersonScope is Dispatch's OAuth scope of a credential that acts as its person (its
+// model.ScopePerson), which an event's actor records among the scopes of its act.
+const PersonScope = "person"
 
 func (a Actor) Person() bool { return a.Kind == "user" }
 

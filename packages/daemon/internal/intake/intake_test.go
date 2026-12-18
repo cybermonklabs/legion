@@ -2421,6 +2421,35 @@ func TestDecodeDispatchIssueNamesAPersonsOwnSessionAsThePerson(t *testing.T) {
 	}
 }
 
+// A status change of an issue's log carries the word Dispatch puts on a child status write it
+// judged (status_rights), which the listing's preparation hands the engine
+// (DispatchIssue.StatusRights), and names its writer by the decoder's rule: a session that acts for
+// its person is that person and no session, and another session is a session. The decoder reads
+// status_rights off a delivered event the same way.
+func TestAStatusChangeCarriesDispatchsJudgmentAndItsWriter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, rights, person, session string
+	}{
+		{name: "an agent's write Dispatch judged", actor: `{"kind":"session","id":"ses-architect"}`, rights: `,"status_rights":true`, session: "ses-architect"},
+		{name: "a person's own session", actor: `{"kind":"session","id":"ses-person","owner":"alice","act":{"scopes":["person"]}}`, person: "alice"},
+		{name: "an agent's write Dispatch did not judge", actor: `{"kind":"session","id":"ses-worker"}`, session: "ses-worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"id":2,"issue_key":"LEGION-5","seq":2,"type":"issue.updated","actor":` + tc.actor +
+				`,"payload":{"key":"LEGION-5","status":"todo","changed":["status"]` + tc.rights + `}}`)
+			change, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatalf("read the change: %v", err)
+			}
+			if change.StatusRights != (tc.rights != "") || change.Person() != tc.person || change.Session() != tc.session {
+				t.Fatalf("change = %+v (person %q, session %q), want status_rights %t, person %q, session %q",
+					change, change.Person(), change.Session(), tc.rights != "", tc.person, tc.session)
+			}
+		})
+	}
+}
+
 // GitHub's review id and the review's submission time reach the facts: the workflow orders reviews
 // by submission time then id, so each must survive decoding exactly. A review id that is not a
 // positive integer is refused rather than read as none. A time that cannot be read is taken as none
