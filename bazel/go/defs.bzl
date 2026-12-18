@@ -303,6 +303,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
+        # A measurement branch only, never merged: the shared server's log names each statement's
+        # binary by its label, the last 63 bytes that PostgreSQL keeps of an application_name.
+        if "PGAPPNAME" not in env:
+            env = dict(env, PGAPPNAME = _label(name)[-63:])
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
@@ -576,6 +580,10 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
+        # A measurement branch only, never merged: the shared server's log names each statement's
+        # binary by its label, the last 63 bytes that PostgreSQL keeps of an application_name.
+        if "PGAPPNAME" not in env:
+            env = dict(env, PGAPPNAME = _label(name)[-63:])
     deadline_test(
         name = name,
         src = ":" + build["name"],
