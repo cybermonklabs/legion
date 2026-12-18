@@ -71,8 +71,9 @@ type windowEvent struct {
 //     entry or exit instead at GitHub's time of the move, which github reads (windowQueueEventAt);
 //   - base_ref_changed, at the same head and time, where the payload's base differs from
 //     formerBase, the base the window's facts held before this envelope's (windowFormerBase);
-//   - an approving review (approved) at its submitted_at, and a dismissal (review_dismissed), each
-//     at the payload's head with the review id as source_id;
+//   - an approving review (approved) and a review that asks for changes (changes_requested), each
+//     at its submitted_at, and a dismissal (review_dismissed), each at the payload's head with the
+//     review id as source_id;
 //   - a push to the default branch (main_push), as number 0, with the pushed sha as head and
 //     source_id;
 //   - each run of a checks settlement that has a conclusion, of a check the repository requires but
@@ -224,13 +225,25 @@ func windowQueueEventAt(ctx context.Context, github *githubapp.Client, repo stri
 	return nodes[0].CreatedAt.UTC(), nil
 }
 
-// windowReviewEvents is the journal's row of a review envelope: an approving review submitted, or
-// a review dismissed. A dismissal's payload carries the dismissed review's submitted_at, not when
-// it was dismissed, which can be days before, so its row takes the time it is written.
+// windowReviewKinds is the journal's kind of each state of a submitted review it records. A
+// request for changes takes the reviewer's standing approval away (recordWindowReview), so it can
+// change a verdict as an approval can; a review that only comments changes none.
+var windowReviewKinds = map[string]string{
+	"approved":          "approved",
+	"changes_requested": "changes_requested",
+}
+
+// windowReviewEvents is the journal's row of a review envelope: a review submitted in a state
+// windowReviewKinds names, at its submitted_at, or a review dismissed. A dismissal's payload
+// carries the dismissed review's submitted_at, not when it was dismissed, which can be days
+// before, so its row takes the time it is written.
 func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 	action := e.p["action"]
-	approved := action == "submitted" && strings.EqualFold(e.p["state"], "approved")
-	if !approved && action != "dismissed" {
+	kind := ""
+	if action == "submitted" {
+		kind = windowReviewKinds[strings.ToLower(e.p["state"])]
+	}
+	if kind == "" && action != "dismissed" {
 		return nil, nil
 	}
 	number, err := e.number()
@@ -242,12 +255,12 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 		return nil, errors.New("window review has no review id")
 	}
 	event := windowEvent{number: number, head: e.p["head_sha"], kind: "review_dismissed", id: strconv.FormatInt(id, 10)}
-	if approved {
-		submitted, err := time.Parse(time.RFC3339Nano, e.p["submitted_at"])
+	if kind != "" {
+		at, err := time.Parse(time.RFC3339Nano, e.p["submitted_at"])
 		if err != nil {
 			return nil, fmt.Errorf("window review submitted_at: %w", err)
 		}
-		event.kind, event.at = "approved", &submitted
+		event.kind, event.at = kind, &at
 	}
 	return []windowEvent{event}, nil
 }

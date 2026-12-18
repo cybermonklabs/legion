@@ -32,6 +32,7 @@
         "convert_to_draft",
         "ready_for_review",
         "approved",
+        "changes_requested",
         "review_dismissed",
         "added_to_merge_queue",
         "removed_from_merge_queue",

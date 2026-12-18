@@ -25,18 +25,20 @@ import (
 // carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
 // draft change, label change and change of base branch at pull_request.updated_at; a queue entry
 // and exit at the createdAt of the pull request's newest timeline event of that move, read from
-// GitHub as the envelope arrives, and none where that read fails; an approval at its review's
-// submitted_at under its review id; a dismissal under its review id at the time Dispatch recorded
-// it, since the payload carries no time of the dismissal; a push to the default branch as number 0
-// under its sha at the payload's pushed_at; and a checks settlement's run of a required check at
-// the open pull request's current head under its run id at the run's completed_at, which the
-// listener's CI record holds, or at the time recorded where the bucket holds no record of the head.
-// An edit that keeps the base, a review that asks for changes, a push of another branch, a run of
-// a check the repository does not require, a run with no conclusion, the bot's and the window's
-// own check by either name, a run at an older head and a run of a closed pull request write none.
+// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
+// changes, each at its review's submitted_at under its review id; a dismissal under its review id
+// at the time Dispatch recorded it, since the payload carries no time of the dismissal; a push to
+// the default branch as number 0 under its sha at the payload's pushed_at; and a checks
+// settlement's run of a required check at the open pull request's current head under its run id at
+// the run's completed_at, which the listener's CI record holds, or at the time recorded where the
+// bucket holds no record of the head. An edit that keeps the base, a review that only comments, a
+// push of another branch, a run of a check the repository does not require, a run with no
+// conclusion, the bot's and the window's own check by either name, a run at an older head and a
+// run of a closed pull request write none.
 // Each event delivered again writes no second row, and the same event of a repository outside the
-// window writes none. It fails at the intake before the journal, which writes no row at all, and
-// where a queue move's row takes pull_request.updated_at or the time recorded.
+// window writes none. It fails at the intake before the journal, which writes no row at all, where
+// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
+// the time recorded.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -151,7 +153,9 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			want:  []string{"acme/widgets #12 push head=head-12 github:head-12 at=2026-01-01T00:12:00Z"}},
 		{name: "an approval", event: review(13, "submitted", "approved", "1301", "head-13", "2026-01-01T00:13:30Z"),
 			want: []string{"acme/widgets #13 approved head=head-13 github:1301 at=2026-01-01T00:13:30Z"}},
-		{name: "a review that asks for changes", event: review(14, "submitted", "changes_requested", "1401", "head-14", "2026-01-01T00:14:00Z")},
+		{name: "a review that asks for changes", event: review(14, "submitted", "changes_requested", "1401", "head-14", "2026-01-01T00:14:00Z"),
+			want: []string{"acme/widgets #14 changes_requested head=head-14 github:1401 at=2026-01-01T00:14:00Z"}},
+		{name: "a review that only comments", event: review(16, "submitted", "commented", "1601", "head-16", "2026-01-01T00:14:30Z")},
 		{name: "a dismissal", event: review(15, "dismissed", "dismissed", "1501", "head-15", "2026-01-01T00:05:00Z"),
 			want: []string{"acme/widgets #15 review_dismissed head=head-15 github:1501 at=recorded"}},
 		{name: "a push of another branch", event: push("refs/heads/feature", "feature-2")},
