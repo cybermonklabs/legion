@@ -164,6 +164,24 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. Each such `nak` goes just after `refused:<class>` on each of the
+frame's reply subjects: a host's own `nak`, each `nak` of `close`, and the `nak` of a throw that
+comes again; the client's give-up and a frame that arrives after `close` send none. An episode
+runs from the host's first refusal to the next frame the host places (it answers the frame `done`,
+or its `deliver` returns without a throw, which for an async host is its promise resolving;
+`release` places nothing), or to `close`. A give-up's `done`, and the `done` of a frame the host
+never got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it while the relay still awaits that frame: at the placement
+for `taken`, and before the `refused:` body of the first frame `close` answers for `closed`. A
+`close` that answers no frame publishes none. The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
@@ -336,10 +354,13 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, before the server drops the user the old one was
-admitted as; a renewal that fails is retried at 2 s doubling to a minute and warned about once,
-then every 30 minutes, never naming the token. It reads the connection's status too: a server
-that refuses the live token in hand is warned of at once, and at that token's second refusal the
+reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+that fails is retried at 2 s doubling to a minute and warned about once, then every 30 minutes,
+never naming the token. The auth service answers a session's user with ten minutes at most,
+whatever the token's life, so the server also closes the connection then
+(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+the token. The keeper reads the connection's status too: a server that refuses the live token in
+hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
@@ -1685,9 +1706,9 @@ route", "nobody holds it" or "no reason". A listing of the present keeps `null`.
 
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
-through a `bin/dispatch` shim. The command line has one command per spec, and `proxy` and
-`login`, which no spec defines and `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`
-(both below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
+through a `bin/dispatch` shim. The command line has one command per spec, and `proxy`,
+`login` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
+`COMMANDS_OUTSIDE_THE_SPECS` (all below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
 underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
 names: `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` are `issue blocker add`
@@ -2602,9 +2623,19 @@ off with an error that says so, rather than writing with another credential besi
 `@legion/contracts` `src/dispatch-tools.ts` is the single source for the
 Dispatch specs behind the `dispatch` command: each one's name, description, field schemas
 and example. `dispatch-command.ts` derives one command and its flags from each spec, and no host
-adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
-which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
-holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+adds aliases or descriptions of its own. No spec defines `dispatch proxy`, `dispatch login` or
+`dispatch envoy-credential`, which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`:
+`dispatch-proxy-command.ts` holds the proxy's parser and help, `dispatch-login-command.ts` holds
+the login's help, and `dispatch-envoy-credential-command.ts` holds the credential command's
+parser and help.
+`dispatch envoy-credential --method <method> --url <url> [--session <id>]` prints the headers one
+request to the Envoy listener needs, one `Name: value` a line, for a shell command that calls the
+listener with curl and has no Envoy client of its own: the session's bearer, or its broker token
+with a DPoP proof bound to that method and URL, so each request asks again. It refuses a URL
+whose origin is not the listener the settings name, exits 3 where this machine has no credential
+at all (no bearer and no broker route), naming why on standard error, and 1 where it has one that
+could not be minted. Codex's `dispatch` tool refuses it: its answer would carry a live credential
+into the model's context.
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside

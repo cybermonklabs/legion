@@ -3,9 +3,10 @@ package workflow
 import "github.com/sjawhar/legion/daemon/internal/core"
 
 // pullRequestEvent resumes an implementation its completion left held: the completion was taken
-// while the record held no pull request it moves on, so only a pull request that reaches the
-// completion's commit moves the task on, and each one that comes to stand open at another head is
-// told to the owner.
+// while the record's pull request stood open at another head than its commit (a completion while no
+// pull request lets an implementation move is refused, attestationOf), so only a pull request that
+// reaches the completion's commit moves the task on, and each one that comes to stand open at another
+// head is told to the owner.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil
@@ -17,6 +18,12 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
+	// A passed task whose own pull request merged to main stands as on main: its own pull request's
+	// event moves nothing (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to
+	// close it).
+	if onMainByOwnPullRequest(t) && stepsPassed(t) {
+		return st.s, nil
+	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Implementer), Implementer)
 	if row.Commit == "" && row.Record == "" {
 		return st.s, nil

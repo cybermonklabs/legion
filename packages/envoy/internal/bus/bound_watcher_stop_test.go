@@ -91,8 +91,13 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1),
-				bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+			// Answered, so, while the test's give-up is still ahead, the start's hang guard and the
+			// client's request wait (bus.WithRequestWait) are the time left to the test's give-up,
+			// not the bus's 36 s and ten seconds; the CI writer's open keeps the bus's own bucket-read
+			// bound. The delete the stop sends keeps its own bound: it goes through the push context
+			// nats.go made for the watch, which no option of the client's reaches (KeyValue.WatchKeys).
+			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.Answered(t, bus.WithReplicas(1),
+				bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -106,8 +111,10 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("write the key: %v", err)
 			}
 			call := row.prepare(t, client, kv)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
+			// The call's bound is the shared wait's (testwait.Context), not ten seconds of the row's
+			// own: the row waits for the hold before it cuts, which a loaded machine can delay, and a
+			// call whose bound ended first would answer that end rather than its stop's.
+			ctx := testwait.Context(t)
 			held := hold.Hold("$JS.API.CONSUMER.DELETE.KV_" + row.bucket + ".")
 			type answer struct {
 				err error

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // fakeAnswerer is the model of these tests: it answers with the frames the test named, and, when
@@ -913,7 +914,7 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 // The run the POST detaches reads the store on a connection mark of its own and never on the
 // request's. The request's mark is still in use when the run begins: keyedWrites settles the
 // Idempotency-Key with an Exec on it the moment this handler returns, and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire), so a run
+// second connection under a mark that already holds one (poolguard.ErrNestedAcquire), so a run
 // sharing it would take that settle's connection away for the length of its first search and
 // the key would store no answer - a repeat would then be recorded as a second question instead
 // of being answered this run's id. Here the run's cursor is held open while the settle's own
@@ -930,7 +931,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	// The mark every route's handler runs under (server.Register), held here so the test can
 	// run the settle's statement on it.
-	marked := store.WithTransactionTracking(context.Background())
+	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
 		strings.NewReader(`{"words":"who holds the connection?"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -956,10 +957,10 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 // A POST whose run cannot be given a connection mark of its own answers that failure and
 // records nothing. The mark is taken before the question is recorded, as every other caller of
-// store.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
+// poolguard.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
 // must not leave a caller a 201 and a stream that only runs out its deadline. Here the
 // request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (store.ErrNestedAcquire). Its caller is resolved before the hold, as
+// ForConcurrentRead refuses (poolguard.ErrNestedAcquire). Its caller is resolved before the hold, as
 // keyedWrites resolves a keyed write's caller before its handler (resolvedCallerKey): resolving
 // alice reads the people table, which the held mark would refuse first, and the row would then
 // prove only the identity lookup's refusal. The same mark refuses the record too, so this row
@@ -976,7 +977,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
 	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
-	held, release := store.HoldsConnection(resolved)
+	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",

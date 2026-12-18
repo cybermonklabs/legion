@@ -47,7 +47,7 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 						continue
 					}
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
@@ -377,7 +377,7 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		MergeSHA: "merge", Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 
 	engine := mergingEngine()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}

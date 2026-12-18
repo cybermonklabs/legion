@@ -29,9 +29,11 @@ It carries:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
   The image carries no Claude Code: its licence reserves every right and grants no redistribution, and `ghcr.io/cybermonklabs/legion-worker` is public.
   A pod whose role runs on the `claude` backend installs the pinned release at every launch instead, in its generation's start script (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
-  it copies the pin into `<agent state home>/legion-claude-code/g<generation>` on the issue pod's disk, dropping every earlier generation's install there, runs `npm ci --ignore-scripts --omit=dev` from it under a bounded `flock` on the issue's npm cache
-  — `npm ci` holds each tarball to the lockfile's integrity — and then holds the installed binary's `--version` to the pin.
-  The binary the agent command names is that generation's `node_modules/@anthropic-ai/claude-code-linux-x64/claude`, a self-contained ELF (with scripts off, the npm package's own `bin` stub stays a stub).
+  it removes every earlier generation's install under `<agent state home>/legion-claude-code` on the issue pod's disk, reads the machine with `uname -m`, copies the pin into that root's `g<generation>`, runs `npm ci --ignore-scripts --omit=dev` from it under a bounded `flock` on the issue's npm cache
+  — `npm ci` holds each tarball to the lockfile's integrity, and installs only the per-platform package whose CPU and C library match the machine — and then holds that package's binary's `--version` to the pin.
+  The binary is `node_modules/@anthropic-ai/claude-code-linux-x64/claude` on an x86_64 node and `node_modules/@anthropic-ai/claude-code-linux-arm64/claude` on an aarch64 one, a self-contained ELF (with scripts off, the npm package's own `bin` stub stays a stub).
+  Once it verifies, the start script links the generation's `claude` to it, and the agent command names that link, which is one path on either machine, since the daemon renders the command before it knows the node the pod lands on.
+  On any other machine the launch fails before npm runs, with `legion claude-code: uname -m answered <machine>, and Claude Code is installed only on x86_64 and aarch64`.
   A fetch that fails or does not verify prints a `legion claude-code: …` line and fails that launch loudly, before anything execs, and the daemon charges it as a launch failure;
   there is no Claude Code in the image to fall back to.
   And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
@@ -381,7 +383,7 @@ Without those files the file proxy answers a version query with a 404, and the q
 `go.env` is the place for it rather than the final stage's `ENV`, for the reason the cgo paragraph above gives in reverse:
 a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` may not set, while a `go.env` default leaves `GOPROXY` to an operator, a role, or one command, each of which outranks it through the process environment.
 The `go-modules` stage's `go mod download` needs only the checksums in `go.work.sum` and the three modules' `go.sum` files.
-The test job's `.github/scripts/check-go-work-sum.sh` checks that those files stay complete, so the download makes no checksum database request and creates no `sumdb` directory.
+`.github/scripts/check-go-work-sum.sh`, which a test leg of `ci.yaml` runs as `//.github/scripts:check_go_work_sum`, checks that those files stay complete, so the download makes no checksum database request and creates no `sumdb` directory.
 On a branch the check has not run on, a missing checksum can make Go fetch tiles and lookups that vary by hour, so the stage still deletes `sumdb` to ship the same cache bytes for the same module files.
 A pod's go reads the cache only through the file proxy, which has never served the checksum database (a go asks for it at `<proxy>/sumdb/<name>/supported`); a go whose own `GOMODCACHE` is the image's fetches from `sum.golang.org` the checksums it lacks, as it does for any module the cache does not hold.
 

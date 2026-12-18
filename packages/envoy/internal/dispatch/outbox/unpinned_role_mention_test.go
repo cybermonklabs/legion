@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A session an unanswered @role: mention names is shown the comment once even while the sender
@@ -40,7 +40,7 @@ func TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce(t *te
 	t.Parallel()
 	const role = "routed-to-the-session-its-mention-will-pin"
 	const holder = "ses_claims_the_issue_and_holds_the_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 	roleTopic := contracts.RoleTopicPrefix + role
 

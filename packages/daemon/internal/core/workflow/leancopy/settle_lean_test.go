@@ -378,7 +378,8 @@ func TestLean_settle_moves_frame(t *testing.T) {
 
 var roundRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundRules",
 	"Workflow.RoundRules.reviewRound_rule", "Workflow.RoundRules.pullRound_rule",
-	"Workflow.RoundRules.mergeOutcomeOf_eq")
+	"Workflow.RoundRules.mergeOutcomeOf_eq", "Workflow.RoundRules.drafts_decide_nothing",
+	"Workflow.RoundRules.drafts_alone_judge_nothing", "Workflow.RoundRules.round_names_a_member")
 
 func TestLean_RoundRules_reviewRound_rule(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.reviewRound_rule")
@@ -388,6 +389,15 @@ func TestLean_RoundRules_pullRound_rule(t *testing.T) {
 }
 func TestLean_RoundRules_mergeOutcomeOf_eq(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.mergeOutcomeOf_eq")
+}
+func TestLean_RoundRules_drafts_decide_nothing(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.drafts_decide_nothing")
+}
+func TestLean_RoundRules_drafts_alone_judge_nothing(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.drafts_alone_judge_nothing")
+}
+func TestLean_RoundRules_round_names_a_member(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.round_names_a_member")
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",
@@ -429,6 +439,34 @@ func TestLean_Faults_RoundStuckOpened_refutes(t *testing.T) {
 }
 func TestLean_Faults_RoundStuckOpened_controls(t *testing.T) {
 	roundStuckOpened.Check(t, "Workflow.Faults.RoundStuckOpened.controls")
+}
+
+var witnessesDraftLinked = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DraftLinked",
+	"Workflow.Witnesses.DraftLinked.no_linked_moves", "Workflow.Witnesses.DraftLinked.draft_linked_moves",
+	"Workflow.Witnesses.DraftLinked.ready_linked_stuck")
+
+func TestLean_Witnesses_DraftLinked_no_linked_moves(t *testing.T) {
+	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.no_linked_moves")
+}
+func TestLean_Witnesses_DraftLinked_draft_linked_moves(t *testing.T) {
+	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.draft_linked_moves")
+}
+func TestLean_Witnesses_DraftLinked_ready_linked_stuck(t *testing.T) {
+	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.ready_linked_stuck")
+}
+
+var draftJudged = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DraftJudged",
+	"Workflow.Faults.DraftJudged.control", "Workflow.Faults.DraftJudged.refutes",
+	"Workflow.Faults.DraftJudged.refutes_decides")
+
+func TestLean_Faults_DraftJudged_control(t *testing.T) {
+	draftJudged.Check(t, "Workflow.Faults.DraftJudged.control")
+}
+func TestLean_Faults_DraftJudged_refutes(t *testing.T) {
+	draftJudged.Check(t, "Workflow.Faults.DraftJudged.refutes")
+}
+func TestLean_Faults_DraftJudged_refutes_decides(t *testing.T) {
+	draftJudged.Check(t, "Workflow.Faults.DraftJudged.refutes_decides")
 }
 
 var saStartAgentMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentMove",
@@ -653,4 +691,63 @@ func TestLean_Faults_RerunWithdrawsOwe_control(t *testing.T) {
 }
 func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
 	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control_here")
+}
+
+var saMergedNeverBackStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackStep",
+	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back")
+
+func TestLean_step_merged_never_back(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.step_merged_never_back")
+}
+func TestLean_run_merged_never_back(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.run_merged_never_back")
+}
+
+var saMergedSentBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedSentBack",
+	"Workflow.Faults.MergedSentBack.returns_fires", "Workflow.Faults.MergedSentBack.returns_refuted",
+	"Workflow.Faults.MergedSentBack.copy_keeps_own", "Workflow.Faults.MergedSentBack.rejoins_fires",
+	"Workflow.Faults.MergedSentBack.rejoins_refuted", "Workflow.Faults.MergedSentBack.copy_keeps_stale",
+	"Workflow.Faults.MergedSentBack.drops_fires", "Workflow.Faults.MergedSentBack.drops_refuted",
+	"Workflow.Faults.MergedSentBack.copy_refuses_main", "Workflow.Faults.MergedSentBack.control",
+	"Workflow.Faults.MergedSentBack.outside_fires", "Workflow.Faults.MergedSentBack.outside_refuted",
+	"Workflow.Faults.MergedSentBack.copy_keeps_outside")
+
+func TestLean_Faults_MergedSentBack_returns_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.returns_fires")
+}
+func TestLean_Faults_MergedSentBack_returns_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.returns_refuted")
+}
+func TestLean_Faults_MergedSentBack_copy_keeps_own(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_own")
+}
+func TestLean_Faults_MergedSentBack_rejoins_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.rejoins_fires")
+}
+func TestLean_Faults_MergedSentBack_rejoins_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.rejoins_refuted")
+}
+func TestLean_Faults_MergedSentBack_copy_keeps_stale(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_stale")
+}
+func TestLean_Faults_MergedSentBack_drops_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.drops_fires")
+}
+func TestLean_Faults_MergedSentBack_drops_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.drops_refuted")
+}
+func TestLean_Faults_MergedSentBack_copy_refuses_main(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_refuses_main")
+}
+func TestLean_Faults_MergedSentBack_control(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.control")
+}
+func TestLean_Faults_MergedSentBack_outside_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.outside_fires")
+}
+func TestLean_Faults_MergedSentBack_outside_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.outside_refuted")
+}
+func TestLean_Faults_MergedSentBack_copy_keeps_outside(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_outside")
 }

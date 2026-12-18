@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,6 +47,27 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 		t.Fatalf("read the open obligations of %s's task %s: %v", key, task, err)
 	}
 	return kinds
+}
+
+// deliveredToCore stands for the outbox delivering each queued start of key that carries the
+// workflow core's owed effect (record.SuperviseRequest.OwedEffect): it tells the core the task
+// reached its claim, as the daemon's owedTaskDelivered does, which closes the start's obligation.
+// A fixture that then moves the issue on by hand (standsIn, seedAt), past the report that would
+// close that obligation in production, leaves the core no owe of a start no claim is still owed.
+// The rows stay queued, so a later start of their task is written over them.
+func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	runner := workflowcore.Runner(pool, workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
+	for _, start := range superviseRowsOf(t, pool, key, "start") {
+		if start.OwedEffect == 0 {
+			continue
+		}
+		id := core.EffectID(start.OwedEffect)
+		if _, err := runner.Apply(t.Context(), key, workflowcore.DeliveredKey(id),
+			workflowcore.Event(key, coreworkflow.NewDelivered(workflowcore.TimeOf(engine.now()), id))); err != nil {
+			t.Fatalf("tell the workflow core that the start of %s's %s owing effect %d was delivered: %v", key, start.Role, id, err)
+		}
+	}
 }
 
 // recordedSettles is a door to the workflow core that settles nothing and keeps each issue the
@@ -166,8 +189,8 @@ func TestAHeldRetroIsReleasedByTheFirstSettleAfterItsTreeRuns(t *testing.T) {
 
 // busyAtWaitedStart is the engine as the workflow core's adapter reaches it (workflowcore.Engine),
 // but for the first start of a step that waited for its agent (StartWaitedStep): before it, busy
-// makes that agent busy again, as a start of another task of the same agent can between the core's
-// agent_available and the start it owes.
+// runs, as a start of another task of the same agent can between the core's agent_available and
+// the start it owes.
 type busyAtWaitedStart struct {
 	*Engine
 	busy func(ctx context.Context, tx pgx.Tx) error
@@ -197,19 +220,23 @@ func startsOfTaskStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	return of
 }
 
-// The agent of a step turns busy between the workflow core's hand-on of it and the start it owes
-// (dispatch://INFRA-6532, the owner's case): tasks x and y each have one step of the implementer
-// keyed k, and y's step waits for k, which x's step holds, on the core's one wait for k. x's step
-// passes, and the core's agent_available owes y's start; before that start is made, the step of
-// task w, keyed k too and waiting for v's tester until then, comes to run on k. The engine's start
-// finds k busy and hands the start back to the core, which withdraws the start it owed and holds y
-// on one wait again: y holds one obligation, the wait's, and nothing of its step started. w's step
-// leaves k, and the next fact's settle starts y's step, once: one launch, and one obligation, its
-// step's.
+// The workflow core alone decides which step an agent does (INFRA-3570 S2), so a start the engine
+// makes between the core's hand-on of an agent and the start the core owes cannot take that agent
+// first (dispatch://INFRA-6532, the owner's case): tasks x and y each have one step of the
+// implementer keyed k, and y's step waits for k, which x's step holds, on the core's one wait for
+// k. x's step passes, and the core's agent_available owes y's start; before that start is made, the
+// engine starts the step of task w, keyed k too and waiting for v's tester until then. That start
+// is handed to the core (CoreEvents.Start) at the fact's settle, and y's owed start, which is not
+// judged again, is made: one launch of k, y's, and y holds one obligation, its step's. The core
+// holds w's start on its one wait for k, behind y: w holds one obligation, the wait's, and nothing
+// of its step started. y's step passes and frees k, and that fact's settle starts w's step, once:
+// one launch, and one obligation, its step's.
 //
-// The fault it catches is a busy start that both keeps the core's owed start and opens a wait (two
-// obligations, or two launches), or one that drops the start (no obligation, no launch).
-func TestAnAgentBusyAgainBeforeTheCoresStartWaitsOnceAndStartsOnce(t *testing.T) {
+// The fault it catches is a start of k the core did not decide (two launches of k, or w's start
+// beside y's owed one), a start handed to the core that both waits and starts (two obligations), or
+// one that drops the start (no obligation, no launch). Before S2 the engine judged the owed start
+// again against w's step, which its own start had made run, and held y on the wait instead.
+func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, logged := waitEngine()
@@ -218,7 +245,7 @@ func TestAnAgentBusyAgainBeforeTheCoresStartWaitsOnceAndStartsOnce(t *testing.T)
 	coreEventsSet.Lock()
 	coreEventsOf[engine] = true
 	coreEventsSet.Unlock()
-	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(pool, adapter).WithClock(engine), adapter))
+	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), adapter).WithClock(engine), adapter))
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
@@ -262,25 +289,32 @@ func TestAnAgentBusyAgainBeforeTheCoresStartWaitsOnceAndStartsOnce(t *testing.T)
 	}
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
-	assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "y"); len(starts) != 0 {
-		t.Fatalf("y's starts while k is busy again = %+v, want none", starts)
-	}
-	if kinds := obligationsOf(t, pool, root.Key, "y"); !slices.Equal(kinds, []string{"start"}) {
-		t.Fatalf("y's open obligations once k is busy again = %v, want the one wait for k", kinds)
-	}
-
-	seedTaskPRs(t, pool, root.Key, "w")
-	taskMoves(t, pool, engine, root.Key, "w", TriggerImplementationReady, "")
-
-	tasks = tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "y"); len(starts) != 1 {
-		t.Fatalf("y's starts once k is free = %+v, want one launch", starts)
+		t.Fatalf("y's starts once x freed k = %+v, want the one the core owed", starts)
 	}
 	if kinds := obligationsOf(t, pool, root.Key, "y"); !slices.Equal(kinds, []string{"step"}) {
 		t.Fatalf("y's open obligations once its step started = %v, want its step's one", kinds)
+	}
+	assertWaits(t, tasks, "w", stepPlace(1), record.StepWaitAgent)
+	assertNothingStarted(t, pool, root.Key, "w", stepPlace(1))
+	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "w"); len(starts) != 0 {
+		t.Fatalf("w's starts while y does k = %+v, want none", starts)
+	}
+	if kinds := obligationsOf(t, pool, root.Key, "w"); !slices.Equal(kinds, []string{"start"}) {
+		t.Fatalf("w's open obligations while y does k = %v, want the core's one wait for k", kinds)
+	}
+
+	seedTaskPRs(t, pool, root.Key, "y")
+	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
+
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "w", stepPlace(1), record.StepWaitNone)
+	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "w"); len(starts) != 1 {
+		t.Fatalf("w's starts once y freed k = %+v, want one launch", starts)
+	}
+	if kinds := obligationsOf(t, pool, root.Key, "w"); !slices.Equal(kinds, []string{"step"}) {
+		t.Fatalf("w's open obligations once its step started = %v, want its step's one", kinds)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -247,7 +248,7 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	held := make(chan pgx.Tx, 1)
 	rig := newWindowRig(t, func(rig *taskBranchRig) {
 		ctx := context.Background()
-		tx, err := rig.pool.BeginTx(ctx, pgx.TxOptions{})
+		tx, err := rig.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 		if err != nil {
 			t.Errorf("begin the later version's fact: %v", err)
 			return

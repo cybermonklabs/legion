@@ -75,7 +75,7 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		if err != nil {
 			return err
 		}
-		handoff, from, err := c.handoffOf(ctx, tx, on, f.Owe.Report)
+		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe)
 		if err != nil {
 			return err
 		}
@@ -156,13 +156,15 @@ func (c Core) owedOn(ctx context.Context, tx pgx.Tx, subject, task string, place
 // Either composes the task from where the work stands, the report f carries and the move's reason,
 // raises the entry, opens the run and queues the start naming f. The report is the row the step
 // before completed (handoffOf): for the return of a failed input, the attesting step's, whose
-// report also makes the reason (Engine.AttestationReport). A start the core makes from its wait for
-// the step's agent (Owe.FromAgentWait) is the start that wait kept on the task's row, whole
-// (Engine.StartWaitedStep), not one composed again. The engine raises the entry by its own rule,
+// report also makes the reason (Engine.AttestationReport). The settle's own return of a task whose
+// own head failed (ownHeadReturn: the read of its head lacks an input, or no run of the generation
+// can be read) carries no report, since no step reported it: that start tells no report, leaves
+// the phase of the place the task stood at, and its reason names its own head. A start the core
+// makes from its wait for the step's agent (Owe.FromAgentWait) is the start that wait kept on the
+// task's row, whole (Engine.StartWaitedStep), not one composed again. The engine raises the entry by its own rule,
 // and starts nothing where the step waits for its agent or for the join of its task's needs, which
 // the core does not decide; the apply fails where the run the start opened is not the one f owes
-// (raised), since the core's wait names that run, unless the engine found the agent busy and held
-// the start for the core's wait (Engine.HandedOff).
+// (raised), since the core's wait names that run.
 func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	o := f.Owe
 	on, err := c.owedOn(ctx, tx, subject, o.Task, o.Place)
@@ -185,13 +187,18 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 				return err
 			}
 		}
-		if s.handoff, s.from, err = c.handoffOf(ctx, tx, reported, o.Report); err != nil {
+		if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 			return err
 		}
-		s.reason = o.Reason
-		if o.Failed.Input != "" {
+		switch {
+		case ownHeadReturn(o):
+			s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
+				"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
+		case o.Failed.Input != "":
 			s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
 				c.flow.AttestationReport(on.issue, s.handoff))
+		default:
+			s.reason = o.Reason
 		}
 	}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
@@ -199,6 +206,27 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		return nil
 	}
 	return c.start(ctx, tx, s)
+}
+
+// ownHeadReturn says whether o is the settle's own return of a task whose own head failed (the
+// core's returnLacking): the failed input is the task itself, at a place of its line, and no report
+// comes with it (an empty Handoff), since no step reported the failure.
+func ownHeadReturn(o workflow.Owe) bool {
+	return o.Failed.Input != "" && o.Failed.Input == o.Failed.Task && o.Failed.Task == o.Task && o.Failed.Place > 0 &&
+		o.Report == (workflow.Handoff{})
+}
+
+// reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
+// the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
+// place the task stood at (o.Failed.Place); else the row of o's report (handoffOf).
+func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
+	if ownHeadReturn(o) {
+		if o.Failed.Place > int64(len(on.line.phases)) {
+			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
+		}
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
+	}
+	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
 // start is an owed task's start a move queued: the owe_task effect, its task and place as the
@@ -223,12 +251,12 @@ type start struct {
 // the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
-// the check that the run it opened holds the entry owed (raised), unless the engine found the step's
-// agent busy and held the start for the core's wait (Engine.HandedOff), or refused the start of a
-// step whose role or model the deployment no longer defines, which opens no run and leaves the
-// obligation open. An await_agent start owes nothing: the engine's start finds the step's agent busy
-// and keeps the start whole on the task's row for the start after the wait (KeepWaitedStart),
-// opening no run.
+// the check that the run it opened holds the entry owed (raised), unless the engine refused the
+// start of a step whose role or model the deployment no longer defines, which opens no run and
+// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
+// (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
+// nothing: its carrier keeps the start whole on the task's row for the start after the wait
+// (KeepWaitedStart), opening no run.
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
@@ -245,11 +273,15 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	case s.release:
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation)
 	case s.waited:
-		err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		if _, handed := handedOff(ctx, s.subject, o); handed {
+			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		} else {
+			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		}
 	default:
 		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation)
 	}
-	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent || c.flow.HandedOff(ctx, issue.Key, o.Task) {
+	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
@@ -290,7 +322,7 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 }
 
 // keepAgentWait writes f, the await_agent of a busy start the engine handed the core
-// (Events.AwaitAgent), as the record keeps the core's wait for an agent: the task's step waits for
+// (Events.Start), as the record keeps the core's wait for an agent: the task's step waits for
 // its agent from the moment the core's wait names (record.Store.SetStepWait), and its row keeps
 // begun, the start whole, with the wait's mark, the await_agent's id (record.Store.KeepWaitedStart),
 // so the start after the wait is that start (Engine.StartWaitedStep).

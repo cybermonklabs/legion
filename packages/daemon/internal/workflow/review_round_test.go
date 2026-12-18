@@ -97,7 +97,9 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 					return pool, ""
 				}
 				// A carried hand-over keeps the reviewed commit, and its promotion raises the entry.
+				// Round 2's start reached the reviewer before the hand-over (deliveredToCore).
 				pool, engine, _ := reviewRoundTwo(t)
+				deliveredToCore(t, pool, engine, "LEGION-208")
 				outboxRan(t, pool)
 				carried := issueRecord(t, pool, "LEGION-208")
 				carried.Generation++
@@ -140,7 +142,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 				if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
 					t.Fatalf("give the reviewer's claim its entry: %v", err)
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "supervise:reviewer:2:ready",
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
 					intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}

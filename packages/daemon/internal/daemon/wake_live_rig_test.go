@@ -92,10 +92,10 @@ func (r pacingRank) above(o pacingRank) bool {
 	return r.band < o.band || r.band == o.band && r.board < o.board
 }
 
-// pacingTurn records the observed let-out and the independent queue-share decision. released and
-// seen bound, on the wall clock the outbox reads as a catch-up's row publishes, the moment the
-// let-out's work started: released is read before the let-out could come (before the clock moves
-// to the turn, or before the boot for the burst's), and seen once the work's line was first found.
+// pacingTurn records the observed let-out and the independent queue-share decision. seen is the
+// daemon's own clock (clockNow, the proof's waveClock, which the outbox reads as a catch-up
+// publishes) once the let-out's line was first found. That clock stands at the turn's at from the
+// move until then, so a catch-up's publish lies between at and seen (publishedWithin).
 type pacingTurn struct {
 	index            int
 	at               time.Time
@@ -105,7 +105,7 @@ type pacingTurn struct {
 	run              int
 	nth              int
 	line             map[string]any
-	released, seen   time.Time
+	seen             time.Time
 }
 
 // pacingLive is one booted daemon of a proof and the rig's account of its pacing.
@@ -116,9 +116,6 @@ type pacingLive struct {
 	rt     *waveRuntime
 	o      overrides
 	origin time.Time
-	// booted is the wall clock's reading as the boot began: no publish of the outbox's starts
-	// earlier.
-	booted time.Time
 
 	turn      int
 	wakes     map[pacingKey]*pacingWake
@@ -323,7 +320,6 @@ func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority
 func (r *pacingLive) boot() {
 	r.t.Helper()
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.booted = time.Now()
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, log)
 	testwait.Eventually(r.t, "run to hand the proof its supervisor", func() bool {
 		r.mu.Lock()
@@ -339,8 +335,8 @@ func (r *pacingLive) supervisor() *supervisor {
 	return r.sup
 }
 
-// makeDue brings a released catch-up row due by the outbox's wall clock. Its recorded
-// let-out stays on the proof's clock, which can stand ahead of that clock.
+// makeDue brings a released catch-up row due at the database's now. The outbox lists rows due by
+// the daemon's clock (clockNow), the proof's, so the row is due once that clock stands there.
 func (r *pacingLive) makeDue(row int64) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where id = $1 and next_at > now() and next_at < $2`,
@@ -443,10 +439,10 @@ func pacingShare(first, second, run int) string {
 }
 
 // burstOut records turn 0: the boot's first join, w, which the fresh bucket's burst let out at the
-// clock's moment of the boot, when it alone waited. Its work started after the boot began.
+// clock's moment of the boot, when it alone waited.
 func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 	r.t.Helper()
-	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue, released: r.booted}
+	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue}
 	if w.queue == pacingFirst {
 		turn.first = 1
 	} else {
@@ -474,7 +470,6 @@ func (r *pacingLive) turnOut() *pacingTurn {
 	queue := pacingShare(first, second, r.run)
 	r.turn++
 	at := r.origin.Add(time.Duration(r.turn) * testWakeInterval)
-	released := time.Now()
 	r.clock.advanceTo(at)
 	key := testwait.Until(t, fmt.Sprintf("turn %d, at %s, to let exactly one waiting wake out", r.turn, at.Format(time.RFC3339Nano)),
 		func() (pacingKey, bool) {
@@ -500,17 +495,17 @@ func (r *pacingLive) turnOut() *pacingTurn {
 		})
 	w := r.wakes[key]
 	turn := &pacingTurn{index: r.turn, at: at, wake: w, queue: w.queue, wantQueue: queue,
-		first: first, second: second, run: r.run, released: released}
+		first: first, second: second, run: r.run}
 	r.letOut(turn)
 	// Wait for the work's line before another clock move, without judging its fields yet. This
-	// keeps ordering checks ahead of the log contract, fixes a machine's work at the turn's moment
-	// on the proof's clock, and bounds a catch-up's publish on the wall clock (lineOf's seen).
+	// keeps ordering checks ahead of the log contract and fixes a machine's work and a catch-up's
+	// publish at the turn's moment on the proof's clock (lineOf's seen).
 	r.lineOf(turn)
 	return turn
 }
 
 // letOut removes the wake, checks its last unchanged estimate, counts the queue run,
-// and makes a released catch-up row due for the outbox's wall clock.
+// and makes a released catch-up row due (makeDue).
 func (r *pacingLive) letOut(turn *pacingTurn) {
 	r.t.Helper()
 	w := turn.wake
@@ -563,7 +558,7 @@ func (r *pacingLive) linesOf(key pacingKey, paced bool) []map[string]any {
 
 // lineOf waits for the line turn's let-out wrote: the nth paced line of its wake's claim and kind.
 // A catch-up writes it where its row publishes. The first wait that finds the line reads seen,
-// the wall-clock moment by which that line's work had started.
+// the daemon's clock by which that line's work had started.
 func (r *pacingLive) lineOf(turn *pacingTurn) map[string]any {
 	r.t.Helper()
 	w := turn.wake
@@ -575,7 +570,7 @@ func (r *pacingLive) lineOf(turn *pacingTurn) map[string]any {
 		return lines[turn.nth-1], true
 	})
 	if turn.seen.IsZero() {
-		turn.seen = time.Now()
+		turn.seen = r.clock.Now()
 	}
 	return line
 }
@@ -596,8 +591,8 @@ func pacingTime(t *testing.T, where string, line map[string]any, field string) t
 
 // judge checks the queue share, original join diagnostics, restored-place marker and
 // the fields of every paced let-out. Ordering and bound checks run before this. A machine's
-// work runs at its turn on the proof's clock; a catch-up's publish reads the outbox's wall
-// clock, so its line's moment is held to the turn's wall-clock bounds instead.
+// work runs at its turn on the proof's clock, and so does a catch-up's publish (the outbox reads
+// the daemon's clockNow).
 func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	t := r.t
 	t.Helper()
@@ -676,32 +671,31 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 }
 
 // publishedWithin fails unless work, the moment a catch-up's line puts its publish at (read from
-// the fields from names), lies on the wall clock between turn.released and turn.seen.
+// the fields from names), lies on the daemon's clock between the turn's let-out (turn.at) and
+// turn.seen.
 func (r *pacingLive) publishedWithin(where string, turn *pacingTurn, line map[string]any, work time.Time, from string) {
 	r.t.Helper()
-	if work.Before(turn.released) || work.After(turn.seen) {
-		r.t.Fatalf("%s puts its publish (%s) at %s, outside the wall clock's %s before its let-out and %s once its line was found: %v",
-			where, from, work.Format(time.RFC3339Nano), turn.released.Format(time.RFC3339Nano), turn.seen.Format(time.RFC3339Nano), line)
+	if work.Before(turn.at) || work.After(turn.seen) {
+		r.t.Fatalf("%s puts its publish (%s) at %s, outside the daemon's clock's %s at its let-out and %s once its line was found: %v",
+			where, from, work.Format(time.RFC3339Nano), turn.at.Format(time.RFC3339Nano), turn.seen.Format(time.RFC3339Nano), line)
 	}
 }
 
 // catchUpLate holds a catch-up line's turnLate to the production rule (supervise.WakeWait's
 // turnLate): the turn's own lateness, zero here because the pacer lets each place out at the very
 // moment it reserved — the proof moves its clock to exactly that turn, and the burst's join
-// reserves none — plus how long after the let-out at turn.at the publish started, named only past
-// one interval of the rate. work is the publish's moment the line's laterThanDue fixes, zero for a
-// catch-up that waited nothing: that line's turnLate, where named, is the one reading of the
-// moment, and where unnamed says the publish started within an interval of the let-out.
+// reserves none — plus how long after the let-out at turn.at the publish started on the daemon's
+// clock, named only past one interval of the rate. That clock is the proof's waveClock, held at
+// turn.at until the next move, so a catch-up that waited nothing (work zero) published at its
+// let-out on it and names no turnLate; where it names one, that is the one reading of the moment.
+// work is the publish's moment the line's laterThanDue fixes, zero for a catch-up that waited
+// nothing.
 func (r *pacingLive) catchUpLate(where string, turn *pacingTurn, line map[string]any, work time.Time) {
 	t := r.t
 	t.Helper()
 	got, named := line["turnLate"]
 	if work.IsZero() {
 		if !named {
-			if turn.released.Sub(turn.at) > testWakeInterval {
-				t.Fatalf("%s names no turnLate, though its publish started no earlier than %s, more than %s after its let-out at %s: %v",
-					where, turn.released.Format(time.RFC3339Nano), testWakeInterval, turn.at.Format(time.RFC3339Nano), line)
-			}
 			return
 		}
 		late, ok := got.(float64)

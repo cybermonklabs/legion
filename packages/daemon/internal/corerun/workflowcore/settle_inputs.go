@@ -88,12 +88,12 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 
 // agentWaiters is each wait of issue's for an agent as the core reads it (State.AgentWaiters), in
 // the core's order (by Since, then task, then episode): each step of the issue's generation that
-// waits for its agent (record.Store.AgentWaiters), the core's own where its row's mark names a start
-// obligation the project's table holds open for that step (Episode, the mark), else a wait the core
-// does not own yet (Episode 0), which the engine's settle hands it (Events.Settle); and each start
-// obligation the table holds open for the issue whose step no longer waits, a wait the core opened
-// whose step moved, stopped, left the generation or started elsewhere, which the core withdraws at
-// its next agent_available (invalidAgentWait). A waiting step's claim and agents are its line's at
+// waits for its agent (record.Store.AgentWaiters) whose row's mark names a start obligation the
+// project's table holds open for that step (Episode, the mark), a row with no such mark being none
+// the core owns, and no waiter (INFRA-3570 S2); and each start obligation the table holds open for
+// the issue whose step no longer waits, a wait the core opened whose step moved, stopped, left the
+// generation or started elsewhere, which the core withdraws at its next agent_available
+// (invalidAgentWait), named as the await_agent that opened it (openedAs). A waiting step's claim and agents are its line's at
 // its place, Since the moment the record keeps its wait from, and its start the step as the core
 // names it, with the move back and the reason its row keeps.
 func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line,
@@ -134,12 +134,16 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 			}
 		}
 		subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, t.ID, at, line.Role)
-		if i := slices.IndexFunc(obligations, func(o startObligation) bool {
+		i := slices.IndexFunc(obligations, func(o startObligation) bool {
 			return o.episode == step.AgentWaitEffect && o.subject == subject && o.generation == issue.Generation
-		}); step.AgentWaitEffect > 0 && i >= 0 {
-			w.Episode = core.EffectID(step.AgentWaitEffect)
-			obligations = slices.Delete(obligations, i, i+1)
+		})
+		if step.AgentWaitEffect <= 0 || i < 0 {
+			// A wait row whose mark names no open start obligation is none the core owns: the record
+			// writes and clears the two together (INFRA-3570 S2), so the loader invents no waiter.
+			continue
 		}
+		w.Episode = core.EffectID(step.AgentWaitEffect)
+		obligations = slices.Delete(obligations, i, i+1)
 		waiters = append(waiters, w)
 	}
 	for _, o := range obligations {
@@ -147,13 +151,53 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		if !ok {
 			return nil, fmt.Errorf("read the waits of %s for an agent: start obligation %s episode %d names no agent wait", issue.Key, o.subject, o.episode)
 		}
-		waiters = append(waiters, workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.episode),
-			Start: workflow.Owe{Task: task, Place: place, Role: role}})
+		w := workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.episode),
+			Start: workflow.Owe{Task: task, Place: place, Role: role}}
+		if err := c.openedAs(ctx, tx, issue, o.generation, lines, &w); err != nil {
+			return nil, err
+		}
+		waiters = append(waiters, w)
 	}
 	slices.SortFunc(waiters, func(a, b workflow.AgentWaiter) int {
 		return cmp.Or(cmp.Compare(a.Since, b.Since), cmp.Compare(a.Task, b.Task), cmp.Compare(a.Episode, b.Episode))
 	})
 	return waiters, nil
+}
+
+// openedAs names w, the held start of a start obligation whose step no longer waits, as the
+// await_agent that opened it named it (the core's waitAgent): the claim, the agents and the phase
+// of the step at w's place on its task's line, in the plan of the obligation's generation, where
+// that plan still holds the task and w's role works that place. The core withdraws such a start
+// at its next agent_available, but the state it reads until then must name each held start's claim
+// and phase (the copy's HoldContract.reserves), and the obligation keeps neither.
+func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, generation uint64, current []line, w *workflow.AgentWaiter) error {
+	lines := current
+	if generation != issue.Generation {
+		stored, err := c.store.Plan(ctx, tx, issue.Key, generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		lines = linesOf(stored)
+	}
+	l, ok := lineOf(lines, w.Task)
+	if !ok || w.Place < 1 || w.Place > int64(len(l.phases)) {
+		return nil
+	}
+	steps, err := l.lineSteps(issue.Project, issue.Key)
+	if err != nil {
+		return err
+	}
+	step := steps[w.Place-1]
+	if step.Role != w.Role {
+		return nil
+	}
+	claimed, err := claimAt(issue, l, step)
+	if err != nil {
+		return err
+	}
+	w.Claim, w.Agent, w.ClaimAgent = claimed, step.Agent, cmp.Or(step.ClaimAgent, claimed)
+	w.Start.Claim, w.Start.Phase = claimed, step.Phase
+	return nil
 }
 
 // startObligation is a start obligation the project's obligation table holds open for an issue (the

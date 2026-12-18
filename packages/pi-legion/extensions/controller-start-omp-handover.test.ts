@@ -4,10 +4,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { legionControllerNoticeSubject, slackMentionTopic } from "@legion/contracts";
 import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
-import {
-  dispatchStackEnabled,
-  useDispatchServerBuild,
-} from "@legion/envoy-client/test/dispatch-stack";
+import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
 import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
@@ -19,6 +16,7 @@ import {
   RELAY_FAILURES_BEFORE_NOTICE,
   recordProof,
   rereadIn,
+  useControllerDispatchServer,
 } from "../test/controller-start-omp-records-support";
 import {
   answerTurnsUntil,
@@ -51,7 +49,7 @@ afterEach(async () => {
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
-const dispatchServer = useDispatchServerBuild();
+const dispatchServer = useControllerDispatchServer();
 
 // A person writes to the controller just before its process dies, and the daemon starts a new
 // session in its place. The new session's registration names the session it replaces
