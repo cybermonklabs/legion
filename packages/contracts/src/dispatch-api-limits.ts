@@ -426,7 +426,8 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * deletion, a child count or order rule, an update that only waits for a predecessor, or a value
  * the decoder could not decode. A later refusal of a parked part closes no page. It sends it with
  * `DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON` when an update from a socket a broker-issued token opened
- * takes the block of an ask it may not take out of the document, or retypes it.
+ * takes the block of an ask it may not take out of the document, or retypes it, or waits for what
+ * the document has not received.
  *
  * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
  * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
@@ -506,8 +507,11 @@ export const DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON = "DOC_CLIENT_ID_REFUSED";
  *  retypes it, where `POST /api/v1/artifacts/{id}/edits` refuses the same token's write: the block
  *  of an open ask, which the edits route keeps from every token (`400 INVALID_ASK_BLOCK`), and the
  *  block of an answered ask where the token's credential does not hold the person scope
- *  (`409 ANSWERED_ASK_KEPT`). An update that moves the block is not refused. The server stores and
- *  relays nothing of the refused update, and a person's browser never receives this close.
+ *  (`409 ANSWERED_ASK_KEPT`). An update that moves the block is not refused. The same close
+ *  refuses an update from such a socket that inserts or deletes what the document has not
+ *  received, which would wait and land later unjudged, whatever asks the document holds. The
+ *  server stores and relays nothing of the refused update, and a person's browser never receives
+ *  this close.
  *  Permanent like the size refusal: the client would send the same update again on every
  *  reconnect, so it must drop the refused edit and re-read the document. Generated into Go as
  *  `contracts.DocumentAskBlockKeptCloseReason`. */

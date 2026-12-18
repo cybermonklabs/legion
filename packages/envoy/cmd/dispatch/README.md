@@ -78,6 +78,7 @@ the token names a person, and a token that names a project writes a document of 
 Every other broker token's socket opens read-only, a token that names no person among them.
 No broker token's socket may take an open ask's block out of the document or retype it, as the edits route refuses every token's write that does (`400 INVALID_ASK_BLOCK`), and one whose credential does not hold `person` may not do so to an answered ask's block either (`409 ANSWERED_ASK_KEPT`, below):
 the room refuses such an update whole and closes the socket with `4413` and the reason `DOC_ASK_BLOCK_KEPT` (`DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON` in `packages/contracts`), and moving the block is not refused (`docs.keptAsksCheck`).
+A broker token's socket may not send an update that inserts or deletes what the document has not received, whatever asks it holds: such an update would wait and land later where nothing judges it, so the room refuses it the same way.
 The document service's own conditions, an open issue and a fleet that admits the page (Two builds at once, below), apply to both credentials.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
