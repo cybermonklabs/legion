@@ -36,6 +36,9 @@ var (
 	// its GitHub name.
 	journalIssueEvents = []string{"base_ref_changed", "closed", "reopened", "convert_to_draft", "ready_for_review",
 		"labeled", "unlabeled", "added_to_merge_queue", "removed_from_merge_queue", "review_dismissed"}
+	// reviewKinds is the journal's kind of each review state it records; a review that only
+	// comments writes no row.
+	reviewKinds = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested"}
 	// branchPushTypes are the activity that moves a pull request's head branch, and mainPushTypes
 	// the activity that moves main.
 	branchPushTypes = []string{"push", "force_push", "branch_creation"}
@@ -726,7 +729,8 @@ func (r *verdictTimeRecord) unread() []string {
 
 // githubEvents are the day's events GitHub records: each push to main and to an open pull
 // request's head, a pull request's opening as the push of its first head, its issue events, its
-// approvals, and each run of a required check that completed at the head it then held.
+// approvals and reviews that request changes, and each run of a required check that completed at
+// the head it then held.
 func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]repoActivity) []sourceEvent {
 	inDay := func(t time.Time) bool { return !t.Before(day) && t.Before(end) }
 	var events []sourceEvent
@@ -761,8 +765,9 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 			events = append(events, event)
 		}
 		for _, review := range p.Reviews {
-			if strings.EqualFold(review.State, "APPROVED") && inDay(review.SubmittedAt) {
-				events = append(events, sourceEvent{source: "github", kind: "approved", sourceID: strconv.FormatInt(review.ID, 10), head: review.CommitID, number: p.Number, at: review.SubmittedAt})
+			kind, ok := reviewKinds[strings.ToUpper(review.State)]
+			if ok && inDay(review.SubmittedAt) {
+				events = append(events, sourceEvent{source: "github", kind: kind, sourceID: strconv.FormatInt(review.ID, 10), head: review.CommitID, number: p.Number, at: review.SubmittedAt})
 			}
 		}
 		for _, span := range p.heads(branch, day, end) {
