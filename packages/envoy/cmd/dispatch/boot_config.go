@@ -22,7 +22,7 @@ type bootConfig struct {
 	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
-	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
+	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
 	// Admins is DISPATCH_ADMINS: the lowercase emails of the people who list the deployment's

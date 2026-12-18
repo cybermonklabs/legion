@@ -75,7 +75,7 @@ type AppContext struct {
 	// GitHubLink is AppContextOptions.GitHubLink: how a link start sends a browser to GitHub.
 	GitHubLink GitHubLink
 	// principals is People's durable browser principals where People keeps them
-	// (auth.PrincipalStore, as store.PgPeopleStore does), and nil otherwise: a verified sign-in then
+	// (auth.PrincipalStore, as peoplestore.PgPeopleStore does), and nil otherwise: a verified sign-in then
 	// binds no principal (writeSignIn).
 	principals auth.PrincipalStore
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
