@@ -56,7 +56,6 @@ import {
   durableReading,
   isRefusal,
   makePointerTargets,
-  type PointerTargetsMade,
   publishedWrites,
   storedRows,
   taskBoxReading,
@@ -69,14 +68,14 @@ import { keepDocumentView } from "./unread-caret";
  *  before its first row, and read the browser in one signed-in context whose two pages each load
  *  once (`openTaskFormPages`). Each row's fixture is an issue of its own, drawn in the Description
  *  from the text the priority was made with and pasted into an issue of its own, so a row reads
- *  nothing an earlier row of its group wrote; the block pointer targets two fixtures name are
- *  made once for the database (`makePointerTargets`). A row that fails ends its worker, and the
+ *  nothing an earlier row of its group wrote. The two fixtures whose block pointers name targets
+ *  (`makePointerTargets`) fall in different groups. A row that fails ends its worker, and the
  *  group's later rows run in a new one after the group's setup again. */
 const GROUPS = 4;
 
 /** One fixture row: storage, the API, the published writes and the version drawing of a form, the
  *  live editor's setMarkdown and read-only drawing, and a live paste. */
-function readingsRow(entry: Entry, pages: () => TaskFormPages, made: PointerTargetsMade): void {
+function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
   // An already unreadable child does not refuse an edit of its task's words
   // (docs/edits.go:3459-3465); finishBatch reads back the rendered tree, not a new Markdown parse
   // (docs/mutation.go:2344-2366 and docs/edits.go:1500-1507).
@@ -90,7 +89,7 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages, made: PointerTarg
   test(`task-form readings:${title}`, async ({}, info) => {
     const record = recordFor(entry);
     try {
-      const targets = await makePointerTargets(entry.markdown, made);
+      const targets = await makePointerTargets(entry.markdown);
       if (targets.issue !== undefined) record.reads.pointer_targets = targets.pointers;
       const issue = await createIssue({
         force: true,
@@ -492,11 +491,8 @@ function controlRow(row: readonly (typeof controls)[number][], pages: () => Task
 
 /** Every row of the file in its order, each declared into the group it falls in, the rows dealt
  *  to the groups in turn. */
-const rows: ((pages: () => TaskFormPages, made: PointerTargetsMade) => void)[] = [
-  ...entries.map(
-    (entry) => (pages: () => TaskFormPages, made: PointerTargetsMade) =>
-      readingsRow(entry, pages, made)
-  ),
+const rows: ((pages: () => TaskFormPages) => void)[] = [
+  ...entries.map((entry) => (pages: () => TaskFormPages) => readingsRow(entry, pages)),
   ...controlRows.map((row) => (pages: () => TaskFormPages) => controlRow(row, pages)),
 ];
 for (let group = 0; group < GROUPS; group++) {
@@ -509,14 +505,12 @@ for (let group = 0; group < GROUPS; group++) {
         await use(undefined);
       },
     });
-    const made: PointerTargetsMade = new Map();
     let opened: TaskFormPages | undefined;
     const pages = (): TaskFormPages => {
       if (opened === undefined) throw new Error("the group's pages are not open");
       return opened;
     };
     test.beforeAll(async ({ browser }) => {
-      made.clear();
       await resetDatabase();
       await createProject({ key: "FORM", name: "Task forms" });
       const start = await createIssue({ force: true, project: "FORM", title: "Task form pages" });
@@ -525,6 +519,6 @@ for (let group = 0; group < GROUPS; group++) {
     test.afterAll(async () => {
       for (const context of opened?.contexts ?? []) await context.close();
     });
-    for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages, made);
+    for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages);
   });
 }
