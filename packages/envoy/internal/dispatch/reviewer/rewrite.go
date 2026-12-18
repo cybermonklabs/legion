@@ -58,9 +58,7 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 	}
 	rewritten.Text = ofKind(reply.Text, kind)
 	rewritten.NotApplied = Preserve(record, answer.Text, rewritten.Text)
-	if instructions != "" {
-		rewritten.Kept = keptOf(kind, reply.Kept)
-	}
+	_ = keptOf // Control: the reply's kept names are not read.
 	return rewritten, nil
 }
 
