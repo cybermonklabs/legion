@@ -37,7 +37,7 @@ const podBrokerSettings = [
 const restorePodBrokerSettings = captureEnvironment(podBrokerSettings)
 
 beforeAll(async () => {
-  await writeFile(join(root, "token"), "projected.service.account.token\n")
+  await writeFile(join(root, "token"), `${fixtureSecret("proj")}\n`)
   broker = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,

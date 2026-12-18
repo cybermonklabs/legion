@@ -26,7 +26,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
-import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxDeliveries, putInbox, takenBy } from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
   codexSessionRecordFile,
@@ -57,7 +57,6 @@ import {
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
 
-const readLine = transcriptReader()
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -634,6 +633,14 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       })
     }
 
+    /** The rows of the rollout at `transcript`, each named as the plugin names it: from what the
+     *  inbox of `session` kept of each line it delivered (`inboxDeliveries`). A reader with no such
+     *  record names no sender for a line the plugin queued, whose client id is a version-7 one. */
+    async function rolloutRows(transcript: string, session: string) {
+      const read = transcriptReader(inboxDeliveries(codexInboxDirectory(pluginData, session)))
+      return (await readFile(transcript, "utf8")).split("\n").flatMap((line) => read(line))
+    }
+
     function tool(command: string, id: string): Record<string, unknown>[] {
       return [
         {
@@ -1007,10 +1014,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
           .find((request) => providerTexts(request).some((text) => text.includes(idle.body))),
       )
       await until("the idle queue's actual UserMessage take in the transcript", async () =>
-        (await readFile(transcript, "utf8"))
-          .split("\n")
-          .flatMap((line) => readLine(line))
-          .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+        (await rolloutRows(transcript, setup.session)).find(
+          (event) =>
+            event.kind === "user" &&
+            event.dispatchMessageId === idle.id &&
+            event.text.includes(idle.body),
+        ),
       )
       await relay.hold(swept).release()
       const sweptName = await waitingItem(setup.session, swept.id)
@@ -1021,10 +1030,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
           .find((request) => providerTexts(request).some((text) => text.includes(swept.body))),
       )
       await until("the end-turn queue's actual UserMessage take in the transcript", async () =>
-        (await readFile(transcript, "utf8"))
-          .split("\n")
-          .flatMap((line) => readLine(line))
-          .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+        (await rolloutRows(transcript, setup.session)).find(
+          (event) =>
+            event.kind === "user" &&
+            event.dispatchMessageId === swept.id &&
+            event.text.includes(swept.body),
+        ),
       )
       expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
         "server",
@@ -1144,9 +1155,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       await relay.hold(send).release()
       const name = await waitingItem(setup.session, send.id)
-      const events = (await readFile(record.transcript_path as string, "utf8"))
-        .split("\n")
-        .flatMap((line) => readLine(line))
+      const events = await rolloutRows(record.transcript_path as string, setup.session)
       expect(
         events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
       ).toEqual([])
