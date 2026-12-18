@@ -139,6 +139,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	}
 	require.NoError(t, pub.FlushTimeout(30*time.Second))
 	d.queued = time.Now()
+	forcedStop("rm163", "A and B, once A had queued the burst,", 40*time.Second, a.proc.Cmd.Process.Pid, b.proc.Cmd.Process.Pid)
 	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
 	d.crossed = received.Load()
 	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
@@ -179,6 +180,7 @@ func pinnedRouteKept(d drained) error {
 // subscriber listens, it never crosses the route, and no stale close comes either.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	// Not parallel: the control's routeStaleBound+500*time.Millisecond allows only 500 ms of scheduling delay.
+	forcedStart(t, "rm163")
 	keys := newLiveHubKeys(t)
 	args := withoutTailnet(liveHubArgs(keys))
 	args.Users = append(args.Users, authServiceUser())
