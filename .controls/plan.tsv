@@ -1,0 +1,2 @@
+head-n23-unpaused	.controls/n23-row-unpaused.patch	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --repeat-each=3 --grep 'holding j from a placed thread'
+ctl-n23-unpaused-gate-removed	.controls/n23-row-unpaused-gate-removed.patch	fail	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --repeat-each=3 --grep 'holding j from a placed thread'
