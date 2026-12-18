@@ -664,7 +664,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := listed(t, r); !slices.Equal(got, []string{"ses_old"}) {
 		t.Fatalf("listed during the read = %v, want ses_old, which read live when the read began", got)
 	}
-	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); !slices.Equal(got, []string{"ses_old"}) {
+	if got := listedByIDs(t, r, rows[:]...); !slices.Equal(got, []string{"ses_old"}) {
 		t.Fatalf("listed by ids during the read = %v, want ses_old, which read live when the read began", got)
 	}
 	all, err := r.List(IncludeUnresponsive())
@@ -675,7 +675,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if err != nil || len(all) != 2 || states["ses_old"] != Live || states["ses_stalled"] != Unresponsive {
 		t.Fatalf("listed with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", all, err)
 	}
-	if byID, err := r.ListByIDs([]string{"ses_old", "ses_stalled"}, IncludeUnresponsive()); err != nil || !reflect.DeepEqual(byID, all) {
+	if byID, err := r.ListByIDs(rows[:], IncludeUnresponsive()); err != nil || !reflect.DeepEqual(byID, all) {
 		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want the rows List answers, %+v", byID, err, all)
 	}
 	if entry, state := r.Lookup("ses_old"); state != Live || entry.UpdatedAt != heartbeat.UpdatedAt {
@@ -700,7 +700,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed past the stale bound during the read = %v, want no live session: the rows are judged at the registry's clock again", got)
 	}
-	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); len(got) != 0 {
+	if got := listedByIDs(t, r, rows[:]...); len(got) != 0 {
 		t.Fatalf("listed by ids past the stale bound during the read = %v, want no live session", got)
 	}
 
@@ -715,7 +715,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed after the read = %v, want no live session: ses_old registered more than its 1m window before the registry's clock", got)
 	}
-	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); len(got) != 0 {
+	if got := listedByIDs(t, r, rows[:]...); len(got) != 0 {
 		t.Fatalf("listed by ids after the read = %v, want no live session", got)
 	}
 	if _, state := r.Lookup("ses_old"); state == Live {
