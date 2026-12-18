@@ -50,7 +50,7 @@ func copyTree(t *testing.T, src, dst string) {
 func shape(name string) string { return filepath.Join("..", "..", "testdata", "bazel", name) }
 
 func artifact(id int64, name string) gh.Artifact {
-	a := gh.Artifact{ID: id, Name: name, SizeInBytes: 10, CreatedAt: time.Date(2026, 12, 18, 10, 0, int(id%60), 0, time.UTC), Digest: "sha256:" + strings.Repeat("a", 63) + "1"}
+	a := gh.Artifact{ID: id, Name: name, SizeInBytes: 10, CreatedAt: time.Date(2026, 12, 17, 22, 0, int(id%60), 0, time.UTC), Digest: "sha256:" + strings.Repeat("a", 63) + "1"}
 	a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = 77, reportHead
 	return a
 }

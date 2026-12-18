@@ -79,9 +79,14 @@ type resolvedRun struct {
 	Outcome string `json:"outcome"`
 }
 
-// intervalRecord is an interval's interval.json: the sources read and resolved, and those left
-// unread. BeforeProducer says the interval ended before the first ci-results report the
-// repository holds: no run of it published one, and it has no catalog.
+// supersededReport is a report set aside for its run's original legs, and why.
+type supersededReport struct {
+	Artifact artifactIdentity `json:"artifact"`
+	Reason   string           `json:"reason"`
+}
+
+// intervalRecord is an interval's interval.json: the sources read, resolved or superseded, and those
+// left unread. BeforeProducer says the interval ended before producerStart: it has no catalog.
 type intervalRecord struct {
 	Schema         int                `json:"schema"`
 	Repository     string             `json:"repository"`
@@ -89,6 +94,7 @@ type intervalRecord struct {
 	Until          time.Time          `json:"until"`
 	CatalogSHA256  string             `json:"catalog_sha256,omitempty"`
 	Reports        []artifactIdentity `json:"reports"`
+	Superseded     []supersededReport `json:"superseded"`
 	Legs           []artifactIdentity `json:"legs"`
 	Runs           []resolvedRun      `json:"runs"`
 	Unread         []unreadSource     `json:"unread"`
@@ -101,7 +107,7 @@ type intervalRecord struct {
 func newInterval(repository string, from, until time.Time) loadedInterval {
 	return loadedInterval{
 		Record: intervalRecord{Schema: intervalSchema, Repository: repository, From: from, Until: until,
-			Reports: []artifactIdentity{}, Legs: []artifactIdentity{}, Runs: []resolvedRun{}, Unread: []unreadSource{}},
+			Reports: []artifactIdentity{}, Superseded: []supersededReport{}, Legs: []artifactIdentity{}, Runs: []resolvedRun{}, Unread: []unreadSource{}},
 		Catalog: &catalog{Schema: intervalSchema, Repository: repository, From: from, Until: until, Sources: []catalogSource{}},
 	}
 }
@@ -121,11 +127,14 @@ type loadedInterval struct {
 	catalogDigest string
 }
 
-// processed are the ids of the catalog sources the interval read or resolved.
+// processed are the ids of the catalog sources the interval read, superseded or resolved.
 func (iv loadedInterval) processed() map[string]bool {
 	done := map[string]bool{}
 	for _, a := range iv.Record.Reports {
 		done[sourceID(kindReport, a.ID)] = true
+	}
+	for _, s := range iv.Record.Superseded {
+		done[sourceID(kindReport, s.Artifact.ID)] = true
 	}
 	for _, a := range iv.Record.Legs {
 		done[sourceID(kindLeg, a.ID)] = true
@@ -136,12 +145,13 @@ func (iv loadedInterval) processed() map[string]bool {
 	return done
 }
 
-// complete says the interval's discovery was whole and every source it left unread is final.
+// complete says the interval's discovery was whole and it left no source and no invocation unread.
+// Final says only that a later reading cannot read a source: it is still evidence the reading lacks.
 func (iv loadedInterval) complete() bool {
 	if iv.Record.BeforeProducer {
 		return true
 	}
-	return iv.Catalog != nil && iv.Catalog.Discovery && !slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool { return !u.Final })
+	return iv.Catalog != nil && iv.Catalog.Discovery && len(iv.Record.Unread) == 0
 }
 
 // faults names what makes the interval no whole reading of its catalog: a catalog whose bytes are

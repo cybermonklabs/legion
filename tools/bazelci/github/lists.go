@@ -121,30 +121,3 @@ func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Tim
 		}
 	}
 }
-
-// OldestNamedArtifact is the repository's oldest artifact named name, of every run: the last
-// entry of GitHub's newest-first list. ok is false where it lists none.
-func (c *Client) OldestNamedArtifact(ctx context.Context, name string) (Artifact, bool, error) {
-	var list struct {
-		TotalCount int        `json:"total_count"`
-		Artifacts  []Artifact `json:"artifacts"`
-	}
-	path := func(page int) string {
-		return fmt.Sprintf("/actions/artifacts?name=%s&per_page=1&page=%d", url.QueryEscape(name), page)
-	}
-	if err := c.getJSON(ctx, path(1), &list); err != nil {
-		return Artifact{}, false, err
-	}
-	if list.TotalCount == 0 || len(list.Artifacts) == 0 {
-		return Artifact{}, false, nil
-	}
-	if list.TotalCount > 1 {
-		if err := c.getJSON(ctx, path(list.TotalCount), &list); err != nil {
-			return Artifact{}, false, err
-		}
-		if len(list.Artifacts) == 0 {
-			return Artifact{}, false, fmt.Errorf("GET /repos/%s%s: the last page holds no artifact", c.repo, path(list.TotalCount))
-		}
-	}
-	return list.Artifacts[0], true, nil
-}

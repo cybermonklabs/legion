@@ -21,17 +21,20 @@ const (
 	keyB    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	onMain  = "1000000000000000000000000000000000000000"
 	offMain = "2000000000000000000000000000000000000000"
+	// emptyDigest is the SHA-256 of no bytes: the digest the fake GitHub lists for an artifact
+	// with no archive.
+	emptyDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
 var cutoff = time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 
 // mk is an executed row of target at key with status, in GitHub run run, of a merge group whose
-// head is offMain, in an invocation of two executed actions, published in interval 0.
+// head is offMain, in an invocation of two executed actions, of the leg artifact run*10+1.
 func mk(target, key, status string, run int64, change ...func(*sourceRow)) sourceRow {
 	r := sourceRow{
 		Target:     target,
 		Run:        runIdentity{ID: run, Attempt: 1, Repository: repo, HeadRepository: repo, HeadSHA: offMain, HeadBranch: "gh-readonly-queue/main/pr-1", Event: "merge_group", Workflow: ".github/workflows/ci.yaml"},
-		Artifact:   artifactIdentity{ID: run*10 + 1, Name: "bazel-bep-test-arm64-1", Digest: "sha256:" + strings.Repeat("c", 64)},
+		Artifact:   artifactIdentity{ID: run*10 + 1, Name: "bazel-bep-test-arm64-1", Digest: emptyDigest},
 		Job:        jobIdentity{Token: "test-arm64-1", ID: run*100 + 1, Name: "test-arm64 (1)"},
 		Invocation: invocationIdentity{Run: "ordinary", UUID: fmt.Sprintf("uuid-%d", run), Configs: []string{"ci"}, Whole: true, Executed: 2, Failed: 1},
 		Row: results.Row{Result: bep.ResultID{Label: target, Configuration: "cfg", Run: 1, Shard: 1, Attempt: 1}, OutputDirectory: "k8-fastbuild", CPU: "k8",
@@ -65,7 +68,7 @@ func fail(name string) results.Case {
 }
 
 // reading is a collection of seven complete intervals ending at cutoff, each row in the interval
-// its start falls in, with onMain on main.
+// its start falls in and published, with its leg artifact, when it ended, with onMain on main.
 func reading(rows ...sourceRow) collection {
 	c := collection{Repository: repo, Until: cutoff, Commits: []string{onMain}}
 	for k := range readingDays {
@@ -73,6 +76,7 @@ func reading(rows ...sourceRow) collection {
 		iv := loadedInterval{Record: intervalRecord{Schema: intervalSchema, Repository: repo, From: until.Add(-24 * time.Hour), Until: until, Complete: true}}
 		for _, r := range rows {
 			if !r.Start.Before(iv.Record.From) && r.Start.Before(until) {
+				r.Artifact.CreatedAt = r.End()
 				r.Report = &artifactIdentity{ID: r.Run.ID*10 + 9, Name: "ci-results-1", CreatedAt: r.End()}
 				iv.Rows = append(iv.Rows, r)
 			}
@@ -283,10 +287,18 @@ func TestAMissingIntervalOrAnUnreadSourceMakesTheReadingIncomplete(t *testing.T)
 	if a := analyzeCollection(unread, dailyWindow); a.Complete {
 		t.Error("an unread source: complete, want incomplete")
 	}
-	final := reading()
-	final.Intervals[0].Record.Unread = []unreadSource{{Run: 5, Attempt: 1, Final: true, Reason: "a cut log"}}
-	if a := analyzeCollection(final, dailyWindow); !a.Complete || len(a.Unread) != 1 {
-		t.Errorf("a source that can never be read: complete %v, unread %v; want complete, naming it", a.Complete, a.Unread)
+	// An invocation no later reading can read (a cut log) is still evidence the reading lacks: its
+	// interval is incomplete, whether its unread source is final or not.
+	final := newInterval(repo, cutoff.Add(-24*time.Hour), cutoff)
+	final.Catalog.Discovery = true
+	final.Record.Unread = []unreadSource{{Run: 5, Attempt: 1, Final: true, Reason: "a cut log"}}
+	if final.complete() {
+		t.Error("an interval that left a cut log unread: complete, want incomplete")
+	}
+	finalReading := reading()
+	finalReading.Intervals[0].Record.Unread, finalReading.Intervals[0].Record.Complete = final.Record.Unread, final.complete()
+	if a := analyzeCollection(finalReading, dailyWindow); a.Complete || len(a.Unread) != 1 {
+		t.Errorf("a source that can never be read: complete %v, unread %v; want incomplete, naming it", a.Complete, a.Unread)
 	}
 	before := reading()
 	for k := 3; k < readingDays; k++ {
@@ -318,11 +330,14 @@ func TestTheWindowsDecideWhatCounts(t *testing.T) {
 }
 
 // assembled is a valid, complete collection of the legs' fixture's report, published an hour
-// before the cutoff: the fixture's browser leg, which it never downloads, is left out of the run.
+// before the cutoff. The fixture's browser leg, which it never downloads, and its x86_64 leg with
+// no compact log are left out of the run: either would leave the collection incomplete.
 func assembled(t *testing.T) string {
 	t.Helper()
 	legs, meta := legsFixture(t)
-	meta.Artifacts = slices.DeleteFunc(meta.Artifacts, func(a gh.Artifact) bool { return a.Name == "bazel-bep-test-browser-1" })
+	meta.Artifacts = slices.DeleteFunc(meta.Artifacts, func(a gh.Artifact) bool {
+		return a.Name == "bazel-bep-test-browser-1" || a.Name == "bazel-bep-test-x86_64-2"
+	})
 	report := t.TempDir()
 	if err := writeReport(legs, meta, report); err != nil {
 		t.Fatal(err)
@@ -357,7 +372,7 @@ func plant(t *testing.T, name string, change func(map[string]any)) {
 func TestAnalyzeRefusesACollectionThatIsNoReadingOfItsNewInterval(t *testing.T) {
 	t.Parallel()
 	args := func(dir string) []string {
-		return []string{"--input", dir, "--hours", "24", "--days", "7", "--out", t.TempDir()}
+		return []string{"--input", dir, "--cutoff", cutoff.Format(time.RFC3339), "--hours", "24", "--days", "7", "--out", t.TempDir()}
 	}
 	if status, err := analyzeCommand(args(assembled(t))); status != 0 || err != nil {
 		t.Fatalf("the valid collection: status %d, %v; want 0", status, err)
@@ -368,10 +383,10 @@ func TestAnalyzeRefusesACollectionThatIsNoReadingOfItsNewInterval(t *testing.T) 
 		cause string
 	}{
 		"a-mixed-cutoff": {func(dir string) {
-			plant(t, filepath.Join(dir, collectionFile), func(v map[string]any) {
-				v["until"], v["since"] = cutoff.Add(24*time.Hour).Format(time.RFC3339), cutoff.Format(time.RFC3339)
+			plant(t, filepath.Join(dir, intervalsDir, stamp(cutoff), catalogFile), func(v map[string]any) {
+				v["until"] = cutoff.Add(24 * time.Hour).Format(time.RFC3339)
 			})
-		}, "no interval ending at its cutoff"},
+		}, "its catalog is of"},
 		"a-mixed-catalog-digest": {func(dir string) {
 			plant(t, filepath.Join(dir, collectionFile), func(v map[string]any) { v["catalog_sha256"] = strings.Repeat("0", 64) })
 		}, "names the catalog"},
@@ -402,6 +417,18 @@ func TestAnalyzeRefusesACollectionThatIsNoReadingOfItsNewInterval(t *testing.T) 
 	}
 	if status, err := analyzeCommand(args(output)); status != 1 || err == nil || !strings.Contains(err.Error(), "a reading's output") {
 		t.Errorf("a prior reading's output in place of the collection: status %d, %v; want 1 naming it", status, err)
+	}
+	// A whole, valid collection of the day before is no collection of this reading's cutoff.
+	legs, meta := legsFixture(t)
+	report, yesterday := t.TempDir(), t.TempDir()
+	if err := writeReport(legs, meta, report); err != nil {
+		t.Fatal(err)
+	}
+	if err := assemble(cutoff.Add(-24*time.Hour), repo, []string{onMain}, []publishedReport{{dir: report, published: cutoff.Add(-25 * time.Hour)}}, yesterday); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := analyzeCommand(args(yesterday)); status != 1 || err == nil || !strings.Contains(err.Error(), "this reading's cutoff is 2026-12-18T00:00:00Z") {
+		t.Errorf("the day before's collection: status %d, %v; want 1 naming the cutoff", status, err)
 	}
 }
 

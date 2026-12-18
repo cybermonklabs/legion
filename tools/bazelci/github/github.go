@@ -4,6 +4,8 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -326,9 +328,14 @@ func (c *Client) MergeBase(ctx context.Context, base, head string) (string, erro
 }
 
 // Download writes the artifact's zip archive into the file dst. It takes exactly the SizeInBytes
-// the listing gave: an archive longer than that fails, named, and so does one that ends short of
-// it, a read of GitHub that did not complete, which a new read can change.
+// the listing gave, and bytes whose SHA-256 is the listing's digest: an archive longer than that
+// fails, named, and so does one that ends short of it or whose digest differs. A read of GitHub
+// that did not complete is one a new read can change.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
+	want, ok := strings.CutPrefix(a.Digest, "sha256:")
+	if !ok || len(want) != 64 {
+		return fmt.Errorf("download of artifact %s (%d): its listing gives no sha256 digest (%q)", a.Name, a.ID, a.Digest)
+	}
 	path := fmt.Sprintf("/actions/artifacts/%d/zip", a.ID)
 	resp, err := c.get(ctx, path)
 	if err != nil {
@@ -339,7 +346,8 @@ func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, a.SizeInBytes+1))
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(resp.Body, a.SizeInBytes+1))
 	switch {
 	case err != nil:
 		err = fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
@@ -347,6 +355,8 @@ func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 		err = fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
 	case n < a.SizeInBytes:
 		err = fmt.Errorf("its download ended after %d of the %d bytes its listing gives", n, a.SizeInBytes)
+	case hex.EncodeToString(sum.Sum(nil)) != want:
+		err = fmt.Errorf("its archive's SHA-256 is %x, and its listing gives %s", sum.Sum(nil), a.Digest)
 	}
 	if err != nil {
 		f.Close()

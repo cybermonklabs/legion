@@ -126,6 +126,8 @@ type Completed struct {
 	HasPayload    bool
 	// TestTimeoutSeconds is a test target's time limit (testTimeout); 0 for a target that is no test.
 	TestTimeoutSeconds int64
+	// Tags are the target's tags, as TargetCompleted carries them (tag).
+	Tags []string
 }
 
 // TestSummary is TestSummary.
@@ -378,8 +380,9 @@ type eventJSON struct {
 		Tag        []string `json:"tag"`
 	} `json:"configured"`
 	Completed *struct {
-		Success     bool   `json:"success"`
-		TestTimeout string `json:"testTimeout"`
+		Success     bool     `json:"success"`
+		TestTimeout string   `json:"testTimeout"`
+		Tag         []string `json:"tag"`
 	} `json:"completed"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
@@ -551,7 +554,7 @@ func (s *Stream) event(line []byte) error {
 	case id.TargetCompleted != nil:
 		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil, Aborted: aborted}
 		if e.Completed != nil {
-			c.Success = e.Completed.Success
+			c.Success, c.Tags = e.Completed.Success, e.Completed.Tag
 			if t := e.Completed.TestTimeout; t != "" {
 				d, err := time.ParseDuration(t)
 				if err != nil || !strings.HasSuffix(t, "s") {

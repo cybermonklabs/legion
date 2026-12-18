@@ -95,19 +95,19 @@ func TestAFlakyTestsFailedAndPassedAttemptsCarryOneKey(t *testing.T) {
 func TestARowHoldsItsTargetsSizeTagsLimitAndConfiguration(t *testing.T) {
 	t.Parallel()
 	r := row(t, read(t, "flaky"), "//:flaky_test", 1, 1)
-	if r.Size != "medium" || r.TimeoutSeconds != 300 || r.CPU != "k8" || len(r.Tags) != 0 {
-		t.Errorf("flaky_test: size %q, limit %d s, cpu %q, tags %v; want medium, 300 s, k8 and no declared tag", r.Size, r.TimeoutSeconds, r.CPU, r.Tags)
+	if r.Size != "medium" || r.TimeoutSeconds != 300 || r.CPU != "k8" {
+		t.Errorf("flaky_test: size %q, limit %d s, cpu %q; want medium, 300 s and k8", r.Size, r.TimeoutSeconds, r.CPU)
+	}
+	// Bazel 8.9.0 writes a target's tags in its TargetCompleted event (completed.tag of the captured
+	// bep.json), and none in TargetConfigured.
+	if want := []string{"medium", "moderate", "noflaky", "nolocal"}; !slices.Equal(r.Tags, want) {
+		t.Errorf("flaky_test's tags %v, want %v, its TargetCompleted tags", r.Tags, want)
 	}
 	if limit := row(t, read(t, "timeout"), "//:timeout_test", 1, 1).TimeoutSeconds; limit != 3 {
 		t.Errorf("timeout_test's limit is %d s, want 3", limit)
 	}
 	if r.ActionDigest == "" || !execlog.IsSHA256Hex(r.ActionDigest) {
 		t.Errorf("flaky_test's action digest %q, want the log's SHA-256 of its action", r.ActionDigest)
-	}
-	s, log := streams(t, "flaky")
-	s.Configured[0].Tags = []string{"x86_64", "external"}
-	if tags := row(t, results.FromStreams(s, log, ""), "//:flaky_test", 1, 1).Tags; !slices.Equal(tags, []string{"x86_64", "external"}) {
-		t.Errorf("declared tags %v, want [x86_64 external]", tags)
 	}
 }
 

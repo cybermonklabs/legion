@@ -175,9 +175,11 @@ func FromStreams(s *bep.Stream, log *execlog.Log, testlogs string) *Invocation {
 		}
 	}
 	limits := map[[2]string]int64{}
+	tags := map[[2]string][]string{}
 	for _, c := range s.Completed {
 		if c.Aspect == "" {
 			limits[[2]string{c.Label, c.Configuration}] = c.TestTimeoutSeconds
+			tags[[2]string{c.Label, c.Configuration}] = c.Tags
 		}
 	}
 	runners := map[string][]*execlog.Spawn{}
@@ -192,8 +194,9 @@ func FromStreams(s *bep.Stream, log *execlog.Log, testlogs string) *Invocation {
 		row := Row{Result: r.ID, OutputDirectory: c.Mnemonic, CPU: c.CPU, Status: r.Status, ExitCode: r.ExecutionInfo.ExitCode,
 			Start: r.Start, DurationMillis: r.Duration.Milliseconds(), Event: r.Event, TimeoutSeconds: limits[[2]string{r.ID.Label, r.ID.Configuration}]}
 		if t, ok := configured[r.ID.Label]; ok {
-			row.Size, row.Tags = strings.ToLower(t.TestSize), t.Tags
+			row.Size = strings.ToLower(t.TestSize)
 		}
+		row.Tags = tags[[2]string{r.ID.Label, r.ID.Configuration}]
 		var candidates []*execlog.Spawn
 		switch {
 		case r.CachedLocally:

@@ -90,6 +90,28 @@ func TestAPlaywrightRetryIsAFailedTryOfItsCase(t *testing.T) {
 	}
 }
 
+// playwright-cli.xml is Playwright 1.64.1's own JUnit report of two projects run with the browser
+// scripts' reporter mechanism: `--reporter=list,junit` on the command line, and
+// PLAYWRIGHT_JUNIT_OUTPUT_FILE, PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 and
+// PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1, where "same title" of a.e2e.ts fails its first try in the
+// chromium project and b.e2e.ts has a case of the same title.
+func TestTheBrowserScriptsJUnitReportNamesEachCasesProjectAndFailedTry(t *testing.T) {
+	t.Parallel()
+	cases := parse(t, "playwright-cli.xml")
+	flaky := find(t, cases, "", "a.e2e.ts", "[chromium] same title")
+	if !flaky.Passed() || !flaky.FailedOnce() || !slices.Equal(flaky.Retries, []string{"flakyFailure"}) {
+		t.Errorf("a case that failed, then passed: %+v, want passed with one flakyFailure", flaky)
+	}
+	alone := find(t, cases, "", "a.e2e.ts", "[chromium-alone] same title")
+	other := find(t, cases, "", "b.e2e.ts", "[chromium] same title")
+	if alone.FailedOnce() || other.FailedOnce() || alone.ID() == flaky.ID() || other.ID() == flaky.ID() {
+		t.Errorf("one title in another project and in another file: %+v and %+v, want passed cases with their own identities", alone, other)
+	}
+	if len(cases) != 6 {
+		t.Errorf("%d cases, want 6: two projects of three cases", len(cases))
+	}
+}
+
 func TestAReportThatIsNoJUnitIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, data := range []string{"", "not xml", "<testsuites><testcase name=\"x\">"} {

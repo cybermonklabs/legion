@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"maps"
@@ -22,6 +24,10 @@ import (
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
 )
 
+// producedFrom is the producer's start that the collect tests read with: days 3 to 6 before the
+// cutoff are before it.
+var producedFrom = cutoff.Add(-3 * 24 * time.Hour)
+
 // fakeGitHub answers the reads collect makes: the repository's artifacts by name, an artifact's
 // archive, a run, one of its attempts and its jobs, a run's artifacts and the commits of main.
 // onZip, when set, sees each archive download first, and answers a server fault in its place
@@ -37,13 +43,16 @@ type fakeGitHub struct {
 	onZip     func(id int64) bool
 }
 
-func (f *fakeGitHub) add(id int64, name string, run int64, created time.Time, fork bool, files map[string][]byte) {
-	a := gh.Artifact{ID: id, Name: name, CreatedAt: created, ExpiresAt: created.Add(90 * 24 * time.Hour), Digest: "sha256:" + strings.Repeat("d", 64)}
+// add lists an artifact of the run, its archive holding files (none where files is nil), and its
+// digest the archive's.
+func (f *fakeGitHub) add(id int64, name string, run int64, created time.Time, fork bool, files map[string][]byte) gh.Artifact {
+	a := gh.Artifact{ID: id, Name: name, CreatedAt: created, ExpiresAt: created.Add(90 * 24 * time.Hour)}
 	a.WorkflowRun.ID, a.WorkflowRun.RepositoryID, a.WorkflowRun.HeadRepositoryID = run, 7, 7
 	a.WorkflowRun.HeadSHA, a.WorkflowRun.HeadBranch = f.runs[run].HeadSHA, f.runs[run].HeadBranch
 	if fork {
 		a.WorkflowRun.HeadRepositoryID = 8
 	}
+	var data []byte
 	if files != nil {
 		var buf bytes.Buffer
 		w := zip.NewWriter(&buf)
@@ -57,13 +66,27 @@ func (f *fakeGitHub) add(id int64, name string, run int64, created time.Time, fo
 		if err := w.Close(); err != nil {
 			f.t.Fatal(err)
 		}
-		f.zips[id] = buf.Bytes()
-		a.SizeInBytes = int64(buf.Len())
+		data = buf.Bytes()
 	}
+	sum := sha256.Sum256(data)
+	f.zips[id], a.SizeInBytes, a.Digest = data, int64(len(data)), "sha256:"+hex.EncodeToString(sum[:])
 	f.artifacts = append(f.artifacts, a)
+	return a
 }
 
-// zips are the archive downloads the server answered, in order.
+// report lists run's report ci-results-<attempt>, published at created, holding rows as rows of
+// that attempt with a source for each of their leg artifacts, and lists each leg, with no
+// archive, an hour before, unless the fake lists it already.
+func (f *fakeGitHub) report(id int64, attempt int, run int64, created time.Time, rows ...sourceRow) gh.Artifact {
+	for _, r := range rows {
+		if !slices.ContainsFunc(f.artifacts, func(a gh.Artifact) bool { return a.ID == r.Artifact.ID }) {
+			f.add(r.Artifact.ID, r.Artifact.Name, run, created.Add(-time.Hour), false, nil)
+		}
+	}
+	return f.add(id, reportPrefix+strconv.Itoa(attempt), run, created, false, reportFiles(f.t, f.runs[run], attempt, rows...))
+}
+
+// downloads are the archive downloads the server answered, in order.
 func (f *fakeGitHub) downloads() []int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -156,20 +179,35 @@ func ghRun(id int64, event, branch, head, conclusion string, created time.Time) 
 		Repository: gh.Repository{ID: 7, FullName: repo}, HeadRepository: &gh.Repository{ID: 7, FullName: repo}}
 }
 
-// reportFiles is the archive of a run's ci-results-1 report that holds rows.
-func reportFiles(t *testing.T, run gh.Run, rows ...sourceRow) map[string][]byte {
+// identity is the run identity a report of run's attempt names.
+func identity(run gh.Run, attempt int) runIdentity {
+	return runIdentity{ID: run.ID, Attempt: attempt, Repository: repo, HeadRepository: repo, HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch, Event: run.Event, Workflow: workflowCI}
+}
+
+// reportFiles is the archive of a report of run's attempt that holds rows, each of that attempt,
+// and declares a source for each leg artifact of theirs, with its job and invocations.
+func reportFiles(t *testing.T, run gh.Run, attempt int, rows ...sourceRow) map[string][]byte {
 	t.Helper()
-	id := runIdentity{ID: run.ID, Attempt: 1, Repository: repo, HeadRepository: repo, HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch, Event: run.Event, Workflow: workflowCI}
+	id := identity(run, attempt)
+	report := resultReport{Schema: reportSchema, Run: id, Sources: []reportSource{}, Unread: []unreadSource{}}
 	var buf bytes.Buffer
 	for _, r := range rows {
 		r.Run = id
 		json.NewEncoder(&buf).Encode(r)
+		i := slices.IndexFunc(report.Sources, func(s reportSource) bool { return s.Artifact.ID == r.Artifact.ID })
+		if i < 0 {
+			report.Sources = append(report.Sources, reportSource{Artifact: r.Artifact, Job: r.Job})
+			i = len(report.Sources) - 1
+		}
+		if !slices.ContainsFunc(report.Sources[i].Invocations, func(v invocationIdentity) bool { return v.UUID == r.Invocation.UUID && v.Run == r.Invocation.Run }) {
+			report.Sources[i].Invocations = append(report.Sources[i].Invocations, r.Invocation)
+		}
 	}
-	report, err := json.Marshal(resultReport{Schema: reportSchema, Run: id, Sources: []reportSource{}, Unread: []unreadSource{}})
+	data, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string][]byte{reportFile: report, rowsFile: buf.Bytes(), "metadata.json": []byte("{}")}
+	return map[string][]byte{reportFile: data, rowsFile: buf.Bytes()}
 }
 
 // treeFiles are the regular files under dir, each named prefix and its path under dir.
@@ -228,7 +266,9 @@ func newFake(t *testing.T) (*fakeGitHub, *gh.Client) {
 func collectInto(t *testing.T, ctx context.Context, client *gh.Client, runs []int64) (collection, collectionRecord, string) {
 	t.Helper()
 	out := t.TempDir()
-	if _, err := newCollector(client, repo, t.TempDir()).collect(ctx, collectionRecord{Until: cutoff}, runs, out); err != nil {
+	co := newCollector(client, repo, t.TempDir())
+	co.producer = producedFrom
+	if _, err := co.collect(ctx, collectionRecord{Until: cutoff}, runs, out); err != nil {
 		t.Fatal(err)
 	}
 	c, rec, err := loadCollection(out)
@@ -246,6 +286,16 @@ func byStamp(c collection) map[string]loadedInterval {
 	return m
 }
 
+func newest(c collection) loadedInterval { return byStamp(c)[stamp(cutoff)] }
+
+func sourceIDs(iv loadedInterval) []string {
+	var ids []string
+	for _, s := range iv.Catalog.Sources {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
 func TestCollectReadsTheNewIntervalTakesEarlierOutputsAndNamesWhatItCouldNotRead(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -257,99 +307,235 @@ func TestCollectReadsTheNewIntervalTakesEarlierOutputsAndNamesWhatItCouldNotRead
 	f.runs[5] = ghRun(5, "merge_group", "gh-readonly-queue/main/pr-5", offMain, "failure", cutoff.Add(-12*time.Hour))
 	f.runs[7] = ghRun(7, "workflow_dispatch", "scratch/x", offMain, "failure", cutoff.Add(-10*time.Hour))
 	f.runs[8] = ghRun(8, "schedule", "main", onMain, "success", cutoff.Add(-day-5*time.Hour))
-	failed := mk("//:t", keyA, "FAILED", 1)
-	servedKey := mk("//:t", keyA, "PASSED", 1, served)
-	prServed := mk("//:t", keyA, "PASSED", 2, served)
-	passed := mk("//:t", keyA, "PASSED", 2)
-	f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour), false, reportFiles(t, f.runs[1], failed, servedKey))
-	f.add(502, "ci-results-1", 2, cutoff.Add(-2*day-13*time.Hour), false, reportFiles(t, f.runs[2], passed, prServed))
-	f.add(503, "ci-results-1", 3, cutoff.Add(-12*time.Hour), true, reportFiles(t, f.runs[3], mk("//:t", keyA, "PASSED", 3)))
-	f.add(504, "ci-results-1", 4, cutoff.Add(30*time.Minute), false, reportFiles(t, f.runs[4]))
-	for _, leg := range []struct {
-		run     int64
-		created time.Duration
-	}{{1, -15 * time.Hour}, {4, -5 * time.Minute}, {5, -12 * time.Hour}, {7, -10 * time.Hour}} {
-		f.add(700+leg.run, "bazel-bep-test-arm64-1", leg.run, cutoff.Add(leg.created), false, nil)
-	}
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1), mk("//:t", keyA, "PASSED", 1, served))
+	f.report(502, 1, 2, cutoff.Add(-2*day-13*time.Hour), mk("//:t", keyA, "PASSED", 2), mk("//:t", keyA, "PASSED", 2, served, func(r *sourceRow) { r.Result.Shard = 2 }))
+	f.add(503, "ci-results-1", 3, cutoff.Add(-12*time.Hour), true, reportFiles(t, f.runs[3], 1, mk("//:t", keyA, "PASSED", 3)))
+	f.add(504, "ci-results-1", 4, cutoff.Add(30*time.Minute), false, reportFiles(t, f.runs[4], 1))
+	f.add(704, "bazel-bep-test-arm64-1", 4, cutoff.Add(-5*time.Minute), false, nil)
+	f.add(705, "bazel-bep-test-arm64-1", 5, cutoff.Add(-12*time.Hour), false, nil)
+	f.add(707, "bazel-bep-test-arm64-1", 7, cutoff.Add(-10*time.Hour), false, nil)
 	f.add(601, earlierName, 8, cutoff.Add(-day+90*time.Minute), false, dailyFiles(t, cutoff.Add(-day), mk("//:u", keyB, "PASSED", 8, at(1))))
 	c, rec, _ := collectInto(t, context.Background(), client, nil)
 	if !slices.Equal(rec.Own, []string{stamp(cutoff), stamp(cutoff.Add(-2 * day))}) || !slices.Equal(c.Commits, []string{onMain}) || len(c.Intervals) != readingDays || rec.Complete {
-		t.Fatalf("own %v, commits %v, %d intervals, complete %v; want the new interval and the one of three days before read, main's commit, seven intervals and incomplete",
+		t.Fatalf("own %v, commits %v, %d intervals, complete %v; want the new interval and the one of two days before read, main's commit, seven intervals and incomplete",
 			rec.Own, c.Commits, len(c.Intervals), rec.Complete)
 	}
 	if faults := collectionFaults(c, rec); len(faults) != 0 {
 		t.Fatalf("the collection's faults: %v", faults)
 	}
 	got := byStamp(c)
-	newest := got[stamp(cutoff)]
-	if len(newest.Rows) != 2 || newest.Rows[0].Report == nil || newest.Rows[0].Report.ID != 501 || newest.Record.Complete {
-		t.Errorf("the new interval: %d rows, complete %v; want run 1's failure and its key row, from report 501, and incomplete", len(newest.Rows), newest.Record.Complete)
+	iv := got[stamp(cutoff)]
+	if len(iv.Rows) != 2 || iv.Rows[0].Report == nil || iv.Rows[0].Report.ID != 501 || !iv.Rows[0].Artifact.CreatedAt.Equal(cutoff.Add(-15*time.Hour)) || iv.Record.Complete {
+		t.Errorf("the new interval: %d rows, complete %v; want run 1's failure and its key row from report 501, aged by their leg, and incomplete", len(iv.Rows), iv.Record.Complete)
 	}
-	var sources []string
-	for _, s := range newest.Catalog.Sources {
-		sources = append(sources, s.ID)
+	if want := []string{"run:1", "run:4", "run:5", "run:7", "report:501", "leg:705"}; !slices.Equal(sourceIDs(iv), want) {
+		t.Errorf("the new interval's catalog %v, want %v: not the fork's report 503, not run 4's leg, whose report came after it", sourceIDs(iv), want)
 	}
-	if want := []string{"report:501", "run:5", "run:7", "leg:705"}; !slices.Equal(sources, want) {
-		t.Errorf("the new interval's catalog %v, want %v: not the fork's report 503, not run 4, whose report came after its leg", sources, want)
-	}
-	if len(newest.Record.Unread) != 1 || newest.Record.Unread[0].Source != "leg:705" || newest.Record.Unread[0].Final {
-		t.Errorf("unread %+v, want run 5's leg, which it could not read yet", newest.Record.Unread)
-	}
-	if len(newest.Record.Runs) != 2 || !strings.Contains(newest.Record.Runs[1].Outcome, "not of the reading's population") {
-		t.Errorf("runs %+v, want run 5 read from its legs and run 7 outside the population", newest.Record.Runs)
+	if len(iv.Record.Unread) != 1 || iv.Record.Unread[0].Source != "leg:705" || iv.Record.Unread[0].Final {
+		t.Errorf("unread %+v, want run 5's leg, which it could not read yet", iv.Record.Unread)
 	}
 	if prior := got[stamp(cutoff.Add(-day))]; len(prior.Rows) != 1 || prior.Rows[0].Target != "//:u" || prior.Record.Origin != 8 {
 		t.Errorf("the interval a day before: %+v, want the earlier reading's one row, from its run 8", prior.Record)
 	}
-	if recovered := got[stamp(cutoff.Add(-2*day))]; len(recovered.Rows) != 1 || !recovered.Rows[0].Executed() || !recovered.Record.Complete {
-		t.Errorf("the recovered interval: %+v, want run 2's executed pass alone, and not its served pull-request row", recovered.Rows)
+	if read := got[stamp(cutoff.Add(-2*day))]; len(read.Rows) != 2 || !read.Record.Complete {
+		t.Errorf("the interval of two days before: %d rows, complete %v; want run 2's executed pass and its served row, a pull request's", len(read.Rows), read.Record.Complete)
 	}
 	for k := 3; k < readingDays; k++ {
 		if iv := got[stamp(cutoff.Add(-time.Duration(k)*day))]; !iv.Record.BeforeProducer || len(iv.Rows) != 0 {
-			t.Errorf("the interval of %d days before: %+v, want one before the first report", k, iv.Record)
+			t.Errorf("the interval of %d days before: %+v, want one before the producer", k, iv.Record)
 		}
 	}
 	a := analyzeCollection(c, dailyWindow)
 	if len(a.Flaky.Tests) != 1 || len(a.Confirmed.Entries) != 0 || a.Complete {
-		t.Errorf("analysis: tests %+v, entries %+v, complete %v; want //:t named, no entry (run 1's head is no commit of main) and incomplete", a.Flaky.Tests, a.Confirmed.Entries, a.Complete)
+		t.Errorf("analysis: tests %+v, entries %+v, complete %v; want //:t named, no entry (no head is a commit of main) and incomplete", a.Flaky.Tests, a.Confirmed.Entries, a.Complete)
 	}
 }
 
-func TestARunWithoutItsReportIsReadFromItsLegArtifacts(t *testing.T) {
+func TestAPullRequestsServedRowBindsMainsKey(t *testing.T) {
+	t.Parallel()
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
+	f.runs[2] = ghRun(2, "merge_group", "gh-readonly-queue/main/pr-2", offMain, "success", cutoff.Add(-14*time.Hour))
+	f.runs[3] = ghRun(3, "pull_request", "feature", onMain, "success", cutoff.Add(-13*time.Hour))
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	f.report(502, 1, 2, cutoff.Add(-13*time.Hour), mk("//:t", keyA, "PASSED", 2))
+	f.report(503, 1, 3, cutoff.Add(-12*time.Hour), mk("//:t", keyA, "PASSED", 3, served))
+	c, _, _ := collectInto(t, context.Background(), client, nil)
+	a := analyzeCollection(c, dailyWindow)
+	if len(a.Confirmed.Entries) != 1 || a.Confirmed.Entries[0].KeyRow.RunID != 3 {
+		t.Errorf("entries %+v, want //:t confirmed, its key bound to main by the pull request's served row", a.Confirmed.Entries)
+	}
+}
+
+func TestARepublishedLegKeepsItsOwnAge(t *testing.T) {
+	t.Parallel()
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-31*time.Hour))
+	f.runs[1] = func(r gh.Run) gh.Run { r.RunAttempt = 2; return r }(f.runs[1])
+	f.runs[2] = ghRun(2, "merge_group", "gh-readonly-queue/main/pr-2", offMain, "success", cutoff.Add(-3*time.Hour))
+	failed := mk("//:t", keyA, "FAILED", 1)
+	f.add(failed.Artifact.ID, failed.Artifact.Name, 1, cutoff.Add(-30*time.Hour), false, nil)
+	f.report(501, 1, 1, cutoff.Add(-29*time.Hour), failed)
+	// Attempt 2 re-ran another leg; its merge holds the failed leg of attempt 1 again.
+	f.report(502, 2, 1, cutoff.Add(-2*time.Hour), failed)
+	f.report(503, 1, 2, cutoff.Add(-2*time.Hour), mk("//:t", keyA, "PASSED", 2))
+	c, _, _ := collectInto(t, context.Background(), client, nil)
+	if got := named(analyzeCollection(c, dailyWindow)); len(got) != 0 {
+		t.Errorf("named %v, want nothing: the failure's leg was published 30 hours before the cutoff, whatever report holds it", got)
+	}
+}
+
+func TestAReportIsHeldToGitHubsAPIAndItsSourceInventory(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		plant func(f *fakeGitHub, files map[string][]byte)
+		want  string
+	}{
+		"another-event": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Run.Event = "workflow_dispatch" })
+		}, "GitHub's API names run 1"},
+		"rows-and-no-source": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Sources = []reportSource{} })
+		}, "declares no source"},
+		"a-row-of-an-undeclared-leg": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Sources[0].Artifact.ID = 99 })
+		}, "is not an artifact of its run"},
+		"another-digest": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Sources[0].Artifact.Digest = "sha256:" + strings.Repeat("0", 64) })
+		}, "in GitHub's API"},
+		"another-job": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Sources[0].Job.Token = "test-arm64-9" })
+		}, "its source declares"},
+		"an-undeclared-invocation": {func(f *fakeGitHub, files map[string][]byte) {
+			rewrite(f.t, files, func(r *resultReport) { r.Sources[0].Invocations[0].UUID = "another" })
+		}, "which its source"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, client := newFake(t)
+			f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
+			row := mk("//:t", keyA, "FAILED", 1)
+			f.add(row.Artifact.ID, row.Artifact.Name, 1, cutoff.Add(-15*time.Hour), false, nil)
+			files := reportFiles(t, f.runs[1], 1, row)
+			c.plant(f, files)
+			f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour), false, files)
+			col, _, _ := collectInto(t, context.Background(), client, nil)
+			iv := newest(col)
+			if len(iv.Record.Reports) != 0 || len(iv.Record.Superseded) != 1 || !strings.Contains(iv.Record.Superseded[0].Reason, c.want) ||
+				!slices.Contains(sourceIDs(iv), "leg:11") || len(iv.Rows) != 0 || iv.Record.Complete {
+				t.Errorf("reports %v, superseded %+v, catalog %v, %d rows; want the report set aside naming %q, its leg 11 read from its original, and the interval incomplete",
+					iv.Record.Reports, iv.Record.Superseded, sourceIDs(iv), len(iv.Rows), c.want)
+			}
+		})
+	}
+	// A leg published before the report that the report does not declare is read from its original.
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
+	f.add(12, "bazel-bep-test-arm64-2", 1, cutoff.Add(-15*time.Hour), false, nil)
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	iv := newest(func() collection { c, _, _ := collectInto(t, context.Background(), client, nil); return c }())
+	if len(iv.Record.Reports) != 1 || !slices.Contains(sourceIDs(iv), "leg:12") || iv.Record.Complete {
+		t.Errorf("reports %v, catalog %v; want report 501 read and its undeclared leg 12 cataloged to read", iv.Record.Reports, sourceIDs(iv))
+	}
+}
+
+// rewrite changes the report.json of a report's files.
+func rewrite(t *testing.T, files map[string][]byte, change func(*resultReport)) {
+	t.Helper()
+	var r resultReport
+	if err := json.Unmarshal(files[reportFile], &r); err != nil {
+		t.Fatal(err)
+	}
+	change(&r)
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[reportFile] = data
+}
+
+func TestALaterAttemptsReportIsFoundInItsRunsArtifacts(t *testing.T) {
+	t.Parallel()
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-30*time.Hour))
+	f.runs[1] = func(r gh.Run) gh.Run { r.RunAttempt = 6; return r }(f.runs[1])
+	failed := mk("//:t", keyA, "FAILED", 1, func(r *sourceRow) { r.Run.Attempt = 6 })
+	f.report(506, 6, 1, cutoff.Add(-2*time.Hour), failed)
+	iv := newest(func() collection { c, _, _ := collectInto(t, context.Background(), client, nil); return c }())
+	if len(iv.Record.Reports) != 1 || iv.Record.Reports[0].ID != 506 || len(iv.Rows) != 1 {
+		t.Errorf("reports %v, %d rows; want attempt 6's report and its row", iv.Record.Reports, len(iv.Rows))
+	}
+}
+
+func TestARunReRunWithoutItsFirstLegsIsFound(t *testing.T) {
+	t.Parallel()
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-22*time.Hour))
+	f.runs[1] = func(r gh.Run) gh.Run { r.RunAttempt = 2; return r }(f.runs[1])
+	f.report(501, 1, 1, cutoff.Add(-20*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	// Attempt 2 re-ran leg 2 alone and its merge published no report.
+	f.add(13, "bazel-bep-test-arm64-2", 1, cutoff.Add(-2*time.Hour), false, nil)
+	iv := newest(func() collection { c, _, _ := collectInto(t, context.Background(), client, nil); return c }())
+	if !slices.Contains(sourceIDs(iv), "leg:13") || iv.Record.Complete {
+		t.Errorf("catalog %v; want attempt 2's leg 13 cataloged to read from its original", sourceIDs(iv))
+	}
+}
+
+func TestARunWithoutItsReportIsReadFromItsLegArtifactsWhateverItsAge(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
 	legs, _ := legsFixture(t)
-	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "success", cutoff.Add(-30*time.Hour))
-	f.runs[6] = ghRun(6, "pull_request", "feature", offMain, "cancelled", cutoff.Add(-11*time.Hour))
+	// Run 6 was made 30 days before the cutoff; its re-run published a leg in the interval.
+	f.runs[6] = ghRun(6, "pull_request", "feature", offMain, "cancelled", cutoff.Add(-30*24*time.Hour))
 	f.runs[9] = ghRun(9, "merge_group", "gh-readonly-queue/main/pr-9", offMain, "failure", cutoff.Add(-9*time.Hour))
-	f.add(501, "ci-results-1", 1, cutoff.Add(-29*time.Hour), false, reportFiles(t, f.runs[1]))
+	f.runs[10] = ghRun(10, "merge_group", "gh-readonly-queue/main/pr-10", offMain, "failure", cutoff.Add(-8*time.Hour))
 	f.add(706, "bazel-bep-test-arm64-1", 6, cutoff.Add(-10*time.Hour), false, treeFiles(t, filepath.Join(legs, "bazel-bep-test-arm64-1"), ""))
 	f.add(709, "bazel-bep-test-arm64-1", 9, cutoff.Add(-8*time.Hour), false, treeFiles(t, filepath.Join(legs, "bazel-bep-test-arm64-1"), ""))
-	corrupt := reportFiles(t, f.runs[9])
+	corrupt := reportFiles(t, f.runs[9], 1)
 	corrupt[reportFile] = []byte(`{"schema": 1, "extra": true}`)
 	f.add(509, "ci-results-1", 9, cutoff.Add(-7*time.Hour), false, corrupt)
+	// Run 10's leg holds build events and no compact log: made without the producer.
+	f.add(710, "bazel-bep-test-x86_64-2", 10, cutoff.Add(-7*time.Hour), false, treeFiles(t, filepath.Join(legs, "bazel-bep-test-x86_64-2"), ""))
 	c, rec, _ := collectInto(t, context.Background(), client, nil)
-	newest := byStamp(c)[stamp(cutoff)]
+	iv := newest(c)
 	if faults := collectionFaults(c, rec); len(faults) != 0 {
 		t.Fatalf("the collection's faults: %v", faults)
 	}
 	runs := map[int64]int{}
-	for _, r := range newest.Rows {
+	for _, r := range iv.Rows {
 		if r.Report != nil || r.Target != "//:flaky_test" {
 			t.Errorf("a row %+v, want only flaky_test read from leg artifacts", r)
 		}
 		runs[r.Run.ID]++
 	}
-	if runs[6] != 2 || runs[9] != 2 || !newest.Record.Complete {
-		t.Errorf("rows by run %v, complete %v; want both attempts of flaky_test from the cancelled run 6's leg and from run 9's, whose report is corrupt", runs, newest.Record.Complete)
+	if runs[6] != 2 || runs[9] != 2 || !iv.Record.Complete {
+		t.Errorf("rows by run %v, complete %v, unread %+v; want both attempts of flaky_test from run 6's leg and from run 9's, whose report is corrupt",
+			runs, iv.Record.Complete, iv.Record.Unread)
 	}
-	corruptUnread := slices.IndexFunc(newest.Record.Unread, func(u unreadSource) bool { return u.Source == "report:509" })
-	if corruptUnread < 0 || !newest.Record.Unread[corruptUnread].Final || !strings.Contains(newest.Record.Unread[corruptUnread].Reason, "originals") {
-		t.Errorf("unread %+v, want report 509 named, its legs read in its place", newest.Record.Unread)
+	if len(iv.Record.Superseded) != 1 || iv.Record.Superseded[0].Artifact.ID != 509 {
+		t.Errorf("superseded %+v, want report 509 set aside for its leg", iv.Record.Superseded)
+	}
+	if !slices.ContainsFunc(iv.Record.Runs, func(r resolvedRun) bool {
+		return r.Run == 10 && strings.Contains(r.Outcome, "made without the producer")
+	}) {
+		t.Errorf("runs %+v, want run 10's leg resolved as made without the producer", iv.Record.Runs)
 	}
 	a := analyzeCollection(c, dailyWindow)
 	if len(a.Flaky.Tests) != 1 || a.Flaky.Tests[0].Target != "//:flaky_test" || a.Flaky.Tests[0].InputKey != goldenFlaky {
 		t.Errorf("tests %+v, want flaky_test at its key", a.Flaky.Tests)
+	}
+}
+
+func TestADownloadWhoseDigestDiffersIsUnread(t *testing.T) {
+	t.Parallel()
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	i := slices.IndexFunc(f.artifacts, func(a gh.Artifact) bool { return a.ID == 501 })
+	f.artifacts[i].Digest = "sha256:" + strings.Repeat("0", 64)
+	iv := newest(func() collection { c, _, _ := collectInto(t, context.Background(), client, nil); return c }())
+	if len(iv.Rows) != 0 || len(iv.Record.Unread) != 1 || iv.Record.Unread[0].Source != "report:501" || !strings.Contains(iv.Record.Unread[0].Reason, "SHA-256") {
+		t.Errorf("%d rows, unread %+v; want report 501 unread, naming its SHA-256", len(iv.Rows), iv.Record.Unread)
 	}
 }
 
@@ -358,11 +544,11 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 	f, client := newFake(t)
 	for id := int64(1); id <= 3; id++ {
 		f.runs[id] = ghRun(id, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-20*time.Hour))
-		f.add(500+id, "ci-results-1", id, cutoff.Add(-time.Duration(20-id)*time.Hour), false, reportFiles(t, f.runs[id], mk("//:t", keyA, "FAILED", id)))
+		f.report(500+id, 1, id, cutoff.Add(-time.Duration(20-id)*time.Hour), mk("//:t", keyA, "FAILED", id))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// The deadline passes while report 502 downloads: its download fails, and 501 is never asked.
+	// The deadline passes while report 502 downloads: its download fails, and 503 is never asked.
 	f.onZip = func(id int64) bool {
 		if id == 502 {
 			cancel()
@@ -371,18 +557,18 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 		return false
 	}
 	c, rec, out := collectInto(t, ctx, client, nil)
-	newest := byStamp(c)[stamp(cutoff)]
-	if rec.Complete || newest.Record.Complete || len(newest.Record.Reports) != 1 || newest.Record.Reports[0].ID != 503 {
-		t.Fatalf("a cut reading: complete %v, reports %+v; want report 503 read, and incomplete", rec.Complete, newest.Record.Reports)
+	iv := newest(c)
+	if rec.Complete || iv.Record.Complete || len(iv.Record.Reports) != 1 || iv.Record.Reports[0].ID != 501 {
+		t.Fatalf("a cut reading: complete %v, reports %+v; want report 501 read, and incomplete", rec.Complete, iv.Record.Reports)
 	}
 	var left []string
-	for _, u := range newest.Record.Unread {
+	for _, u := range iv.Record.Unread {
 		if !u.Final && strings.HasPrefix(u.Source, "report:") {
 			left = append(left, u.Source)
 		}
 	}
-	if slices.Sort(left); !slices.Equal(left, []string{"report:501", "report:502"}) {
-		t.Errorf("unread %+v, want reports 501 and 502 named unread", newest.Record.Unread)
+	if slices.Sort(left); !slices.Equal(left, []string{"report:502", "report:503"}) {
+		t.Errorf("unread %+v, want reports 502 and 503 named unread", iv.Record.Unread)
 	}
 	// The next reading of the same cutoff finds that progress as an earlier reading's artifact.
 	f.runs[40] = ghRun(40, "workflow_dispatch", "main", onMain, "failure", cutoff.Add(2*time.Hour))
@@ -390,11 +576,11 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 	f.onZip = nil
 	before := len(f.downloads())
 	c, rec, _ = collectInto(t, context.Background(), client, nil)
-	newest = byStamp(c)[stamp(cutoff)]
+	iv = newest(c)
 	reread := f.downloads()[before:]
 	slices.Sort(reread)
-	if !slices.Equal(reread, []int64{501, 502, 640}) || !newest.Record.Complete || len(newest.Rows) != 3 {
-		t.Errorf("the next reading downloaded %v, complete %v, %d rows; want the earlier reading and reports 501 and 502 alone, then all three rows", reread, newest.Record.Complete, len(newest.Rows))
+	if !slices.Equal(reread, []int64{502, 503, 640}) || !iv.Record.Complete || len(iv.Rows) != 3 {
+		t.Errorf("the next reading downloaded %v, complete %v, %d rows; want the earlier reading and reports 502 and 503 alone, then all three rows", reread, iv.Record.Complete, len(iv.Rows))
 	}
 	if faults := collectionFaults(c, rec); len(faults) != 0 {
 		t.Errorf("the resumed collection's faults: %v", faults)
@@ -425,7 +611,7 @@ func TestCollectOfNamedRunsReadsTheirReportsAlone(t *testing.T) {
 	f, client := newFake(t)
 	f.runs[1] = ghRun(1, "workflow_dispatch", "scratch/drill", offMain, "failure", cutoff.Add(-40*24*time.Hour))
 	retry := mk("//:t", keyA, "PASSED", 1, func(r *sourceRow) { r.Result.Attempt = 2 })
-	f.add(501, "ci-results-1", 1, cutoff.Add(-40*24*time.Hour), false, reportFiles(t, f.runs[1], mk("//:t", keyA, "FAILED", 1), retry))
+	f.report(501, 1, 1, cutoff.Add(-40*24*time.Hour), mk("//:t", keyA, "FAILED", 1), retry)
 	c, rec, _ := collectInto(t, context.Background(), client, []int64{1})
 	if !c.Diagnostic || len(c.Intervals) != 1 || len(c.Intervals[0].Rows) != 2 || !slices.Equal(rec.Own, []string{stamp(cutoff)}) {
 		t.Fatalf("a diagnosis: %+v, want run 1's two rows in one interval", c)
@@ -437,15 +623,7 @@ func TestCollectOfNamedRunsReadsTheirReportsAlone(t *testing.T) {
 
 func TestAssembleMakesACollectionOfReportsOffline(t *testing.T) {
 	t.Parallel()
-	legs, meta := legsFixture(t)
-	report := t.TempDir()
-	if err := writeReport(legs, meta, report); err != nil {
-		t.Fatal(err)
-	}
-	out := t.TempDir()
-	if err := assemble(cutoff, repo, []string{onMain}, []publishedReport{{dir: report, published: cutoff.Add(-time.Hour)}}, out); err != nil {
-		t.Fatal(err)
-	}
+	out := assembled(t)
 	c, rec, err := loadCollection(out)
 	if err != nil {
 		t.Fatal(err)
@@ -481,8 +659,8 @@ func TestCollectReadsRecordedAnswersAsItReadsGitHub(t *testing.T) {
 	t.Cleanup(server.Close)
 	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
 	f.runs[2] = ghRun(2, "merge_group", "gh-readonly-queue/main/pr-2", offMain, "success", cutoff.Add(-14*time.Hour))
-	f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour), false, reportFiles(t, f.runs[1], mk("//:t", keyA, "FAILED", 1)))
-	f.add(502, "ci-results-1", 2, cutoff.Add(-13*time.Hour), false, reportFiles(t, f.runs[2], mk("//:t", keyA, "PASSED", 2)))
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	f.report(502, 1, 2, cutoff.Add(-13*time.Hour), mk("//:t", keyA, "PASSED", 2))
 	_, _, live := collectInto(t, context.Background(), gh.NewClient(server.URL, "o/r", ""), nil)
 	_, rec, replayed := collectInto(t, context.Background(), gh.NewReplayClient(recorded, "o/r"), nil)
 	read := func(dir string) []byte {
@@ -500,9 +678,9 @@ func TestCollectReadsRecordedAnswersAsItReadsGitHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, rec, _ := collectInto(t, context.Background(), gh.NewReplayClient(recorded, "o/r"), nil)
-	newest := byStamp(c)[stamp(cutoff)]
-	if rec.Complete || newest.Catalog.Discovery || !slices.ContainsFunc(newest.Record.Unread, func(u unreadSource) bool { return u.Source == discoverySource }) {
-		t.Errorf("a recording without a listing's page: complete %v, discovery %v, unread %+v; want discovery stopped and the reading incomplete", rec.Complete, newest.Catalog.Discovery, newest.Record.Unread)
+	iv := newest(c)
+	if rec.Complete || iv.Catalog.Discovery || !slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool { return u.Source == discoverySource }) {
+		t.Errorf("a recording without a listing's page: complete %v, discovery %v, unread %+v; want discovery stopped and the reading incomplete", rec.Complete, iv.Catalog.Discovery, iv.Record.Unread)
 	}
 }
 
@@ -510,23 +688,29 @@ func TestAMergedReportIsReadOnePartPerLeg(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
 	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
-	merged := map[string][]byte{}
-	// Attempt 2's merge holds the leg that attempt 2 ran again and the leg it kept from attempt 1.
+	f.runs[1] = func(r gh.Run) gh.Run { r.RunAttempt = 2; return r }(f.runs[1])
 	otherLeg := func(r *sourceRow) {
 		r.Artifact.ID, r.Artifact.Name, r.Invocation.UUID, r.Job.Token = 12, "bazel-bep-test-arm64-2", "uuid-leg-2", "test-arm64-2"
 	}
-	for leg, row := range map[string]sourceRow{"ci-rows-test-arm64-1/": mk("//:t", keyA, "FAILED", 1), "ci-rows-test-arm64-2/": mk("//:t", keyA, "PASSED", 1, otherLeg)} {
-		for name, data := range reportFiles(t, f.runs[1], row) {
+	failed, passed := mk("//:t", keyA, "FAILED", 1), mk("//:t", keyA, "PASSED", 1, otherLeg)
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour-30*time.Minute), failed)
+	f.add(12, "bazel-bep-test-arm64-2", 1, cutoff.Add(-14*time.Hour-10*time.Minute), false, nil)
+	// Attempt 2's merge holds the leg it ran again and the leg it kept from attempt 1.
+	merged := map[string][]byte{}
+	for leg, files := range map[string]map[string][]byte{
+		"ci-rows-test-arm64-1/": reportFiles(t, f.runs[1], 1, failed),
+		"ci-rows-test-arm64-2/": reportFiles(t, f.runs[1], 2, func(r sourceRow) sourceRow { r.Run.Attempt = 2; return r }(passed)),
+	} {
+		for name, data := range files {
 			merged[leg+name] = data
 		}
 	}
-	f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour-30*time.Minute), false, reportFiles(t, f.runs[1]))
 	f.add(502, "ci-results-2", 1, cutoff.Add(-14*time.Hour), false, merged)
 	c, rec, _ := collectInto(t, context.Background(), client, nil)
-	if newest := byStamp(c)[stamp(cutoff)]; len(newest.Rows) != 2 || !newest.Record.Complete || len(collectionFaults(c, rec)) != 0 {
-		t.Errorf("the merged report: %d rows, complete %v, faults %v; want both legs' rows", len(newest.Rows), newest.Record.Complete, collectionFaults(c, rec))
+	if iv := newest(c); len(iv.Rows) != 3 || !iv.Record.Complete || len(collectionFaults(c, rec)) != 0 {
+		t.Errorf("the merged report: %d rows, complete %v, unread %+v, faults %v; want both reports' rows", len(iv.Rows), iv.Record.Complete, iv.Record.Unread, collectionFaults(c, rec))
 	}
-	if a := analyzeCollection(c, dailyWindow); len(a.Flaky.Tests) != 1 {
-		t.Errorf("tests %+v, want //:t named from its two legs", a.Flaky.Tests)
+	if a := analyzeCollection(c, dailyWindow); len(a.Flaky.Tests) != 1 || a.Flaky.Tests[0].Failures != 1 {
+		t.Errorf("tests %+v, want //:t named from its two legs, its failure counted once", a.Flaky.Tests)
 	}
 }

@@ -18,21 +18,21 @@ import (
 )
 
 // The daily reading (.github/workflows/ci-test-daily.yaml) reads seven daily intervals, each
-// [until-24h, until), the newest ending at the reading's cutoff. A row is published when the
-// ci-results report that holds it was, or, read from its original, when its leg artifact was. A
-// failure counts when it was published in the last hours before the cutoff, 24 by default; a
-// pass counts when it was published in the last days, 7 by default.
+// [until-24h, until), the newest ending at the reading's cutoff. A row is published when its
+// original leg artifact was, as GitHub's API lists that artifact: a report that republishes an
+// earlier leg never makes its rows newer. A failure counts when it was published in the last hours
+// before the cutoff, 24 by default; a pass counts when it was published in the last days, 7 by
+// default. A row read in one interval may be older than it, and counts at its own age.
 const (
-	readingDays     = 7
-	infraMinimum    = 10
-	outputSchema    = 1
-	flakyFile       = "flaky-tests.json"
-	confirmedFile   = "main-confirmed.json"
-	unreadFile      = "unread.json"
-	manifestFile    = "manifest.json"
-	summaryFile     = "summary.md"
-	workflowCI      = ".github/workflows/ci.yaml"
-	pullRequestHead = "pull_request"
+	readingDays   = 7
+	infraMinimum  = 10
+	outputSchema  = 1
+	flakyFile     = "flaky-tests.json"
+	confirmedFile = "main-confirmed.json"
+	unreadFile    = "unread.json"
+	manifestFile  = "manifest.json"
+	summaryFile   = "summary.md"
+	workflowCI    = ".github/workflows/ci.yaml"
 )
 
 // window is how far back a reading counts failures, in hours, and passes, in days.
@@ -40,13 +40,8 @@ type window struct{ hours, days int }
 
 var dailyWindow = window{hours: 24, days: readingDays}
 
-// published is when the row was published: its report's creation, or its leg artifact's.
-func published(r sourceRow) time.Time {
-	if r.Report != nil {
-		return r.Report.CreatedAt
-	}
-	return r.Artifact.CreatedAt
-}
+// published is when the row's original leg artifact was published.
+func published(r sourceRow) time.Time { return r.Artifact.CreatedAt }
 
 // witness is one whole test action (one attempt of one shard and run), with its whole identity.
 type witness struct {
@@ -488,15 +483,16 @@ func addPrior(c *collection, dir string) error {
 	return nil
 }
 
-// analyzeCommand is `analyze --input <collection> [--input <prior reading>]... [--hours 24]
-// [--days 7] --out <dir>`, and `analyze --incomplete [--run <id>] [--cutoff <UTC>] [--input
-// <dir>]... --out <dir>`. It writes flaky-tests.json, main-confirmed.json, unread.json,
+// analyzeCommand is `analyze --input <collection> [--input <prior reading>]... [--cutoff <UTC>]
+// [--hours 24] [--days 7] --out <dir>`, and `analyze --incomplete [--run <id>] [--cutoff <UTC>]
+// [--input <dir>]... --out <dir>`. It writes flaky-tests.json, main-confirmed.json, unread.json,
 // manifest.json and summary.md.
 //
-// The strict reading refuses, writing nothing, a collection whose new interval, catalogs or
-// cutoff disagree (collectionFaults), and exits 1 after writing when the reading is incomplete.
-// The incomplete mode publishes what a stopped reading has: the valid intervals, every catalog
-// source neither read nor unread named unread, and an unknown discovery named; it always exits 1.
+// The strict reading refuses, writing nothing, a collection whose cutoff is not the expected one
+// (--cutoff, else the start of the current UTC day), or whose new interval, catalogs or cutoff
+// disagree (collectionFaults); it exits 1 after writing when the reading is incomplete. The
+// incomplete mode publishes what a stopped reading has: the valid intervals, every catalog source
+// neither read nor unread named unread, and an unknown discovery named; it always exits 1.
 func analyzeCommand(args []string) (int, error) {
 	flags := flag.NewFlagSet("analyze", flag.ContinueOnError)
 	var inputs stringValues
@@ -506,7 +502,7 @@ func analyzeCommand(args []string) (int, error) {
 	days := flags.Int("days", dailyWindow.days, "how many days before the cutoff a pass counts")
 	incomplete := flags.Bool("incomplete", false, "publish a stopped reading's progress, and exit 1")
 	run := flags.Int64("run", 0, "the reading's run (--incomplete)")
-	cutoffFlag := flags.String("cutoff", "", "the reading's cutoff where no collection names it (--incomplete, RFC 3339)")
+	cutoffFlag := flags.String("cutoff", "", "the reading's cutoff (RFC 3339): the one a strict reading's collection must have, and the one an incomplete reading names where no collection does")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
@@ -523,6 +519,14 @@ func analyzeCommand(args []string) (int, error) {
 			rec.Run = *run
 		}
 	} else {
+		expected := time.Now().UTC().Truncate(24 * time.Hour)
+		if *cutoffFlag != "" {
+			t, err := time.Parse(time.RFC3339, *cutoffFlag)
+			if err != nil {
+				return 2, fmt.Errorf("--cutoff: %w", err)
+			}
+			expected = t.UTC()
+		}
 		dir := inputs[0]
 		if _, err := os.Stat(filepath.Join(dir, manifestFile)); err == nil {
 			return 1, fmt.Errorf("%s is a reading's output, not the new interval's collection", dir)
@@ -530,6 +534,9 @@ func analyzeCommand(args []string) (int, error) {
 		var err error
 		if c, rec, err = loadCollection(dir); err != nil {
 			return 1, err
+		}
+		if !rec.Until.Equal(expected) {
+			return 1, fmt.Errorf("the collection %s is of the cutoff %s, and this reading's cutoff is %s", dir, rec.Until.Format(time.RFC3339), expected.Format(time.RFC3339))
 		}
 		if faults := collectionFaults(c, rec); len(faults) > 0 {
 			for _, f := range faults {

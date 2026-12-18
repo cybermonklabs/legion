@@ -99,9 +99,10 @@ type unreadSource struct {
 	Artifact   artifactIdentity `json:"artifact"`
 	Invocation string           `json:"invocation,omitempty"`
 	// Final says no later read can read it: its contents are what they are (a log cut short, no
-	// compact log, a run cancelled before its report). A source that is not final makes a reading
-	// incomplete.
+	// compact log, a run cancelled before its report). Final or not, an unread source leaves a
+	// reading incomplete. NoLog says the invocation left build events and no compact log.
 	Final  bool   `json:"final"`
+	NoLog  bool   `json:"no_log,omitempty"`
 	Reason string `json:"reason"`
 }
 
@@ -197,6 +198,7 @@ func buildReport(legs string, meta reportMetadata) (*resultReport, []sourceRow, 
 			}
 			if _, err := os.Stat(filepath.Join(runDir, results.CompactFile)); err != nil {
 				unread(run, true, fmt.Sprintf("the run left build events and no %s", results.CompactFile))
+				report.Unread[len(report.Unread)-1].NoLog = true
 				continue
 			}
 			inv, err := results.ReadDir(runDir)

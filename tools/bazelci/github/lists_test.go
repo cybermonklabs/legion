@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,17 +126,23 @@ func TestANamedListThatEndsShortOfItsStartIsAnError(t *testing.T) {
 	}
 }
 
-func TestOldestNamedArtifactReadsTheLastPageOfOne(t *testing.T) {
+func TestADownloadIsHeldToItsListedDigest(t *testing.T) {
 	t.Parallel()
-	newest := time.Date(2026, 12, 18, 23, 0, 0, 0, time.UTC)
-	c, pages := artifactServer(t, "ci-results-1", 250, newest)
-	a, ok, err := c.OldestNamedArtifact(context.Background(), "ci-results-1")
-	if err != nil || !ok || a.ID != 1 || !a.CreatedAt.Equal(newest.Add(-249*time.Hour)) || *pages != 2 {
-		t.Errorf("250 artifacts: %+v, %v, %v after %d pages; want artifact 1, the oldest, after 2", a, ok, err, *pages)
-	}
-	none, _ := artifactServer(t, "ci-results-1", 0, newest)
-	if _, ok, err := none.OldestNamedArtifact(context.Background(), "ci-results-1"); err != nil || ok {
-		t.Errorf("no artifact: %v, %v; want none", ok, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("abc")) }))
+	t.Cleanup(server.Close)
+	c := NewClient(server.URL, "o/r", "")
+	abc := "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	for name, d := range map[string]struct {
+		digest, want string
+	}{
+		"its digest":       {abc, ""},
+		"another digest":   {"sha256:" + strings.Repeat("0", 64), "its archive's SHA-256 is ba7816bf"},
+		"no listed digest": {"", "its listing gives no sha256 digest"},
+	} {
+		err := c.Download(context.Background(), Artifact{ID: 1, Name: "a", SizeInBytes: 3, Digest: d.digest}, filepath.Join(t.TempDir(), "a.zip"))
+		if (d.want == "" && err != nil) || (d.want != "" && (err == nil || !strings.Contains(err.Error(), d.want))) {
+			t.Errorf("%s: %v, want %q", name, err, d.want)
+		}
 	}
 }
 
