@@ -235,15 +235,17 @@ func (f *bunFixture) holds(side string) []string {
 	return held
 }
 
-// root writes the side's root as bunRoot does for the contracts package: its BUILD file, with its
-// bun_test call.
+// contractsBuild is the contracts package's BUILD file, with its bun_test call.
+const contractsBuild = "load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"src/a.test.ts\"],\n)\n"
+
+// root writes the side's root as bunRoot does for the contracts package: its BUILD file.
 func (f *bunFixture) root(side string) {
 	f.t.Helper()
 	root := filepath.Join(f.dir, side, "root", "packages", "contracts")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte("load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"src/a.test.ts\"],\n)\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte(contractsBuild), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -691,6 +693,113 @@ func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
 		slices.Sort(want)
 		if err != nil || status != 0 || len(unsupported) != 0 || !slices.Equal(got, want) {
 			t.Errorf("%s read: status %d, err %v, unsupported %+v, rows\n%q\nwant 0 and\n%q", c.side, status, err, unsupported, got, want)
+		}
+	}
+}
+
+// bunCommits makes a Git repository of two commits, the base and the head, each holding the
+// contracts package's BUILD file, which runKeptBun reads at each side's commit.
+func bunCommits(t *testing.T) (gitDir, base, head string) {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = childEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, content string) {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("packages/contracts/BUILD.bazel", contractsBuild)
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base = git("rev-parse", "HEAD")
+	write("packages/contracts/src/a.test.ts", "test(\"top\", () => {})\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "head")
+	return filepath.Join(dir, ".git"), base, git("rev-parse", "HEAD")
+}
+
+// runKeptBun reads a current leg on each side through the embedded reader and the BUILD files of
+// the side's commit. With the leg's job listed as `<job> (<leg>)` and running when the leg's Bazel
+// command started, each test that passed at the base and passes at the head is kept, with no
+// UNSUPPORTED row and exit 0. A head leg with ordinary/ and fresh/ is read run by run, so a test
+// that fails in fresh/ alone is lost; and a job whose times do not hold the Bazel start leaves each
+// leg the reader's unknown line, which fails the result.
+func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
+	t.Parallel()
+	python(t)
+	repo, base, head := bunCommits(t)
+	failed := junit("src/a.test.ts", bunCase{"group > works", "pass"}, bunCase{"top", "fail"})
+	for _, c := range []struct {
+		name   string
+		runs   []string
+		fresh  string
+		late   bool
+		status int
+		want   []string
+	}{
+		{"a pass at both sides", []string{"ordinary"}, "", false, 0, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
+		}},
+		{"a head failure in fresh/ alone", []string{"ordinary", "fresh"}, failed, false, 1, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
+			"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
+		}},
+		{"a job that started after the Bazel command", []string{"ordinary"}, "", true, 1, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2",
+		}},
+	} {
+		f := newBunFixture(t)
+		f.m.BaseSHA, f.m.HeadSHA = base, head
+		result := executed(contractsLabel, contractsConfig, contractsXML)
+		f.current("base-leg", "base", base, 1, contractsJUnit, []string{"ordinary"}, result)
+		s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, result)
+		if c.fresh != "" {
+			f.rewrite(s, "fresh/"+contractsXML, c.fresh)
+		}
+		if c.late {
+			for attempt, jobs := range f.files.jobs {
+				for i := range jobs {
+					jobs[i].StartedAt, jobs[i].CompletedAt = legStart.Add(time.Minute), legStart.Add(time.Hour)
+				}
+				f.files.jobs[attempt] = jobs
+			}
+		}
+		src, err := newSourceRepo(context.Background(), f.dir, repo, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := filepath.Join(f.dir, "output")
+		if err := os.MkdirAll(output, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		status, err := runKeptBun(context.Background(), f.m, f.files, src, filepath.Join(f.dir, "work"), output, &invocation{output: output})
+		report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
+		var got []string
+		for _, line := range strings.Split(strings.TrimSpace(string(report)), "\n") {
+			if !strings.HasPrefix(line, "REPORT ") && !strings.HasPrefix(line, "UNSUPPORTED ") {
+				got = append(got, line)
+			}
+		}
+		if err != nil || status != c.status || !slices.Equal(got, c.want) {
+			t.Errorf("%s: status %d, err %v, report.txt:\n%s\nwant exit %d and the rows\n%s", c.name, status, err, report, c.status, strings.Join(c.want, "\n"))
 		}
 	}
 }
