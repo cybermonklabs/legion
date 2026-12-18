@@ -628,7 +628,7 @@ The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of th
 The 250 ms watchdog margins are Playwright's time to report, not bounds, so no `ClickBounds` changes them.
 
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
-Its rows run them on bounds of about a tenth of the suite's (`fast`: 1 s clicks, 1.5 s judgment and probes, 0.1 s state reads, a 0.5 s probe window and a 3.3 s deadline), and each renderer hold or delay a row writes is reckoned from those bounds, so each row meets the failure a bound ends in a second or two rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
+Its rows run them on bounds of about a tenth of the suite's (`fast`: 1 s clicks and judgment, 1.5 s probes, 0.1 s state reads, a 0.5 s probe window and a 3.3 s deadline), and each renderer hold or delay a row writes is reckoned from those bounds, so each row meets the failure a bound ends in a second or two rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
 From the repository root, build the prerequisites, then run that file:
 
 ```bash
