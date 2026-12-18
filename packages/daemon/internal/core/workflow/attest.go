@@ -172,22 +172,24 @@ func isDone(t Task) bool {
 }
 
 // onMainByOwnPullRequest says whether t's work is already on main, read only from its own pull
-// request having merged (PullState), whoever merged it.
+// request having merged to main, whoever merged it: merged (PullState), and not into another issue's
+// branch (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105).
 func onMainByOwnPullRequest(t Task) bool {
-	return t.PullState == PullRequestMerged
+	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
 // revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main by its own pull request.
+// passed and its work is not on main by its own pull request (onMainByOwnPullRequest: a merge into
+// another issue's branch leaves it revocable).
 func revocable(t Task) bool {
 	return stepsPassed(t) && !onMainByOwnPullRequest(t)
 }
 
-// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
-// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
-// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
-// verifying, whose checks raise a defect of main's. It is done only as any task is, through
-// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+// standsOnMain says whether t's steps passed and its own pull request merged to main
+// (onMainByOwnPullRequest), whoever merged it. Its work is on main: no return can bring an input its
+// head lacks (revocable is false), and it holds no task that needs it nor the merge's gate
+// (inputDone), so the issue reaches verifying, whose checks raise a defect of main's. It is done only
+// as any task is, through finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
 func standsOnMain(t Task) bool {
 	return stepsPassed(t) && onMainByOwnPullRequest(t)
 }
@@ -715,8 +717,10 @@ func merges(t Task) bool {
 // merge: each task whose attestation is complete is done first (finishAttested) and the ancestry
 // read the task's attestation waits for is asked (queueAttestationRead, doc.go "To settle the
 // attestations": the read is asked wherever the gate is read, also where another task keeps it
-// shut); then every other task must be done, and the task's own head must be current, joined with
-// its done inputs and attested.
+// shut); then every other task must be done, and the task's own pull request merged to main
+// (onMainByOwnPullRequest: the task stands as merged at its gate, also where the read of its own
+// head lacks an input, so its merge moves the issue to verifying; LEGION's decision of 2026-12-17
+// 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
@@ -726,12 +730,33 @@ func (st *stepping) mergeAttested(ti int) bool {
 			return false
 		}
 	}
+	if onMainByOwnPullRequest(t) {
+		return true
+	}
 	return passedHeadCurrent(t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
+// WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
+// place is its last step with a place of its line after it, and its step's Wait is attestation (the
+// copy's GateRead and wait). The runner loads such a task's own pull request at a Settle, so the move
+// into its merge takes a merge already made (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570).
+func WaitsAtMergeGate(t Task) bool {
+	return t.Wait == WaitAttestation && merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
+		t.At < int64(len(t.Line))
+}
+
+// waitAttestation holds the task at index ti in its attestation wait: the wait withdraws the starts
+// still owed at the task's place and role (moot, entry superseded), as an entry does before it waits
+// for an agent, then forgets the task's occupant; the wait's release owes a fresh entry. A start left
+// owed would still be sent while no occupant holds its agent, so a second task could start on that
+// agent (INFRA-3570 S2; the copy's Faults/AttestWaitKeepsOwed).
 func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
+		st.mootOwed(func(o Owed) bool {
+			s, _ := stepAt(t, t.At)
+			return o.Task == t.ID && o.Place == t.At && o.Role == s.Role
+		}, core.EntrySuperseded)
 		st.forgetRunningAgent(t.ID)
 		t.Wait = WaitAttestation
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -982,7 +1007,8 @@ func doneTasks(tasks []Task) int {
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
 // and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
 // head is read once: a read that stands answers for it, whether it found every input or lacks one
-// (readLacksInput).
+// (readLacksInput). The read names the entry of t's run at its place; where the current generation
+// holds none, no read is asked (unreadable).
 func (st *stepping) queueAttestationRead(s State, t Task) {
 	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
 		return
@@ -1141,6 +1167,20 @@ func readLacksInput(s State, t Task) bool {
 	_, ready := joinInputs(s.Tasks, t)
 	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
+}
+
+// unreadable says whether the read of t's head is due but can never be asked: its needs are done, no
+// read of its own current head stands (ownHeadCovered), and no run of t at its place stands
+// (latestRunAt). Runs holds the runs of the issue's current generation alone, so a task a
+// re-admission carried into a new generation, its place and joined head with it, has none, and the
+// read of its head names that run's entry (queueAttestationRead). The settle's last pass returns such
+// a task that implements, passed or waiting for attestation at the merge's gate, to its last
+// implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and
+// 08:05Z), and rejoins such a passed task that implements nothing (rejoinAttester, 08:05Z), unless it
+// stands as on main (returnLacking). INFRA-3570.
+func unreadable(s State, t Task) bool {
+	_, ran := latestRunAt(s.Runs, t.ID, t.At)
+	return inputsDone(s.Tasks, t) && !ownHeadCovered(t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

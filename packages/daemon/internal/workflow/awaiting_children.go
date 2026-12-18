@@ -731,6 +731,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err := e.store.FinishOutbox(ctx, tx, start.ID, start.LeaseToken); err != nil {
 			return false, fmt.Errorf("finish the start of %s's %s before its wait on its children: %w", issue.Key, start.Role, err)
 		}
+		if err := e.OwedStartFinished(ctx, tx, start); err != nil {
+			return false, err
+		}
 	}
 	return true, e.awaitChildren(ctx, tx, s, stands, hold)
 }

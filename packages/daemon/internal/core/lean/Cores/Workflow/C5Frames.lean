@@ -148,8 +148,9 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
     (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
 
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
-head's read lacks an input (`returnLacking`, LEGION's decision of 2026-12-16 22:36Z): any task of the input there,
-where the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
+head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
+(`returnLacking`, LEGION's decisions of 2026-12-16 22:36Z and 2026-12-17 06:33Z): any task of the input there, where
+the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
 statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
 `Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=

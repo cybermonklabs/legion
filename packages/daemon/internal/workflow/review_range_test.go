@@ -590,7 +590,10 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		// This stands in for admission's re-admission, which this package cannot drive: the new
 		// generation stands at reviewing (seedAt). Admit's
 		// TestAHandedOverChildCarriesItsPhaseGateAndPullRequest drives the real hand-over, its
-		// reviewing case holding a reviewed commit.
+		// reviewing case holding a reviewed commit. Round 2's start reached the reviewer before the
+		// hand-over (deliveredToCore): seedAt ends its run behind the workflow core, which would
+		// otherwise still owe that start and make nothing of the promotion's (INFRA-3570 S2).
+		deliveredToCore(t, pool, engine, "LEGION-208")
 		carried := issueRecord(t, pool, "LEGION-208")
 		carried.Generation++
 		seedAt(t, pool, *carried, phase.Reviewing)

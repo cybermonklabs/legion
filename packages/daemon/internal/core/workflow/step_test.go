@@ -789,6 +789,25 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name: "a stale entry of a task that waits for its agent is refused and owes nothing: the wait's release owes a fresh entry",
+			control: "rule 8c re-owes the run's entry whatever the task waits for, so it owes the entry to a claim while " +
+				"the task's wait for its agent stands, and the wait's release owes the task again (the copy's Faults/StaleEntryReowes)",
+			start: with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }),
+			steps: []step{
+				{NewReport(200, stale), refused(with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }), 1),
+					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+			},
+		},
+		{
+			name:    "a stale entry of a task that waits for an attestation is refused and owes nothing",
+			control: "rule 8c re-owes the run's entry whatever the task waits for, so it owes the entry while the task waits for an attestation",
+			start:   with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAttestation }),
+			steps: []step{
+				{NewReport(200, stale), refused(with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAttestation }), 1),
+					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+			},
+		},
+		{
 			name:    "a behind entry at the head the record holds is taken",
 			control: "rule 8c refuses every behind entry, the one at the record's head too",
 			start:   staleTester(),
@@ -1100,7 +1119,7 @@ func sequences() []sequence {
 			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
 				s.RunningAgentsKnown = true
 				s.Tasks[1].State = TaskRunning
-				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 4, ClaimAgent: cReviewer}}
 			}), resumedReviewerEffects()}},
 		},
 		{
@@ -1175,14 +1194,10 @@ func sequences() []sequence {
 			}), resumedReviewerEffects()}},
 		},
 		{
-			name:    "a project pause withdraws the retained start of an agent wait without starting it",
-			control: "a project pause leaves the waiting start open",
+			name:    "a lifecycle word is no event of the core: agent_waits_withdrawn leaves the retained start to agent_available",
+			control: "the core still moots a held start on a lifecycle word that no production fact raises (INFRA-3570 D4)",
 			start:   freedReviewer(),
-			steps: []step{{NewAgentWaitsWithdrawn(500, 3, core.ProjectPause), with(freedReviewer(), func(s *State) {
-				s.AgentWaiters = nil
-				s.LastEffect = 5
-			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
-				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.ProjectPause}}}}},
+			steps:   []step{{Event{Kind: "agent_waits_withdrawn", At: 500, AgentGeneration: 3}, freedReviewer(), nil}},
 		},
 		{
 			name:    "a wait left by an earlier generation is withdrawn and never started in the new generation",

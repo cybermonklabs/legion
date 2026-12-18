@@ -219,6 +219,7 @@ structure Task where
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
+  pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -314,8 +315,13 @@ structure Owe where
   fromAgentWait : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
+agents that step holds. The place is read where a start asks under which agent its own open run works
+(`startIdentity`, `Step.lean`): a run admitted before the upgrade that moved a cross-role step onto its own role's
+claim keeps the agent-named claim it was stored with. -/
 structure AgentOccupant where
   task : String
+  place : Int64
   agent : String
   claimAgent : String
   childrenHeld : Bool
@@ -405,15 +411,19 @@ def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
 def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
-def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
 
-/-- `workflow.StartPlace`: the task and place a start runs again. -/
+/-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
+more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
+`entry` and `role`, that run's entry and role; `entry` 0 and `role` "" for a start of an entry no run of the place
+holds. -/
 structure StartPlace where
   task : String
   place : Int64
+  entry : Int64 := 0
+  role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Write`. -/
@@ -484,7 +494,6 @@ structure Event where
   point : WorkPoint
   pullRequest : PullRequestEvent
   agentGeneration : Int64 := 0
-  agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
   deriving DecidableEq, Repr, Inhabited
@@ -520,10 +529,6 @@ def NewAgentAvailable (at_ : Core.Time) (generation : Int64) : Event :=
   { kind := EventAgentAvailable, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, agentGeneration := generation }
 
-def NewAgentWaitsWithdrawn (at_ : Core.Time) (generation : Int64) (by_ : Core.Withdrawal) : Event :=
-  { kind := EventAgentWaitsWithdrawn, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default, agentGeneration := generation, agentWithdrawal := by_ }
-
 /-- `workflow.NewSettle`. -/
 def NewSettle (at_ : Core.Time) : Event :=
   { kind := EventSettle, «at» := at_, report := default, effect := 0, point := default,
@@ -538,6 +543,11 @@ def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
 def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
+
+/-- `workflow.NewSettleStartAgain`: the settle before a start that runs `entry` again at `place`, in `role`. -/
+def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
+  { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place, entry, role } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

@@ -73,7 +73,7 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
-  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
+  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, O, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
   rw [hfailed] at hIR
   unfold InputReturns at hIR
   obtain ⟨s', effs, hI, hnil⟩ := hIR

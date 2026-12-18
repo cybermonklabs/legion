@@ -83,10 +83,29 @@ def endRun (issue : String) (acc : List Effect × List Owed × Core.EffectID) (r
   (acc.1 ++ emitted (mootOf issue Core.RunEnd) acc.2.2 owedFor ++ [{ endOf r with id := last + 1 }],
    acc.2.1.filter (fun o => !OwedFor r o), last + 1)
 
-/-- One run of the run end: `r` ends where it is over and no move of the step ended it. -/
+/-- doc.go: the run a `SettleStart` runs again at its own entry (the engine's `startAgainAt`, a relaunch on another
+role profile; LEGION accepted the rule at 2026-12-17T02:45Z): of `starting`'s task, place, role and entry, that entry
+not 0. Its owed task is the new run's, so the run end does not withdraw it. -/
+def RestartsEntry (starting : Option StartPlace) (r : OpenRun) : Prop :=
+  match starting with
+  | some p => p.entry ≠ 0 ∧ r.task = p.task ∧ r.place = p.place ∧ r.role = p.role ∧ r.entry = p.entry
+  | none => False
+
+instance (starting : Option StartPlace) (r : OpenRun) : Decidable (RestartsEntry starting r) := by
+  cases starting <;> unfold RestartsEntry <;> infer_instance
+
+/-- The end of the run `r` that a start runs again at its own entry: its `end_step` alone, every owed task kept. -/
+def restartRun (acc : List Effect × List Owed × Core.EffectID) (r : OpenRun) :
+    List Effect × List Owed × Core.EffectID :=
+  (acc.1 ++ [{ endOf r with id := acc.2.2 + 1 }], acc.2.1, acc.2.2 + 1)
+
+/-- One run of the run end: `r` ends where it is over and no move of the step ended it, keeping its owed task where
+the start runs its entry again. -/
 def stepRun (s : State) (before : List Effect) (starting : Option StartPlace)
     (acc : List Effect × List Owed × Core.EffectID) (r : OpenRun) : List Effect × List Owed × Core.EffectID :=
-  if RunOver s starting r ∧ ¬ MoveEnded s before r then endRun s.issue acc r else acc
+  if RunOver s starting r ∧ ¬ MoveEnded s before r then
+    if RestartsEntry starting r then restartRun acc r else endRun s.issue acc r
+  else acc
 
 /-- The run end over `s`'s open runs, in `OpenRuns`' order, after the effects `before`. -/
 def runEnds (s : State) (before : List Effect) (starting : Option StartPlace) :
@@ -234,6 +253,14 @@ theorem owedFor_nonpos {r : OpenRun} (h : ¬ r.entry > 0) (l : List Owed) :
     l.filter (OwedFor r) = [] ∧ l.filter (fun o => !OwedFor r o) = l := by
   simp [OwedFor, h]
 
+theorem restartsEntry_iff (starting : Option StartPlace) (r : OpenRun) :
+    restartsEntry starting r = true ↔ RestartsEntry starting r := by
+  cases starting with
+  | none => simp [restartsEntry, RestartsEntry]
+  | some p =>
+    simp only [restartsEntry, RestartsEntry, Option.any_some, Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq,
+      and_assoc]
+
 /-- The run end's loop, after the runs `done`: the stepping the rule gives, and the runs kept open. -/
 def LoopAt (A : Stepping) (starting : Option StartPlace) (done : List OpenRun) (b : Stepping × List OpenRun) : Prop :=
   b.1 = { s := { A.s with
@@ -269,14 +296,22 @@ theorem runsEnded_endOverRuns (A : Stepping) (starting : Option StartPlace) :
         exact ⟨hx, hk⟩
       · simp only [hen, decide_eq_false hme, Bool.false_eq_true, ↓reduceIte]
         simp only [stepRun, hov, hme, not_false_eq_true, and_self, ↓reduceIte]
-        by_cases hp : a.entry > 0
-        · simp only [hp, ↓reduceIte]
+        by_cases hrs : RestartsEntry starting a
+        · have hr' : restartsEntry starting a = true := (restartsEntry_iff starting a).mpr hrs
+          simp only [hrs, ↓reduceIte, hr', Bool.not_true, Bool.and_false, Bool.false_eq_true]
           refine ⟨_, rfl, ?_, hk⟩
-          simp only [hx, mootOwed_eq, emit_eq, endRun, owedFor_pos hp, endOf, List.append_assoc]
-        · simp only [hp, ↓reduceIte]
-          refine ⟨_, rfl, ?_, hk⟩
-          simp only [hx, emit_eq, endRun, (owedFor_nonpos hp _).1, (owedFor_nonpos hp _).2, endOf, emitted,
-            lastAfter, List.append_assoc, List.nil_append, List.append_nil]
+          simp only [hx, emit_eq, restartRun, endOf, List.append_assoc]
+        · have hr' : restartsEntry starting a = false :=
+            Bool.eq_false_iff.mpr fun h => hrs ((restartsEntry_iff starting a).mp h)
+          simp only [hrs, ↓reduceIte, hr', Bool.not_false, Bool.and_true]
+          by_cases hp : a.entry > 0
+          · simp only [hp, ↓reduceIte]
+            refine ⟨_, rfl, ?_, hk⟩
+            simp only [hx, mootOwed_eq, emit_eq, endRun, owedFor_pos hp, endOf, List.append_assoc]
+          · simp only [hp, ↓reduceIte]
+            refine ⟨_, rfl, ?_, hk⟩
+            simp only [hx, emit_eq, endRun, (owedFor_nonpos hp _).1, (owedFor_nonpos hp _).2, endOf, emitted,
+              lastAfter, List.append_assoc, List.nil_append, List.append_nil]
     · have hov' : (!runOver x.s a starting) = true := by rw [hro, decide_eq_false hov]; rfl
       simp only [hov', ↓reduceIte, decide_eq_false hov, Bool.not_false]
       refine ⟨_, rfl, ?_⟩
@@ -325,7 +360,13 @@ theorem runEnds_kinds (s : State) (before : List Effect) (starting : Option Star
     refine ih _ ?_
     unfold stepRun
     split
-    · exact endRun_kinds _ _ _ h
+    · split
+      · intro e he
+        simp only [restartRun, List.mem_append, List.mem_singleton] at he
+        rcases he with he | rfl
+        · exact h e he
+        · exact Or.inr ⟨rfl, rfl⟩
+      · exact endRun_kinds _ _ _ h
     · exact h
 
 /-! ### Fixtures -/
@@ -368,7 +409,9 @@ open SettleRules
 doc.go "A SettleStart at time t": the run end of a `Settle`'s second pass alone, where the run of `starting`'s task
 at `starting`'s place is over whatever its Generation and whether or not its retro is open. It ends, in `OpenRuns`'
 order, each run that is over: each task `Owed` still holds for it mooted as run end, then its `end_step`, Result
-stopped; every run that is over leaves `OpenRuns`.
+stopped; but the run the start runs again at its own entry (`RestartsEntry`: the engine's `startAgainAt`, the rule
+LEGION accepted at 2026-12-17T02:45Z) gets its `end_step` alone, its owed task kept (`restartRun`). Every run that is
+over leaves `OpenRuns`.
 -/
 theorem settle_start_runs_end (s : State) (t : Core.Time) (starting : StartPlace) :
     ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧ settleStart s t starting = (B.s, B.effects) :=
@@ -390,29 +433,30 @@ theorem settle_start_no_other_pass (s : State) (t : Core.Time) (starting : Start
 /-- `settle_start_runs_end` over a step function `f`: doc.go "A SettleStart at time t", at every state and every event
 of kind `SettleStart`, whatever its other fields, `f`'s answer to it is the run end alone at the event's time and start
 (`RunsEnded` from the input, nothing emitted before it), so a run that is not over keeps its run, its owed tasks and its
-`end_step`. -/
+`end_step`, and the run the start runs again at its own entry keeps its owed task (`RestartsEntry`, the rule LEGION
+accepted at 2026-12-17T02:45Z). -/
 def SettleStartRunsEnd (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettleStart →
     ∃ B, RunsEnded (some e.starting) { s, effects := [], «at» := e.«at» } B ∧ f s e = (B.s, B.effects)
 
-/-- `SettleStartRunsEnd` read at `NewSettleStart t starting.task starting.place`. -/
+/-- `SettleStartRunsEnd` read at `NewSettleStart t task place`, a start of no entry run again. -/
 theorem SettleStartRunsEnd.at_newSettleStart {f : State → Event → State × List Effect} (h : SettleStartRunsEnd f)
-    (s : State) (t : Core.Time) (starting : StartPlace) :
-    ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧
-      f s (NewSettleStart t starting.task starting.place) = (B.s, B.effects) :=
-  h s (NewSettleStart t starting.task starting.place) rfl
+    (s : State) (t : Core.Time) (task : String) (place : Int64) :
+    ∃ B, RunsEnded (some { task, place }) { s, effects := [], «at» := t } B ∧
+      f s (NewSettleStart t task place) = (B.s, B.effects) :=
+  h s (NewSettleStart t task place) rfl
 
-theorem step_settleStart_at (s : State) (t : Core.Time) (starting : StartPlace) :
-    step s (NewSettleStart t starting.task starting.place) = settleStart s t starting := by
+theorem step_settleStart_at (s : State) (t : Core.Time) (task : String) (place : Int64) :
+    step s (NewSettleStart t task place) = settleStart s t { task, place } := by
   simp [step, NewSettleStart, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+    EventAwaitAgent, EventSettle]
 
 /-- The copy's `step` answers every event of kind `SettleStart` with `settleStart` at the event's time and start,
 reading no other field. -/
 theorem step_settleStart_kind {s : State} {e : Event} (he : e.kind = EventSettleStart) :
     step s e = settleStart s e.«at» e.starting := by
   simp [step, he, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+    EventAwaitAgent, EventSettle]
 
 /-- The copy's `step` meets `SettleStartRunsEnd`. -/
 theorem settle_start_runs_end_step : SettleStartRunsEnd step := fun s e he => by
@@ -424,7 +468,7 @@ starting again; the implementer's of Generation 2 is over; `b`'s stands. The tes
 before its `end_step`, which names Generation 3; `b`'s run stays open. -/
 theorem settle_start_coverage :
     (startState.openRuns.getD 0 default).retroOpen = true ∧
-    RunOver startState (some ⟨"a", 2⟩) (startState.openRuns.getD 0 default) ∧
+    RunOver startState (some { task := "a", place := 2 }) (startState.openRuns.getD 0 default) ∧
     let out := step startState (NewSettleStart 300 "a" 2)
     out.2.map (·.kind) = [EffectMoot, EffectEndStep, EffectEndStep] ∧
     (out.2.getD 0 default).moot.by_ = Core.RunEnd ∧ (out.2.getD 0 default).moot.episode = 7 ∧

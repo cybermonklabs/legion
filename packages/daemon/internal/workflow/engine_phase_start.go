@@ -293,7 +293,15 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
+//
+// The check reads the record as the move's start leaves it. A start the fact hands the workflow core
+// (handOff) is made, or held on the core's wait for its agent, only at the fact's settle
+// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
+// read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
+		return nil
+	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
 	if err != nil {
 		return err

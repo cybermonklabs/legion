@@ -333,7 +333,8 @@ theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
     · unfold waitAttestation
       dsimp only
       split
-      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.getD_set_self hl, hMat, hr]
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMat, hr]
       · rw [hMat, hr]
     · split
       · simp only [putTask, SettleFrame.getD_set_self hl, hMat, hr]
@@ -543,9 +544,10 @@ theorem waits_waitAttestation {st : Stepping} {ti : Nat} (h : Waits s r st.s.tas
   unfold waitAttestation
   dsimp only
   split
-  · refine ⟨?_, (hs.same (forget_tasks _ _)).put rfl ⟨by rw [forget_tasks], by rw [forget_tasks]⟩⟩
-    show Waits s r ((forgetRunningAgent st _).s.tasks.set ti _)
-    rw [forget_tasks]
+  · refine ⟨?_, (hs.same (by rw [forget_tasks, mootOwed_tasks])).put rfl
+      ⟨by rw [forget_tasks, mootOwed_tasks], by rw [forget_tasks, mootOwed_tasks]⟩⟩
+    show Waits s r ((forgetRunningAgent _ _).s.tasks.set ti _)
+    rw [forget_tasks, mootOwed_tasks]
     exact h.set' (hs.waitOK ⟨rfl, rfl⟩)
   · exact ⟨h, hs⟩
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -20,18 +21,38 @@ type CoreEvents interface {
 	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
-	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its waits
-	// for an agent the core does not hold yet, its attestations, its own runs that are over, its own
-	// retro held for its children, its own carried join waits, and the agents the fact freed.
+	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
+	// attestations, its own runs that are over, its own retro held for its children, its own carried
+	// join waits, and the agents the fact freed.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
-	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
-	// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
-	// found the step's agent busy for (agentBusyFor), with begun, the start whole: the core holds
-	// the one wait for that agent, and the engine writes no wait of its own.
-	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
-		begun record.WaitedStart) error
+	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""
+	// for a start of a new entry or none: the core keeps that run's owed task (LEGION, 2026-12-17T02:45Z).
+	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error
+	// Start hands the core every start of task's step at place of issue the engine makes and the core
+	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2), and
+	// Start answers what it made of it. It owes the start at once where the step's agent is free,
+	// holds the one wait for that agent where it is busy, or answers nothing; the engine writes no
+	// wait of its own.
+	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+		begun record.WaitedStart) (workflowcore.StartAnswer, error)
+	// Delivered tells the core, in the fact's transaction, that a writer of the fact finished unrun
+	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
+	// longer live (OwedStartFinished).
+	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
+}
+
+// OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that
+// carried a start the core owed (record.OwedStart.OwedEffect): admission's repair of a held start
+// its issue moved past, or a stop for children. The core would otherwise owe that start for good
+// and answer a later start of the task at that place "already owed" (INFRA-3570 S2). A row that
+// carries no owed effect tells it nothing.
+func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.OwedStart) error {
+	if start.OwedEffect == 0 {
+		return nil
+	}
+	return e.coreEvents.Delivered(ctx, tx, start.Issue, core.EffectID(start.OwedEffect))
 }
 
 // useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its

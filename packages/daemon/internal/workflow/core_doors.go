@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -93,7 +92,7 @@ func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) star
 
 // obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
 // start keeps the effect's id on the task's row, the mark by which the loader reads the wait as the
-// core's (workflowcore's agentWaiters, ownsWait).
+// core's (workflowcore's agentWaiters).
 const obligationStartKind = "start"
 
 // agentWaitEffectOf is the id a start writes to plan_tasks.agent_wait_effect: the episode of a start
@@ -128,6 +127,28 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
 }
 
+// StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
+// (CoreEvents.Start) and the core owed at once because the step's agent was free, with the marks of
+// owed, that owe_task, and its opening generation: the start whole, as the engine made it in the
+// fact this settle ends (handOff: its begun, its caller's marks and the pull request it selected,
+// which the start reads no second time), the hand-off giveStarts gives the core on ctx.
+func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
+	owed record.ObligationRef, obligationGeneration uint64,
+) error {
+	h, ok := ctx.Value(givenStartKey{}).(handOff)
+	if !ok || h.issue != issue.Key || h.task != id {
+		return fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
+	}
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	owedMarks := owedStartMarks(owed, obligationGeneration)
+	marks := h.marks
+	marks.owedEffect, marks.obligation, marks.obligationGeneration = owedMarks.owedEffect, owedMarks.obligation, owedMarks.obligationGeneration
+	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
+}
+
 // TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
 // root stands now: its root waits in the line for the promotion that opens its tree, or another
 // rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
@@ -160,13 +181,6 @@ func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
 	return !canLand, err
-}
-
-// HandedOff says whether ctx's fact holds a busy start of task of issue for the workflow core's
-// wait for its agent (handOff), which the fact's settle hands the core, so the start made nothing.
-func (e *Engine) HandedOff(ctx context.Context, issue, task string) bool {
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	return ok && slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing

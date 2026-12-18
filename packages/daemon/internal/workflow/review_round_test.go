@@ -97,7 +97,9 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 					return pool, ""
 				}
 				// A carried hand-over keeps the reviewed commit, and its promotion raises the entry.
+				// Round 2's start reached the reviewer before the hand-over (deliveredToCore).
 				pool, engine, _ := reviewRoundTwo(t)
+				deliveredToCore(t, pool, engine, "LEGION-208")
 				outboxRan(t, pool)
 				carried := issueRecord(t, pool, "LEGION-208")
 				carried.Generation++

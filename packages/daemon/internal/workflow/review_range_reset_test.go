@@ -279,7 +279,9 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			}
 			// The carried orphan's re-admission raises its generation and keeps its phase and its
 			// rows, as the subtest "a carried hand-over's promotion" of
-			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in.
+			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in, round 2's start
+			// delivered to the reviewer before it (deliveredToCore).
+			deliveredToCore(t, pool, engine, "LEGION-208")
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++
 			seedAt(t, pool, *carried, phase.Reviewing)
@@ -287,6 +289,8 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			first := reviewerEntry(t, pool)
 			entry := map[string]int64{"before": beforeEntry.Entry.Entry, "promoted": first.Entry.Entry, "first": first.Entry.Entry}[tc.names]
 			if tc.names == "first" {
+				// The first promotion's start reached the reviewer before the second promotion.
+				deliveredToCore(t, pool, engine, "LEGION-208")
 				promotesTheReviewer(t, pool, engine, entered.Add(4*time.Hour))
 				second := reviewerEntry(t, pool)
 				if first.Entry.Task != second.Entry.Task || second.Entry.Entry != first.Entry.Entry+1 {

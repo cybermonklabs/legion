@@ -73,3 +73,28 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 		t.Fatalf("the implementer's report was answered %+v (effects %+v), want it taken", answer, got.Effects)
 	}
 }
+
+// The owner's acceptance raises no entry, and the core keeps its run with none (doc.go: an accepting
+// place keeps a run of its role and claim with no entry, not given), so the load gives that run as
+// the record holds it: the run the seed opened at accepting, place 5 of today's line, under the
+// architect's claim. Without it the core reads the task at its acceptance as having no run in the
+// current generation (latestRunAt): it asks no read of the task's head there, and the settle's last
+// pass returns the task as one that cannot be read (unreadable) at the owner's sign-off.
+func TestTheOwnersAcceptanceLoadsItsRunWithNoEntry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Accepting, nil)
+	token := r.openRunClaim("architect")
+	s := r.load(workflow.NewSettle(0))
+	if len(s.Tasks) != 1 || s.Tasks[0].At != 5 || s.Tasks[0].Line[4].Phase != workflow.Accepting {
+		t.Fatalf("the issue loads the tasks %+v, want its one task at the owner's acceptance, place 5: this case proves nothing", s.Tasks)
+	}
+	var at []workflow.Run
+	for _, run := range s.Runs {
+		if run.Task == "default" && run.Place == 5 {
+			at = append(at, run)
+		}
+	}
+	if len(at) != 1 || at[0].Claim != token || at[0].Entry != 0 || at[0].Given {
+		t.Fatalf("the load gives the runs %+v at the owner's acceptance, want its one run under %s with no entry, not given", at, token)
+	}
+}

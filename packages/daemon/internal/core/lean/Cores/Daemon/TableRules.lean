@@ -66,14 +66,13 @@ def LeafWithdrawal (w : Withdrawal) : Prop :=
 instance (w : Withdrawal) : Decidable (LeafWithdrawal w) := by unfold LeafWithdrawal; infer_instance
 
 /-- The withdrawing events the workflow core lists for the obligations it opens (workflow
-`doc.go:313-314`, "Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
-TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause"): a later entry took its place, the
-task withdrawn, its agent no longer wanted, its run ended, its issue moved to backlog, or its project
-paused. R7: "Each core lists its withdrawing events, and the proof of R9 shows that no other event
-closes an obligation as moot." -/
+`doc.go:313-314`, "Moot withdraws an obligation with the shared leaf's reason": EntrySuperseded,
+TaskWithdrawn, NoLongerWanted and RunEnd; Backlog and ProjectPause were the words of
+`agent_waits_withdrawn` alone, which left the core): a later entry took its place, the task
+withdrawn, its agent no longer wanted, or its run ended. R7: "Each core lists its withdrawing
+events, and the proof of R9 shows that no other event closes an obligation as moot." -/
 def WorkflowWithdrawal (w : Withdrawal) : Prop :=
-  w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨ w = "run_end" ∨
-    w = "backlog" ∨ w = "project_pause"
+  w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨ w = "run_end"
 
 instance (w : Withdrawal) : Decidable (WorkflowWithdrawal w) := by
   unfold WorkflowWithdrawal; infer_instance
@@ -101,7 +100,7 @@ theorem withdrawing_iff_leaf (w : Withdrawal) : withdrawing w = true ↔ LeafWit
 theorem workflowWithdrawal_leaf (w : Withdrawal) (h : WorkflowWithdrawal w) : LeafWithdrawal w := by
   unfold WorkflowWithdrawal at h
   unfold LeafWithdrawal
-  rcases h with h | h | h | h | h | h <;> simp [h]
+  rcases h with h | h | h | h <;> simp [h]
 
 /-- info: 'Daemon.validOutcome_iff_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms validOutcome_iff_r7

@@ -1530,7 +1530,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins and waiting starts. The issue retains its own wait for children.
+// holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
+// its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
+// retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1574,6 +1576,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
 			from task_attestations where issue = $1 and generation = $2`)
+		// A wait for an agent is the workflow core's, and its start obligation is of the generation
+		// that opened it (INFRA-3570 S2): the carried row keeps no such wait, nor the start it kept,
+		// and the new generation's start is handed to the core again. A join's wait is carried.
+		names = append(names, `update plan_tasks set `+endsStepWait+`
+			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)

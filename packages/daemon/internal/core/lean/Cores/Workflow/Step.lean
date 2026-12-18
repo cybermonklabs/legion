@@ -24,6 +24,18 @@ def agentOfStep (step : LineStep) (claim : String) : AgentIdentity :=
 def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
+/-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
+`workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
+where the record holds one. A run admitted before the upgrade that moved a cross-role step onto its own role's claim
+(`record/record_running.go:186-193`, `StepRunClaim`) keeps the agent-named claim it was stored with, so the two names
+can differ until that run ends; the busy read must use the one the claim actually runs as. -/
+def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : AgentIdentity :=
+  let a := agentOfStep step claim
+  if !s.runningAgentsKnown then a
+  else match s.runningAgents.find? (fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") with
+    | some o => { a with claim := o.claimAgent }
+    | none => a
+
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
@@ -48,11 +60,15 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
       return true
   return false
 
+/-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
+claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
+keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
 def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) : Stepping :=
   if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
   else
-    let a := agentOfStep step claim
-    let occupant : AgentOccupant := { task := t.id, agent := a.planned, claimAgent := a.claim, childrenHeld := false }
+    let a := startIdentity st.s t step claim
+    let occupant : AgentOccupant :=
+      { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
     { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
@@ -137,12 +153,19 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
     i := i + 1
   return st
 
+/-- Go's `agentWaitReady` (`agent_wait.go`): the held start at `index` may start. The agent it reads is the one its
+start runs under now (`startIdentity`), not the names the wait recorded: the stored claim of the task's own open run
+is what the busy read held it against, and what it will run as. An earlier waiter is read by the names it recorded,
+as the record holds them. -/
 def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let w := s.agentWaiters.getD index default
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
       (s.tasks.getD ti default).agentHeldByChildren then return false
-  let identity : AgentIdentity := { planned := w.agent, claim := w.claimAgent }
+  let t := s.tasks.getD ti default
+  let (step, found) := stepAt t w.place
+  let identity : AgentIdentity :=
+    if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
   if agentRunning s w.task identity then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
@@ -151,10 +174,17 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
         agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
   return true
 
-def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool := Id.run do
+/-- Go's `agentBusy` (`step.go`) under the agent `identity`: the step of `t` at its place waits for that agent
+rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
+It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
+registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
+`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
+`Task` a `JoinReported` for this read first. -/
+def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
+    Bool := Id.run do
   if t.id == "" || claim == "" || step.phase == Merging || step.owner then
     return false
-  let identity := agentOfStep step claim
   if agentRunning s t.id identity then return true
   if s.runningAgentsKnown then
     for w in s.agentWaiters do
@@ -167,6 +197,16 @@ def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :
     if u.id != t.id && ok && u.state == TaskRunning && u.wait == WaitAgent && !u.agentHeldByChildren &&
         agentsMatch identity (agentOfStep other (claimOf s u u.«at»)) then return true
   return false
+
+/-- The busy read of a move's own entry, under the agents the line gives the step: `enter` forgets the task's
+running agent before it asks (`forgetRunningAgent`), so no stored claim of its own stands to read. -/
+def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
+  agentBusyUnder s t step claim (agentOfStep step claim)
+
+/-- The busy read of a start the engine hands the core: under the agent that start runs as (`startIdentity`), the
+stored claim of the task's own open run at that place where the record holds one. -/
+def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
+  agentBusyUnder s t step claim (startIdentity s t step claim)
 
 def takesMergeAtMove (s : State) : Bool :=
   s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
@@ -291,9 +331,9 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   return st
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
-work is not on main by its own pull request) and has an implementing place returns there (`returnInput`), its owed
-start carrying `base` with its id and passed head. It becomes done again only as any task does, through
-`finishAttested`. -/
+work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
+an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head. It
+becomes done again only as any task does, through `finishAttested`. -/
 def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
@@ -467,6 +507,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
+/-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
+that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
+agent while another task held it). A task in any wait — for its agent, its children, an attestation or a join — gets
+the refusal alone, and the release of its wait owes a fresh entry. -/
+def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
+  (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
+    (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
+
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -522,10 +570,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if owes s.owed r.claim entry then
-        st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-      else
-        st := owe st EffectOweEntry owed
+      if runsFreeAt s.tasks entry.task entry.place then
+        if owes s.owed r.claim entry then
+          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
+        else
+          st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
@@ -634,17 +683,6 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-def agentWaitsWithdrawn (s : State) (at_ : Core.Time) (generation : Int64)
-    (by_ : Core.Withdrawal) : State × List Effect := Id.run do
-  if by_ != Core.RunEnd && by_ != Core.Backlog && by_ != Core.ProjectPause then return (s, [])
-  let mut st : Stepping := { s, effects := [], «at» := at_ }
-  let mut i := 0
-  for _ in s.agentWaiters do
-    let w := st.s.agentWaiters.getD i default
-    if w.episode != 0 && w.generation == generation then st := mootAgentWait st i by_
-    else i := i + 1
-  return (st.s, st.effects)
-
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do
   if generation != s.generation then return (s, [])
@@ -686,7 +724,15 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
   return (st.s, st.effects)
 
-/-- Go's `awaitAgent` (`agent_wait.go`). -/
+/-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
+door), free or busy. Its guard is unchanged: the start's task runs at its place and the step there is
+the start's Role, Phase and Claim; where a valid core-owned wait of that task, place and Generation
+stands, nothing changes. Where the core already owes a start of that task at that place and role on
+that claim, nothing changes either: that owe is the live start, and judging it again would send the
+same work twice. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
+the agent holds it and no earlier waiter does (`agentBusy`), it owes the start at once, as the
+release of its wait owes it (`agentAvailable`: `enterReady` with `fromAgentWait`); else it waits for
+the agent as before. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
@@ -704,6 +750,11 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
     if w.episode == 0 then
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if !startBusy s t step start.claim then
+    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+      return (s, [])
+    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
+    return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
   st := waitAgent st t step start since
@@ -736,6 +787,13 @@ def endedInStep (st : Stepping) (r : OpenRun) (settled : Nat) : Bool :=
   r.generation == st.s.generation && (st.effects.take settled).any fun e =>
     e.kind == EffectEndStep && e.step.task == r.task && e.step.place == r.place
 
+/-- Go's `restarts` in `endOverRuns` (`settle.go`): `r` is the run a start of `starting` runs again at its own entry
+(the engine's `startAgainAt`, the rule LEGION accepted at 2026-12-17T02:45Z): of `starting`'s task, place, role and
+entry, that entry not 0. The new run carries the entry, so its owed task stays owed. -/
+def restartsEntry (starting : Option StartPlace) (r : OpenRun) : Bool :=
+  starting.any fun p =>
+    p.entry != 0 && r.task == p.task && r.place == p.place && r.role == p.role && r.entry == p.entry
+
 /-- Go's `endOverRuns` (`settle.go`). -/
 def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
   let settled := st.effects.length
@@ -747,7 +805,7 @@ def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.
       continue
     if endedInStep st r settled then
       continue
-    if r.entry > 0 then
+    if r.entry > 0 && !restartsEntry starting r then
       st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
     st := (emit st { (default : Effect) with
       kind := EffectEndStep
@@ -810,13 +868,24 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
-linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge (it would
-stand as on main, `standsOnMain`), and `t` passed, or `t` merges and waits for attestation at the merge's gate, which
-has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
+gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
+and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
+head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
+implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    (readLacksInput s t || implements t && unreadable s t)
+
+/-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
+runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
+main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
+2026-12-17 08:05Z). INFRA-3570. -/
+def rejoinsUnread (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMainByOwnPullRequest t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/
@@ -825,9 +894,12 @@ def lackingWhy (t u : Task) : FailedInput :=
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
-it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
-failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
-read of its new head. A task whose own pull request merged stays: it stands as on main and holds no task. -/
+it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
+its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
+can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
+(`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
+step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
+stands as merged at the merge's gate. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -837,6 +909,8 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+    else if rejoinsUnread s0 t then
+      st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
 /-- Go's `settle` (`settle.go`). -/
@@ -858,7 +932,6 @@ def step (s : State) (e : Event) : State × List Effect :=
     (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAgentWaitsWithdrawn then agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting

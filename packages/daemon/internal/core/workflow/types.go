@@ -142,24 +142,25 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID               string
-	Line             []LineStep
-	At               int64
-	State            TaskState
-	Pass             int64
-	OwnersRetro      bool
-	RetroHeldTold    []string
-	Needs            []string
-	PassedHead       string
-	JoinedHead       string
-	JoinedInputs     []Input
-	JoinAttempt      int64
-	Wait             string
-	JoinBlocked      bool
-	JoinUnqueued     bool
-	PullState        string
-	PullHead         string
-	PullMergeForward MergeForward
+	ID                      string
+	Line                    []LineStep
+	At                      int64
+	State                   TaskState
+	Pass                    int64
+	OwnersRetro             bool
+	RetroHeldTold           []string
+	Needs                   []string
+	PassedHead              string
+	JoinedHead              string
+	JoinedInputs            []Input
+	JoinAttempt             int64
+	Wait                    string
+	JoinBlocked             bool
+	JoinUnqueued            bool
+	PullState               string
+	PullHead                string
+	PullMergeForward        MergeForward
+	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
 }
@@ -228,17 +229,21 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities. The record also lists held steps;
-// ChildrenHeld marks the distinct children-wait case that does not reserve an agent.
+// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
+// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
+// does not reserve an agent.
 type AgentOccupant struct {
 	Task         string
+	Place        int64
 	Agent        string
 	ClaimAgent   string
 	ChildrenHeld bool
 }
 
-// AgentWaiter includes legacy waiters (Episode 0), because they retain their place in the queue.
-// The slice is sorted by Since and then Task. Start is kept for a core-owned wait until it ends.
+// AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
+// loader gives no waiter of Episode 0, since the record writes and clears a wait row and its start
+// obligation together (INFRA-3570 S2, the copy's input contract), though the step still reads one as
+// a wait it does not own. The slice is sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
 	Generation   int64
 	Task         string
@@ -280,8 +285,7 @@ const (
 	// no other pass of a settle.
 	EventSettleStart EventKind = "settle_start"
 
-	EventAgentAvailable      EventKind = "agent_available"
-	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
+	EventAgentAvailable EventKind = "agent_available"
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
@@ -297,7 +301,6 @@ type Event struct {
 	PullRequest PullRequestEvent
 
 	AgentGeneration int64
-	AgentWithdrawal core.Withdrawal
 	AgentStart      Owe
 
 	Starting StartPlace
@@ -305,10 +308,15 @@ type Event struct {
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
 // in force: its Task and its Place, 0 for a place that line does not hold (the retro beside the
-// merge among them).
+// merge among them). Entry and Role are the entry and role of the run the start runs again where
+// it starts a run's own entry once more (the engine's startAgainAt, a relaunch on another role
+// profile; LEGION accepted the rule at 2026-12-17T02:45Z), Entry 0 and Role "" for a start of an
+// entry no run of the place holds: the run of the place it ends keeps the task owed for that entry.
 type StartPlace struct {
 	Task  string
 	Place int64
+	Entry int64
+	Role  string
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -385,14 +393,15 @@ func NewSettleStart(at core.Time, task string, place int64) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
 }
 
+// NewSettleStartAgain is NewSettleStart before a start that runs the run of entry and role again
+// at place (the engine's startAgainAt).
+func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
+	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
+}
+
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
-}
-
-// NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
-func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
-	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
 }
 
 // NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy

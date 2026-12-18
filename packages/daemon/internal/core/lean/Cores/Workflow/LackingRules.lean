@@ -12,14 +12,23 @@ at the merge's gate with such a read has not merged; it returns the same way, an
 its new head finds every input. At 22:42Z: a task whose own pull request merged outside Legion cannot be returned
 (its work is on main), so the settle does not return it, and it holds no task that needs it nor the gate: it stands as
 on main (`standsOnMain`), the issue reaches verifying, and the checks there raise the defect; the shell refuses such a
-read's answer (tested in Go).
+read's answer (tested in Go). On 2026-12-17 (the spec's R7 and R24 at v104 and v105): a task that merges and whose own
+pull request merged to main stands as merged at its gate (`MergedGate.lean`), and a merge into another issue's branch
+is no merge of the task's work, so such a task returns as one whose pull request did not merge. At 06:33Z: a passed
+task that cannot be read, because its place has no run in the current generation, returns the same way through the
+ordinary start (`unreadable`). At 08:05Z: so does such a task that merges and waits for attestation at the merge's
+gate, and such a passed task that implements nothing is rejoined (`rejoinsUnread`, `rejoinAttester`), a second action
+of the pass. `UnreadRules.lean` states those cases and that the pass is otherwise as before.
 
 - `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
-  implementation step, its count of returns raised, entered with its start owed or held, and leaves every other task
-  as it was. `returnLacking_returns` is the statement over a pass (`ReturnsLacking`), which the copy's meets.
-- `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input: where it opens, the task's own
-  head's read found every input (`gate_opens_on_own_head_read`). A task that merges and waits there is returned by
-  `returnLacking_spec`; it reaches the gate again only at the head of a new pass, whose read is new.
+  implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
+  `rejoinsUnread` names (`RejoinedBy`); and leaves every other task as it was. `returnLacking_returns` is the
+  statement over a pass (`ReturnsLacking`), which the copy's meets.
+- `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input for a task whose own pull request
+  did not merge to main: where it opens, the task's own head's read found every input (`gate_opens_on_own_head_read`).
+  A task that merges and waits there is returned by `returnLacking_spec`; it reaches the gate again only at the head of
+  a new pass, whose read is new. A task whose own pull request merged to main stands as merged at its gate (LEGION's
+  decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105; `MergedGate.lean`).
 - `merged_outside_stands`: a passed task whose own pull request merged and whose own head's read lacks an input is not
   returned by the settle, is not made done by its finish, and holds no task (`inputsDone_holds_no_dependent`: every
   task that needs it reads its inputs as if it were done, and the gate's other tasks clause reads it as done).
@@ -170,11 +179,16 @@ theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
 
 /-! ## The merge's gate -/
 
-/-- The merge's gate never opens on a read that lacks an input: where the copy's `mergeAttested` lets the task at `ti`
-through, its own head's read, as the gate reads it after the finish, lacks none. -/
-theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
-    readLacksInput (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) = false :=
-  readFound_not_lacking (gate_opens_on_own_head_read st ti h)
+/-- The merge's gate never opens on a read that lacks an input for a task whose own pull request did not merge to
+main: where the copy's `mergeAttested` lets such a task at `ti` through, its own head's read, as the gate reads it after
+the finish, lacks none. A task whose own pull request merged to main stands as merged at its gate whatever its read
+says (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). -/
+theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true)
+    (hm : onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = false) :
+    readLacksInput (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) = false := by
+  rcases gate_opens_on_own_head_read st ti h with h' | h'
+  · rw [hm] at h'; exact absurd h' (by decide)
+  · exact readFound_not_lacking h'
 
 /-! ## The settle's last pass -/
 
@@ -202,21 +216,70 @@ theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
 
+/-- Each task the settle's last pass returns implements: each of its cases reads it (`readLacksInput`, and `implements`
+beside `unreadable`). -/
+theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking s t = true) : implements t = true := by
+  cases hi : implements t
+  · have hl : readLacksInput s t = false := by
+      unfold readLacksInput
+      simp [hi]
+    unfold returnsLacking at h
+    simp [hl, hi] at h
+  · rfl
+
+/-- Each task the settle's last pass rejoins implements nothing. -/
+theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnread s t = true) :
+    implements t = false := by
+  cases hi : implements t
+  · rfl
+  · unfold rejoinsUnread at h
+    simp [hi] at h
+
 /-- `Y` is `X` returned by the settle's last pass: at its last implementation step, its count of returns raised, on
 its line (`Returned`), entered there with its passed head (`InputEntered`), its start owed or held. -/
 def ReturnedBy (st out : Stepping) (X Y : Task) : Prop :=
   Returned X Y ∧ Rows.starts X.id st < Rows.starts X.id out ∧ InputEntered X Y
 
+/-- `Y` is `X` rejoined by the settle's last pass (`rejoinAttester`, LEGION's decision of 2026-12-17 08:05Z): where its
+first attesting place is on its line, back there, running, waiting for the join of its next attempt, its Pass and
+JoinAttempt raised (`Rejoined`); else as it was. -/
+def RejoinedBy (X Y : Task) : Prop :=
+  ((stepAt X (firstAttesting X)).2 = true → Y = Rejoined X) ∧ ((stepAt X (firstAttesting X)).2 = false → Y = X)
+
+/-- The rejoin of the task at `n`, which implements nothing: only index `n` written (`RejoinedBy`), no start
+removed. -/
+theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
+    (hi : implements (x.s.tasks.getD n default) = false) :
+    (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
+    (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
+    RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) ∧
+    ∀ i, Rows.starts i x ≤ Rows.starts i (rejoinAttester x n) := by
+  by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
+  · rw [rejoin_full x n hi hok]
+    refine ⟨by simp [rejoinedFrom], fun j hj => ?_, ⟨fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩,
+      fun i => ?_⟩
+    · simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+    · simp [rejoinedFrom, List.getD_eq_getElem?_getD, hn]
+    · simp only [rejoinedFrom, Rows.starts, Rows.count, List.countP_append]
+      omega
+  · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
+    exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
+
 /-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
-(`returnsLacking`) stands returned to its last implementation step, its start owed or held; every other task is as it
-was; no start is removed. -/
+(`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the current generation,
+passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task it
+rejoins (`rejoinsUnread`: a passed task that implements nothing and cannot be read, LEGION's decision of 2026-12-17
+08:05Z) stands rejoined (`RejoinedBy`); every other task is as it was; no start is removed. -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
     (∀ j < st.s.tasks.length,
       (returnsLacking st.s (st.s.tasks.getD j default) = true →
         ReturnedBy st out (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
+      (rejoinsUnread st.s (st.s.tasks.getD j default) = true →
+        RejoinedBy (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
       (returnsLacking st.s (st.s.tasks.getD j default) = false →
+        rejoinsUnread st.s (st.s.tasks.getD j default) = false →
         out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
     ∀ i, Rows.starts i st ≤ Rows.starts i out := by
   dsimp only
@@ -226,32 +289,38 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     Contract x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     (∀ j < st.s.tasks.length,
       (j < n → returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
-      (¬ (j < n ∧ returnsLacking st.s (X j) = true) → x.s.tasks.getD j default = X j)) ∧
+      (j < n → rejoinsUnread st.s (X j) = true → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+      (¬ (j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)) →
+        x.s.tasks.getD j default = X j)) ∧
     ∀ i, Rows.starts i st ≤ Rows.starts i x
   have hfin : ∀ x, P st.s.tasks.length x →
       x.s.tasks.length = st.s.tasks.length ∧
       (∀ j < st.s.tasks.length,
         (returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
-        (returnsLacking st.s (X j) = false → x.s.tasks.getD j default = X j)) ∧
+        (rejoinsUnread st.s (X j) = true → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+        (returnsLacking st.s (X j) = false → rejoinsUnread st.s (X j) = false → x.s.tasks.getD j default = X j)) ∧
       ∀ i, Rows.starts i st ≤ Rows.starts i x := by
     rintro x ⟨-, hids, hall, hst⟩
     refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun hr => (hall j hj).1 hj hr,
-      fun hr => (hall j hj).2 (by simp [hr])⟩, hst⟩
+      fun hu => (hall j hj).2.1 hj hu, fun hr hu => (hall j hj).2.2 (by simp [hr, hu])⟩, hst⟩
   rw [returnLacking_eq]
   split
   · rename_i hg
-    refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
-    exfalso
-    unfold returnsLacking at hr
     simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
-    rcases hg with hg | hg <;> simp [hg] at hr
+    refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun hu => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _⟩
+    · exfalso
+      unfold returnsLacking at hr
+      rcases hg with hg | hg <;> simp [hg] at hr
+    · exfalso
+      unfold rejoinsUnread at hu
+      rcases hg with hg | hg <;> simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
-      fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
+      fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
     intro n hn x hx
     refine ⟨lackingStep st.s (st.s.tasks.getD n default) x, rfl, ?_⟩
     obtain ⟨hcx, hids, hall, hst⟩ := hx
     have hlenx : x.s.tasks.length = st.s.tasks.length := by simpa using congrArg List.length hids
-    have hxn : x.s.tasks.getD n default = X n := (hall n hn).2 (by omega)
+    have hxn : x.s.tasks.getD n default = X n := (hall n hn).2.2 (by omega)
     have hidn : (x.s.tasks.getD n default).id = (st.s.tasks.getD n default).id := by rw [hxn]
     have hkk : (taskIndex x.s.tasks (st.s.tasks.getD n default).id).1 = n := by
       rw [← hidn]
@@ -261,14 +330,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       rw [hkk, hxn]
     by_cases hr : returnsLacking st.s (X n) = true
     · -- the pass returns the task at `n`
-      have hrl : readLacksInput st.s (X n) = true := by
-        unfold returnsLacking at hr
-        simp only [Bool.and_eq_true] at hr
-        exact hr.1.1.2
-      have himp : implements (X n) = true := by
-        unfold readLacksInput at hrl
-        simp only [Bool.and_eq_true] at hrl
-        exact hrl.1.1.1.1
+      have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := getD_mem hn
       have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
       have hstep := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
@@ -306,7 +368,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           exact ⟨hk.1, hk.2.2.2⟩
         · rw [hyx j hjn]
           exact ⟨rfl, rfl⟩
-      refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hnot => ?_⟩,
+      refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
         fun i => Nat.le_trans (hst i) (hge i)⟩
       · by_cases hjn' : j = n
         · subst hjn'
@@ -322,35 +384,90 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           exact ⟨r1, Nat.lt_of_lt_of_le r2 (hge _), r3⟩
       · by_cases hjn' : j = n
         · subst hjn'
-          exact absurd ⟨Nat.lt_succ_self _, hr⟩ hnot
+          rw [not_implements_of_rejoinsUnread huj] at himp
+          exact absurd himp (by decide)
         · rw [hyx j hjn']
-          exact (hall j hj).2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-    · -- the pass leaves the task at `n`
+          exact (hall j hj).2.1 (by omega) huj
+      · by_cases hjn' : j = n
+        · subst hjn'
+          exact absurd ⟨Nat.lt_succ_self _, Or.inl hr⟩ hnot
+        · rw [hyx j hjn']
+          exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+    · have hr' : returnsLacking st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hr
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
-        have h' : returnsLacking st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hr
-        rw [h', Bool.false_and]
-      have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = x := by
-        unfold lackingStep
-        simp only [hguard, Bool.false_eq_true, ↓reduceIte]
-      rw [hstepEq]
-      refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hnot => ?_⟩, hst⟩
-      · by_cases hjn' : j = n
-        · subst hjn'; exact absurd hrj hr
-        · exact (hall j hj).1 (by omega) hrj
-      · by_cases hjn' : j = n
-        · subst hjn'; exact hxn
-        · exact (hall j hj).2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+        rw [hr', Bool.false_and]
+      by_cases hu : rejoinsUnread st.s (X n) = true
+      · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z)
+        have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
+        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
+        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
+          unfold lackingStep
+          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
+          rw [hkk]
+        rw [hstepEq]
+        obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
+        rw [hxn] at hrej
+        generalize rejoinAttester x n = y at hlen' hothers hrej hge ⊢
+        have hcy := contract_congr hcx hlen' fun j hj => by
+          by_cases hjn : j = n
+          · subst hjn
+            obtain ⟨h1, h2⟩ := hrej
+            rw [hxn]
+            cases hok : (stepAt (X j) (firstAttesting (X j))).2
+            · rw [h2 hok]
+              exact ⟨rfl, rfl⟩
+            · rw [h1 hok]
+              exact ⟨rfl, rfl⟩
+          · rw [hothers j hjn]
+            exact ⟨rfl, rfl⟩
+        refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
+          fun i => Nat.le_trans (hst i) (hge i)⟩
+        · by_cases hjn' : j = n
+          · subst hjn'
+            exact absurd hrj hr
+          · obtain ⟨r1, r2, r3⟩ := (hall j hj).1 (by omega) hrj
+            rw [hothers j hjn']
+            exact ⟨r1, Nat.lt_of_lt_of_le r2 (hge _), r3⟩
+        · by_cases hjn' : j = n
+          · subst hjn'
+            exact hrej
+          · rw [hothers j hjn']
+            exact (hall j hj).2.1 (by omega) huj
+        · by_cases hjn' : j = n
+          · subst hjn'
+            exact absurd ⟨Nat.lt_succ_self _, Or.inr hu⟩ hnot
+          · rw [hothers j hjn']
+            exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+      · -- the pass leaves the task at `n`
+        have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hu
+        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = x := by
+          unfold lackingStep
+          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
+        rw [hstepEq]
+        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst⟩
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd hrj hr
+          · exact (hall j hj).1 (by omega) hrj
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd huj hu
+          · exact (hall j hj).2.1 (by omega) huj
+        · by_cases hjn' : j = n
+          · subst hjn'; exact hxn
+          · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one): from every stepping whose
-tasks keep the rows' contract, each task the pass's case names (`returnsLacking`: its own head's read lacks an input,
-its own pull request did not merge, and it passed or waits for attestation at the merge's gate) is returned to its
-last implementation step, its start owed or held: no such task is left neither done nor returned. -/
+tasks keep the rows' contract, each task the pass's return cases name (`returnsLacking`: its own pull request did not
+merge to main, it passed or waits for attestation at the merge's gate, and its own head's read lacks an input, or it
+implements and no run of it at its place stands in the current generation, LEGION's decisions of 2026-12-17 06:33Z
+and 08:05Z) is returned to its last implementation step, its start owed or held: no such task is left neither done
+nor returned. -/
 def ReturnsLacking (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, returnsLacking st.s (st.s.tasks.getD j default) = true →
     ReturnedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
-/-- The copy's settle returns each task whose own head's read lacks an input. -/
+/-- The copy's settle returns each task whose own head's read lacks an input, and each task that implements and that
+it cannot read, passed or at the merge's gate. -/
 theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc j hj hr =>
   ((returnLacking_spec st hc).2.1 j hj).1 hr
 
@@ -392,10 +509,10 @@ theorem inputsDone_holds_no_dependent : HoldsNoDependent inputsDone := by
       simp
     · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hij), ← List.getD_eq_getElem?_getD]
 
-/-- A passed task whose own pull request merged, outside Legion or not, and whose own head's read lacks an input: the
-settle does not return it, its finish does not make it done, and it holds no task (LEGION's decision of 2026-12-16
-22:42Z): it counts for the merge's gate as done (`inputDone`), and every task reads its inputs as if it were done. The
-issue reaches verifying, whose checks raise the defect. -/
+/-- A passed task whose own pull request merged to main, outside Legion or not, and whose own head's read lacks an
+input: the settle does not return it, its finish does not make it done, and it holds no task (LEGION's decision of
+2026-12-16 22:42Z): it counts for the merge's gate as done (`inputDone`), and every task reads its inputs as if it were
+done. The issue reaches verifying, whose checks raise the defect. -/
 theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
     (hm : onMainByOwnPullRequest (st.s.tasks.getD j default) = true)
@@ -409,11 +526,15 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
     unfold returnsLacking
     rw [hm]
     simp
+  have hu : rejoinsUnread st.s (st.s.tasks.getD j default) = false := by
+    unfold rejoinsUnread
+    rw [hm]
+    simp
   have hs : standsOnMain (st.s.tasks.getD j default) = true := by
     unfold standsOnMain stepsPassed
     rw [hp, hm]
     simp
-  refine ⟨((returnLacking_spec st hc).2.1 j hj).2 hr, finishAttested_not_lacking st j (by rw [hp]; decide) hl,
+  refine ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, finishAttested_not_lacking st j (by rw [hp]; decide) hl,
     inputDone_of_standsOnMain hs, fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
 
 /-- info: 'Workflow.LackingRules.returnLacking_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/

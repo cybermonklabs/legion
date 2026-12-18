@@ -24,9 +24,11 @@ theorem unchanged : AwaitAgentHoldsStart Workflow.step ∧ DeliveredCloses Workf
 
 theorem refutes_await : ¬ AwaitAgentHoldsStart silentAt := by
   intro h
-  obtain ⟨hd, hid, hat, hrun, hrole, hclaim, hw⟩ := await_agent_holds_coverage
-  have hone := (h (at_ 2) (NewAwaitAgent 300 implStart) rfl hd ((at_ 2).tasks.getD 0 default) (by decide +kernel)
-    hid hat hrun (by decide +kernel) hrole (by decide +kernel) hclaim (by rw [hw]; simp)).1
+  have hone := (h busyAt2 (NewAwaitAgent 300 implStart) rfl
+    (by unfold C5Frames.DistinctTasks; decide +kernel) (busyAt2.tasks.getD 0 default) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ busyAt2.agentWaiters, _; decide +kernel)
+    (by decide +kernel)).1
   exact absurd hone (by decide +kernel)
 
 theorem refutes_delivered : ¬ DeliveredCloses silentAt := by

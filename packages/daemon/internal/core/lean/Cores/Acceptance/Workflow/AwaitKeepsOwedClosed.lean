@@ -20,7 +20,7 @@ namespace AccWf.AwaitKeepsOwedClosed
 
 open Workflow
 
-def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
+def s0 : State := C5Witness.owing C5Witness.busyAt2 (C5Witness.owedAt 2 Implementer "i")
 
 def e0 : Event := NewAwaitAgent 300 C5Witness.implStart
 
@@ -52,7 +52,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart keepsOwed := by
   obtain ⟨-, -, -, howed, -⟩ :=
     h s0 e0 rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (s0.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 
 /-- info: 'AccWf.AwaitKeepsOwedClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

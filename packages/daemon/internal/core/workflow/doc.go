@@ -75,12 +75,15 @@
 //     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
-//     re-admission leaves the join wait it carries from a generation the issue left; and
+//     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward). A LineStep is the phase it runs
-//     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
-//     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
-//     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
+//     merge-forward ask on it (as PullRequest.MergeForward); and PullMergedIntoIssueBase, that the
+//     pull request merged into another issue's branch, which is no merge of the task's work
+//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+//     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
+//     whether its plan step's recorded type is implementation, the type a return reads
+//     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
+//     its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
 //     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
 //     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
@@ -111,13 +114,15 @@
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
 //     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
 //   - AgentWaiters, by (Since, Task, Episode): the issue's agent waiters in the record's FIFO order
-//     (StepWaitSince, task), including legacy waiters whose Episode is 0. Each names Generation,
-//     Task, Place, Role, Claim, planned Agent and actual ClaimAgent, Since, whether children hold
+//     (StepWaitSince, task), each core-owned (Episode above 0: a wait row whose mark names no open
+//     start obligation is none). Each names Generation, Task, Place, Role, Claim, planned Agent and
+//     actual ClaimAgent, Since, whether children hold
 //     its start, and for a core-owned waiter its Episode (the await_agent effect's id) and Start
 //     (the Owe payload). The runner keeps a core-owned await_agent until its Close or Moot and loads
 //     it even if the record has already cleared StepWait, so withdrawal cannot orphan the wait.
 //   - RunningAgents, by Task, and RunningAgentsKnown: the current record's running-step snapshot,
-//     including held steps, with each step's planned Agent, actual ClaimAgent and ChildrenHeld
+//     including held steps, with each step's Place on its task's line (its own place, else the
+//     task's), planned Agent, actual ClaimAgent and ChildrenHeld
 //     (record.RunningSteps, record.StartHeldByChildren). Known distinguishes a read that found none
 //     from a pure caller that did not supply this snapshot; the latter derives reservations from
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
@@ -238,12 +243,10 @@
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
-//   - AgentWaitsWithdrawn (NewAgentWaitsWithdrawn): a lifecycle fact withdraws the retained waits
-//     of AgentGeneration, with AgentWithdrawal RunEnd, Backlog or ProjectPause.
-//   - AwaitAgent (NewAwaitAgent): the engine's start found a step's agent busy, and hands the core
-//     the start it was about to make, AgentStart, an Owe: its Claim, Role, Task, Place and Phase,
-//     MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
-//     Resent and FromAgentWait are not read). The engine writes no wait of its own.
+//   - AwaitAgent (NewAwaitAgent): the engine's door Start hands the core every start it makes that
+//     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
+//     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
+//     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
 //   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
 //     handler reaches the task's implementing step (workflow's pullRequestOpened and
 //     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
@@ -308,7 +311,7 @@
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
 //     held start's wait ended in "started" when its agent became free and its entry was raised.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
-//     TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause.
+//     TaskWithdrawn, NoLongerWanted and RunEnd.
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -381,19 +384,25 @@
 // old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
 // core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
-// does not. AgentWaitsWithdrawn moots the named generation's core-owned starts on an actual run
-// end, backlog or project pause. Duplicate events cannot start or withdraw an ended wait again.
+// does not. Duplicate events cannot start or withdraw an ended wait again. No event of the core
+// withdraws waits on a lifecycle word (a run end, a backlog move, a project pause; INFRA-3570 D4):
+// AgentAvailable moots each wait that no longer stands, as above.
 //
 // AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
 // is its Role and Phase on its Claim (claimOf); otherwise it changes nothing. Where AgentWaiters
 // holds a core-owned wait (Episode above 0) of that task, place and Generation that is still
 // valid, nothing changes: a start found busy again opens no second wait, and its one start
-// obligation stays open under its kind, subject and episode. Otherwise each task Owed still holds
-// at that place and role is mooted as entry superseded (the start the busy agent kept from being
-// made), the task leaves RunningAgents, and the start waits for its agent as a move's busy entry
-// waits (await_agent with its open, the task's Wait "agent", its earlier waits withdrawn), from
-// the Since of a wait of no episode the engine kept for that task, place and Generation, which
-// keeps its place in the queue and leaves, and from t where none is.
+// obligation stays open under its kind, subject and episode. Otherwise, where the step's agent is
+// free (the busy rule of a move's entry, under the agent the start runs as: the line's names, but
+// the ClaimAgent of the task's own occupant of RunningAgents at its place where one holds one), and
+// Owed already holds a task of that task, place, role and claim, nothing changes: that owe is the
+// live start; where it is free and none is owed, the start is owed at once as a freed agent's wait
+// owes it (owe_task with FromAgentWait). Where the agent is busy, each task Owed still holds at that
+// place and role is mooted as entry superseded, the task leaves RunningAgents, and the start waits
+// for its agent as a move's busy entry waits (await_agent with its open, the task's Wait "agent",
+// its earlier waits withdrawn), from the Since of a wait of no episode the engine kept for that
+// task, place and Generation, which keeps its place in the queue and leaves, and from t where none
+// is. The hand-on of a wait reads the waiting start's agent the same way.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
@@ -449,9 +458,10 @@
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: owe_entry of entry to r.Claim, at every such refusal as the engine
-//     re-sends it, with its open unless Owed already holds that claim, task, place and entry; then
-//     refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
+//     owe_entry of entry to r.Claim, at every such refusal as the engine re-sends it, with its open
+//     unless Owed already holds that claim, task, place and entry; at a task in any wait, nothing is
+//     owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
@@ -562,18 +572,22 @@
 // head where the step reviews and its row approved, or else, where that leaves none, the head of
 // T's own pull request; it becomes T's JoinedHead, and its PassedHead where that place implements
 // or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
-// is read: where it is shut T waits for attestation and the move stops there. A task that moves
-// on leaves its step's Wait behind.
+// is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
+// starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
+// entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its own pull request merged, whoever merged it: such a task holds no task, and its
-// needs read it as done too), T's own head is current (its pull request stands at its JoinedHead,
-// and an ancestry read of that head stands: JoinedInputs names it under "head:" and T's id; neither
-// the inputs a pass carried nor a merge of the pull request proves it), its needs are done, its join
-// is current, every attester of T and of each input they co-read covered its inputs, and T's join
-// holds the head at which each input was attested by an attester that does not read T; before it
-// is read, each task whose attestation is complete is made done, and the ancestry read T's
-// attestation waits for is asked (read_attestations), once in a step, where no read of T's own
-// current head stands: a head is read once.
+// passed and its own pull request merged to main, whoever merged it: such a task holds no task, and
+// its needs read it as done too), and T's own pull request merged to main (T stands as merged at its
+// gate, also where the read of its own head lacks an input or no read of it stands, so the move into
+// its merge takes the merge already made) or T's attestation is complete: T's own head is current
+// (its pull request stands at its JoinedHead, and an ancestry read of that head stands: JoinedInputs
+// names it under "head:" and T's id; neither the inputs a pass carried nor a merge of the pull
+// request proves it), its needs are done, its join is current, every attester of T and of each
+// input they co-read covered its inputs, and T's join holds the head at which each input was
+// attested by an attester that does not read T. A merge into another issue's branch is no merge to
+// main. Before the gate is read, each task whose attestation is complete is made done, and the
+// ancestry read T's attestation waits for is asked (read_attestations), once in a step, where no
+// read of T's own current head stands: a head is read once.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
@@ -704,14 +718,23 @@
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose own
-//     head's read stands and lacks an input (a read of its JoinedHead stands, its needs are done
-//     and its join is ready, and its join is not current or does not hold an input's attestation
-//     head), whose own pull request did not merge, and that passed, or merges and waits for
-//     attestation at the merge's gate, returns as To return the inputs returns an input: at its
-//     last implementation step, running, its Pass raised, entered moved back, its start owed or
-//     held carrying its own head as the one that failed (Task and Place its own, Input its id,
-//     Head its PassedHead). A task whose own pull request merged stays: it stands as on main
-//     (below), and the checks at verifying raise the defect.
+//     pull request did not merge to main (a merge into another issue's branch is no merge of its
+//     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
+//     of two cases returns as To return the inputs returns an input: at its last implementation step,
+//     running, its Pass raised, entered moved back, its start owed or held carrying its own head as
+//     the one that failed (Task and Place its own, Input its id, Head its PassedHead). The first case:
+//     its own head's read stands and lacks an input (a read of its JoinedHead stands, its needs are
+//     done and its join is ready, and its join is not current or does not hold an input's attestation
+//     head). The second: it implements and cannot be read (its needs are done, no read of its
+//     JoinedHead stands, and Runs holds no run of it at its place: Runs is the current generation's,
+//     and a re-admission that carries the plan carries a task with none), LEGION's decisions of
+//     2026-12-17 06:33Z (passed) and 08:05Z (at the merge's gate). Each passed task of that state that
+//     implements nothing and cannot be read, its own pull request not merged to main, is rejoined as
+//     the attestation settle rejoins a task (rejoinAttester: back at its first attesting place, its
+//     owed tasks withdrawn as entry superseded, its Pass and JoinAttempt raised, its join asked),
+//     LEGION's decision of 2026-12-17 08:05Z. A task whose own pull request merged to main stays:
+//     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
+//     merge's gate, it stands as merged and the gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
