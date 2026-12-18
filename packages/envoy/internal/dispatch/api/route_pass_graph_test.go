@@ -60,9 +60,11 @@ var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:on
 // `from user_agent_reply_read r, messages m`, whose later names routePassTable does not reach.
 var routePassFromList = regexp.MustCompile(`(?i)\bfrom\s+((?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?(?:\s*,\s*(?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?)+)`)
 
-// routePassBuiltName is a table name a statement does not hold: from, join, update or into
-// followed by a format verb, or ending the constant, so the name arrives at run time.
-var routePassBuiltName = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s*(?:%(?:\[\d+\])?[a-z]|\z)`)
+// routePassBuiltName is a table name a statement does not hold: from, join, update or into, then
+// whitespace, then a format verb or the constant's end (`"from %s"`, `"from "+items`), so the name
+// arrives at run time. The whitespace keeps out a sentence that ends in the word, such as an error
+// message's "... (cut from".
+var routePassBuiltName = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:%(?:\[\d+\])?[a-z]|\z)`)
 
 // routePass is this package's program in SSA form, and what the walk of each handler reads off
 // it, each function's and each package-level variable's part computed once. One goroutine walks
