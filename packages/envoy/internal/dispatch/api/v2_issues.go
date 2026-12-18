@@ -797,6 +797,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
+	// A plain read that names no project, by a reader who does not see every project, names the
+	// projects it sees (viewer.Sees, every project access.ProjectClause passes for it): the project
+	// arm, which issues_project_list_order serves, then reads only those projects' issues, where the
+	// access clause, which no index serves, tested every issue (a reader of one small project read
+	// all 163,710 issues of the ten-times corpus for one of them). It answers the same issues.
+	if len(projects) == 0 && !viewer.All && len(viewer.Sees) > 0 {
+		projects = slices.Clone(viewer.Sees)
+		common[0] = projects
+	}
+
 	// A request whose only filters are project= and status=, pinning nothing, reads its keys and
 	// its count through the columns the list's order indexes hold alone (issuePlainIndexListingV2Query).
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
