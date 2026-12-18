@@ -303,7 +303,7 @@ func architectsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		t.Fatalf("record %s as %s's architect session: %v", session, pathsRoot, err)
 	}
 	apply(t, pool, admission, "architect-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", StatusChanged: true, Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: session},
+		Status: "todo", StatusChanged: true, Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: session, StatusBefore: "triage"},
 		admission.engine)
 }
 

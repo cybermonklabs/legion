@@ -921,7 +921,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
 			} else if fact.Parent != "" {
-				change, err = w.listedTodo(ctx, fact)
+				change, fact.StatusBefore, err = w.listedTodo(ctx, fact)
 				if w.leftOutOfListing(summary.Key, err) {
 					continue
 				}

@@ -41,7 +41,7 @@ func TestTesterTheArchitectsTodoOnAChildWithAnUnfinishedDependencyWaitsVisiblyTh
 	applyMirrored(t, pool, engine, "architect-todo", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true,
 		Title: "a child that waits on LEGION-300", Parent: "LEGION-208", Rank: "V", Blockers: []string{"LEGION-300"},
-		ActorSession: "session-architect"})
+		ActorSession: "session-architect", StatusBefore: "triage"})
 	if got := issueRecord(t, pool, "LEGION-209"); got == nil || got.Tree != "LEGION-208" {
 		t.Fatalf("LEGION-209 after its managing architect's todo = %+v, want it recorded in LEGION-208's tree", got)
 	}
@@ -90,7 +90,7 @@ func TestTesterTheArchitectsTodoStartsAChildOnceHoweverOftenItIsSeen(t *testing.
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	todo := intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true,
-		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "V", ActorSession: "session-architect"}
+		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "V", ActorSession: "session-architect", StatusBefore: "triage"}
 
 	applyMirrored(t, pool, engine, "architect-todo", todo)
 	startUnblockedChildren(t, pool, engine)

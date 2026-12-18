@@ -71,7 +71,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write, the managing architect's `todo` on its unstarted child in Dispatch, and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - A Dispatch status write by a tree session on its root, or by any other session on a running root, is set back (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
-  The daemon takes a session's status write on a child where Dispatch judged its writer (`DISPATCH_PARENT_STATUS_RULE`), and otherwise applies the same rights itself: it takes the project controller's write and the managing architect's `todo`, and sets back any other session's write on a child as on a root.
+  The daemon takes a session's status write on a child where Dispatch judged its writer (`DISPATCH_PARENT_STATUS_RULE`), and otherwise applies the same rights itself: it takes the project controller's write and the managing architect's `todo` from triage, and sets back any other session's write on a child as on a root.
   A person's move or the daemon's own status write takes effect, and can take a running tree out of the workflow.
   Enable `DISPATCH_PARENT_STATUS_RULE` before moving a project to this engine: without it, closing a parent can leave open children unable to start.
   Enable it only with the Dispatch release that replaces the rule's boot repair (#9762): the repair this release carries unlinks each open issue from its `done` parent, and this engine admits each child it unlinks as a root of its own.

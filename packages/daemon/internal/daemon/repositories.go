@@ -2425,6 +2425,18 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		issue.ActorMissing = false
 	}
+	// A session's todo on a child the daemon holds no record of, which Dispatch did not judge, is
+	// taken only from triage (workflow's childWriteTaken), and the daemon's copy of Dispatch holds
+	// the todo by now, so the status the child stood at before it is read from its log.
+	if recorded == nil && issue.Parent != "" && issue.Status == "todo" && issue.StatusChanged && issue.ActorSession != "" && !issue.StatusRights && issue.StatusBefore == "" {
+		events, err := readHistory()
+		if err != nil {
+			return issue, fmt.Errorf("read %s's status history: %w", issue.Key, err)
+		}
+		if issue.StatusBefore, _, err = intake.StatusTransitionAt(events, issue.Seq, issue.Status); err != nil {
+			return issue, fmt.Errorf("read the status %s stood at before event %d: %w", issue.Key, issue.Seq, err)
+		}
+	}
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -2452,7 +2464,12 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
-		if event.PersonActor != "" && event.StatusChanged && now.Status == event.Status && now.LastSeq >= event.Seq {
+		// The view names no writer, so the event's is carried onto it where the view still shows
+		// the event's state: a person's, which a request keeps, and a session's on a child, which
+		// the engine judges by the rights on a child's status (workflow's childWriteTaken) with the
+		// status the child stood at before it and Dispatch's word that it judged the write.
+		sessionsChildTodo := event.ActorSession != "" && event.UnderParentOfItsProject()
+		if (event.PersonActor != "" || sessionsChildTodo) && event.StatusChanged && now.Status == event.Status && now.LastSeq >= event.Seq {
 			sameParent := intake.ParentKey(now.Parent) == event.Parent
 			if now.LastSeq == event.Seq && !sameParent {
 				return issue, fmt.Errorf("Dispatch's view of %s disagrees with event %d on parent", event.Key, event.Seq)
@@ -2476,6 +2493,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 			}
 			if unchanged {
 				issue.PersonActor, issue.StatusChanged = event.PersonActor, true
+				issue.ActorSession, issue.StatusRights, issue.StatusBefore = event.ActorSession, event.StatusRights, event.StatusBefore
 			}
 		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event

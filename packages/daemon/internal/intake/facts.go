@@ -105,6 +105,11 @@ type DispatchIssue struct {
 	// Dispatch before the rights and every write where the parent-status rule does not hold, the
 	// engine judges by its own copy of the rights (workflow's childWriteTaken).
 	StatusRights bool
+	// StatusBefore is the status a child the daemon holds no record of stood at before this
+	// status write, read from its Dispatch event log, where the writer is a session Dispatch did
+	// not judge (StatusRights): the daemon takes such a session's todo only from triage, as Dispatch
+	// does where it judges (workflow's childWriteTaken). It is "" wherever nothing read it.
+	StatusBefore string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing

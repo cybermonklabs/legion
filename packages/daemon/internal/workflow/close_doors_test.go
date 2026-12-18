@@ -238,7 +238,7 @@ func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: tc.session, PersonActor: tc.person})
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: tc.session, PersonActor: tc.person, StatusBefore: "triage"})
 			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Tree != waitRoot {
 				t.Fatalf("child = %+v, want it recorded in %s", got, waitRoot)
 			}
@@ -267,7 +267,7 @@ func TestTheManagingArchitectsTodoOnItsTriageChildEntersTheTree(t *testing.T) {
 				Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
 		})
 		rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
-			StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: session, PersonActor: person})
+			StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: session, PersonActor: person, StatusBefore: "triage"})
 		var setBacks int
 		if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`,
 			waitChild).Scan(&setBacks); err != nil {
@@ -400,7 +400,7 @@ func TestAnArchitectAboveTheParentSetsAChildTodoThatEntersTheTree(t *testing.T) 
 		t.Fatal(err)
 	}
 	rig.fact(intake.DispatchIssue{Key: child, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
-		StatusChanged: true, Title: child, Parent: parent, Rank: "W", ActorSession: "session-middle-architect"})
+		StatusChanged: true, Title: child, Parent: parent, Rank: "W", ActorSession: "session-middle-architect", StatusBefore: "triage"})
 	if got := issueRecord(t, rig.pool, child); got == nil || got.Tree != waitRoot {
 		t.Fatalf("%s after the todo of %s's architect = %+v, want it recorded in %s's tree", child, middle, got, waitRoot)
 	}

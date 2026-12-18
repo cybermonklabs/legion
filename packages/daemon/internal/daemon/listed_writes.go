@@ -108,17 +108,26 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 
 // listedTodo is the status change that made listed, an unrecorded todo child of the listing, todo:
 // the newest status change of its Dispatch event log at or below the listing's sequence, read from
-// the log's start (intake.NewestStatusChange), nil for none. Its writer and its status_rights are
-// what the engine records the child by (workflow's childWriteTaken), as it records it by those of
-// its todo's own event. A page the client cannot read, or an event the daemon cannot decode at or
-// below the listing's sequence, is a *dispatch.EventLogError, which leaves the issue out of
-// admission's decision (leftOutOfListing).
-func (w *workflowRuntime) listedTodo(ctx context.Context, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+// the log's start (intake.NewestStatusChange), nil for none, and, where a session Dispatch did not
+// judge made it, the status the child stood at before it (intake.StatusTransitionAt). Its writer,
+// its status_rights and that status are what the engine records the child by (workflow's
+// childWriteTaken), as it records it by those of its todo's own event. A page the client cannot
+// read, or an event the daemon cannot decode or place at or below the listing's sequence, is a
+// *dispatch.EventLogError, which leaves the issue out of admission's decision (leftOutOfListing).
+func (w *workflowRuntime) listedTodo(ctx context.Context, listed intake.DispatchIssue) (*intake.StatusChange, string, error) {
 	events, err := w.dispatch.EventsAfter(ctx, listed.Key, 0)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s from Dispatch for who set it todo: %w", listed.Key, err)
+		return nil, "", fmt.Errorf("read the event log of %s from Dispatch for who set it todo: %w", listed.Key, err)
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil || change == nil || change.Session() == "" || change.StatusRights {
+		return change, "", err
+	}
+	before, _, err := intake.StatusTransitionAt(events, change.Seq, listed.Status)
+	if err != nil {
+		return nil, "", &dispatch.EventLogError{Seq: change.Seq, Err: fmt.Errorf("read the status %s stood at before event %d: %w", listed.Key, change.Seq, err)}
+	}
+	return change, before, nil
 }
 
 // outOfWorkflowSource says whether the listing of recorded, outside the workflow and showing

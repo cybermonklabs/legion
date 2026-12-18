@@ -117,16 +117,23 @@ func (e *Engine) tellChildWaitsForParent(ctx context.Context, tx pgx.Tx, fact in
 
 // tellTodoNotTaken tells the architect of on, the recorded issue nearest above fact's child, that
 // the daemon did not record the child, since the session that set it todo is no writer that sets
-// a child todo (childWriteTaken). Such a todo reaches the daemon only from a Dispatch that does
-// not judge the child's status (the parent-status rule off for the project), which lets a writer
-// with no right to it write any status, the architect among them.
+// a child todo, or set it from a status other than triage (childWriteTaken). Such a todo reaches
+// the daemon only from a Dispatch that does not judge the child's status (the parent-status rule
+// off for the project), which lets a writer with no right to it write any status, the architect
+// among them. Only a person or the controller moves a child out of a person's park or back to
+// triage (R35), so the notice sends the architect to them. A delivered write that did not move the
+// status, such as a retitle of a todo child, set nothing todo: the todo's own event was judged when
+// it came, so nobody is told again.
 func (e *Engine) tellTodoNotTaken(ctx context.Context, tx pgx.Tx, on string, fact intake.DispatchIssue) error {
+	if fact.Type != "" && !fact.StatusChanged {
+		return nil
+	}
 	e.logOnCommit(ctx, "workflow: a session that sets no child todo set an unrecorded child todo; the daemon records nothing", "issue", fact.Key,
-		"session", fact.ActorSession, "parent", fact.Parent, "seq", fact.Seq)
+		"session", fact.ActorSession, "parent", fact.Parent, "seq", fact.Seq, "from", fact.StatusBefore)
 	return e.notice(ctx, tx, on, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("session %s set %s todo, and the daemon did not record %s: a person, the project controller or the architect "+
-			"of an issue above it in your tree sets a child todo. If its work is wanted, set %s to triage and then todo yourself, "+
-			"or ask a person or the controller to.", fact.ActorSession, fact.Key, fact.Key, fact.Key)})
+		Reason: fmt.Sprintf("session %s set %s todo, and the daemon did not record %s: a person, the project controller, or the architect "+
+			"of an issue above it in your tree from triage sets a child todo. If its work is wanted, ask a person or the project "+
+			"controller to set %s todo.", fact.ActorSession, fact.Key, fact.Key, fact.Key)})
 }
 
 // childWriteTaken says whether the engine takes fact, a status write on child (nil for a child it
@@ -136,10 +143,9 @@ func (e *Engine) tellTodoNotTaken(ctx context.Context, tx pgx.Tx, on string, fac
 // (intake.DispatchIssue.StatusRights). Any other session's write, which a Dispatch that does not
 // judge the child's status lets through, the engine judges by its own copy of those rights (R35,
 // design row 14): the project controller writes every status, and the architect of a recorded
-// issue above the child in its tree (architectAbove) writes todo, on a child it holds a record of
-// only from triage, where Dispatch takes it. The daemon cannot read the status an unrecorded
-// child's todo came from, since its copy of Dispatch takes the todo before this runs, so there it
-// takes the architect's todo from any status.
+// issue above the child in its tree (architectAbove) writes todo only from triage, where Dispatch
+// takes it: the record's status for a child it records, and for one it does not the status the
+// child's log shows before the todo (intake.DispatchIssue.StatusBefore).
 func (e *Engine) childWriteTaken(ctx context.Context, tx pgx.Tx, root, parent string, child *record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.ActorSession == "" || fact.StatusRights {
 		return true, nil
@@ -148,7 +154,11 @@ func (e *Engine) childWriteTaken(ctx context.Context, tx pgx.Tx, root, parent st
 	if err != nil || controller == fact.ActorSession {
 		return err == nil, err
 	}
-	if fact.Status != "todo" || child != nil && child.DispatchStatus != "triage" {
+	from := fact.StatusBefore
+	if child != nil {
+		from = child.DispatchStatus
+	}
+	if fact.Status != "todo" || from != "triage" {
 		return false, nil
 	}
 	return e.architectAbove(ctx, tx, root, parent, fact.ActorSession)
