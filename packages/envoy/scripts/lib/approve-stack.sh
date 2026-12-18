@@ -123,12 +123,13 @@ approve_proxy_check() {
   echo "dev-stack: approve proxy $APPROVE_PROXY_URL, DISPATCH_APPROVE_TOKEN bound to https://$APPROVE_HOST" >&2
 }
 
-# approve_exports prints the banner's --approve lines, nothing without the option.
+# approve_exports prints the banner's --approve lines, nothing without the option; the path it
+# names is printed with printf %q, as dev-stack.sh prints each of its own.
 approve_exports() {
   [ "$APPROVE" = true ] || return 0
   printf '%s\n' \
     "  export DEV_STACK_APPROVE_HOST=$APPROVE_HOST" \
     "  export DEV_STACK_APPROVE_PROXY_URL=$APPROVE_PROXY_URL" \
-    "  export DEV_STACK_APPROVE_CA_FILE=$APPROVE_CA_FILE" \
+    "  export DEV_STACK_APPROVE_CA_FILE=$(printf %q "$APPROVE_CA_FILE")" \
     "  export DEV_STACK_DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL_SETTING"
 }

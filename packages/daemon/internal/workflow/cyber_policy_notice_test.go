@@ -39,7 +39,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
 		notices := noticesOfKind(t, pool, child.Key, "worker-died")
@@ -60,8 +60,8 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
-				seedIssue(t, pool, liveRoot)
-				seedIssue(t, pool, child)
+				seedAt(t, pool, liveRoot, liveRoot.Phase)
+				seedAt(t, pool, child, child.Phase)
 				reason := apply(t, pool, tc.role, cause)
 				if strings.Contains(reason, "does not start again by itself") {
 					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", reason)
@@ -99,11 +99,11 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedIssue(t, pool, lingering)
-			seedIssue(t, pool, child)
+			seedAt(t, pool, lingering, lingering.Phase)
+			seedAt(t, pool, child, child.Phase)
 			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
 				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 			}
 			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {

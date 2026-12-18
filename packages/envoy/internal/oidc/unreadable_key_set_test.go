@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An issuer's key set that cannot be read reaches no verdict on a token, and the error says how long
@@ -135,7 +136,7 @@ func TestACodeFlowExchangeThroughAnUnreadableKeySetIsIssuerUnavailable(t *testin
 			// A foreign key under the published key's id: the key set reads and resolves, and only
 			// the signature fails.
 			issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret, flowRedirect)
-			flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain)
+			flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain, WithWaitArm(testwait.BoundArm(t)))
 			err := each.exchange(t, issuer, flow)
 			if !errors.Is(err, ErrSignature) || errors.Is(err, ErrIssuerUnavailable) {
 				t.Errorf("%s of an ID token signed by another key under the published key id: err = %v, want ErrSignature", each.name, err)

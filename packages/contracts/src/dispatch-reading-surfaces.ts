@@ -29,11 +29,13 @@
 export type DispatchReadingSurface =
   | "activity-event-body"
   | "event-line"
+  | "attribution-move-reason"
   | "earlier-chosen-option"
   | "agents-row-reply"
   | "agents-row-message"
   | "agent-turn-text"
   | "agent-turn-reasoning"
+  | "agent-event-words"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -60,6 +62,7 @@ export type DispatchReadingSurface =
   | "resolved-ask"
   | "ask-option-text"
   | "ask-thread-reply"
+  | "define-agent-answer"
   | "inbox-ask-row"
   | "inbox-control-name"
   | "approval-ask-question"
@@ -295,6 +298,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "event-line",
   },
   {
+    files: [
+      "packages/dispatch/web/src/features/activity/activity-model.ts",
+      "packages/dispatch/web/src/features/issue/event-description.ts",
+    ],
+    reach:
+      "/issues/<ISSUE>/activity, an `issue.pull_request_attribution_changed` event's line; the same line in the margin's Pinned tab",
+    reason:
+      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source (including an external-link URL or a head-branch name); a move a read of GitHub decides quotes the selected trailer line in Go's quoted form (`%q`), and a move the reconcile decides from the stored inputs names the key and the kind of text instead (for example `a Dispatch: trailer of the body names KEY`). It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
+    record: true,
+    rendered: false,
+    surface: "attribution-move-reason",
+  },
+  {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
     files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
     reach: "/agents, a row's reply turn to a message sent on an issue",
@@ -330,6 +346,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "agent-turn-reasoning",
+  },
+  {
+    cannotCarry: NO_QUESTION_ID,
+    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
+    reason:
+      "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",
+    record: false,
+    rendered: true,
+    surface: "agent-event-words",
   },
   // The header's line about a `/model` or `/effort` switch, and a message of the viewer's that
   // Dispatch has not made yet. The switch's reply is a message of the session's conversation,
@@ -391,32 +417,33 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    reach: "/?show=done, an answered ask's row, its question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, an answer's text in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DonePane.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach:
+      "/?show=done, an answered ask opened, an answer's chosen options in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, a reply's body in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-reply",
@@ -441,21 +468,21 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,
     surface: "conversation-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a message turn's body",
     record: true,
     rendered: true,
     surface: "conversation-message",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
     record: true,
     rendered: true,
@@ -463,7 +490,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
@@ -472,7 +499,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
@@ -787,6 +814,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "ask-thread-reply",
+  },
+  // Define's popover, beside the words a reader selected on an ask card: what the asking session
+  // answered to Dispatch's side question about them.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/DefinePopover.tsx"],
+    reach: '/, an ask card\'s question, Define on words of it, `[data-define-agent="answered"]`',
+    reason:
+      "The asking session's answer to Define's side question is no record of the reference graph: a definition is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), it is its reader's alone, and Dispatch keeps the answer on the definition's own row and indexes nothing from it - so a `#id` in it declares nothing and names nothing. The popover draws the meaning the model gave and this answer as plain paragraphs of its one muted text, so the answer goes in as the characters the session gave.",
+    record: false,
+    rendered: false,
+    surface: "define-agent-answer",
   },
   {
     files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
@@ -1185,13 +1223,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "artifacts-reference-name",
   },
   // A person's page: each node they wrote or that reached them, by the first line of its text,
-  // which the person nodes read cuts and sends with no tree of it.
+  // which the person nodes read cuts and sends with its tree (`title_tree`).
   {
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
-      test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
-    },
+    proof: [
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
+      },
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn from the tree the person nodes read sends of it",
+      },
+    ],
     reach: "/people/<LOGIN>, a node's line",
     record: true,
     rendered: true,

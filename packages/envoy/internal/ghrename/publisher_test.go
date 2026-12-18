@@ -1,9 +1,6 @@
 package ghrename
 
-//ci:reads packages/envoy/scripts/fixtures/github/workflow-run-default-branch-schedule.json TestPublisherRewritesTheDefaultBranchWorkflowCopy publishes the envelopes of its run
-
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // recordingBus is a Bus that records every envelope it was handed, in the order it was handed
@@ -234,7 +232,7 @@ func TestPublisherFansOutToTheFormerName(t *testing.T) {
 		for _, method := range publishMethods {
 			t.Run(tc.name+"/"+method.name, func(t *testing.T) {
 				bus := &recordingBus{}
-				publisher := Publishing(bus, mustParse(t, tc.renames), logging.NewWithWriter("test", &bytes.Buffer{}))
+				publisher := Publishing(bus, mustParse(t, tc.renames), logging.NewWithWriter("test", &logtest.Buffer{}))
 
 				if err := method.publish(publisher, testEnvelope(tc.topic)); err != nil {
 					t.Fatalf("%s of %q: %v, want the publish to succeed", method.name, tc.topic, err)
@@ -386,7 +384,7 @@ func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 					want = want[:1]
 				}
 
-				var logged bytes.Buffer
+				var logged logtest.Buffer
 				bus := &recordingBus{}
 				publisher := Publishing(bus, mustParse(t, renames), logging.NewWithWriter("test", &logged))
 
@@ -435,7 +433,7 @@ func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 func TestPublisherLogsNothingForAnUnnamedRepository(t *testing.T) {
 	for _, method := range publishMethods {
 		t.Run(method.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			bus := &recordingBus{}
 			publisher := Publishing(bus, mustParse(t, "sjawhar/legion=cybermonklabs/legion"), logging.NewWithWriter("test", &logged))
 
@@ -490,7 +488,7 @@ func TestPublisherRewritesTheDefaultBranchWorkflowCopy(t *testing.T) {
 	} {
 		for _, method := range publishMethods {
 			t.Run(tc.name+"/"+method.name, func(t *testing.T) {
-				var logged bytes.Buffer
+				var logged logtest.Buffer
 				bus := &recordingBus{}
 				publisher := Publishing(bus, mustParse(t, tc.renames), logging.NewWithWriter("test", &logged))
 				for _, item := range items {

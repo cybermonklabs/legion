@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,6 +16,6 @@ var _ = declareRoute(routeDecl{
 	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
 	WriteClass: scopeProject,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.SpecSource{}, Request: putSpecSourceInput{},
+		Status: http.StatusOK, Response: specsource.SpecSource{}, Request: putSpecSourceInput{},
 	},
 })

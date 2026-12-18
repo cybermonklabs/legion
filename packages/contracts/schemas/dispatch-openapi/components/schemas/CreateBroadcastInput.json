@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency key is the Idempotency-Key header and never a body member",
+      "type": "string"
+    },
+    "session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "body",
+    "delivery",
+    "session_ids"
+  ],
+  "type": "object"
+}

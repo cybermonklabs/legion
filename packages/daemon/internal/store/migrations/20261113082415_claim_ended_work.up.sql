@@ -22,4 +22,6 @@
 -- whatever the column last held and a daemon rolled forward again reads it back.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: rolling the image back needs no restore of the schema.
 alter table claims add column ended_work jsonb;

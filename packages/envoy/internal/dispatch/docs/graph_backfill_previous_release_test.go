@@ -403,20 +403,32 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot walks a
 // seed with the word and without it, under both plan-cache modes, and holds the two to the same
 // rows). The documents a pass of rule 1 marks are the same, so a build of either text beside the
-// other reads rule 1's cursors, horizons and marks as its own rightly. The digest below holds the
-// word and the supertag read together: the statements are the ones of the digest above with the
-// word added, which are #4173's branch's with the word,
+// other reads rule 1's cursors, horizons and marks as its own rightly. The digest recorded then,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700, holds the word and the
+// supertag read together: the statements are the ones of the digest above with the word added,
+// which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
 //
-// Rule 1's digest was re-recorded from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 when LatestEventID
-// qualified currval and pg_get_serial_sequence with pg_catalog. The expression reads the same
-// event row without drawing another id under both plan-cache modes
+// It moved once more when the backfill came to write nothing of a retired document:
+// its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
+// owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
+// (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
+// holds (RetireDocument). The filter moves only retired documents, which take no new version
+// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
+// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
+// build drains the same way: a build of either text beside the other reads rule 1's cursors,
+// horizons and marks rightly. The digest moved from
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
+// before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// store.LatestEventID qualifies currval and pg_get_serial_sequence with pg_catalog. The
+// expression reads the same event row without drawing another id under both plan-cache modes
 // (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
 // of what a pass owes and the marking rule stays 1.
 var markingStatementDigests = map[int]string{
-	1: "b1344ce89efb65bd9d50e4187bd108945ed586c200e1c414e7353df8aa1a732e",
+	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

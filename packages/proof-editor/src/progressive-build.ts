@@ -53,16 +53,19 @@
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
  * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
  * undoable, and none of it is written back to the Yjs document. Each batch also carries
- * `DOCUMENT_LOAD_META`, as the transaction of `setMarkdown` and `setDocumentJSON` (`./lib.ts`)
- * does, because the build is a load of the document and not an edit of it: neither
- * prosemirror-tables' `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
+ * `DOCUMENT_LOAD_META`, as `loadDocument` (`./document-load.ts`) marks the
+ * transaction of `setMarkdown` and `setDocumentJSON`, because the build is a
+ * load of the document and not an edit of it: neither prosemirror-tables'
+ * `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
  * it brings. So a table with a header row alone keeps its empty body row, as every other reader
  * reads it, or no body row where the room holds none, the shape `relaxTableContentCheck` admits,
  * and the binding, which writes any difference between the editor and the fragment at its first
- * transaction after it adopts, finds no repair to write. A change another person makes while the
- * batches run is applied to the editor in the task it arrives in, for the block it touched, with
- * the reader's cursor kept, so their next keystroke neither writes over it nor writes at a stale
- * index.
+ * transaction after it adopts, finds no repair to write. Each batch carries `BUILD_BATCH_META`
+ * too, since `isChangeOrigin` alone does not tell it from another person's change, so a fold the
+ * reader makes while the batches run (`./outliner-folds.ts`) stays closed as the rest of the
+ * document arrives. A change another person makes while the batches run is applied to the editor
+ * in the task it arrives in, for the block it touched, with the reader's cursor kept, so their
+ * next keystroke neither writes over it nor writes at a stale index.
  */
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
@@ -71,6 +74,7 @@ import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirr
 import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 
 /** What `ySyncPlugin` adopts, and what `initProseMirrorDoc` answers: each Yjs type of the
@@ -211,8 +215,17 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
   return meta?.isChangeOrigin === true;
 }
 
-/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits` and
- *  `pageSelectionProseMirrorWouldTake` use. */
+/** The meta `place` sets, as `true`, on each batch it puts in the editor: the first replaces the
+ *  empty document Milkdown created, and each one after it appends the document's next blocks
+ *  after the last one built, which moves no position before them. A batch is the document's own
+ *  blocks arriving, and no reader's change; `ySyncPluginKey`'s `isChangeOrigin`, which it carries
+ *  too, also marks another person's change drawn while the batches run (`redraw`,
+ *  `restructure`). */
+export const BUILD_BATCH_META = "proof-editor:build-batch";
+
+/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits`,
+ *  `pageSelectionProseMirrorWouldTake` and the folds' drawing of a whole-document selection
+ *  (`./outliner-folds`) use. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
@@ -222,13 +235,33 @@ interface DOMObserver {
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
    *  the page's selection where the editor has not read it yet, and dispatches what it finds. */
   flush(): void;
+  /** Reads now what its timer would read in 20 ms (`flushSoon`), which `flush` alone waits for;
+   *  with `always`, reads the page even when no such read waits (`patches/prosemirror-view`). */
+  forceFlush(always?: boolean): void;
+  /** Stops and starts its listening to the page's selection, as ProseMirror's own drawing of
+   *  the selection does around each write of it. */
+  disconnectSelection(): void;
+  connectSelection(): void;
+  /** Takes the page's selection now as the one the view drew, so the observer reads no change
+   *  of the selection from it. */
+  setCurSelection(): void;
+  /** The page's selection as the observer last took it, as the view drew it or as it read it:
+   *  `flush` reads the page's selection only where it is not this one (`eq`). */
+  readonly currentSelection: {
+    eq(selection: {
+      readonly anchorNode: Node | null;
+      readonly anchorOffset: number;
+      readonly focusNode: Node | null;
+      readonly focusOffset: number;
+    }): boolean;
+  };
 }
 
 /** `view`'s DOM observer: ProseMirror's own reader of the page, which reads each DOM change and
  *  each move of the selection the browser reports, and dispatches what it finds. `EditorView`
  *  keeps it in a `domObserver` field its declarations leave out, and prosemirror-view exports
  *  neither the class nor a type for it, so it is read through a cast to the members used here. */
-function domObserverOf(view: EditorView): DOMObserver {
+export function domObserverOf(view: EditorView): DOMObserver {
   const observed = view as unknown as { domObserver: DOMObserver };
   return observed.domObserver;
 }
@@ -305,24 +338,34 @@ function parentOf(node: Node): Node | null {
  * `takeRecords`, and the move - and dispatches what it finds: the move in a transaction that
  * changes no document, the character as the reader's edit it is.
  *
- * The page is not read while a DOM change waits in the observer's `queue`, which ProseMirror
- * leaves there for a timer of its own: when it stops observing before its `MutationObserver`
- * has delivered a change (`DOMObserver.stop`), and when it puts a read off on purpose
- * (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would without
- * this read, while the write carries the selection the editor holds. Inside `applyTheirChange`
- * what this read finds is a caret move the browser has not reported yet, and nothing else:
- * another person's change arrives in a task of its own, and by then ProseMirror's
+ * In an editable view, the page is not read while a DOM change waits in the observer's `queue`,
+ * which ProseMirror leaves there for a timer of its own: when it stops observing before its
+ * `MutationObserver` has delivered a change (`DOMObserver.stop`), and when it puts a read off on
+ * purpose (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would
+ * without this read, while the write carries the selection the editor holds. Inside
+ * `applyTheirChange` what this read finds is a caret move the browser has not reported yet, and
+ * nothing else: another person's change arrives in a task of its own, and by then ProseMirror's
  * `MutationObserver` has delivered each DOM change the reader made, at the end of the task that
  * made it.
+ *
+ * A read-only view's `flush` reads no DOM change (`view.editable` guards that read), so there the
+ * read does not wait for one: `forceFlush` ends a pending 20 ms read, and `flush` empties the
+ * queue and reads the page's selection where both its ends lie in the view.
  */
 export function readThePage(view: EditorView): void {
-  if (!aDOMChangeWaits(view)) domObserverOf(view).flush();
+  const observer = domObserverOf(view);
+  if (!view.editable) {
+    observer.forceFlush(true);
+    return;
+  }
+  if (!aDOMChangeWaits(view)) observer.flush();
 }
 
 /** Whether a DOM change waits unread in `view`'s DOM observer's `queue`, where ProseMirror
  *  leaves it for a timer of its own (`readThePage` says when). Until it reads that change, the
- *  page holds text the editor's document does not, so neither the page nor a position on it is
- *  read while one waits. */
+ *  page holds text the editor's document does not, so in an editable view neither the page nor
+ *  a position on it is read while one waits. A read-only view reads no DOM change, so for it
+ *  neither `canReadTheCaret` nor `readThePage` asks this. */
 function aDOMChangeWaits(view: EditorView): boolean {
   return domObserverOf(view).queue.length > 0;
 }
@@ -330,17 +373,24 @@ function aDOMChangeWaits(view: EditorView): boolean {
 /**
  * Whether a plugin may read the reader's caret off the page into `view` now, with `readThePage`
  * or by reading the page's selection itself.
- *
- * Only while `view` is not destroyed. Only while the editor has the focus: an unfocused editor
- * holds no caret of the reader's on the page, and ProseMirror then writes no selection to the
- * page (`editorOwnsSelection`). Only while no composition is in progress, and no DOM change waits
- * in ProseMirror's DOM observer (`aDOMChangeWaits`): the page then holds text the document does
- * not, so a position on the page may name another place in the document. And a transaction
+ * Only while `view` is not destroyed, and no composition is in progress: a transaction
  * dispatched during a composition writes its selection under text the input method still holds,
  * and the composition does not end as it would with no write between (`afterTheComposition`).
+ *
+ * An editable view holds the reader's caret on the page only while it has the focus, and
+ * ProseMirror writes no selection to an unfocused editable view (`editorOwnsSelection`); a read
+ * while a DOM change waits in the observer's `queue` (`aDOMChangeWaits`) would read a position on
+ * page text the document does not hold yet. A read-only view is different: ProseMirror reads its
+ * selection without focus (`hasFocusAndSelection`) and writes it over the page's whenever the
+ * focus stands on an ancestor of the view (`editorOwnsSelection`), and its `flush` takes no DOM
+ * change, so `readThePage` drains its queue itself.
  */
 export function canReadTheCaret(view: EditorView): boolean {
-  return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeWaits(view);
+  if (view.isDestroyed || view.composing) return false;
+  // ProseMirror reads a read-only view's selection without focus (`hasFocusAndSelection`) and
+  // writes it over the page's unfocused too (`editorOwnsSelection`).
+  if (!view.editable) return true;
+  return view.hasFocus() && !aDOMChangeWaits(view);
 }
 
 /** How long after the editable takes the focus ProseMirror reads a caret at the document's start
@@ -356,8 +406,9 @@ const POINTER_CARET_MS = 300;
  * read it and would take it as the editor's if it read the page now (`readThePage`) and found no
  * DOM change with it; else undefined. It reads what prosemirror-view's `DOMObserver.flush` reads
  * to decide, and writes nothing, so a plugin that acts on the page's selection before ProseMirror
- * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`) leaves alone each
- * selection ProseMirror leaves alone. Each of those plugins asks `canReadTheCaret` first.
+ * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`,
+ * `./caret-on-focus.ts`) leaves alone each selection ProseMirror leaves alone. Each of those
+ * plugins asks `canReadTheCaret` first.
  *
  * The read. Undefined where the view is destroyed, or the page holds no selection with both ends
  * in the editable: ProseMirror then reads none, and a selection elsewhere on the page names no
@@ -372,6 +423,11 @@ const POINTER_CARET_MS = 300;
  * The refusals of `flush`. Undefined where `flush` would leave the page's selection unread, or
  * write the editor's own selection back over it:
  *
+ * - Where the page's selection is the one the DOM observer last took (`currentSelection`): the
+ *   one the view drew or already read, which `flush` does not read again. A view draws a
+ *   selection whose ends are not its positions, as the folds draw a whole-document selection
+ *   between the first and the last words (`./outliner-folds`), so the positions alone do not
+ *   say that it has read it.
  * - While the DOM observer suppresses its reads of the page's selection
  *   (`suppressingSelectionUpdates`): `flush` then takes no selection off the page, and
  *   `onSelectionChange` answers a reported move by writing the editor's selection back to the
@@ -389,7 +445,7 @@ const POINTER_CARET_MS = 300;
  *   props, but as a text caret on a selectable leaf too, which it reads as a node selection: that
  *   is the document's start only where the document opens with such a leaf. Those props are
  *   other plugins' code, and this lets a throw from one through to its caller
- *   (`./caret-through-their-changes.ts` catches it).
+ *   (`./caret-through-their-changes.ts` and `./caret-on-focus.ts` catch it).
  */
 export function pageSelectionProseMirrorWouldTake(
   view: EditorView
@@ -409,6 +465,7 @@ export function pageSelectionProseMirrorWouldTake(
   const { doc, selection } = view.state;
   if (anchor === selection.anchor && head === selection.head) return undefined;
 
+  if (domObserverOf(view).currentSelection.eq(page)) return undefined;
   if (domObserverOf(view).suppressingSelectionUpdates) return undefined;
 
   const docView = docViewOf(view);
@@ -569,11 +626,13 @@ export async function buildTheDocumentInBatches({
   /** Converts `blocks`, adds what it learned to the mapping, and answers the nodes it built.
    *  The batches' blocks are disjoint; a block converted again on purpose - one another person
    *  changed - replaces the stale entries with its own. */
-  const convert = (blocks: readonly Block[]): Fragment => {
-    const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
-    for (const [type, node] of made.mapping) meta.mapping.set(type, node);
-    return made.doc.content;
-  };
+  const convert = (blocks: readonly Block[]): Fragment =>
+    ydoc.transact(() => {
+      // Match native repairs: ySyncPluginKey origin without addToHistory metadata.
+      const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
+      for (const [type, node] of made.mapping) meta.mapping.set(type, node);
+      return made.doc.content;
+    }, ySyncPluginKey);
 
   /**
    * Puts a change of the document's own in the editor: never undoable, marked as
@@ -612,8 +671,9 @@ export async function buildTheDocumentInBatches({
     );
   };
 
-  /** Puts `content` in the editor: the first batch replaces the empty document Milkdown
-   *  created, and every batch after it is appended at the end. */
+  /** Puts `content` in the editor, marked as a batch (`BUILD_BATCH_META`): the first batch
+   *  replaces the empty document Milkdown created, and every batch after it is appended at the
+   *  end. */
   const place = (content: Fragment, first: boolean): void => {
     change((tr) => {
       // A batch is a load, not an edit, so it repairs no table (./table-editing.ts).
@@ -623,6 +683,7 @@ export async function buildTheDocumentInBatches({
       } else {
         tr.insert(tr.doc.content.size, content);
       }
+      tr.setMeta(BUILD_BATCH_META, true);
     });
   };
 
@@ -658,10 +719,15 @@ export async function buildTheDocumentInBatches({
    *  the binding. */
   const installTheWritePath = (): void => {
     view.dispatch = (tr) => {
-      dispatch(tr);
-      if (writing || !tr.docChanged || isTheDocumentsOwn(tr)) return;
+      if (writing || !tr.docChanged || isTheDocumentsOwn(tr)) {
+        dispatch(tr);
+        return;
+      }
       writing = true;
       try {
+        // Include appended marks and nested derived writes in the initiating edit's diff.
+        // A heading-ID view update must not write the typed text first as non-history.
+        dispatch(tr);
         writeTheReadersEdits(tr);
       } finally {
         writing = false;
@@ -673,8 +739,8 @@ export async function buildTheDocumentInBatches({
    * Draws the block at `index` again, for a block another person changed, and answers how many
    * blocks the editor lost by it: one for a block the schema refuses, none otherwise.
    *
-   * What goes into the editor is the smallest range of that block that differs
-   * (`Fragment.findDiffStart` and `findDiffEnd`, ProseMirror's own), never the whole block, so
+   * What goes into the editor is the smallest range of that block that differs (`fragmentDiff`,
+   * over ProseMirror's own `Fragment.findDiffStart` and `findDiffEnd`), never the whole block, so
    * the reader's cursor is carried over that range by `change`: a caret after another
    * person's insert moves along with their words, and one before it, or standing exactly
    * where they began writing, does not move at all. A block whose node type has changed under
@@ -718,14 +784,10 @@ export async function buildTheDocumentInBatches({
         return;
       }
       if (!current.sameMarkup(drawn)) tr.setNodeMarkup(from, drawn.type, drawn.attrs, drawn.marks);
-      const start = current.content.findDiffStart(drawn.content);
-      const ends = current.content.findDiffEnd(drawn.content);
-      if (start === null || ends === null) return;
-      // Where the two ends overlap - a run repeated on both sides of the change - the diff is
-      // widened to the start, as ProseMirror's own document comparison does.
-      const overlap = Math.max(start - Math.min(ends.a, ends.b), 0);
+      const diff = fragmentDiff(current.content, drawn.content);
+      if (diff === null) return;
       const inside = from + 1;
-      tr.replace(inside + start, inside + ends.a + overlap, drawn.slice(start, ends.b + overlap));
+      tr.replace(inside + diff.start, inside + diff.endA, drawn.slice(diff.start, diff.endB));
     });
     return 0;
   };
