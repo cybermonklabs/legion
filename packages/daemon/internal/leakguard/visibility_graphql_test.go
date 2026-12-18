@@ -35,6 +35,7 @@ func included(status string, remaining int, body string, extra ...string) string
 // the shared check's fresh read of another remote counts as held, so none of these is read as an
 // answer.
 func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
+	t.Parallel()
 	const (
 		ok         = "HTTP/2.0 200 OK"
 		notFound   = `{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '` + theRepo + `'."}`
@@ -148,6 +149,7 @@ func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 // anything else refuses the call, naming the spent core limit, its reset and what GraphQL said,
 // and runs no git.
 func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	for _, tc := range []struct {
@@ -245,6 +247,7 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 // output past reading: the REST read and the GraphQL read each run with NO_COLOR=1 and
 // CLICOLOR_FORCE=0, and the call still answers.
 func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	bin, records := t.TempDir(), t.TempDir()
 	rest, reads, graphql := filepath.Join(records, "rest"), filepath.Join(records, "reads"), filepath.Join(records, "graphql")
@@ -281,6 +284,7 @@ func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 // included, although GitHub's documentation asks a caller to wait for it before its next API
 // request.
 func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	far := fmt.Sprintf("'X-Ratelimit-Remaining: 21' 'X-Ratelimit-Reset: %d' ", now.Add(30*time.Minute).Unix())
 	spent := func(reset time.Time) string {
@@ -400,6 +404,7 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 // binary's deadline (testwait.Remaining): the claim holds for any bound under that sum, and the
 // stand-in gh has the rest of it, minutes, to start on a loaded machine.
 func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(time.Minute)
 	bin, graphql := t.TempDir(), filepath.Join(t.TempDir(), "graphql")
@@ -435,6 +440,7 @@ func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 // is the installation's core limit, with its reset. The secondary limit's words in gh's own line,
 // a 404 naming it, and a 403 that says none of these are no limit.
 func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
+	t.Parallel()
 	reset := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	response := func(status string, headers []string, body, ghLine string) string {
 		return strings.Join(append([]string{status, "Content-Type: application/json; charset=utf-8"}, headers...), "\r\n") +
@@ -508,6 +514,7 @@ func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
 // http.proactiveAuth emptied after the package's pins and before ls-remote, and with
 // GIT_TERMINAL_PROMPT=0.
 func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	scanned := func(source VisibilitySource) func(*testing.T, error, []VisibilitySource) {
@@ -647,6 +654,7 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 // its reset and gh's stop, and does not go on to ls-remote: no bound is left for it. The bound
 // ends only once the stand-in gh has started, so it is a running gh the bound stops.
 func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(30 * time.Minute)
 	bin, records := t.TempDir(), t.TempDir()
@@ -695,6 +703,7 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 // for GraphQL's answers and for ls-remote's public. Each call builds a guard of its own, as every
 // call site does.
 func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	answers := func(visibility string) func(string) string {

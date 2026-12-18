@@ -63,6 +63,8 @@ def browser_targets():
         name = "dispatch_browser_reading_rows_test",
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
+            "dispatch-browser-reading-leg-exits.sh",
+            "dispatch-browser-reading-leg-exits.test.sh",
             "dispatch-browser-reading-rows.sh",
             "test-lib.sh",
             "//:.github/workflows/dispatch-browser.yaml",

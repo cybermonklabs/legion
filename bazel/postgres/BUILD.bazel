@@ -123,8 +123,7 @@ postgres_server(
 )
 
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
-# connections, as ci-job-envoy-go.yaml's pg_stat job service starts. An explicit preload replaces
-# pg_server.sh's own, so it names both.
+# connections. An explicit preload replaces pg_server.sh's own, so it names both.
 postgres_server(
     name = "server_pg_stat",
     args = [
@@ -136,6 +135,16 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The server of a target whose tests hand its URL to Bun's SQL client, such as the pinned Oh My Pi
+# (bazel/go/services.bzl's postgres_bun): the postgres service's settings, with postgres's password
+# verifier stored at 4,096 SCRAM iterations, since Bun 1.4.4's SQL client refuses fewer. Every
+# other target keeps the one-iteration server.
+postgres_server(
+    name = "server_bun",
+    scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
 # The server's password authentication: SCRAM over TCP with the verifier stored at one iteration,
 # a wrong password refused and the right one taken (server-auth.test.sh), on //bazel/postgres:server
 # (the postgres service).
@@ -143,6 +152,21 @@ harness_test(
     name = "server_auth_test",
     size = "small",
     src = "server-auth.test.sh",
+    data = [
+        ":bin_postgres",
+        ":postgres",
+    ],
+    env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
+    services = ["postgres"],
+)
+
+# The server's dynamic shared memory: files of its own cluster directory rather than the host's
+# /dev/shm, and an HNSW build with parallel workers that fits there (server-dsm.test.sh), on
+# //bazel/postgres:server (the postgres service).
+harness_test(
+    name = "server_dsm_test",
+    size = "small",
+    src = "server-dsm.test.sh",
     data = [
         ":bin_postgres",
         ":postgres",
