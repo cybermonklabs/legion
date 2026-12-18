@@ -230,6 +230,7 @@ go_test(
         "issue_attribute_test.go",
         "layout_inserted_deleted_test.go",
         "layout_reader_states_test.go",
+        "layout_reader_test.go",
         "layout_records_test.go",
         "layout_size_test.go",
         "layout_test.go",

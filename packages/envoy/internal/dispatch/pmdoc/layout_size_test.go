@@ -25,7 +25,7 @@ func layoutSize(l *Layout) int {
 		cap(records.since)*int(unsafe.Sizeof(int32(0))) +
 		cap(l.labels)*int(unsafe.Sizeof(blockLabels{})) +
 		cap(l.sources)*int(unsafe.Sizeof(blockLabels{})) +
-		cap(l.marked)*int(unsafe.Sizeof(blockMarked{})) +
+		cap(l.marked)*int(unsafe.Sizeof(int32(0))) +
 		cap(l.charges)*int(unsafe.Sizeof(blockCharge{})) +
 		cap(records.blocks)*int(unsafe.Sizeof(blockRecord{})) +
 		cap(records.uncreatable)*int(unsafe.Sizeof(blockElements{})) +

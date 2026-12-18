@@ -111,10 +111,15 @@ func (l *Layout) BlocksMeasured() bool {
 //
 // read answers top-level block index of the document l was recorded with, as the tree given to
 // the render held it (ReadBlockForRendering): no layout holds a tree, so a caller that reads the
-// records passes the reader, over the tree it holds or over the blocks it reads. It answers the
-// reader's error, or ErrSchema for a nil block or a markdown that is not l's rendering, and then
-// records nothing, so a later call measures again.
-func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, error)) error {
+// records passes the reader, over the tree it holds or over the blocks it reads. Since every copy
+// of the layout and every splice of it then reads these records, each block the reader answers is
+// held to the layout's own bytes for it (readsItsBytes): a reader answering another document's
+// block, or the block as another version holds it, answers ErrSchema. A block no edit read (a
+// stand-in: Unfilled) answers ErrStandIn, the reader's own error is answered as it is, and so is
+// ErrSchema for a nil block or a markdown that is not l's rendering; each records nothing, so a
+// later call measures again.
+func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, error)) (err error) {
+	defer recoverPanic(new(struct{}), &err, "measuring a layout's blocks")
 	if l == nil || l.records == nil || len(l.ends) == 0 {
 		return fmt.Errorf("%w: the layout records no block to measure", ErrSchema)
 	}
@@ -130,6 +135,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 		return nil
 	}
 	written := make([]*Node, len(l.ends))
+	charges := 0
 	for index := range written {
 		block, err := read(index)
 		if err != nil {
@@ -138,10 +144,46 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 		if block == nil {
 			return fmt.Errorf("%w: the reader answers no block %d of %d", ErrSchema, index, len(l.ends))
 		}
+		if block.Unfilled() {
+			return fmt.Errorf("%w: the reader answers block %d, which this edit did not read", ErrStandIn, index)
+		}
 		written[index] = asWritten(block)
+		charge := 0
+		for charges < len(l.charges) && l.charges[charges].block <= int32(index) {
+			if l.charges[charges].block == int32(index) {
+				charge = int(l.charges[charges].cells)
+			}
+			charges++
+		}
+		if !l.readsItsBytes(index, written[index], block, markdown[l.start(index):l.ends[index]], charge) {
+			return fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
+		}
 	}
 	l.records.measured.Store(l.measureRecords(written, markdown))
 	return nil
+}
+
+// readsItsBytes reports whether written, top-level block index of the document l records as
+// written, source being the block as the tree given to the render held it, writes own, the bytes
+// l's rendering holds for that block, when it is written alone at its place: in the context the
+// whole render wrote it in - the document's footnote labels, the other list marker its flags
+// record, the span budget it held (charge being the cells its own tables' spans charged) and the
+// empty code blocks' spelling the render chose - after the separator that gives its inline
+// writers a document's context, as a splice writes a block it renders.
+func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) bool {
+	r := &renderer{
+		footnoteLabels:  l.footnotes.set,
+		breakLineHTML:   htmlOnBreakLines(source, written),
+		otherListMarker: l.flags[index]&blockOtherListMarker != 0,
+		bareEmptyCode:   l.bareEmptyCode,
+		spanBudget:      maxSpanCells - l.spanCells + charge,
+	}
+	if index > 0 {
+		r.b.WriteString("\n\n")
+	}
+	start := r.b.Len()
+	r.block(written, "")
+	return r.err == nil && string(r.b.Bytes()[start:]) == own
 }
 
 // blockRecord is what a render measured of one top-level block. Its counts are int32: a block's
@@ -199,10 +241,11 @@ type blockLabels struct {
 	labels []string
 }
 
-// blockMarked is one top-level block the writer rule marks (VerbatimTextCause), as written,
-// kept under the block's index: a splice that changes the block after it decides its narrowed
-// flag again from this node and the block's retained rendering, reading no tree
-// (splicer.decide). A front-matter node is flagged by its place alone and keeps none.
+// blockMarked is one top-level block the writer rule marks (VerbatimTextCause) whose narrowed
+// flag a splice decides again (splicer.decide), under its index in the new document, with its node
+// as written where the splice rendered it, and nil where it kept it: the splice reads a kept block
+// when it decides, since no layout keeps a block's node (Layout.marked). A front-matter node is
+// flagged by its place alone and is never among them.
 type blockMarked struct {
 	block int32
 	node  *Node
@@ -222,7 +265,7 @@ type blockElements struct {
 // defines, as their source bytes spell them (sourceLabelsAt), which the keys every block's parse
 // reads its calls against are made from (layoutFootnotes), so no reader of the document keys them
 // again, and whether two of them fold to one key (folded); and the narrowed flag of each block the
-// writer rule marks (declinesAt), with its node as written (blockMarked). Those decide whether a
+// writer rule marks (declinesAt), with its index (Layout.marked). Those decide whether a
 // splice is exact, so the render records them; the records of the blocks' bytes wait for the first
 // read that needs them (MeasureBlocks).
 //
@@ -279,7 +322,7 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 			continue
 		}
 		if block.Type != "frontmatter" {
-			l.marked = append(l.marked, blockMarked{block: int32(index), node: block})
+			l.marked = append(l.marked, int32(index))
 		}
 		if l.declinesAt(block, markdown, index, keys) {
 			l.flags[index] |= blockVerbatimText

@@ -73,15 +73,14 @@ type splicer struct {
 	atSources        int
 	atMarked         int
 	// decide is each block of the new document the writer rule marks whose narrowed flag the
-	// splice decides once every byte of it is written (declinesAt), with its node as written: each
-	// such block it renders, each kept one whose place as the first it changed, and each kept one
-	// whose follower it changed. pending is the new index of the last kept block the writer rule
-	// marks whose follower the splice has not written yet, -1 where there is none, with its old
-	// index and its node (splicer.follow).
-	decide      []blockMarked
-	pending     int
-	pendingOld  int
-	pendingNode *Node
+	// splice decides once every byte of it is written (declinesAt): each such block it renders,
+	// with its node as written, and each kept one whose place as the first it changed, or whose
+	// follower it changed, with no node, which the splice reads then. pending is the new index of
+	// the last kept block the writer rule marks whose follower the splice has not written yet, -1
+	// where there is none, with its old index (splicer.follow).
+	decide     []blockMarked
+	pending    int
+	pendingOld int
 	// scan is what the readers of the document's text carry into the next block the splice
 	// writes (blockCarry): the fence open where it begins and whether the document's front
 	// matter is still open there. The splice keeps what the layout recorded for the blocks it
@@ -107,7 +106,7 @@ func (s *splicer) follow(old int, empty bool) {
 		s.pending = -1
 		return
 	}
-	s.decide = append(s.decide, blockMarked{block: int32(s.pending), node: s.pendingNode})
+	s.decide = append(s.decide, blockMarked{block: int32(s.pending)})
 	s.pending = -1
 }
 
@@ -388,9 +387,8 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		s.next.sources = append(s.next.sources, blockLabels{block: int32(index), labels: sources})
 	}
 	if marked && written.Type != "frontmatter" {
-		entry := blockMarked{block: int32(index), node: written}
-		s.next.marked = append(s.next.marked, entry)
-		s.decide = append(s.decide, entry)
+		s.next.marked = append(s.next.marked, int32(index))
+		s.decide = append(s.decide, blockMarked{block: int32(index), node: written})
 	}
 	return true
 }
@@ -420,9 +418,9 @@ func (s *splicer) measure(written *Node, start int) string {
 
 // carry takes old block old's labels and narrowed-rule node into the new layout, and its records
 // where the old layout's are measured (carryRecords), under the index the new document gives the
-// block, markdown being the block's own bytes. A kept block the writer rule marks keeps its node
-// as written (blockMarked), and its narrowed flag is decided again where the block after it
-// changed (splicer.follow) or its place as the document's first did.
+// block, markdown being the block's own bytes. A kept block the writer rule marks keeps its index
+// (Layout.marked), and its narrowed flag is decided again where the block after it changed
+// (splicer.follow) or its place as the document's first did.
 //
 // The labels are read through a cursor (atLabels) rather than a scan of every definition block:
 // a splice carries its kept blocks in document order, and the layout keeps the labels in that
@@ -444,13 +442,12 @@ func (s *splicer) carry(old int, markdown string) {
 	if labels := s.sourcesFrom(old); len(labels) > 0 && !s.keptSources {
 		s.next.sources = append(s.next.sources, blockLabels{block: index, labels: labels})
 	}
-	if taken := takeBlock(s.l.marked, &s.atMarked, func(record blockMarked) int32 { return record.block }, old); len(taken) > 0 {
-		marked := blockMarked{block: index, node: taken[0].node}
-		s.next.marked = append(s.next.marked, marked)
+	if taken := takeBlock(s.l.marked, &s.atMarked, func(block int32) int32 { return block }, old); len(taken) > 0 {
+		s.next.marked = append(s.next.marked, index)
 		if (old == 0) != (index == 0) {
-			s.decide = append(s.decide, marked)
+			s.decide = append(s.decide, blockMarked{block: index})
 		} else {
-			s.pending, s.pendingOld, s.pendingNode = int(index), old, marked.node
+			s.pending, s.pendingOld = int(index), old
 		}
 	}
 }

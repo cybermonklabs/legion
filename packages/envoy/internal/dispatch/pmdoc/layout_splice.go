@@ -372,6 +372,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next.spanCells = l.spanCells
 	next.footnotes = footnotes
 	next.emptyRootAttrs = l.emptyRootAttrs
+	next.bareEmptyCode = l.bareEmptyCode
 	// Where the change leaves every definition alone and moves no block's index, the new
 	// document defines the labels the old one defines, each under the block that defines it
 	// there: the new layout takes the old one's records as they stand and the splice appends
@@ -461,13 +462,27 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	// The kept block the writer rule marks that the change left last, or before blocks it
 	// deleted, has another follower than it had, or none; each block the splice must decide the
-	// narrowed flag of is decided now that every byte of the new document is written.
+	// narrowed flag of is decided now that every byte of the new document is written. A kept block
+	// is read as written through the splice's reader, since no layout keeps its node: a block the
+	// reader cannot answer, or one no edit read (a stand-in), leaves its flag undecided, and the
+	// splice declines.
 	if s.pending >= 0 && s.pendingOld+1 < len(l.ends) {
-		s.decide = append(s.decide, blockMarked{block: int32(s.pending), node: s.pendingNode})
+		s.decide = append(s.decide, blockMarked{block: int32(s.pending)})
 	}
 	written := s.r.b.Bytes()
 	for _, marked := range s.decide {
-		if next.declinesAt(marked.node, written, int(marked.block), footnotes.keys) {
+		node := marked.node
+		if node == nil {
+			block, err := read(int(marked.block))
+			switch {
+			case err != nil || block == nil:
+				return &splicedRendering{cause: causeBlockRefused}, nil
+			case block.Unfilled():
+				return &splicedRendering{cause: verbatimTextCause}, nil
+			}
+			node = asWritten(block)
+		}
+		if next.declinesAt(node, written, int(marked.block), footnotes.keys) {
 			next.flags[marked.block] |= blockVerbatimText
 		} else {
 			next.flags[marked.block] &^= blockVerbatimText
