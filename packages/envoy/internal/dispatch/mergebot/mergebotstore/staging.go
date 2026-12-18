@@ -207,7 +207,9 @@ func (s *Store) InFlightStagings(ctx context.Context, repo string) ([]mergebot.S
 }
 
 // transition locks the parent before checking the newest push and its run. Every
-// staging writer takes this lock, so a stale pod cannot change a later state.
+// staging writer takes this lock, so a stale pod cannot change a later state. A discarded
+// staging, or a follower whose group ahead fell (groupAheadFellSQL), takes no write: its late
+// results judge, count, push and blame nothing.
 func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -215,14 +217,17 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var ended *time.Time
-	err = tx.QueryRow(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update`, repo, id).Scan(&ended)
+	var discarded, aheadFell bool
+	err = tx.QueryRow(ctx, `select s.ended_at,s.discarded_at is not null,
+ exists(select 1 from merge_bot_stagings a where a.repo=s.repo and a.id=s.ahead and `+groupAheadFellSQL+`)
+ from merge_bot_stagings s where s.repo=$1 and s.id=$2 for update of s`, repo, id).Scan(&ended, &discarded, &aheadFell)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if ended != nil {
+	if ended != nil || discarded || aheadFell {
 		return false, nil
 	}
 	if n >= 0 {

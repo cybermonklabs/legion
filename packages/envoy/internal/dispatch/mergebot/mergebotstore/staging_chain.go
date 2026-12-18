@@ -9,12 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// DiscardFollowers discards each unended follower whose group ahead can no longer merge as it was
-// tested: one that was discarded, or that ended with a verdict other than passed or lands. It
+// groupAheadFellSQL holds while group ahead a can no longer merge as its follower tested it: it was
+// discarded, it ended with a verdict other than passed or lands, or it passed and ended without
+// landing (stage and drain end a passed staging at once, unmerged). A group ahead that is running,
+// landing or landed stands.
+const groupAheadFellSQL = `(a.discarded_at is not null or (a.verdict is not null and a.verdict not in ('passed','lands'))
+ or (a.ended_at is not null and a.ended_mode is distinct from 'land'))`
+
+// DiscardFollowers discards each unended follower whose group ahead fell (groupAheadFellSQL). It
 // repeats until no follower changes, so a discard reaches the whole dependent suffix, and answers
-// how many it discarded. The discard revokes the follower's tested-tree authority and names the
-// group ahead and its run. A follower whose run may still be going keeps its chain slot, unended,
-// until EndDiscardedStaging; one with no push sent, a judged result or a completed run ends at once.
+// how many it discarded. The discard revokes the follower's tested-tree authority, names the group
+// ahead and its run, and tells each member so. A follower whose run may still be going keeps its
+// chain slot, unended, until EndDiscardedStaging; one with no push sent, a judged result or a
+// completed run ends at once.
 func (s *Store) DiscardFollowers(ctx context.Context, repo string) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -28,11 +35,10 @@ func (s *Store) DiscardFollowers(ctx context.Context, repo string) (int, error) 
 	discarded := 0
 	for {
 		rows, err := tx.Query(ctx, `select f.id,'the group ahead, staging '||a.id||', '||
- case when a.discarded_at is not null then 'was discarded' else 'ended '||a.verdict end||
+ case when a.discarded_at is not null then 'was discarded' when a.verdict in ('passed','lands') then 'passed and ended in '||a.ended_mode||' mode without landing' else 'ended '||a.verdict end||
  coalesce(' after run '||(select p.run from merge_bot_staging_pushes p where p.repo=a.repo and p.staging=a.id and p.run is not null order by p.n desc limit 1),'')
  from merge_bot_stagings f join merge_bot_stagings a on a.repo=f.repo and a.id=f.ahead
- where f.repo=$1 and f.ended_at is null and f.discarded_at is null
- and (a.discarded_at is not null or (a.verdict is not null and a.verdict not in ('passed','lands')))
+ where f.repo=$1 and f.ended_at is null and f.discarded_at is null and `+groupAheadFellSQL+`
  order by f.started_at,f.id for update of f`, repo)
 		if err != nil {
 			return 0, err
@@ -94,11 +100,20 @@ func (s *Store) DiscardFollower(ctx context.Context, repo string, id uuid.UUID, 
 	return true, nil
 }
 
-// discardFollowerTx revokes follower id's tested-tree authority and ends it unless its run may
-// still be going: a follower with no push sent, a judged result or a completed run ends at once.
-// It is called with the row locked for update.
+// discardFollowerTx revokes follower id's tested-tree authority, records for each member a
+// departure with the reason discarded, the group ahead's latest run and reason, which blames no
+// member and only tells it, and ends the follower unless its run may still be going: a follower
+// with no push sent, a judged result or a completed run ends at once. It is called with the row
+// locked for update.
 func discardFollowerTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, reason string) error {
 	if err := revokeStagingTx(ctx, tx, repo, id, reason); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+ select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),$3,
+ coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.ahead and p.run is not null order by p.n desc limit 1),0),$4
+ from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) m
+ where s.repo=$1 and s.id=$2 on conflict do nothing`, repo, id, mergebot.LeftDiscarded, reason); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp(),verdict=$3
