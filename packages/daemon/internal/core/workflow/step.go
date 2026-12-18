@@ -384,6 +384,13 @@ func returnPlace(t Task, returnTo int64) int64 {
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
 // acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	st.enterFresh(t, movedBack, carried, reason, ended, false)
+}
+
+// enterFresh is enter whose start is fresh where fresh (Owe.Fresh): the retry of a step no run has
+// entered owes the step's start as enter does, in a session of its own where the retry asks for one
+// (retryJudge). Every move enters with fresh false.
+func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
 	if st.holdsStart(t, movedBack, carried, ended) {
 		st.rememberHeldRetroAgent(t.ID)
@@ -405,11 +412,11 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
 		st.tellEnded(ended)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, false)
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
 }
 
 // enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the

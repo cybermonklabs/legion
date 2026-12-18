@@ -232,9 +232,8 @@ func ownHeadReturn(o workflow.Owe) bool {
 
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
-// place the task stood at (o.Failed.Place); for a move back (the core's backward, movedBack), which
-// no step reported, no row either, since the move's reason is what its start tells and its post
-// names; else the row of o's report (handoffOf).
+// place the task stood at (o.Failed.Place); for a start no step reported (unreported) no row either;
+// else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -242,16 +241,18 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
 	}
-	if movedBackUnreported(o) {
+	if unreported(o) {
 		return record.PhaseRow{Issue: on.issue.Key}, "", nil
 	}
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
-// movedBackUnreported says whether o is the start of a move back no step reported (the core's
-// backward): moved back, with no report and no failed input.
-func movedBackUnreported(o workflow.Owe) bool {
-	return o.MovedBack && o.Report == (workflow.Handoff{}) && o.Failed.Input == ""
+// unreported says whether o is a start no step's report precedes: no report and no failed input.
+// The core owes such a start for a move back (its backward, whose reason the start tells and its
+// post names) and for the retry of a step no run has entered (its retry, entered as a move's entry
+// is), and no row is the report it follows.
+func unreported(o workflow.Owe) bool {
+	return o.Report == (workflow.Handoff{}) && o.Failed.Input == ""
 }
 
 // start is an owed task's start a move queued: the owe_task effect, its task and place as the

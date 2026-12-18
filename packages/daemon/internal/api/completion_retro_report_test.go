@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -295,14 +294,14 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			name = "held from merging"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, engine, _ := newEntryHarness(t)
+			h, _, _ := newEntryHarness(t)
 			worker, run := newRetroBesideMergeClaim(t, h)
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{
-					Issue: worker.issue, Role: claim.RoleMerger, Reason: "the merger's process died",
-				})
+				// The merger's failed claim held the issue as an earlier release held it
+				// (heldByFailure; no release makes this hold now, INFRA-3570 S6).
+				heldByFailure(t, h, worker.issue, phase.Merging)
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("issue after the merger's claim failed = %+v, want held from merging", issue)

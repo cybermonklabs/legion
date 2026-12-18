@@ -401,11 +401,13 @@ const (
 	restartRehold
 	restartReowe
 	restartResend
+	restartEnter
 )
 
 // restart is what a retry or a lost worker decides: a refusal, which changes nothing; nothing; the
-// start of the task at ti held again from since as start; or owe, the entry its step stands on, owed
-// with its open, or re-sent where the core owes it already.
+// start of the task at ti held again from since as start; owe, the entry its step stands on, owed
+// with its open, or re-sent where the core owes it already; or the start of the task at ti's step
+// entered as a move enters it, fresh where fresh, where no run of that step was ever entered.
 type restart struct {
 	kind    restartKind
 	refusal Refusal
@@ -413,6 +415,8 @@ type restart struct {
 	start   Owe
 	since   core.Time
 	owe     Owe
+	fresh   bool
+	reason  string
 }
 
 func restartRefusal(status int64, code, words string) restart {
@@ -440,6 +444,8 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 		o := r.owe
 		o.Resent = true
 		st.emit(Effect{Kind: EffectOweEntry, Owe: o})
+	case restartEnter:
+		st.enterFresh(taskAtIndex(s.Tasks, r.ti), false, Handoff{}, r.reason, Notice{}, r.fresh)
 	}
 	return st.s, st.effects
 }
@@ -483,8 +489,11 @@ func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
 // changes nothing. A task that runs free at its step has the entry its step stands on owed again to
 // the step's worker, raising no entry: re-sent where the core owes it already, so one owe stands for
 // it, else owed with its open, fresh where the retry asks for a fresh session (Owe.Fresh, which the
-// sessions core reads at the start). A task that waits for its join or its attestation, or whose step
-// no run has entered, is refused.
+// sessions core reads at the start). Where no run of that step was ever entered (a store from before
+// runs), the retry owes the step's start as a move's entry does (enterFresh: a new entry, its owe
+// with its open, fresh as the retry asks), as the engine's restart of the phase did (LEGION's
+// decision of 2026-12-18 08:56Z, INFRA-3570 S6). A task that waits for its join or its attestation
+// is refused.
 func retryJudge(s State, at core.Time, r Retry) restart {
 	ti := retryScope(s, r)
 	t := taskAtIndex(s.Tasks, ti)
@@ -511,8 +520,11 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 		return restart{kind: restartRehold, ti: ti, start: start, since: since}
 	}
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
-	if !runsFreeAt(s.Tasks, t.ID, t.At) || !ran || run.Entry == 0 {
+	if !runsFreeAt(s.Tasks, t.ID, t.At) {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
+	}
+	if !ran || run.Entry == 0 {
+		return restart{kind: restartEnter, ti: ti, fresh: r.Fresh, reason: r.Reason}
 	}
 	if owes(s.Owed, worker, run) {
 		return restart{kind: restartResend, owe: retryOwe(s, t, step, r)}

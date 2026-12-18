@@ -256,6 +256,29 @@ func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
 	}
 }
 
+// A retry of a step no run of which was ever entered (a store from before runs) owes the step's
+// start as a move's entry does: a new entry, its owe with its open, fresh as the retry asks, as the
+// engine's restart of the phase did (api's TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait;
+// LEGION's decision of 2026-12-18 08:56Z). The refusal of today's copy, PHASE_NOT_RESTARTED with
+// "does not work", is the fault.
+func TestStepRetryOfAStepNoRunEnteredOwesItsStart(t *testing.T) {
+	t.Parallel()
+	for _, fresh := range []bool{false, true} {
+		s := s6At(3)
+		s.Runs = s.Runs[:2]
+		next, effects := retryAt(s, Retry{Role: Tester, Claim: "t", Reason: "again", Fresh: fresh})
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweTask, EffectOpen}) {
+			t.Fatalf("the retry of a step no run entered (fresh %t) emitted %v, want owe_task and open", fresh, got)
+		}
+		if o := effects[0].Owe; o.Entry != 1 || o.Fresh != fresh || o.Role != Tester || o.Place != 3 {
+			t.Errorf("the retry owes %+v, want the tester's step 3 at a new entry 1, fresh %t", o, fresh)
+		}
+		if run, ok := entryRun(next.Runs, "a", 3, Tester); !ok || run.Entry != 1 {
+			t.Errorf("the tester's run after the retry = %+v (%t), want entry 1 entered", run, ok)
+		}
+	}
+}
+
 // The list of a task's steps writes each step as its plan does, role:key where the step has a key
 // and the role alone where it has none (plan.Words): task a, standing at place 5, past its line, is
 // refused a move that names a step, in a list that writes the checker's key k where the plan keys
