@@ -174,7 +174,13 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	ArtifactNotFound     = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
+	// ArtifactNotFound also answers a caller that cannot see a document's project (access.Resolve),
+	// as do IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
+	// project's key, built from the caller's own spelling of the path; the handler does not run
+	// (withinSeenDocument, missingDocumentAnswer, hiddenDocumentRefs in api's document_project.go).
+	// A short id that only such items carry answers as one that names none, and no candidates list
+	// names an item of a project the caller cannot see.
+	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
 	// ArtifactNotUntouched refuses the removal of a document that holds something or that
 	// something names, of the issue's spec, of a document that plays a role and of an artifact that
 	// is no document, saying which (removeArtifact).
@@ -358,11 +364,20 @@ var (
 	InvalidAsk      = both("INVALID_ASK", http.StatusBadRequest)
 	// InvalidAskBlock refuses ask content that violates the document's ask-block rules, on
 	// a new document or a replacement, including a replacement that repairs [DocSchema].
-	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	// InvalidCheckBranches refuses a document write that adds or changes a check's branches
+	// attribute, where the block schema lets it, to an empty list or one with an invalid entry: a
+	// literal Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository
+	// name, the repository's name not ending in .git in any letter case, entries separated by
+	// whitespace. The error names the block and, if present, the invalid name. Until a build serves
+	// block schema version 19, branches' creatable_since, a write that adds branches to a document
+	// that does not already hold it is refused earlier as INVALID_MARKDOWN (an element this build
+	// cannot create yet), and a markdown round trip without new_document is judged as a replacement
+	// over a document that already holds what the text holds.
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
