@@ -103,8 +103,11 @@ func removeFirstMessageTester(t *testing.T, r *rig, issue string) {
 		version.Version++
 		version.ArtifactID = "plan-without-tester"
 		version.GivenAt = time.Now()
-		tasks := plan.Tasks
-		tasks[0].PlanVersion = version.Version
+		// A version gives each task waiting with its given fields alone; the store keeps where a task
+		// an earlier version gave stands (record.Store.PutPlan).
+		given := plan.Tasks[0]
+		tasks := []record.PlanTask{{Issue: given.Issue, Generation: given.Generation, Task: given.Task, PlanVersion: version.Version,
+			BlockText: given.BlockText, Needs: given.Needs, Merges: given.Merges, StepsByDefault: given.StepsByDefault, State: record.TaskWaiting}}
 		var steps []record.PlanStep
 		for _, step := range plan.Steps[tasks[0].Task] {
 			if step.Role == string(claim.RoleTester) {

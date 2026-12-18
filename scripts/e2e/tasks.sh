@@ -224,12 +224,13 @@ control_edit() {
   edit_file='' edit_function='' edit_old='' edit_new=''
   case "$1" in
     joined-needs-attested)
-      # workflow's needsDone, which startReady asks before it starts a waiting task: a need counts
-      # only once it is done, as under the rules before task attestations, not at the pass of its
-      # own steps, so c, whose attestation alone makes a and b done, never starts.
-      edit_file=packages/daemon/internal/workflow/tasks.go edit_function=needsDone
-      edit_old=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {'
-      edit_new=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {'
+      # record's UnfinishedNeed, which the store's one write of a start (Postgres.StartTask) asks
+      # before it starts a waiting task: a need counts only once it is done, as under the rules
+      # before task attestations, not at the pass of its own steps, so c, whose attestation alone
+      # makes a and b done, never starts.
+      edit_file=packages/daemon/internal/record/plan.go edit_function=UnfinishedNeed
+      edit_old=$'\t\tif row, ok := p.TaskOf(need); !ok || row.State != TaskDone && !(p.TaskAttestations && row.State == TaskPassed) {'
+      edit_new=$'\t\tif row, ok := p.TaskOf(need); !ok || row.State != TaskDone {'
       ;;
     joined-return-both)
       # workflow's returnAttested, the return of the inputs a failed step of a task that attests
@@ -276,10 +277,11 @@ control_edit() {
       ;;
     joined-merge-never)
       # workflow's mergeAttested, the gate of the move of the task that merges into merging: it
-      # asks that task to be done too, which it is not before it merges, so the gate never opens.
+      # asks that task to be done too, as it asks each other task, which it is not before it
+      # merges, so the gate never opens.
       edit_file=packages/daemon/internal/workflow/attestation.go edit_function=mergeAttested
-      edit_old=$'\t\tif task.Task != s.walk.Task && task.State != record.TaskDone {'
-      edit_new=$'\t\tif task.State != record.TaskDone {'
+      edit_old=$'\t\tif other.Task == s.walk.Task {\n\t\t\tcontinue\n\t\t}\n'
+      edit_new=''
       ;;
     joined-retro-start-lost)
       # workflow's handRetroTask, which enqueues the start of a retro of no phase: the owner's
