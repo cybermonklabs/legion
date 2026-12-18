@@ -1,0 +1,313 @@
+package brokertokens_test
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// everyProfile is each profile the package names, in the order the tests ask for them.
+var everyProfile = brokertokens.Profiles
+
+func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
+	t.Helper()
+	client, err := brokertokens.New(brokertokens.Config{
+		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+	})
+	require.NoError(t, err)
+	return client
+}
+
+// Each grant is one request that names its profile alone, from a session the broker made of
+// Dispatch's account's identity token and so serves as dispatch-writer; one session serves them all.
+func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	client := newClient(t, rig)
+	for _, profile := range everyProfile {
+		grant, err := client.Grant(t.Context(), profile)
+		require.NoError(t, err)
+		require.Equal(t, profile, grant.Profile)
+		require.True(t, strings.HasPrefix(grant.Placeholder, "agent-secrets-placeholder-"), "the grant's value is the broker's placeholder")
+	}
+	requests := rig.Requests()
+	require.Len(t, requests, len(everyProfile))
+	for i, request := range requests {
+		require.Equal(t, []string{everyProfile[i]}, request.Profiles)
+		require.Equal(t, accountsessiontest.WriterService, request.Service)
+		require.Equal(t, requests[0].Enrollment, request.Enrollment)
+	}
+	require.Equal(t, 1, rig.Trades())
+}
+
+// The controls: the same client refused by every path that is not dispatch-writer's session
+// granted the profile.
+func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		setup func(rig *accountsessiontest.Rig)
+		want  string
+	}{
+		{"an account the broker maps to another service", func(rig *accountsessiontest.Rig) {
+			rig.MapAccount(brokertokens.Account, "box")
+		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
+		{"an account the broker lists under no service", func(rig *accountsessiontest.Rig) {
+			rig.MapAccount(brokertokens.Account, "")
+		}, "no entry lists the Google account " + brokertokens.Account},
+		{"a profile the broker refuses", func(rig *accountsessiontest.Rig) {
+			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_LAND, "requester-not-listed")
+		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := accountsessiontest.NewRig(t, brokertokens.Account)
+			row.setup(rig)
+			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
+			require.ErrorContains(t, err, row.want)
+			require.ErrorContains(t, err, brokertokens.GITHUB_MERGE_BOT_LAND)
+		})
+	}
+}
+
+// A session the broker no longer holds is registered again, once, under a new key; while it
+// holds it, no second trade is made.
+func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	client := newClient(t, rig)
+	_, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	client.ForgetGrants()
+	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.Equal(t, 1, rig.Trades(), "a live session is asked again, not registered again")
+	rig.EndSessions()
+	client.ForgetGrants()
+	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.Equal(t, 2, rig.Trades())
+	requests := rig.Requests()
+	require.NotEqual(t, requests[0].Enrollment, requests[len(requests)-1].Enrollment)
+}
+
+// A grant held from a session the broker ended is dropped once another profile's grant registers
+// a new session, so the next Grant of it asks the new session rather than answering with a grant
+// that ended with the old one.
+func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	client := newClient(t, rig)
+	stage, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	held, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.Equal(t, stage.Placeholder, held.Placeholder, "a held grant answers again")
+	rig.EndSessions()
+	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
+	require.NoError(t, err)
+	again, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.NotEqual(t, stage.Placeholder, again.Placeholder, "the grant of the ended session was dropped")
+	require.Equal(t, brokertokens.GITHUB_MERGE_BOT_STAGE, rig.PlaceholderProfile(again.Placeholder))
+	requests := rig.Requests()
+	require.Len(t, requests, 3)
+	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment)
+	require.Equal(t, requests[1].Enrollment, requests[2].Enrollment, "the dropped profile is asked on the new session")
+}
+
+// The probe reads the repository through the proxy once with each profile's own token; a profile
+// the broker refuses is the one failure it answers, and a call with no grant is sent nowhere.
+func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig.GitHub("api.github.test")
+	rig.Refuse(brokertokens.GITHUB_DISPATCH_CHECKS, "requester-not-listed")
+	client := newClient(t, rig)
+	failed := client.Probe(t.Context(), "https://api.github.test", []string{"cybermonklabs/legion"}, everyProfile[:5])
+	require.Len(t, failed, 1)
+	require.ErrorContains(t, failed[brokertokens.GITHUB_DISPATCH_CHECKS], "requester-not-listed")
+	var read []string
+	for _, r := range rig.Reads() {
+		require.Equal(t, "cybermonklabs/legion", r.Repo)
+		read = append(read, r.Profile)
+	}
+	require.Equal(t, everyProfile[:4], read)
+	for _, seen := range rig.Seen() {
+		require.Equal(t, "api.github.test", seen.Host)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.test/repos/cybermonklabs/legion", nil)
+	require.NoError(t, err)
+	_, err = client.HTTPClient().Do(req)
+	require.ErrorContains(t, err, "carries no grant")
+}
+
+// The client speaks HTTP/1.1 alone: an HTTP/2 connection is pooled by its target host and taken
+// before the transport chooses the proxy, so a call under another grant, or under none, would ride
+// the first grant's tunnel.
+func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	transport, ok := newClient(t, rig).HTTPClient().Transport.(*http.Transport)
+	require.True(t, ok, "the client's transport is an *http.Transport")
+	require.NotNil(t, transport.Protocols)
+	require.True(t, transport.Protocols.HTTP1(), "HTTP/1.1")
+	require.False(t, transport.Protocols.HTTP2(), "no HTTP/2")
+	require.False(t, transport.Protocols.UnencryptedHTTP2(), "no unencrypted HTTP/2")
+}
+
+// A git push to a local origin goes through the proxy with the placeholder: the conflict worker,
+// given the grant's proxy and the airlock authority, fetches a member and pushes its staging through
+// the proxy, which swaps the placeholder for the token, and the origin sees the token alone. Without
+// the proxy, or trusting another authority, nothing reaches the origin.
+func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	origin := newHTTPOrigin(t, rig)
+	grant, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "https://github.test", 2))
+	t.Cleanup(worker.Close)
+	stage := conflicts.NewClient(worker.URL, worker.Client())
+	// request is the staging of the origin's one member on its base, pushed to the nth ref where
+	// expect, the staging commit, is set.
+	request := func(n int, proxy *conflicts.Proxy, expect string) conflicts.StageRequest {
+		return conflicts.StageRequest{
+			Repo: "o/r", Token: grant.Placeholder, Base: origin.head, Members: []conflicts.StageMember{{Number: 1, Head: origin.member}},
+			Push: expect != "", ExpectSHA: expect, Proxy: proxy,
+			Ref: "automation/merge-bot/0190d1a4-9c2b-7def-8abc-0123456789ab/" + string(rune('0'+n)),
+		}
+	}
+	airlock := &conflicts.Proxy{URL: grant.ProxyURL(), CA: string(grant.CAPEM())}
+	built, err := stage.Stage(t.Context(), request(1, airlock, ""))
+	require.NoError(t, err)
+	require.Nil(t, built.Conflict)
+	answer, err := stage.Stage(t.Context(), request(1, airlock, built.SHA))
+	require.NoError(t, err)
+	require.True(t, answer.Pushed)
+	require.Equal(t, built.SHA, origin.ref("automation/merge-bot/0190d1a4-9c2b-7def-8abc-0123456789ab/1"))
+	var pushed bool
+	for _, seen := range rig.Seen() {
+		require.Equal(t, brokertokens.GITHUB_MERGE_BOT_STAGE, seen.Profile)
+		pushed = pushed || seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/git-receive-pack")
+	}
+	require.True(t, pushed, "the push went through the proxy")
+	require.NotEmpty(t, origin.passwords())
+	for _, password := range origin.passwords() {
+		require.Equal(t, brokertokens.GITHUB_MERGE_BOT_STAGE, rig.TokenProfile(password), "the origin sees the profile's token, never the placeholder")
+	}
+
+	before := len(origin.passwords())
+	_, err = stage.Stage(t.Context(), request(2, nil, built.SHA))
+	require.Error(t, err, "a push with the placeholder and no proxy")
+	_, err = stage.Stage(t.Context(), request(3, &conflicts.Proxy{URL: grant.ProxyURL(), CA: otherAuthority(t)}, built.SHA))
+	require.Error(t, err, "a push that trusts another authority than the proxy's")
+	require.Len(t, origin.passwords(), before, "neither control reached the origin")
+	require.Empty(t, origin.ref("automation/merge-bot/0190d1a4-9c2b-7def-8abc-0123456789ab/3"))
+}
+
+// httpOrigin is a bare repository o/r served by git http-backend at github.test behind the rig's
+// proxy, which admits a call carrying a token the broker issued for the staging profile alone. Its
+// main is at head, and its branch feature holds one member commit, member, on head.
+type httpOrigin struct {
+	bare, head, member string
+
+	mu   sync.Mutex
+	seen []string
+}
+
+func (o *httpOrigin) passwords() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.seen)
+}
+
+// ref is the commit the origin's branch ref names, "" for none.
+func (o *httpOrigin) ref(ref string) string {
+	out, err := gitCommand(o.bare, "rev-parse", "--verify", "--quiet", "refs/heads/"+ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
+	t.Helper()
+	root := t.TempDir()
+	o := &httpOrigin{bare: filepath.Join(root, "o", "r.git")}
+	work := t.TempDir()
+	mustGit(t, "", "init", "--quiet", "--bare", "--initial-branch=main", o.bare)
+	for _, setting := range [][2]string{{"http.receivepack", "true"}, {"uploadpack.allowFilter", "true"}, {"uploadpack.allowAnySHA1InWant", "true"}} {
+		mustGit(t, o.bare, "config", setting[0], setting[1])
+	}
+	mustGit(t, work, "init", "--quiet", "--initial-branch=main")
+	require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("origin\n"), 0o600))
+	mustGit(t, work, "add", "README")
+	mustGit(t, work, "commit", "--quiet", "-m", "origin")
+	mustGit(t, work, "push", "--quiet", o.bare, "main")
+	o.head = strings.TrimSpace(mustGit(t, work, "rev-parse", "HEAD"))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "member"), []byte("member\n"), 0o600))
+	mustGit(t, work, "add", "member")
+	mustGit(t, work, "commit", "--quiet", "-m", "member")
+	mustGit(t, work, "push", "--quiet", o.bare, "HEAD:refs/heads/feature")
+	o.member = strings.TrimSpace(mustGit(t, work, "rev-parse", "HEAD"))
+	execPath := strings.TrimSpace(mustGit(t, "", "--exec-path"))
+	backend := &cgi.Handler{Path: filepath.Join(execPath, "git-http-backend"), Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}}
+	rig.Upstream("github.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, ok := r.BasicAuth()
+		if !ok || rig.TokenProfile(password) != brokertokens.GITHUB_MERGE_BOT_STAGE {
+			w.Header().Set("WWW-Authenticate", `Basic realm="github"`)
+			http.Error(w, "Bad credentials", http.StatusUnauthorized)
+			return
+		}
+		o.mu.Lock()
+		o.seen = append(o.seen, password)
+		o.mu.Unlock()
+		backend.ServeHTTP(w, r)
+	}))
+	return o
+}
+
+// gitCommand is git in dir with no configuration but its own.
+func gitCommand(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com"}
+	return cmd
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitCommand(dir, args...).CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return string(out)
+}
+
+// otherAuthority is the PEM certificate of an authority the proxy's certificates do not chain to.
+func otherAuthority(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "another authority"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
