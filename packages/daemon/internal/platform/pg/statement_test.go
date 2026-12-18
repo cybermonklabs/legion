@@ -308,3 +308,62 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		t.Error("LockEach accepted a key without a registered per-row statement")
 	}
 }
+
+// Only treelock takes a tree key or the project barrier, through the tree_locks migration's
+// functions (treelock.Take), in a transaction the runner opened. A Lock statement of either key is
+// refused before anything is sent, from any typed transaction: one that sent it would hold the
+// barrier with no fact gate and no runner to run it again exclusive.
+func TestALockStatementRefusesTheTreeKeyAndTheBarrier(t *testing.T) {
+	t.Parallel()
+	// The transaction counts in facts, as every transaction that takes the project barrier does,
+	// so the key is the only reason it could be refused.
+	ctx := Track(context.Background(), ClassFacts)
+	pool, sent := tracedPool(t, "legion_pg_lock_barrier")
+	held := func(ctx context.Context, tx Tx) int {
+		var n int
+		if err := tx.QueryRow(ctx, Observe("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		for _, c := range []struct {
+			name string
+			s    Statement
+		}{
+			{"the tree key", Lock(KeyTree, "LEGION-1")},
+			{"the barrier", Lock(KeyBarrier, "LEGION")},
+		} {
+			_, err := tx.Exec(ctx, c.s)
+			switch {
+			case err == nil:
+				t.Errorf("%s: Exec sent it, want a refusal", c.name)
+			case errors.Is(err, ErrUnknownKey):
+				t.Errorf("%s: Exec = %v, want the refusal of a registry key only treelock takes", c.name, err)
+			}
+		}
+		if n := held(ctx, tx); n != 0 {
+			t.Fatalf("advisory locks held after the refusals = %d, want 0", n)
+		}
+		// Control: a transaction key of the registry is sent in the same transaction and takes its
+		// lock, so the refusals above are what kept the two keys from the server.
+		if _, err := tx.Exec(ctx, Lock(KeyIntakeGiveUpNotice, "LEGION")); err != nil {
+			t.Fatalf("Lock(KeyIntakeGiveUpNotice): %v", err)
+		}
+		if n := held(ctx, tx); n != 1 {
+			t.Fatalf("advisory locks held after the control = %d, want 1", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Pool.Write: %v", err)
+	}
+	for _, key := range []Key{KeyTree, KeyBarrier} {
+		if got := sent.with(key.namespace); len(got) != 0 {
+			t.Errorf("a statement in the %s key's namespace %s was sent: %q", key.Name(), key.namespace, got)
+		}
+	}
+	if got := sent.with("pg_advisory"); !slices.Equal(got, []string{takeGiveUp}) {
+		t.Fatalf("lock statements sent = %q, want the control's text alone %q", got, []string{takeGiveUp})
+	}
+}
