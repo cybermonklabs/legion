@@ -563,8 +563,9 @@ const ROWS: Row[] = [
   {
     name: "stop-before-read-start",
     check: "c-held-status-view",
-    procedure: "S5d-start: F starts before the drop and the bridge dies before F's take is durable",
-    hooks: "no: Claude Code is frozen from before F's handoff to 0.5 s after the press",
+    procedure:
+      "S5d-start: F started when the Stop comes, and the bridge dies before F's take is durable",
+    hooks: "no: F's answer is held at the stand-in, and Claude Code is frozen across the press",
     run: stopBeforeReadStart,
   },
   {

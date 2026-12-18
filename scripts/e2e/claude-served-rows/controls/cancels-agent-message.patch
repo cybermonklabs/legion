@@ -1,10 +1,11 @@
 diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
 --- a/packages/daemon/internal/claudebridge/stop.go
 +++ b/packages/daemon/internal/claudebridge/stop.go
-@@ -555,5 +555,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
- 				b.log.Printf("stop %s cancels no frame of %s: another frame the bridge handed over is unstarted too, and Claude Code may have coalesced them into one batch", p.requests[0].id, uuid)
+@@ -547,6 +547,8 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
+ 			if b.unstarted(h) && h.stop == nil {
+ 				cancels = append(cancels, uuid)
  			}
-+		} else if b.unstarted(h) && h.stop == nil && unstarted == 1 {
++		} else if b.unstarted(h) && h.stop == nil {
 +			cancels = append(cancels, uuid)
  		}
  		records = append(records, record)

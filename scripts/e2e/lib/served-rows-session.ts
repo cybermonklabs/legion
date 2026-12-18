@@ -307,7 +307,7 @@ export class Session {
 
   /** The frames the bridge of the current generation wrote on its stdout (Oh My Pi's RPC). */
   rpcFrames(): Record<string, unknown>[] {
-    return jsonLines(join(this.evidence, `rpc-${this.generation}.jsonl`));
+    return jsonLines(join(this.evidence, `rpc-${this.id.slice(0, 8)}-${this.generation}.jsonl`));
   }
 
   /** Copies a pausable shim's reads of the bridge's stdout to `path`, reading nothing while paused. */
@@ -569,7 +569,7 @@ export class Session {
       join(this.evidence, `launch-${this.id.slice(0, 8)}-${generation}.json`),
       `${JSON.stringify({ ...plan.record, bridge: seam ? { binary: "seam", seam: seam.name, rewriteEvery: seam.rewriteEvery ?? null } : { binary: "release" } }, null, 2)}\n`
     );
-    const rpc = join(this.evidence, `rpc-${generation}.jsonl`);
+    const rpc = join(this.evidence, `rpc-${this.id.slice(0, 8)}-${generation}.jsonl`);
     const pausable = this.options.pausableShim === true;
     const child = Bun.spawn(["setsid", ...command], {
       cwd: this.cwd,
