@@ -243,8 +243,12 @@ scratch guard (`scratch_repository.go`) with each token before any write. The re
 ruleset that requires `merge-bot` must be legion's after the cutover (`scratchNoQueueRuleset`):
 `active`, `required_linear_history`, squash as the one merge method,
 `strict_required_status_checks_policy` false and `merge-bot` required from App 5341240 alone,
-with no `merge_queue` rule in it or in any other ruleset. Anything else gives UNKNOWN before any
-write.
+with no `merge_queue` rule in it or in any other ruleset. As for `github-groups`
+(`scratchNoQueueMain`), the bot's token must read `current_user_can_bypass` `never` on that
+ruleset, and the rules GitHub applies to `main` must hold, from it, `required_linear_history`, a
+`pull_request` rule with `squash` alone and `merge-bot` required from App 5341240, with no
+`merge_queue` rule from any ruleset. Anything else gives UNKNOWN before any write, and the record
+keeps the bypass value and `main`'s rules, which the replay judges again.
 
 ```sh
 go run ./cmd/merge-bot-check success-window --repo owner/scratch --record window.json

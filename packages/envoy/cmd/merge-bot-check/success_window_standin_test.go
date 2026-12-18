@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -82,6 +83,13 @@ type windowStandIn struct {
 	rulesets []map[string]any
 	// redirectWrite answers every write with GitHub's 307 to the same path of cybermonklabs/legion.
 	redirectWrite bool
+	// bypass is current_user_can_bypass on each ruleset as the bot's token reads it, left out when
+	// empty; notMain makes every ruleset target something other than main, so GitHub applies none of
+	// their rules to main.
+	bypass  string
+	notMain bool
+	// failMainRules answers the read of main's rules with 502.
+	failMainRules bool
 	// asyncOutcome is what a merge-async call reads once it resolves: merged or failed.
 	asyncOutcome string
 	// asyncFirst resolves a merge-async call as it is made, before the agent's merge of the lower
@@ -140,6 +148,7 @@ func newWindowStandIn(t *testing.T) *windowStandIn {
 			windowAgentToken: {app: queueWriterAppID, slug: windowAppSlug},
 		},
 		rulesets:     []map[string]any{windowStandInRuleset(1)},
+		bypass:       "never",
 		asyncOutcome: "merged",
 		headLag:      1,
 		commits:      map[string]windowStandInCommit{"main-0": {tree: "tree-0"}},
@@ -236,11 +245,34 @@ func (s *windowStandIn) handler() http.HandlerFunc {
 		case strings.HasPrefix(route, "GET /rulesets/"):
 			for _, rules := range s.rulesets {
 				if fmt.Sprint(rules["id"]) == strings.TrimPrefix(path, "/rulesets/") {
-					reply(http.StatusOK, rules)
+					answer := maps.Clone(rules)
+					if s.bypass != "" {
+						answer["current_user_can_bypass"] = s.bypass
+					}
+					reply(http.StatusOK, answer)
 					return
 				}
 			}
 			refuse(http.StatusNotFound, "Not Found")
+		case route == "GET /rules/branches/main":
+			if s.failMainRules {
+				refuse(http.StatusBadGateway, "Server Error")
+				return
+			}
+			// GitHub applies an active ruleset's rules to main when it targets main, each with the
+			// ruleset it comes from.
+			applied := []any{}
+			for _, rules := range s.rulesets {
+				if s.notMain || rules["enforcement"] != "active" {
+					continue
+				}
+				for _, rule := range rules["rules"].([]any) {
+					rule := maps.Clone(rule.(map[string]any))
+					rule["ruleset_source_type"], rule["ruleset_source"], rule["ruleset_id"] = "Repository", "acme/spike", rules["id"]
+					applied = append(applied, rule)
+				}
+			}
+			reply(http.StatusOK, applied)
 		case route == "GET /git/ref/heads/main":
 			reply(http.StatusOK, map[string]any{"object": map[string]string{"sha": s.refs["main"]}})
 		case strings.HasPrefix(route, "GET /git/commits/"):

@@ -506,6 +506,11 @@ type successWindowRecord struct {
 	// Fault names the fault the live run planted, empty for the measurement itself.
 	Fault   string  `json:"fault,omitempty"`
 	Ruleset ruleset `json:"ruleset"`
+	// RulesetBypass is current_user_can_bypass on Ruleset as the bot's token reads it, empty when
+	// unread. MainRules are the rules GitHub applies to main, nil when unread: they show whether
+	// Ruleset holds main at all.
+	RulesetBypass string        `json:"current_user_can_bypass"`
+	MainRules     *[]branchRule `json:"main_rules"`
 	// BotApp is the App GitHub named for the bot's identity check run; nil means unread.
 	BotApp     *windowApp   `json:"bot_app"`
 	Agent      *windowAgent `json:"agent"`

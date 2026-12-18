@@ -125,6 +125,19 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			params.RequiredChecks = append(params.RequiredChecks, requiredCheck{Context: "pr-title"})
 		}},
 
+		// The ruleset's hold on main, read again on replay with checkNoQueueMain.
+		{name: "a token that may always bypass", plant: func(r *successWindowRecord) { r.RulesetBypass = "always" }, says: `reads current_user_can_bypass "always" on ruleset 1, not "never"`},
+		{name: "a bypass the token did not read", plant: func(r *successWindowRecord) { r.RulesetBypass = "" }, says: `reads current_user_can_bypass "" on ruleset 1`},
+		{name: "main's rules unread", plant: func(r *successWindowRecord) { r.MainRules = nil }, says: "the rules GitHub applies to main are unread"},
+		{name: "main's rules from another ruleset", plant: func(r *successWindowRecord) {
+			for i := range *r.MainRules {
+				(*r.MainRules)[i].RulesetID = 4242
+			}
+		}, says: "ruleset 1 does not apply to main as the route needs"},
+		{name: "a merge queue on main from another ruleset", plant: func(r *successWindowRecord) {
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: 777})
+		}, says: "ruleset 777 applies a merge_queue rule to main"},
+
 		// Main runs through the cases, moved only by the run's own merges.
 		{name: "main before a case unread", plant: func(r *successWindowRecord) { r.NoSuccess.MainBefore = "" }, says: "no-success: main before or after the case is unread"},
 		{name: "main after a case unread", plant: func(r *successWindowRecord) { r.NewHead.MainAfter = "" }, says: "new-head: main before or after the case is unread"},

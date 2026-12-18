@@ -232,6 +232,10 @@ func TestSuccessWindowStandIn(t *testing.T) {
 		{"a strict required-checks rule", func(s *windowStandIn) {
 			s.rule(0, "required_status_checks")["parameters"].(map[string]any)["strict_required_status_checks_policy"] = true
 		}, 0, "strict_required_status_checks_policy is true"},
+		{"a ruleset that does not apply to main", func(s *windowStandIn) { s.notMain = true }, 0, "ruleset 1 does not apply to main as the route needs"},
+		{"a token that may bypass the ruleset", func(s *windowStandIn) { s.bypass = "always" }, 0, `reads current_user_can_bypass "always" on ruleset 1, not "never"`},
+		{"a bypass the token cannot read", func(s *windowStandIn) { s.bypass = "" }, 0, `reads current_user_can_bypass "" on ruleset 1`},
+		{"main's rules unreadable", func(s *windowStandIn) { s.failMainRules = true }, 0, "rules/branches/main: HTTP 502"},
 		{"no GH_AGENT_TOKEN", func(s *windowStandIn) { s.agent = "" }, 0, "GH_AGENT_TOKEN"},
 		{"GH_TOKEN of another App", func(s *windowStandIn) {
 			s.tokens[s.bot] = windowToken{app: 15368, slug: "github-actions", checks: true}

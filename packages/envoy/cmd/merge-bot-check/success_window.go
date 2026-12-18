@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -95,6 +96,12 @@ func collectSuccessWindow(ctx context.Context, bot *apiClient, o options, r *suc
 	var err error
 	if r.Ruleset, err = bot.scratchNoQueueRuleset(ctx, o.repo, checkNoQueueRuleset); err != nil {
 		return err
+	}
+	if r.RulesetBypass, r.MainRules, err = bot.scratchNoQueueMain(ctx, o.repo, r.Ruleset.ID); err != nil {
+		return err
+	}
+	if held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules); len(held.unknown) > 0 {
+		return fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
 	}
 	w := &windowRun{bot: bot, agent: agent, repo: o.repo, fault: r.Fault, r: r}
 	if w.expected, err = w.readMain(ctx); err != nil {

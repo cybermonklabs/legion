@@ -17,6 +17,8 @@ func checkSuccessWindow(r *successWindowRecord, _ options) result {
 	for _, problem := range append(rules.unknown, rules.failures...) {
 		out.unread("the scratch repository's rules are not legion's after the cutover, so the run measures nothing: %s", problem)
 	}
+	held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules)
+	out.unknown = append(out.unknown, held.unknown...)
 	agent := windowIdentities(r, &out)
 	// Main runs through the cases: each begins where the one before left it, and ends at its last
 	// merge's commit, or where it began.
