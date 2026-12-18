@@ -36,33 +36,13 @@ import (
 // do without: 200 ms would refuse a removal behind any room writer that ran longer.
 const artifactRemovalLockWait = 5 * time.Second
 
-// removalRoomHold is the room's lock of a removal whose row passes the refusals the row alone
-// answers (artifactRowIsUntouched), held before its transaction begins after the owner's lock
-// (beginRemovalWrite), in the order the removal takes the two, for at most artifactRemovalLockWait.
-// A removal that row refuses takes no room lock and waits for no room writer. Once the owner is
-// held the hold reads the issue and the row again, as the transaction then reads them under that
-// lock, and a closed issue, a row that now refuses, or a document a database holds marked deleted
-// ends the hold at the owner (store.ErrHoldEnds): the transaction answers each of them before any
-// room wait, as legion-envoy-v36.7.0 answers them before its room lock.
+// Control: the room's hold without its check of the issue and the row once the owner is held, so
+// a closed issue's removal waits for the room before its transaction refuses it.
 func removalRoomHold(artifact model.Artifact) []store.HoldStep {
 	if artifactRowIsUntouched(artifact) != nil || artifact.IssueKey == nil {
 		return nil
 	}
-	key := *artifact.IssueKey
-	return []store.HoldStep{
-		store.HoldKeys().Then(func(ctx context.Context, q store.Queryer) error {
-			if _, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q), readsDeleted); err != nil || !open {
-				return store.ErrHoldEnds
-			}
-			locked, err := scanArtifactOrNotFound(q.QueryRow(ctx, `select `+docs.ArtifactColumns+`
-				from artifacts`+docs.ArtifactDeletionJoin+` where id = $1`, artifact.ID))
-			if err != nil || locked.DeletedAt != nil || artifactRowIsUntouched(locked) != nil {
-				return store.ErrHoldEnds
-			}
-			return nil
-		}),
-		store.HoldKeys(store.RoomKey(artifact.ID)).Within(artifactRemovalLockWait),
-	}
+	return []store.HoldStep{store.HoldKeys(store.RoomKey(artifact.ID)).Within(artifactRemovalLockWait)}
 }
 
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
