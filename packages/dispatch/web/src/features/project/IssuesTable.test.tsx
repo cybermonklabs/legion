@@ -2637,8 +2637,8 @@ const OWN_LAYOUT = {
 // Where the segments with their names are wider than the bar, the bar draws each segment's count
 // alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
 // under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole
-// below `md`, where a phone shows no tooltip, and on one line from `md` up. A project's bar and a
-// bar in a layout of the table's own are one design.
+// below `md`, where a phone shows no tooltip, on lines packed at the legend's top, and on one line
+// from `md` up. A project's bar and a bar in a layout of the table's own are one design.
 for (const [what, layout] of [
   ["a project's bar", undefined],
   ["a bar in a layout of the table's own", OWN_LAYOUT],
@@ -2669,7 +2669,7 @@ for (const [what, layout] of [
     ]);
     expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
     expect(legend?.className.split(" ")).toEqual(
-      expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
+      expect.arrayContaining(["flex-wrap", "content-start", "md:flex-nowrap"])
     );
     for (const item of legend?.children ?? []) {
       const name = item.lastElementChild?.className.split(" ") ?? [];
