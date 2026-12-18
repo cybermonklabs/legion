@@ -102,10 +102,19 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 		t.Fatal(err)
 	}
 	defer func() { _ = detacher.Close(context.Background()) }()
-	detached := make(chan error, 1)
+	// The detach runs on a goroutine of its own. Every way out of the test - a failure before the
+	// detach ends among them - cancels it and waits for that goroutine before the deferred Close
+	// above, since two goroutines on one pgx connection race.
+	detachCtx, cancelDetach := context.WithCancel(ctx)
+	detached, detachDone := make(chan error, 1), make(chan struct{})
 	go func() {
-		_, err := detacher.Exec(ctx, `alter table public.text_trees detach partition public.`+detaching+` concurrently`)
+		defer close(detachDone)
+		_, err := detacher.Exec(detachCtx, `alter table public.text_trees detach partition public.`+detaching+` concurrently`)
 		detached <- err
+	}()
+	defer func() {
+		cancelDetach()
+		<-detachDone
 	}()
 	testwait.Until(t, "the detach's first step to commit", func() (bool, bool) {
 		var pending bool

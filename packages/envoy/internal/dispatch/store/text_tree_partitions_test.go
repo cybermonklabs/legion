@@ -784,8 +784,21 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	if _, err := maintenance.Exec(ctx, `select count(*) from `+toast); err != nil {
 		t.Fatalf("hold %s: %v", toast, err)
 	}
-	timer := time.AfterFunc(held, func() { _ = maintenance.Rollback(context.Background()) })
-	defer timer.Stop()
+	// The rollback runs on the timer's goroutine while the drop waits. The drop returns once the
+	// server has the ROLLBACK, possibly before the goroutine has read its reply, so the test waits
+	// for the goroutine before connectForTest's cleanup closes the connection: two goroutines on one
+	// pgx connection race, and pgconn panics.
+	rolledBack := make(chan struct{})
+	timer := time.AfterFunc(held, func() {
+		defer close(rolledBack)
+		_ = maintenance.Rollback(context.Background())
+	})
+	t.Cleanup(func() {
+		if timer.Stop() {
+			close(rolledBack)
+		}
+		<-rolledBack
+	})
 
 	began := time.Now()
 	dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
