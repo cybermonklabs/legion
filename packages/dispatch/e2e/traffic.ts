@@ -294,7 +294,8 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 }
 
 /** How long nothing may be in flight before a load is counted finished where the page reads out
- *  no query activity: `expectQueriesSettled` on a deployed build, as `e2e:deployed` runs against,
+ *  no query activity: `expectQueriesSettled` on a build made without `DISPATCH_TEST_HOOKS=1` (a
+ *  `dist` built by hand; every build the suite and `e2e:deployed`'s image serve sets it),
  *  and the rows that read a page's quiet themselves (`doc-links.e2e.ts`). It is the recorded
  *  baseline's own window ("between navigation and network idle (nothing in flight for
  *  1500 ms)"). */
@@ -339,8 +340,9 @@ function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
  * content that read draws, or, for a refresh that draws nothing new, the event itself, whose
  * refresh the app owes from then on; `expectNothingLater` runs the timers.
  *
- * The test build (`DISPATCH_TEST_HOOKS=1`, which every build the browser suite serves sets) reads
- * its activity out (`__dispatchQueryActivity`, `main.tsx`); a deployed build does not, and there
+ * The test build (`DISPATCH_TEST_HOOKS=1`, which every build the browser suite serves sets, the
+ * acceptance image of `e2e:deployed` among them) reads its activity out
+ * (`__dispatchQueryActivity`, `main.tsx`); a build made without that switch does not, and there
  * it waits, after `loaded`, until nothing has been in flight for `LOAD_QUIET_MS`. Playwright's own
  * `networkidle` is no stand-in for either: measured on this pod, the same unchanged page counted
  * 39, 35 and 38 requests at it, since its 500 ms of quiet is less than a read waiting on another
@@ -408,8 +410,8 @@ async function untilSettled(page: Page, traffic: ApiRequests): Promise<void> {
  * timers, and returns once a run of `LOAD_QUIET_MS` of page time started nothing: the window the
  * quiet window gave a load's timers, in the page's own time. It requires the page clock that
  * `watchLoad` installs before the load, and fails without it, since a timer the browser owns
- * cannot be run forward. On a deployed build, which reads out no activity, the quiet window
- * covers the same timers in real time, and the clock is not run.
+ * cannot be run forward. On a build made without `DISPATCH_TEST_HOOKS=1`, which reads out no
+ * activity, the quiet window covers the same timers in real time, and the clock is not run.
  */
 export async function expectNothingLater(
   page: Page,

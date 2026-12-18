@@ -403,12 +403,15 @@ fake Envoy, so restart the command to reseed it. `bun run build:web` while it ru
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
 the container, its anonymous data volume and every database in it.
 
-## Acceptance run against the deployed image
+## Acceptance run against an image built from this tree
 
 The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from this tree and runs
-it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
-the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
-disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
+it for Playwright with its own Postgres volume and database. Its web build is the test build: the
+Compose file passes `DISPATCH_TEST_HOOKS=1` as a build argument, so the browser rows read the
+page's query activity as they do locally; a production image is built without it. It signs
+`alice` and `bob` in through the dev sign-in route, as the local harness does. It also uses an
+acceptance-only agent token, disabled NATS, and a private loopback fake Envoy with no token.
+`FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,

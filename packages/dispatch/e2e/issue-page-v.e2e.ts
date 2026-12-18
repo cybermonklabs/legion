@@ -87,12 +87,7 @@ import {
   verificationUnreadable,
 } from "./issue-page-v";
 import { expect, type Request, type Route, test } from "./test";
-import {
-  expectNothingLater,
-  expectQueriesSettled,
-  watchApiRequests,
-  watchLoad,
-} from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
 /**
  * The rows of the new issue page's Verification view, read on the real stack. Each row turns the
@@ -870,9 +865,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     );
     // A request a timer of the view starts after `t k` is one the switch sent, so the wait runs
     // the page's timers before the check reads what was sent.
-    await expectNothingLater(page, traffic, () =>
-      expect(verificationIssueRow(page)).toBeFocused()
-    );
+    await expectNothingLater(page, traffic, () => expect(verificationIssueRow(page)).toBeFocused());
     // An existing states request may recur on the poller's cadence; only new requests belong
     // to the view switch.
     const statesReads = traffic.requests.filter(
