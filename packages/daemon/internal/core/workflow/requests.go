@@ -168,14 +168,14 @@ func backwardReturnRefusal(issue string, t Task, stands Phase, n int64) string {
 		var roles []string
 		for i, step := range t.Line {
 			if isStepPlace(t, int64(i)+1) {
-				roles = append(roles, step.Role)
+				roles = append(roles, stepWord(step))
 			}
 		}
 		return backwardReturnNoStepWords(n, t.ID, issue, stands, strings.Join(roles, " "))
 	}
 	site := t.At
 	here, _ := stepAt(t, site)
-	sent := fmt.Sprintf("step %d (%s)", site, here.Role)
+	sent := fmt.Sprintf("step %d (%s)", site, stepWord(here))
 	switch here.Phase {
 	case Retro:
 		sent = "retro"
@@ -188,7 +188,7 @@ func backwardReturnRefusal(issue string, t Task, stands Phase, n int64) string {
 	}
 	if n >= site {
 		named, _ := stepAt(t, n)
-		return backwardReturnNotBeforeWords(n, named.Role, t.ID, issue, sent)
+		return backwardReturnNotBeforeWords(n, stepWord(named), t.ID, issue, sent)
 	}
 	return ""
 }
@@ -260,7 +260,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	case len(two) == 2 && len(roles) > 0:
 		first, _ := stepAt(t, two[0])
 		last, _ := stepAt(t, two[1])
-		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], first.Role, two[1], last.Role, stands, theRoles(roles)))
+		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], stepWord(first), two[1], stepWord(last), stands, theRoles(roles)))
 	case target == 0 && len(two) != 2:
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardUnservedWords(stands, b.To, b.Role, s.Issue))
 	case !slices.Contains(roles, b.Role):
@@ -308,7 +308,7 @@ func backwardJudge(s State, b Backward) backwardJudged {
 			return backwardRefused(409, "BACKWARD_REFUSED", backwardReturnRefusal(s.Issue, t, stands, b.ReturnTo))
 		}
 		if named, _ := stepAt(t, b.ReturnTo); named.Phase != b.To {
-			return backwardRefused(409, "BACKWARD_REFUSED", backwardReturnPhaseWords(b.ReturnTo, b.ReturnTo, named.Role, t.ID, named.Phase, b.To))
+			return backwardRefused(409, "BACKWARD_REFUSED", backwardReturnPhaseWords(b.ReturnTo, b.ReturnTo, stepWord(named), t.ID, named.Phase, b.To))
 		}
 		return backwardGuard(s, b, ti, b.ReturnTo, nil)
 	}

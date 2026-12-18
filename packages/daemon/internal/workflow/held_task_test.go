@@ -51,24 +51,24 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// A failed claim holds the task of its agent's step and no other: task a implements and task b is
-// at its review, each step its own agent's, and c, which needs both, waits; b took a branch
-// of its own, whose pull request is #45, and a the issue's own, whose pull request is
-// #42. The claim of b's reviewer, reviewer-2, fails: b is held at its review for the failed claim,
-// a runs on, the issue stands in implementing with no hold, and the owner's held notice names the
-// task and the step, `task b, step 2`. a's implementation then moves a to its review, whose entry
-// makes the reviewer's phases row run a's step. The operator's retry of reviewer-2's claim releases
-// b at its review and starts reviewer-2 again, told b's own pull request #45. A second failure of
-// reviewer-2 holds b again, the owner's escalation, which names no claim, holds b for that reason,
-// and a retry that names no claim while b alone is held releases it. With a's reviewer and b's both
-// failed, a and b are both held and the issue stands held from the review; a retry naming each held
-// task in turn releases it and starts its agent, told its own pull request.
+// A failed claim's hold an earlier release left (heldByFailure; no release makes one now,
+// INFRA-3570 S6) holds the task of its agent's step and no other, and the releases of it this
+// release keeps (retry_or_escalate, the operator's retry of a held claim) release that task alone:
+// task a implements and task b is at its review, each step its own agent's, and c, which needs
+// both, waits; b took a branch of its own, whose pull request is #45, and a the issue's own, whose
+// pull request is #42. The hold of b's reviewer, reviewer-2, holds b at its review, a runs on, and
+// the issue stands in implementing with no hold. a's implementation then moves a to its review,
+// whose entry makes the reviewer's phases row run a's step. The operator's retry of reviewer-2's
+// claim releases b at its review and starts reviewer-2 again, told b's own pull request #45. A
+// second hold of reviewer-2 holds b again, the owner's escalation, which names no claim, holds b for
+// that reason, and a retry that names no claim while b alone is held releases it. With a's reviewer
+// and b's both held, the issue stands held from the review; a retry naming each held task in turn
+// releases it and starts its agent, told its own pull request.
 //
-// The fault it catches is a failed claim judged by the claim the reviewer's phases row names, which
-// runs whichever task's review entered last and names the reviewer's own claim while no completion
-// wrote one (its control: claimFailed's fence on the role's row, stepWorker with no plan, under
-// which a failure of reviewer-2 holds nothing).
-func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
+// The fault it catches is a hold judged by the claim the reviewer's phases row names, which runs
+// whichever task's review entered last and names the reviewer's own claim while no completion wrote
+// one.
+func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -90,17 +90,13 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's reviewer", apply("reviewer-2-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2").Claim)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "b", stepPlace(2), "")
 	assertRuns(t, tasks, "a", stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-		t.Fatalf("%s after b's reviewer failed stands in %s (hold %+v), want implementing with no hold: a runs on", root.Key, issue.Phase, issue.Hold)
-	}
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "task b, step 2" || held[0].Reason != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing naming task b, step 2, with no reason", root.Key, held)
+		t.Fatalf("%s with b held stands in %s (hold %+v), want implementing with no hold: a runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -113,11 +109,11 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry's of b's agent reviewer-2, naming b's own pull request #45", root.Key, retries)
 	}
 
-	mustTake(t, "the second failure of b's reviewer", apply("reviewer-2-failed-again", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2").Claim)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), "")
 	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "b keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.HoldEscalated)
-	held = noticesOfKind(t, pool, root.Key, "held")
+	held := noticesOfKind(t, pool, root.Key, "held")
 	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "b keeps failing" || last.Summary != "task b, step 2" {
 		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task b, step 2, for %q", root.Key, last, "b keeps failing")
 	}
@@ -126,8 +122,8 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 	assertRuns(t, tasks, "b", stepPlace(2))
 	assertRuns(t, tasks, "a", stepPlace(2))
 
-	mustTake(t, "the failure of a's reviewer", apply("reviewer-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
-	mustTake(t, "the third failure of b's reviewer", apply("reviewer-2-failed-third", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer").Claim)
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2").Claim)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(2), "")
 	assertHeld(t, tasks, "b", stepPlace(2), "")
