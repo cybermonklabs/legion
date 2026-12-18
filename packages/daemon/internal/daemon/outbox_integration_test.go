@@ -1264,7 +1264,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1302,7 +1302,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1354,7 +1354,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1441,7 +1441,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {

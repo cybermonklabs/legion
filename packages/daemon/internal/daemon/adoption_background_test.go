@@ -622,7 +622,7 @@ func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
 					c.Token, c.Project, c.Tree, c.Issue, c.Role = token, rig.project, "LEGION-208", issue, role
 					c.Generation, c.ReviewLaunchGeneration = 2, shape.launch
 					c.ReviewLaunchHead = "the-review-head"
-					if holder, _, err = rig.sup.Create(rig.ctx, c, ""); err != nil {
+					if holder, _, err = createPinnedForTest(t, rig.sup, rig.ctx, c, ""); err != nil {
 						t.Fatal(err)
 					}
 					rig.conns.Register(token, fake.NewConn())

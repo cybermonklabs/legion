@@ -362,7 +362,7 @@ func (r *heldTaskRig) put(issue record.Issue) {
 // session that goes on running across the root's park and its next run.
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
 		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
@@ -547,7 +547,7 @@ func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 // alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.EveryClaimOfProject(r.ctx, "legion")
+	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

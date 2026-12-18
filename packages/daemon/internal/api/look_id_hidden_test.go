@@ -59,7 +59,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
+	claims, err := snapshotClaimsTx(ctx, p.st, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
