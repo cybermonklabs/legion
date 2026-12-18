@@ -2090,9 +2090,12 @@ go_test(
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read
     # the repository's files from their runfiles, so its result is reused until an input changes.
     # Its race binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that
-    # much of the runner's memory while it runs.
+    # much of the runner's memory while it runs. cpu:3: its race binary held 2.11 cores on average
+    # and 2.98 at the 90th percentile over seven CI legs that sampled it (runs 50008656244,
+    # 50030843705 among them), while Bazel counted it as 1.
     services = ["postgres"],  # keep
     tags = [
+        "cpu:3",
         "resources:memory:7500",
         "slow",
     ],  # keep
@@ -2264,11 +2267,15 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
-_API_PART_TAGS = ["resources:memory:7500"]
+# The memory api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test each
+# reserve, in place of api_test's 7,500 MB (they run at or under 600 s uncached, so none takes
+# api_test's slow): its peak resident memory, summed over the test and the Postgres it starts, plus
+# about 30%. Peaks over a CI leg's 2 s samples, the larger of test-arm64 (run 49977685670) and
+# test-x86_64 (run 49977702968): 1,166 MB, 1,530 MB, 2,479 MB and 1,870 MB. A summed resident size
+# counts a page that processes share once for each, so it is above what the part holds (its
+# proportional set size peaked at 618, 604, 2,019 and 1,631 MB). At 7,500 MB of the 8,000 a leg's
+# tests share, a part ran beside no test that reserves more than 500 MB, and api_dispatch_cli_test
+# waited 750 s for api_test (test-arm64 leg 1 of run 49969380027).
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check). Each leaves the bun tests and the
@@ -2276,7 +2283,10 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # -test.skip: go test keeps one compiled pattern (testing/internal/testdeps.MatchString), so a
 # -test.skip beside the -test.run makes it compile the group's whole pattern again for every test
 # and subtest it matches. Tools belong to each target. Both are slow: .github/ci/test-times.json
-# measures them above 600 s uncached.
+# measures them above 600 s uncached. cpu:4: each race binary held the runner, 2.62 and 2.50 cores
+# on average and 3.79 and 3.73 at the 90th percentile over six CI legs that sampled it, while Bazel
+# counted it as 1; api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run
+# 50030843705 after starting beside three other tests.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2289,6 +2299,7 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],
@@ -2306,6 +2317,7 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],
@@ -2325,7 +2337,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:3200"],
 )
 
 # The tests that run the declared bun (DISPATCH_CLI) in the race build, on api_test's Postgres: bun
@@ -2352,7 +2364,7 @@ go_test_part(
     deadline = 900,
     env = {},
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2500"],
     tools = [
         "bun",
         "bun_checkout",
@@ -2437,7 +2449,7 @@ go_test_part(
     deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     services = ["postgres_pg_stat"],
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:1500"],
 )
 
 # Four of the six tests the race build cannot run, in the plain build, at full size and on the
@@ -2461,12 +2473,15 @@ go_test_part(
         ]),
     ],
     deadline = 480,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2000"],
 )
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree).
+# in the tree of the module's files (source_tree). cpu:3: Bazel does not count the CPUs of the go
+# builds a test starts, and this part's processes held 2.93 cores at their 90th percentile over the
+# four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7 of run
+# 49981496383, against 200 to 470 s in other runs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2477,7 +2492,10 @@ go_test_part(
     ],
     data = ["//packages/envoy:tree"],
     deadline = 480,
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",
@@ -2508,7 +2526,8 @@ go_test_part(
 # (MODULE_SOURCE_GUARDS): they list and type-check packages with the declared go and module proxy
 # in the tree of the module's files (source_tree), and run the cipher-refgen CIPHER_REFGEN names.
 # Carrying //packages/envoy:tree and the refgen here alone keeps unrelated edits under
-# packages/envoy/ off the other api_test parts.
+# packages/envoy/ off the other api_test parts. cpu:3, as api_norace_counted_test: its go lists and
+# type-checks held 2.58 cores at their 90th percentile over the four CI legs that sampled it.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2557,7 +2576,10 @@ go_test_part(
         "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
     },
     services = [],
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",

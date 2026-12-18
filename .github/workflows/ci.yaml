@@ -235,32 +235,24 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # The pull request's text, then its quality report. The text check keeps its own admission: no
-  # draft or schedule. The report runs on every pull request, a draft too, after the text check
-  # whatever its result, and nothing it does decides this job's result. A dispatch (a named job,
-  # a release comparison, the train or main) starts no pr-title: none of its steps checks anything
-  # there, so such a run starts only its route's jobs. Its name keeps the dispatch's own, so no
-  # check run of a dispatch carries the plain pr-title whether GitHub names the skipped job or not.
-  # why: .github/ci-notes/ci-job-lint.md#the-quality-report
+  # The pull request's text: no draft or schedule. A dispatch (a named job, a release comparison,
+  # the train or main) starts no pr-title: none of its steps checks anything there, so such a run
+  # starts only its route's jobs. Its name keeps the dispatch's own, so no check run of a dispatch
+  # carries the plain pr-title whether GitHub names the skipped job or not. The quality report is
+  # the quality job's, which ci-ok does not wait for.
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
-    # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, history fetch 2, base
-    # writer 1, which reads git and fetches nothing, report 14, post-report margin 3), plus 5 for
-    # the otherwise unbounded report setup. This is unmeasured, not an exception to the ten-minute
-    # job criterion.
-    # why: .github/ci-notes/ci-job-lint.md#the-quality-report
-    timeout-minutes: 35
+    # The text check's 10 minutes, the history fetch's 2, and 3 for the checkout and the held check.
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       issues: read
       pull-requests: read
-      # The quality report reads its own job's wait for a runner.
-      actions: read
     steps:
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
@@ -270,23 +262,20 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # A pull request's quality report reads the whole tree; a merge group's text check reads
-      # .github alone.
+      # The text check reads .github alone.
       - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
+          sparse-checkout: .github
           persist-credentials: false
       - name: Stop when the queue no longer holds this run's group
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
-      # This job's one fetch of history: on a merge group a failed fetch fails the text check's
-      # range read; on a pull request it loses the report alone.
-      # why: .github/ci-notes/ci-job-lint.md#the-quality-report
+      # A merge group's text check reads the group's range from this history; a pull request's
+      # reads its pull request from GitHub's API.
       - name: Fetch HEAD's and main's history, without their files
-        if: github.event_name != 'schedule'
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        if: github.event_name == 'merge_group'
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
 
@@ -299,8 +288,33 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # Every step below is the quality report's: each runs after a failed text check, and none
-      # fails the job. The base is the one base writer's answer over the commit targets checks out.
+  # The pull request's quality report, a draft's too: advisory, so ci-ok needs none of it and none
+  # of its steps fails the job; quality-report-post.yaml posts its check after the run.
+  # why: .github/ci-notes/ci-job-lint.md#the-quality-report
+  quality:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    # Provisional ceiling: 20 minutes of known bounds (history fetch 2, base writer 1, report 14,
+    # post-report margin 3), plus 5 for the checkout and the otherwise unbounded report setup.
+    timeout-minutes: 25
+    env:
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      contents: read
+      # The quality report reads its own job's wait for a runner.
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A failed fetch loses the report alone: the base writer then refuses the shallow checkout.
+      - name: Fetch HEAD's and main's history, without their files
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+
+      # Every step below is the quality report's, and none fails the job. The base is the one base
+      # writer's answer over the commit targets checks out.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
@@ -376,7 +390,7 @@ jobs:
           jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg head_sha "$HEAD_SHA" \
             '{run_id: $run_id, run_attempt: $run_attempt, head_sha: $head_sha}' > "$RUNNER_TEMP/quality/provenance.json"
 
-      # overwrite: a re-run of pr-title replaces the report an earlier attempt uploaded, whose
+      # overwrite: a re-run of the job replaces the report an earlier attempt uploaded, whose
       # provenance names that attempt, so the publisher reads this attempt's.
       - name: Keep the quality report for its publisher
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -921,7 +935,7 @@ jobs:
       - *failed-targets
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
-  # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
+  # Its matrix is the legs targets says the selection needs (at most 16, at least one); a leg whose
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: targets
@@ -994,6 +1008,9 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # No step reads this: the CI reading's parse_exempt (pinned ci-reading-v23.py) does, so its critical
+      # path leaves out the jobs ci-ok does not need; ci-route.test.sh holds the list to them.
+      CI_OK_EXEMPT: '["quality"]'
     permissions:
       contents: read
       # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.

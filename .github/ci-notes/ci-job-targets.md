@@ -28,11 +28,11 @@ The latter placement reads the validator's route step output, not another event 
 
 ## The job layout
 
-The workflow has seven job definitions.
-The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
+The workflow has nine job definitions.
+The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 16 ([legs from the selection](#legs-from-the-selection)).
+The other jobs are `targets`, `pr-title`, `quality`, `private-names`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
+`quality` holds the pull-request quality report, which no job needs; `pr-title` holds the text check alone, and `targets` neither produces nor waits for the report.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
 The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) gives the required declarations.
@@ -84,10 +84,14 @@ A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
 The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
 
-A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
-Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
-`bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
+A change to a file that a run of ci.yaml executes reaches, on a pull request, the tests that hold it, as any change does: the harness that checks it and the `//:tree` checks.
+Beside them it selects the tests whose run under the change no merge group shows: those tagged `merge-group-excluded`, which no merge group runs, and those that read a value a pull-request leg alone gives them, in their `env_inherit` or that of a rule their data reaches (`PULL_REQUEST_VALUES` in `targets.py`: the fuzz and kept-property counts ci.yaml's test step sets on pull requests alone, the registry check's head mode, and the change base, which `edited-migrations-base.sh` chooses by the event), which a merge group runs with its own values.
+The merge group runs every other test under the change's own ci.yaml, with the values a pull request runs it with, so a fault the change makes in how CI runs a test still fails before main.
+`.github/scripts/ci-route.test.sh` holds `PULL_REQUEST_VALUES` to every variable a test step of ci.yaml sets apart on a pull request and a merge group; `ci-leg.test.sh` holds ci-leg.sh's registry mode and change base on each event.
+`bazel run //tools/bazelci/cmd/ci-executed` prints those files from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
+The added tests are no answer of bazel-diff's: a change whose impacted targets hold no test is still UNKNOWN and refused.
+A change to an option line of `.bazelrc` selects `//...`: such a line can change what any test runs, and no test's data holds the file.
 Another workflow, action or script selects only tests whose inputs declare it.
 Bazel's test cache still decides whether a selected test executes.
 
@@ -95,11 +99,15 @@ Tags choose machine classes: `browser` first, then `x86_64` without `browser`, o
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `uncached_seconds`, the measured sum of its uncached test-attempt times.
+Each test goes, the longest first, to the leg it would end soonest (`.github/scripts/ci-targets/packing.py`). A leg's expected seconds are Bazel 8.9.0's local resource manager played over its tests: the longest first, each started once each of its resources fits, a resource fitting when the test requests none of it, none of it is in use, or the use plus the request is within what Bazel hands out (the CPUs' request counted at 0.6 against the runner's 4, the memory whole against the 8,000 MB of `build:ci --local_resources=memory=8000`); a test holds `cpu:<n>` or `resources:cpu:<n>` CPUs, else one, and at least the cores its row measured (`cores`, below), and `resources:memory:<MB>`, else its size's memory (20, 100, 300 or 800 MB for small to enormous); its `exclusive` tests run one at a time after every other test of the leg. Over the 192 legs of six merge groups (runs 49934789576 to 49940964109), that play of each leg's executed tests, plus 71 s of builds, came within −13% and +17% of the measured wall at the 10th and 90th percentiles, at a median error of +1%; with the tags alone and no `cores`, within −17% and +11% at a median of 0%.
+So tests that cannot run beside each other spread across the legs, and tests that fit fill in beside them. Packing by serial sums put them together: `daemon_group5_test` and `daemon_group1_test` (both `exclusive`), and `api_test` and `api_dispatch_cli_test`, which each then reserved 7,500 MB, so the second waited 750 s for the first (test-arm64 leg 1 of run 49969380027).
+A row's `cores` is the cores the latest pack run measured the test holding: the nearest-rank 90th percentile of the 2 s samples its leg's ordinary run keeps in `ordinary/proc-samples.jsonl` (`.github/scripts/proc_sampler.py`, which counts a process to the test whose `TEST_TARGET` it or its nearest ancestor carries), over the shards of it that leg ran, since every shard of a target carries the target's `TEST_TARGET` and the sampler counts them in one group. A test that uses more CPUs than it reserves slows the tests Bazel starts beside it, so the packer counts the larger of its tag and its cores, and the next table corrects the packing without a tag. The latest run's value, not the largest over the runs: a maximum only ever grows, and a test that reserves more than it uses takes a leg from the tests that would have run beside it. The rows of this table took their cores from runs 49979576648 to 50048494335, sampled legs of the packing's verification; `cores` shapes only the packing, while Bazel still starts tests by their tags, so a leg's expected seconds read longer than the order Bazel uses would give.
+A leg is played once per test it might take: a test, never longer than the ones before it, joins the end of each leg's order, and the leg's run with it follows from the leg's own unless it would fit at a moment a test before it waited; a leg is tried only while a bound on its seconds could still beat the best so far. The count is searched as if more legs never end later: the ceiling first, then a bisection. The `targets` job logs each class's packing time. A full arm64 selection of 768 tests (run 50068857952) packed in about 10 s in targets job 154358720476, when each leg was played again from the start for each test at each count. With the tags alone it now gives the same legs in 0.2 s, and with the table's measured cores it packs in 0.6 s.
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without the table, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record): its samples would be partial. It is committed deliberately; there is no scheduled writer.
-Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
+Each test leg logs its predicted test time (its expected seconds above), its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and the predicted time is the leg's time when every one of its tests misses the cache.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
@@ -112,14 +120,16 @@ A measured family limit includes setup, and a longer target deadline plus setup 
 ## Legs from the selection
 
 Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
-A class takes one leg for each 600 seconds of estimated work (`LEG_SECONDS`, developing-ci's ten-minute bar), or for each of its longest test's where that is longer, since no leg ends before its longest test.
-It takes at least one leg, no more legs than tests, and no more than its job's maximum, 12, 15 and 7, the fixed counts every run took before.
+A class takes the fewest legs the packing finds in which no leg's expected seconds run past 600 (`LEG_SECONDS`, developing-ci's ten-minute bar for a pull-request job), or past the leg's own longest test where that is longer, since no leg ends before its longest test. The packing is greedy, so a count it rejects can have a packing it does not find; it starts at a count none can beat, the exclusive seconds plus the memory-seconds over 8,000 MB spread at the longest allowance a leg.
+Each leg pays its setup, about four minutes before its first test, whatever its tests take, so a selection whose tests Bazel runs four at a time takes as few legs as keep it within that bound. Replayed over the selections of the last 50 pull-request runs to finish (runs 49969620380 to 49984002767; 10 of them started no test job), with each new leg's executed tests at their measured times: the median run starts 23.5 test jobs, not 33.5, pays 83 minutes of setup, not 118, and ends in 18.0 minutes, not 20.7 (90th percentile 23.9, not 28.1); a run of about 90 selected tests starts 7 to 10 jobs, not 13 or 14. A 20-minute bound would start 10.5 jobs at the median and 37 minutes of setup, but end a medium run up to 10 minutes later. In a merge group, whose classes' tests outnumber their legs, every class takes its maximum, as it did.
+A leg's time limit, where the table names none, is its setup, twice its expected seconds and 15 minutes, so a leg that stalls is cut within about an hour; a leg that holds forty 60 s tests run four at a time is cut at 50 minutes, not the 110 its summed seconds would give.
+A class takes at least one leg, no more legs than tests, and no more than its job's maximum: 12 and 15, the fixed counts every run took before, and 16 for `test-browser`, one for each full-lane group of `packages/dispatch`. A group runs four Playwright workers (`cpu:4`, `exclusive`), so Bazel runs one group at a time; at 7 legs a merge group ran three back to back in one leg (test-browser leg 3 of run 49956005393, 1,738 s), the group's slowest. The table measures each group (the largest executed time of runs 49935263740, 49940964109 and 49956005393), and any two groups overrun a leg, so the full lane takes its 16 legs, a group each. It measures the pull-request lane's groups too (runs 49978081621 to 49982676857): 27 to 66 s each but one of 522 s, so a pull request that reaches all twenty browser tests runs them on 3 legs, not 7.
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
-A tiny pull request starts 6 jobs: `targets`, `pr-title`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (37 on a pull request, 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+A tiny pull request starts 7 jobs: `targets`, `pr-title`, `quality`, one leg a class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (47 on a pull request, 47 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## The checkout the legs take
 
@@ -174,7 +184,7 @@ The command runs three checks, each to its end and each under its own ceiling, a
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
-`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
+`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection reads, never from a catalog.
 Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; some CI unit runs each test target; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
@@ -201,7 +211,7 @@ The 360 seconds stay a wall-clock bound: a check that hangs is stopped there (SI
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
 `targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group, or the dispatch's `migration-base` or merge base with main.
-The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
+The quality report's `quality` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
@@ -211,7 +221,7 @@ Main can move between `targets` and a leg, and on a merge group whose group ahea
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
-Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title` and each leg of the three test jobs run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
+Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title` (on a merge group, for that range), `quality` and each leg of the three test jobs run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
 `actions/checkout` leaves the tree one commit deep with its files; the step adds HEAD's and main's whole history and the `legion-envoy-v*` tags without file contents (`--filter=blob:none`), so the checkout is a partial clone of origin and git fetches a file of an older commit when a reader reads it.
 No script fetches the checkout's history after that: `edited-migrations-base.sh` and `ci-leg.sh validate` read git and refuse a shallow checkout by name, so a job that lost the step fails rather than fetching history of its own.
 Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
@@ -245,7 +255,7 @@ A dispatch starts no pr-title, since none of its steps checks anything there: a 
 A dispatch runs on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
-On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
+On a draft pull request `pr-title` skips text validation; a ready pull request validates its text.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
 The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
 
@@ -264,7 +274,7 @@ The inventory holds every test file to a target and each `ci-inner` target to it
 
 A run whose group the queue no longer holds selects nothing: `targets`' step "Stop when the queue no longer holds this run's group" ends the job before the base and the selection ([the held check](group-held.md#a-group-the-queue-let-go)).
 Changelog-fragment warnings remain a nonblocking step of `targets`.
-The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
+The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to the `quality` job, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
 `targets` uses `contents: read` for checkout.
@@ -272,7 +282,9 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job but `quality`, the advisory quality report, whose check no ruleset requires.
+Its `CI_OK_EXEMPT` names `quality` for the CI reading (ci-test-results' pinned `ci-reading-v23.py`), whose critical path judges every job but those the list names; a report that ended last would otherwise read as the run's path.
+Of `private-names` it reads the result only on the merge bot's staging dispatch; `daily-report` runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
