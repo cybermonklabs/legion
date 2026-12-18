@@ -545,7 +545,7 @@
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: a
 //     process's registration and renewal (lockRegistry). In embedqueue: the coverage counts' lock,
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
-//     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
+//     (QueueLockObservations) and the whole read's hold row, read for share (wholeReadHold.lock). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).

@@ -42,14 +42,15 @@ import (
 // Postgres delivers at the writer's commit and never for a rollback. A write with no row of its
 // own, such as a settlement of a pull request's CI, marks through check_states_owe_pull_request.
 //
-// The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
-// issue runs under the issue's own lease, so one settle at a time computes its states: it reads
-// the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
-// with the one it stored last (check_states), and in one transaction under the issue's owner lock
-// stores each difference and deletes the marks it read. Changes that land between two computes
-// count as one change, and the row holds the state the settle computed then.
+// The settler (checkStatesSettler) is woken on that channel in each process whose roles include
+// worker (cmd/dispatch's job table). A settle of one issue runs under the issue's own lease, so one
+// settle at a time computes its states: it reads the marks that are due, computes the states from
+// what Dispatch stores alone (the check blocks, their results and retractions, the stored pull
+// request heads and former heads) and from the listener's CI record of each head (checkStatesCIAt),
+// with no call to GitHub, compares each state with the one it stored last (check_states), and in
+// one transaction under the issue's owner lock stores each difference and deletes the marks it
+// read. Changes that land between two computes count as one change, and the row holds the state the
+// settle computed then.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
 // the document service, the reader of the CI record and the reader of the heads. The state of a
@@ -131,8 +132,8 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 	return settler
 }
 
-// runCheckStates is the settler's loop (Background.RunCheckStates), which every process runs on
-// its reservation of the lease pool and its wake on CheckStatesOwedChannel. wake is a wake of the
+// runCheckStates is the settler's loop (Background.RunCheckStates), which each process whose roles
+// include worker runs on its reservation of the lease pool and its wake on CheckStatesOwedChannel. wake is a wake of the
 // process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each notification of the
 // channel and after each LISTEN that succeeds, the first one included.
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
@@ -844,16 +845,16 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 //
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the states
 // it read are stored unknown for read_failed, the marks read are deleted all the same, and one new
-// mark is left, due as retryAfter answers, with one more failure than the marks read counted.
-// Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
-// mark is left due a second after it goes, unless one is already due by then. Each of those marks
-// notifies CheckStatesOwedChannel at the commit, through the trigger
-// check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
-// and holds a timer for it, and the mark is settled when it falls due though this process stops
-// first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest stored. A settle whose lease connection died runs on to its
-// end (duty.Exclusive), and a successor can settle the same marks from newer reads meanwhile, so a
-// settle that finds a mark it read already deleted stores nothing (errCheckStateMarksSettled).
+// mark is left, due as retryAfter answers, with one more failure than the marks read counted. Where
+// a record no write will mark once it leaves the bucket was read (computed.expiresAt), one mark is
+// left due a second after it goes, unless one is already due by then. Each of those marks notifies
+// CheckStatesOwedChannel at the commit, through the trigger check_states_owed_notify_later, so the
+// settler of each worker process reads its due time (nextDue) and holds a timer for it, and the
+// mark is settled when it falls due though this process stops first. Only the settler writes
+// check_states and check_state_sets, under the issue's lease, so the rows it reads here are the
+// newest stored. A settle whose lease connection died runs on to its end (duty.Exclusive), and a
+// successor can settle the same marks from newer reads meanwhile, so a settle that finds a mark it
+// read already deleted stores nothing (errCheckStateMarksSettled).
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {

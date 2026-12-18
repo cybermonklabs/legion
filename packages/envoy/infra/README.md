@@ -2835,7 +2835,8 @@ Deployment. The timeouts are no part of the object: no Deployment and no pod tem
 annotation for them, so a change to them rolls no pod.
 
 A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
-job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest
+job's Preview, its other work and the reserves it keeps after the apply.
+With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn. Nothing bounds the rest
 of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
 operation and leave the stack's lock held.
 
