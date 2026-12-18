@@ -1801,48 +1801,62 @@ function deliveryNotices(): (string | null)[] {
 }
 
 // The stream shows that a held Send's turn began, not that its hold ended, so the row drawn from
-// that turn's frame reads the lines the Send's own row reads, with no Delivered line. A written
-// receipt ends the hold, and the frame's row then reads nothing, where the Send's own row would
-// read Delivered.
-for (const [name, fields, lines] of [
+// that turn's frame keeps its held line: under the waiting line while the Send waits, and alone
+// past the session's end, where the Send's own row reads the late-resume words above it, since a
+// row drawn from a turn the transcript shows ran never reads "Not delivered". It reads no Delivered
+// line either. A written receipt ends the hold, and the frame's row then reads nothing, where the
+// Send's own row would read Delivered.
+for (const [name, fields, own, drawn] of [
   [
     "held because its record cannot be saved",
     { held_reason: "record_unsaved" },
+    [WAITING_LINE, RECORD_HELD_LINE],
     [WAITING_LINE, RECORD_HELD_LINE],
   ],
   [
     "held behind a message the session has not confirmed",
     { held_reason: "behind_undecided" },
     [WAITING_LINE, BEHIND_HELD_LINE],
+    [WAITING_LINE, BEHIND_HELD_LINE],
   ],
-  ["the session has not decided", { held_reason: "undecided_input" }, [UNDECIDED_HELD_LINE]],
+  [
+    "the session has not decided",
+    { held_reason: "undecided_input" },
+    [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
+  ],
   [
     "held because its record cannot be saved, past Dispatch's expiry",
     { ...EXPIRED, held_reason: "record_unsaved" },
     [LATE_RESUME_LINE, RECORD_HELD_LINE],
+    [RECORD_HELD_LINE],
   ],
   [
     "held behind a message the session has not confirmed, past Dispatch's expiry",
     { ...EXPIRED, held_reason: "behind_undecided" },
     [LATE_RESUME_LINE, BEHIND_HELD_LINE],
+    [BEHIND_HELD_LINE],
   ],
   [
     "the session has not decided, past Dispatch's expiry",
     { ...EXPIRED, held_reason: "undecided_input" },
+    [UNDECIDED_HELD_LINE],
     [UNDECIDED_HELD_LINE],
   ],
   [
     "awaiting its take, past Dispatch's expiry",
     { ...EXPIRED, held_reason: "awaiting_take" },
     [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
   ],
   [
     "handed over by a recorded handoff, past Dispatch's expiry",
     { ...EXPIRED, handoff: "recorded", handed_over_at: "2026-09-27T21:16:17Z" },
     [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
   ],
 ] as const) {
-  test(`the live row drawn from the turn of a Send ${name} reads the lines of its own row`, async () => {
+  test(`the live row drawn from the turn of a Send ${name} keeps its held line`, async () => {
     const id = "held-send";
     const body = `A Send ${name}`;
     const view = renderLiveView({
@@ -1852,18 +1866,40 @@ for (const [name, fields, lines] of [
       responding: true,
     });
     const thread = within(await screen.findByTestId("agent-thread"));
-    await waitFor(() => expect(deliveryNotices()).toEqual([...lines]));
+    await waitFor(() => expect(deliveryNotices()).toEqual([...own]));
     view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
     await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
-    expect(deliveryNotices()).toEqual([...lines]);
-    expect(thread.queryByText(/Delivered/)).toBeNull();
+    expect(deliveryNotices()).toEqual([...drawn]);
+    expect(thread.queryByText(/delivered/i)).toBeNull();
     await view.storeThread([
       heldRead(id, body, { write_receipt: "written", written_at: "2026-09-27T21:16:20Z" }),
     ]);
     await waitFor(() => expect(deliveryNotices()).toEqual([]));
-    expect(thread.queryByText(/Delivered/)).toBeNull();
+    expect(thread.queryByText(/delivered/i)).toBeNull();
   });
 }
+
+// When the session leaves the live list, the Send's own row would read the late-resume words above
+// its held line; the row drawn from the frame of its turn, which the transcript shows ran, keeps
+// the held line alone and never reads "Not delivered".
+test("the live row drawn from the turn of a Send held because its record cannot be saved keeps only its held line once its session leaves the list", async () => {
+  const id = "held-send";
+  const body = "A Send held because its record cannot be saved";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [heldRead(id, body, { held_reason: "record_unsaved" })],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
+  await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]));
+  await nextRegistryRead(view, []);
+  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
+  await waitFor(() => expect(deliveryNotices()).toEqual([RECORD_HELD_LINE]));
+  expect(thread.getAllByText(body)).toHaveLength(1);
+  expect(thread.queryByText(/delivered/i)).toBeNull();
+});
 
 // The row drawn from a held Send's turn loses its held lines by the rules that clear them on the
 // Send's own row: a hold reported over leaves a Send that waits, whose waiting line that row leaves

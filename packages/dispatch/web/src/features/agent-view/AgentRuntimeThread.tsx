@@ -308,8 +308,8 @@ const STREAMED_ROW_OUTCOMES: Partial<Record<AttemptOutcome, true>> = {
  *  failure in the host's own words, else the receipt's notice. None for a deleted or withdrawn
  *  message, one the session answered, or one with no attempt here. A row drawn from a frame of
  *  the Send's turn (`streamed`) says only what that frame does not: the words of an outcome of
- *  `STREAMED_ROW_OUTCOMES`, and every line of a held attempt, since the frame does not show that
- *  its hold ended either. */
+ *  `STREAMED_ROW_OUTCOMES`, and a held attempt's held line, since the frame does not show that its
+ *  hold ended either, under the waiting line while the session lives and alone past its end. */
 function storedDeliveryNotice(
   message: Message,
   sessionId: string,
@@ -330,7 +330,10 @@ function storedDeliveryNotice(
     // A Send its session was handed and left undecided reads the undecided input's held line,
     // whatever its own hold.
     const held = [heldNotice(attempt.heldReason ?? null), heldNotice("undecided_input")];
-    if (!lines.some((line) => held.includes(line))) return undefined;
+    const heldLines = lines.filter((line) => held.includes(line));
+    if (heldLines.length === 0) return undefined;
+    // The frame shows that the turn ran, so its row never reads the late-resume words.
+    if (outcome === "unconfirmed") return heldLines.join("\n");
   }
   return lines.length === 0 ? undefined : lines.join("\n");
 }
