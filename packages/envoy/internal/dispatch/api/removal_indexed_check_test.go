@@ -167,7 +167,7 @@ func requireRemovalIndexMigrations(t *testing.T) {
 			normalized[index] = strings.Join(strings.Fields(statement), " ")
 		}
 		if !own[0].NonTransactional || len(normalized) != 1 || !build.MatchString(normalized[0]) {
-			t.Errorf("the migration %s, marked non-transactional %t, runs %q, want it marked non-transactional and its one statement a concurrent build of a plain index on %s, the one concurrent index build pgmigrate admits in a migration (concurrentIndex)",
+			t.Errorf("the migration %s, marked non-transactional %t, runs %q, want it marked non-transactional and its one statement a concurrent build of a plain index on %s, as pgmigrate admits in a migration that runs outside a transaction (concurrentIndex)",
 				own[0].Name, own[0].NonTransactional, statements, want)
 		}
 	}
@@ -183,9 +183,8 @@ func requireRemovalIndexMigrations(t *testing.T) {
 // Index Only Scan or a Bitmap Index Scan on an index whose first key column
 // (explaintest.IndexKeys.FirstKey) is the key's column, and no Seq Scan. An index that serves the
 // read through a later column, as user_document_reads_pkey (login, artifact_id) does, does not
-// count. Each of the four columns' indexes is built concurrently by a migration of its own, the
-// one statement pgmigrate admits in a migration that runs outside a transaction (concurrentIndex,
-// requireRemovalIndexMigrations).
+// count. Each of the four columns' indexes is built concurrently by a migration of its own that
+// runs outside a transaction (concurrentIndex, requireRemovalIndexMigrations).
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access

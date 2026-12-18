@@ -358,7 +358,7 @@ func uniqueBuildError(err error, index indexStatement) error {
 // runner's own leftover: it drops it, so the build that follows makes it again. A valid index of
 // that name on that table is the index this migration builds, already built, and the build's
 // IF NOT EXISTS skips over it; but where the migration builds a unique index and that one is not
-// unique, it is refused, since the skip would leave the table with no unique index. Any other
+// unique, it is refused, since the skip would leave no unique index of that name. Any other
 // relation of that name is one the runner did not build, and it is refused. An index of another
 // name is neither dropped nor refused.
 // The caller must have bounded the session's lock_timeout already, at l's IndexBuildTimeout: the

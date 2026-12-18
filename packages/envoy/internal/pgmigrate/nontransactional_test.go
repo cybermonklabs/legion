@@ -153,7 +153,7 @@ func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 // (TestLoadRefusesUnsafeNonTransactionalMigrations), before anything of them runs: each case's
 // statement would build its relation, open a transaction, or drop an index the row made, on the
 // table it names, and after the refusal the relation it would build is not there, the index it
-// would drop still is, and the session is idle. The controls are the two statements Load admits,
+// would drop still is, and the session is idle. The controls are a build and a drop Load admits,
 // which the same call runs, so the check that a relation is absent can see one that is there, and
 // the check that an index stands can see one dropped.
 func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
