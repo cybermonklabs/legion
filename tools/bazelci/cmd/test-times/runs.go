@@ -24,10 +24,11 @@ var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
-	ID      int64  `json:"id"`
-	Event   string `json:"event"`
-	HeadSHA string `json:"head_sha"`
-	Path    string `json:"path"`
+	ID         int64  `json:"id"`
+	Event      string `json:"event"`
+	HeadSHA    string `json:"head_sha"`
+	Path       string `json:"path"`
+	Conclusion string `json:"conclusion"`
 }
 
 // readRunInfo reads <dir>/run.json and holds it to the run id, to CI's workflow and to the event
@@ -62,12 +63,23 @@ type sample struct {
 	cores float64
 }
 
+// stored is a target the run took wholly from the cache: the seconds of the executions that stored
+// its results, summed over its shards, and those executions' identity. A cache-served result
+// reports the duration of the CI execution that stored it, and its start as the read's own, so
+// the identity is each attempt's shard, run, attempt and stored duration: every run that reads
+// the same entries gives the same key.
+type stored struct {
+	seconds float64
+	key     string
+}
+
 // runRead is what one run's streams hold.
 type runRead struct {
 	info runInfo
-	// samples holds each target the run executed; reached holds every target a stream of the run
-	// has a result of, executed or served.
+	// samples holds each target the run executed; stored each target it took only from the cache;
+	// reached holds every target a stream of the run has a result of, executed or served.
 	samples map[string]*sample
+	stored  map[string]stored
 	reached map[string]bool
 }
 
@@ -75,6 +87,12 @@ type runRead struct {
 // cache served it.
 func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
+}
+
+// served says a cache served the attempt and its event reports the stored execution's duration.
+func served(t bep.TestResult) bool {
+	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && t.HasDuration &&
+		(t.CachedLocally || t.ExecutionInfo.CachedRemotely)
 }
 
 // readRun reads the build-event stream of each leg the run started (startedLegs) and rejects
@@ -122,7 +140,7 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
-	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
+	r := &runRead{info: info, samples: map[string]*sample{}, stored: map[string]stored{}, reached: map[string]bool{}}
 	for _, entry := range streams {
 		path := entry.path
 		rel, err := filepath.Rel(dir, path)
@@ -140,9 +158,13 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 		}
 		results := map[string]bool{}
 		shards := map[string]map[int32]float64{}
+		cached := map[string][]bep.TestResult{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
 			results[strings.TrimPrefix(t.ID.Label, "@@")] = true
+			if served(t) {
+				cached[t.ID.Label] = append(cached[t.ID.Label], t)
+			}
 			if !executed(t) {
 				continue
 			}
@@ -150,6 +172,21 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+		}
+		for label, attempts := range cached {
+			if shards[label] != nil {
+				continue
+			}
+			var total float64
+			keys := make([]string, 0, len(attempts))
+			for _, t := range attempts {
+				total += t.Duration.Seconds()
+				keys = append(keys, fmt.Sprintf("%d/%d/%d/%d", t.ID.Shard, t.ID.Run, t.ID.Attempt, t.Duration))
+			}
+			slices.Sort(keys)
+			if s, ok := r.stored[label]; !ok || total > s.seconds {
+				r.stored[label] = stored{seconds: total, key: strings.Join(keys, ",")}
+			}
 		}
 		if missing := entry.leg.unreported(results); len(missing) > 0 {
 			return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
@@ -175,6 +212,10 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			// group's over the shards the leg ran.
 			s.cores = max(s.cores, cores[strings.TrimPrefix(label, "@@")]/float64(len(byShard)))
 		}
+	}
+	// A target one leg executed and another took from the cache has its executed sample alone.
+	for label := range r.samples {
+		delete(r.stored, label)
 	}
 	return r, nil
 }

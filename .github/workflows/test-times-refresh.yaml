@@ -1,0 +1,84 @@
+name: Test times refresh
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md).
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+
+# Daily, and on a dispatch of main: measure the latest passed merge groups of ci.yaml into
+# .github/ci/test-times.json and open or refresh one pull request with the rows that moved.
+# why: .github/ci-notes/ci-job-targets.md#the-daily-refresh-of-the-test-times-table
+on:
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
+
+# One refresh at a time; a second start waits for the first, which owns the branch.
+concurrency:
+  group: test-times-refresh
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # 25 runs, each about 240 MB of artifacts and 37 API calls, read one at a time.
+    timeout-minutes: 60
+    env:
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the table writer
+        timeout-minutes: 5
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/test-times" ./bazelci/cmd/test-times
+
+      - name: Measure the latest passed merge groups into the table
+        id: measure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/test-times-refresh.sh measure "$RUNNER_TEMP/test-times-work" "$RUNNER_TEMP/test-times"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-times-refresh-report
+          path: ${{ runner.temp }}/test-times-work/report.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      # why: .github/ci-notes/ci-job-targets.md#the-daily-refresh-of-the-test-times-table
+      - name: Mint the Legion App's token
+        id: app
+        if: steps.measure.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.LEGION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LEGION_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or refresh the pull request with the new rows
+        if: steps.measure.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: .github/scripts/test-times-refresh.sh publish "$RUNNER_TEMP/test-times-work"

@@ -958,15 +958,15 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 47, "draft pull request": 3, "merge group": 47, "merge group re-run": 46,
-        "train by sjawhar": 45, "train re-run by sjawhar-agent[bot]": 45, "schedule": 48,
-        "train with daily-comparison": 46, "named test-arm64 with daily-comparison": 14,
-        "bypass check's dispatch of main": 45, "release at a tag": 16, "release on a branch": 16,
-        "named test-arm64 on a branch": 13, "named test-browser on a branch": 17,
-        "named test-x86_64 on a branch": 16, "named job on main": 17,
+        "pull request": 49, "draft pull request": 3, "merge group": 49, "merge group re-run": 48,
+        "train by sjawhar": 47, "train re-run by sjawhar-agent[bot]": 47, "schedule": 50,
+        "train with daily-comparison": 48, "named test-arm64 with daily-comparison": 14,
+        "bypass check's dispatch of main": 47, "release at a tag": 16, "release on a branch": 16,
+        "named test-arm64 on a branch": 13, "named test-browser on a branch": 19,
+        "named test-x86_64 on a branch": 16, "named job on main": 19,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging on its staging ref": 46, "merge bot staging on a merge group's ref": 46,
-        "merge bot staging re-run": 45,
+        "merge bot staging on its staging ref": 48, "merge bot staging on a merge group's ref": 48,
+        "merge bot staging re-run": 47,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):

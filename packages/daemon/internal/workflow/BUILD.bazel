@@ -579,7 +579,10 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    tags = [],  # keep
+    # slow, which keeps it out of pull requests: .github/ci/test-times.json measures it at 640.3 s
+    # uncached (the 90th percentile of 8 executed runs among the 25 merge groups that passed from
+    # 2026-12-17T20:00Z), above the 600 s past which a suite leaves pull requests.
+    tags = ["slow"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

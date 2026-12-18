@@ -9,7 +9,8 @@ a time, the default, since their database-heavy tests ran slower at eight; GROUP
 (daemon_group3_test to daemon_group5_test) and the last group run eight at a time, as daemon_test
 always has, since their tests mostly wait on processes and clocks. deal_test_groups.py, beside this
 file, deals the eight-slot groups again from their test logs in CI; the four-slot groups keep their
-tests, since daemon_group1_test carries daemon_test's slow tag and daemon_group2_test does not.
+tests. No group carries slow, which only a test above 600 s uncached carries, so a test moved
+between groups changes no route's selection.
 """
 
 GROUPS = [

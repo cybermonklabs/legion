@@ -63,6 +63,23 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
+
+    # The daily refresh of the test-times table (test-times-refresh.sh measure), over a stand-in gh
+    # and the real table writer: a run read and kept only as update reads it, a run whose artifacts
+    # do not download and one whose evidence update refuses each left out by name, changed= saying
+    # whether the table moved, and an empty list or no run left failing by name.
+    harness_test(
+        name = "test_times_refresh_test",
+        src = "test-times-refresh.test.sh",
+        data = [
+            "gh-read.sh",
+            "test-lib.sh",
+            "test-times-refresh.sh",
+            "//tools/bazelci/cmd/test-times",
+        ],
+        env = {"TEST_TIMES_REFRESH_TEST_TOOL": "$(rootpath //tools/bazelci/cmd/test-times)"},
+    )
+
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never

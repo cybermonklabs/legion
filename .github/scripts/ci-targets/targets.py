@@ -159,12 +159,16 @@ from packing import TEST_MEMORY_MB, leg_seconds, partition
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
 # selection needs, never more than this. test-arm64's 12 and test-x86_64's 15 are the fixed counts
-# every run took before the count followed the selection. test-browser's is the 16 full-lane groups
-# of packages/dispatch, one a leg: each group runs four Playwright workers (cpu:4, exclusive), so
-# Bazel runs one at a time, and at 7 legs a merge group ran three back to back in one leg, its
-# slowest (test-browser 3 of run 49956005393: 1,738 s). .github/scripts/ci-route.test.sh counts the
-# jobs each route starts at these.
-JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 16)}
+# every run took before the count followed the selection. test-browser's 18 gives each full-lane
+# group of packages/dispatch a leg and the four alone and bus targets one more: each group runs
+# four Playwright workers (cpu:4, exclusive), so Bazel runs one at a time, and at 7 legs a merge
+# group ran three back to back in one leg, its slowest (test-browser 3 of run 49956005393: 1,738 s).
+# With group 20 split in two (shard_24, 17 groups), 16 legs put two groups on five legs, the
+# slowest e2e_full_shard_201 and _202 at 769 s; 18 legs give each group its own and the slowest is
+# e2e_full_shard_11 alone at 566 s (group 50224193973's selection, packed with the rows of
+# .github/ci/test-times.json and both halves at 430 or 440 s). .github/scripts/ci-route.test.sh
+# counts the jobs each route starts at these.
+JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 18)}
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg

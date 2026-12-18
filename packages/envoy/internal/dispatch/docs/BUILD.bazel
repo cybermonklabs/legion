@@ -557,9 +557,13 @@ go_test(
     # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
     # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_walks_test
     # 1,319,676 kB (1,351 MB), docs_block_path_test 1,973,140 kB (2,020 MB). The reservation
-    # schedules the target; it does not cap it. docs_walks_test takes docs_test's.
+    # schedules the target; it does not cap it. docs_walks_test takes docs_test's. slow, which keeps
+    # it out of pull requests: .github/ci/test-times.json measures it at 908.6 s uncached (the 90th
+    # percentile of 9 executed runs among the 25 merge groups that passed from 2026-12-17T20:00Z),
+    # above the 600 s past which a suite leaves pull requests.
     tags = [
         "resources:memory:2600",
+        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -634,7 +638,8 @@ go_test(
 # The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
 # detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
 # _NORACE_TESTS, which docs_norace_test runs.
-# merge-group-placement: as before the port, a pull request runs docs_test's group alone.
+# merge-group-placement: a pull request runs neither group, and docs_test, measured above 600 s,
+# carries slow, so a pull request runs no race group of the package; the merge group runs all three.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -687,6 +692,8 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
+    # docs_test's memory without its slow: these walks are 124.7 s in .github/ci/test-times.json.
+    tags = ["resources:memory:2600"],
 )
 
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's

@@ -245,7 +245,7 @@ CANARY_TAGS = ["ci-step", "external", "manual", "requires-docker"]
 JOBS = ("test-arm64", "test-x86_64", "test-browser")
 # The most legs each test job may take: the counts every run took before the count followed the
 # selection (targets.py's JOBS), written here so that a change to them is a change to this test.
-MOST = {"test-arm64": 12, "test-x86_64": 15, "test-browser": 16}
+MOST = {"test-arm64": 12, "test-x86_64": 15, "test-browser": 18}
 PLACED = ["//packages/dispatch:e2e_cross_build_previous",
           "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
           "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",

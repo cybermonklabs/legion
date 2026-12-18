@@ -5,6 +5,7 @@
 // do not contribute and unmeasured targets are omitted, so the selector estimates them.
 //
 //	test-times table --pack-runs <ids> --artifacts <dir> [flags]
+//	test-times update --runs <ids> --artifacts <dir> [flags]
 //
 // Each run directory holds run.json, its bazel-bep-* artifacts, its ci-targets
 // artifact (gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>/<run>),
@@ -14,6 +15,12 @@
 // determine the ordinary and pair limits at 1.5 times the longest, rounded up
 // to five minutes. Their longest setup duration supplies setup_minutes.
 // A missing measurement leaves the corresponding limit pending.
+//
+// update refreshes the rows of the existing table from passed merge-group runs at any heads: a
+// target's measurement is the nearest-rank 90th percentile of its per-run sums (--percentile), and
+// a row whose seconds differ from it by more than a quarter of the row's own seconds (--tolerance),
+// or a target with no row, takes it, each run a new row names going into supplemental_heads with
+// its head (runUpdate).
 package main
 
 import (
@@ -26,16 +33,22 @@ import (
 	"unicode"
 )
 
-const usage = "usage: test-times table --pack-runs <ids> --artifacts <dir> [flags]\n"
+const usage = "usage: test-times table --pack-runs <ids> --artifacts <dir> [flags]\n" +
+	"       test-times update --runs <ids> --artifacts <dir> [flags]\n"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "table" {
-		fmt.Fprint(stderr, usage)
-		return 2
+	if len(args) > 0 {
+		switch args[0] {
+		case "table":
+			return runTable(args[1:], stdout, stderr)
+		case "update":
+			return runUpdate(args[1:], stdout, stderr)
+		}
 	}
-	return runTable(args[1:], stdout, stderr)
+	fmt.Fprint(stderr, usage)
+	return 2
 }
 
 // defaultRoot is the checkout `bazel run` was started in, or the working directory.

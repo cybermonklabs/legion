@@ -14,11 +14,14 @@ import (
 	"strings"
 )
 
+// table is .github/ci/test-times.json. SupplementalHeads names, for each run a row measured that is
+// not one of the pack runs at Head, the head it tested: update adds them, and a fresh table has none.
 type table struct {
-	Head    string            `json:"head"`
-	Runs    tableRuns         `json:"runs"`
-	Targets map[string]*row   `json:"targets"`
-	Limits  map[string]*limit `json:"limits"`
+	Head              string            `json:"head"`
+	Runs              tableRuns         `json:"runs"`
+	SupplementalHeads map[string]string `json:"supplemental_heads,omitempty"`
+	Targets           map[string]*row   `json:"targets"`
+	Limits            map[string]*limit `json:"limits"`
 }
 
 type tableRuns struct {
@@ -29,11 +32,15 @@ type tableRuns struct {
 
 // row is a target's measurement: the largest uncached seconds of a pack run, and, where a pack
 // run's leg kept process samples, the most cores a pack run measured it holding (the selector
-// reserves at least that many for it when it packs legs).
+// reserves at least that many for it when it packs legs). update writes a row from passed merge
+// groups' executed attempts, or, for a target none of them executed, from the executions that
+// stored the results they took from the cache: FromCache says so, and UncachedRuns then names the
+// runs that read those stored executions.
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	UncachedRuns    []string `json:"uncached_runs"`
 	Cores           *float64 `json:"cores,omitempty"`
+	FromCache       bool     `json:"from_cache,omitempty"`
 }
 
 type limit struct {
