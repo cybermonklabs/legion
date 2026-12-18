@@ -914,10 +914,11 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
     }
   });
 
+  // A retraction's reason is literal text with no tree (`isLiteralEventReason`,
+  // `check-retraction-reason` in dispatch-reading-surfaces.ts), so it is not among these.
   test("other event types still require a nonempty reason tree", () => {
     for (const type of [
       "comment.created",
-      "result.retracted",
       "issue.claimed",
       "issue.released",
       "future.event",
