@@ -25,10 +25,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// ask_rewrite.go serves POST /asks/{id}/rewrites at /api/v1 and /api/v2, a person's Rewrite of an
-// open question; GET /asks/{id}/rewrites/stream, its draft as the model writes it, and the run's
-// writer of that draft are ask_rewrite_stream.go's. The route answers at once and the rewrite runs
-// in the background:
+// ask_rewrite.go runs a person's Rewrite of an open question, which POST /asks/{id}/rewrites and
+// POST /asks/{id}/instructed-rewrites start (ask_rewrite_request.go); GET
+// /asks/{id}/rewrites/stream, its draft as the model writes it, and the run's writer of that draft
+// are ask_rewrite_stream.go's. Each Rewrite route answers at once and the rewrite runs in the
+// background:
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a run still runs
 //     (stoppedRun) starts none and is answered that run's state, so a second press gets the
@@ -52,9 +53,6 @@ import (
 // The run emits ask.rewriting when it starts, then ask.edited or ask.rewrite_failed, all quiet:
 // no session gets them as a card, and the browser's live socket carries them.
 
-// rewriteRequestedRoute is the route a Rewrite request's writing_check_events row names.
-const rewriteRequestedRoute = "/api/v1/asks/{id}/rewrites"
-
 // sideQuestionPoll is how often a run looks for the asking session's answer to its side question.
 const sideQuestionPoll = 250 * time.Millisecond
 
@@ -72,15 +70,16 @@ type askRewriteAnswer struct {
 
 // askRewriteRun is one run of a person's Rewrite: the ask, the run's id, which the ask's
 // ask_rewrites row names while it is the run in progress, when its row says it started, the
-// person who asked, the model the run calls (Rewrite and Define's model group, or the test model
-// the request named, requestModel), and the side question an earlier run of the ask sent that
-// still waits for its answer, nil for none.
+// person who asked, the instructions they gave it, "" for none, the model the run calls (Rewrite
+// and Define's model group, or the test model the request named, requestModel), and the side
+// question an earlier run of the ask sent that still waits for its answer, nil for none.
 type askRewriteRun struct {
-	askID, run string
-	started    time.Time
-	person     model.Actor
-	model      reviewer.Model
-	waiting    *waitingSideQuestion
+	askID, run   string
+	started      time.Time
+	person       model.Actor
+	instructions string
+	model        reviewer.Model
+	waiting      *waitingSideQuestion
 }
 
 // waitingSideQuestion is a side question a run sent the asking session that has no answer yet and
@@ -90,49 +89,23 @@ type waitingSideQuestion struct {
 	deadline          time.Time
 }
 
-// The refusals of POST /asks/{id}/rewrites beside its path's and its caller's.
+// The refusals of the Rewrite routes beside their path's and their caller's.
 var (
 	rewriteModelRefusal    = apicode.Refusal{Condition: apicode.RewriteModelUnconfigured, Code: apicode.RewriteNoModel}
 	rewriteNotOpenRefusal  = apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen}
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites. Every request for an ask that exists is recorded,
-// whatever came of it, once its transaction has ended.
-func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
-	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return
-	}
-	var base reviewer.Model
-	if s.deps.RewriteDefine != nil {
-		base = s.deps.RewriteDefine.config.Model
-	}
-	chosen, err := s.requestModel(r, base)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
-	if found {
-		s.recordRewriteRequest(person, project)
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusAccepted, answer)
-}
-
-// startAskRewrite starts a run of person's Rewrite of the ask id with chosen, or answers the run
-// that holds it: an open question alone is rewritten, an approval request never, and none at all
-// where no model group for Rewrite and Define is set, which an ask that does not exist answers 404
-// before. It decides on the ask as it stands under its owner's lock, so an answer, a decline or an
-// agent's edit that committed while the request waited for that lock is what it reads, and the
-// wording it keeps as the run's original is the ask's then. It answers the ask's project and
-// whether the ask exists, for the request's record: once it has read the project, every refusal,
-// the 410 of a deleted document among them, is of an ask that exists.
-func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
+// startAskRewrite starts a run of person's Rewrite of the ask id with chosen, following
+// instructions, "" for none, or answers the run that holds it: an open question alone is
+// rewritten, an approval request never, and none at all where no model group for Rewrite and
+// Define is set, which an ask that does not exist answers 404 before. It decides on the ask as it
+// stands under its owner's lock, so an answer, a decline or an agent's edit that committed while
+// the request waited for that lock is what it reads, and the wording it keeps as the run's
+// original is the ask's then. It answers the ask's project and whether the ask exists, for the
+// request's record: once it has read the project, every refusal, the 410 of a deleted document
+// among them, is of an ask that exists.
+func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
@@ -183,7 +156,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
-	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, model: chosen}
+	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, instructions: instructions, model: chosen}
 	// A press while the run before still waits for the asking session's answer sends the session
 	// no second question: this run waits for the answer to the one already out.
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
@@ -191,19 +164,21 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	// The run takes the row unless a run that still runs holds it: a request while one runs is
 	// answered that run's state and starts nothing. A run whose process stopped (stoppedRun) is
-	// replaced at once. Every column a run writes starts empty, so nothing of the run before reaches
-	// this one's card or record, and the row's heartbeat starts with the commit, so a process that
-	// stops before the run's first beat leaves a heartbeat that lapses.
+	// replaced at once. Every column a run writes starts empty, or as this run's request gave it
+	// (its instructions, null for none), so nothing of the run before reaches this one's card or
+	// record, and the row's heartbeat starts with the commit, so a process that stops before the
+	// run's first beat leaves a heartbeat that lapses.
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original, heartbeat_at)
-		values ($1, $2, 'rewriting', $3, $4, now())
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, heartbeat_at)
+		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), now())
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
+			instructions = excluded.instructions,
 			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null, draft = null, heartbeat_at = now()
 		where ask_rewrites.state <> 'rewriting' or `+stoppedRun("ask_rewrites", askRewriteBound())+`
 		returning started_at`,
-		ask.ID, run.run, encodedPerson, encodedOriginal).Scan(&run.started)
+		ask.ID, run.run, encodedPerson, encodedOriginal, instructions).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
 		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
@@ -211,7 +186,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
-	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson, At: run.started.UTC(), Original: original}
+	rewrite := model.TextRewrite{
+		State: model.RewriteRewriting, By: model.RewriteByPerson, At: run.started.UTC(), Original: original, Instructions: instructions,
+	}
 	event, err := s.appendEvent(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.rewriting", person,
 		model.AskRewriteEventPayload{ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope}))
 	if err != nil {
@@ -240,11 +217,11 @@ func (s *server) postContext() context.Context {
 	return poolguard.WithTransactionTracking(lifetime)
 }
 
-// recordRewriteRequest records one Rewrite request in writing_check_events: rewrite_requested,
-// with the person who asked as its reader, and the ask's project.
-func (s *server) recordRewriteRequest(person model.Actor, project string) {
+// recordRewriteRequest records one Rewrite request of route in writing_check_events:
+// rewrite_requested, with the person who asked as its reader, and the ask's project.
+func (s *server) recordRewriteRequest(person model.Actor, project, route string) {
 	event := store.WritingCheckEvent{
-		Route: rewriteRequestedRoute, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
+		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
 	}
 	if person.Act != nil {
@@ -273,10 +250,12 @@ func (s *server) runningAskRewrite(ctx context.Context, q queryer, askID string)
 		original  []byte
 		startedAt time.Time
 	)
-	if err := q.QueryRow(ctx, `select original, started_at from ask_rewrites where ask_id = $1`, askID).Scan(&original, &startedAt); err != nil {
+	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson}
+	if err := q.QueryRow(ctx, `select original, started_at, coalesce(instructions, '') from ask_rewrites where ask_id = $1`, askID).Scan(
+		&original, &startedAt, &rewrite.Instructions); err != nil {
 		return model.TextRewrite{}, err
 	}
-	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson, At: startedAt.UTC()}
+	rewrite.At = startedAt.UTC()
 	if err := json.Unmarshal(original, &rewrite.Original); err != nil {
 		return model.TextRewrite{}, fmt.Errorf("read the original of ask %s's rewrite: %w", askID, err)
 	}
@@ -380,7 +359,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	defer stopWaiting()
 	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
-	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, func(text reviewer.Text) {
+	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, run.instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
 	})
 	if err := drafts.writer.Flush(ctx); err != nil {
@@ -388,12 +367,12 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	}
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
-	if reason, ended := rewriteTrouble(run.askID, rewritten, err); reason != "" {
+	if reason, ended := rewriteTrouble(run, rewritten, err); reason != "" {
 		outcome = ended
 		s.failAskRewrite(ctx, run, reason)
 		return
 	}
-	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person}
+	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(rewritten.Kept)}
 	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
 	switch {
 	case err != nil:
@@ -420,7 +399,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Info("dispatch: a rewrite's refine was not made", "ask", run.askID, "reason", reason, "error", err)
 		return
 	}
-	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, nil)
+	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, run.instructions, nil)
 	calls = append(calls, refine.Calls...)
 	s.recordAskRewriteCalls(ctx, run, calls)
 	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
@@ -431,15 +410,15 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 // be made, or that the ask no longer takes (applyAskRewriteRefine), writes nothing a person sees:
 // it logs why and answers the zero time, and the run stays rewritten.
 func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applied askRewriteWrite, side sideAnswer, refine reviewer.Rewritten, made error) time.Time {
-	reason, _ := rewriteTrouble(run.askID, refine, made)
+	reason, _ := rewriteTrouble(run, refine, made)
 	var (
 		written askRewriteWrite
 		err     error
 	)
 	if reason == "" {
 		edit := model.AskRewriteEdit{
-			By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: true, QuestionMessage: side.message,
-			Original: &applied.original,
+			By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(refine.Kept),
+			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
 	}
@@ -452,18 +431,21 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	return written.at
 }
 
-// rewriteTrouble is why a rewrite the component made, or failed to make, is not written, and the
-// outcome a run that ends on it records: failed where the model or Dispatch failed, not_applied
-// where the rewrite breaks what a rewrite keeps or a bound of a question. Both are "" for a
-// rewrite that may be written.
-func rewriteTrouble(askID string, rewritten reviewer.Rewritten, err error) (reason, outcome string) {
+// rewriteTrouble is why a rewrite the component made for run, or failed to make, is not written,
+// and the outcome a run that ends on it records: failed where the model or Dispatch failed,
+// not_applied where the rewrite breaks what a rewrite keeps or a bound of a question. Both are ""
+// for a rewrite that may be written. A run with instructions that a rule of what a rewrite keeps
+// stopped is told that rule first (reviewer.NotApplied.Told), so its person can change them.
+func rewriteTrouble(run askRewriteRun, rewritten reviewer.Rewritten, err error) (reason, outcome string) {
 	var failed *reviewer.ModelError
 	switch {
 	case errors.As(err, &failed):
 		return "the model gave no rewrite: " + modelFailure(failed), "failed"
 	case err != nil:
-		slog.Warn("dispatch: rewrite an ask", "ask", askID, "error", err)
+		slog.Warn("dispatch: rewrite an ask", "ask", run.askID, "error", err)
 		return "the rewrite could not be made", "failed"
+	case rewritten.NotApplied != nil && run.instructions != "":
+		return rewritten.NotApplied.Told(), "not_applied"
 	case rewritten.NotApplied != nil:
 		return rewritten.NotApplied.Reason, "not_applied"
 	}
@@ -474,6 +456,16 @@ func rewriteTrouble(askID string, rewritten reviewer.Rewritten, err error) (reas
 		return "the rewrite breaks a bound of a question: " + err.Error(), "not_applied"
 	}
 	return "", ""
+}
+
+// keepNames is the names of kept, as an ask.edited's rewrite record keeps them
+// (model.AskRewriteEdit.Kept), nil for none.
+func keepNames(kept []reviewer.Keep) []string {
+	var names []string
+	for _, keep := range kept {
+		names = append(names, string(keep))
+	}
+	return names
 }
 
 // recordAskRewriteCalls keeps the model calls of the run in its ask_rewrites row, as a
@@ -972,7 +964,9 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 	if err != nil {
 		return err
 	}
-	rewrite := model.TextRewrite{State: model.RewriteFailed, By: model.RewriteByPerson, At: finishedAt.UTC(), Reason: reason}
+	rewrite := model.TextRewrite{
+		State: model.RewriteFailed, By: model.RewriteByPerson, At: finishedAt.UTC(), Reason: reason, Instructions: run.instructions,
+	}
 	if err := json.Unmarshal(original, &rewrite.Original); err != nil {
 		return err
 	}

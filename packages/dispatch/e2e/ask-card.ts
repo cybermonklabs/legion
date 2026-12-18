@@ -1,7 +1,8 @@
 /** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
- *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
+ *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-rewrite-instructions.e2e.ts`,
+ *  `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`, `ask-card-quote.e2e.ts` and
+ *  `ask-card-badge.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project. The question is the shape of a Legion finding: a short first line
@@ -223,22 +224,24 @@ export interface Hand {
  *  viewport of the project's device as it is, which nothing resizes. */
 export type SurfaceScreen = "desktop" | "phone";
 
-/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px unless it is the phone's, and
- *  waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox that draws each
- *  row as its own card: below 1280 px the Inbox page's row names the ask alone, and the reading
- *  view it opens draws the card as the reading pane does. On a phone the drawer covers the
- *  screen and keeps its cards; the reading pane and the reply thread are the reading view the
- *  address opens in place of the list; and the margin is a sheet over the document, which this
- *  opens. The thread record is the new issue page's, which this turns on for alice in the
- *  page's context before it loads. A surface that draws no card on `screen` fails here, named. */
+/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px, or `width`, unless it is the
+ *  phone's, and waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox
+ *  that draws each row as its own card: below 1280 px the Inbox page's row names the ask alone,
+ *  and the reading view it opens draws the card as the reading pane does. On a phone the drawer
+ *  covers the screen and keeps its cards; the reading pane and the reply thread are the reading
+ *  view the address opens in place of the list; and the margin is a sheet over the document,
+ *  which this opens. The thread record is the new issue page's, which this turns on for alice in
+ *  the page's context before it loads. A surface that draws no card on `screen` fails here,
+ *  named. */
 export async function openSurface(
   page: Page,
   surface: Surface,
   seeded: Seeded,
-  screen: SurfaceScreen = "desktop"
+  screen: SurfaceScreen = "desktop",
+  { width = 1440 }: { width?: number } = {}
 ): Promise<Hand> {
   const { askId, issueKey } = seeded;
-  if (screen === "desktop") await page.setViewportSize({ height: 900, width: 1440 });
+  if (screen === "desktop") await page.setViewportSize({ height: 900, width });
   const cardSelector = `[data-ask-card="${askId}"]`;
   const drawn = (card: Locator) =>
     expect(card, `the ${surface} draws the question's card on the ${screen}`).toBeVisible();
@@ -464,6 +467,25 @@ export function rewriteRule(
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, text } };
 }
 
+/** The stand-in's Rewrite calls since the row began, oldest first. */
+export async function rewriteCalls() {
+  return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
+}
+
+/** The block the model's input holds a Rewrite's instructions in (`reviewer/input.go`), which a
+ *  rule's `contains` names so that it answers the run of those instructions alone. */
+export function instructed(instructions: string): string {
+  return `<reader_instructions>\n${instructions}\n</reader_instructions>`;
+}
+
+/** A rewrite's answer (`rewriteText`, `keptRewrite`) as a run of instructions must give it: the
+ *  schema of such a run requires `kept`, the names of the rules of what a rewrite keeps that kept
+ *  a change the instructions asked for (`option_labels`), none by default. A run without
+ *  instructions has no such field, and a reply to it must not carry one. */
+export function withKept(answer: string, kept: readonly string[] = []): string {
+  return JSON.stringify({ ...(JSON.parse(answer) as object), kept });
+}
+
 /** The stand-in's definition of `words` for any Define, citing `links`. */
 export function defineRule(
   words: string,
@@ -566,7 +588,13 @@ export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[
 
 /** The items of the menu the card's split button opens by its chevron (`AskBody`'s
  *  `menuGroups`), by their `data-ask-menu-item`. */
-export type MenuItemId = "ask-back" | "decline" | "define" | "hand-on" | "rewrite";
+export type MenuItemId =
+  | "ask-back"
+  | "decline"
+  | "define"
+  | "hand-on"
+  | "rewrite"
+  | "rewrite-with-instructions";
 
 /** Presses the item `item` of the menu the split button on `card` opens by its chevron, as a
  *  reader does with the pointer. */

@@ -361,6 +361,7 @@ REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's r
 RESTORE_NOT_AVAILABLE 409 # every document restore is refused while the restore is withheld
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
+REWRITE_INSTRUCTIONS_TOO_LONG 400 # INFRA-8756, a Rewrite's instructions hold at most 2,000 characters
 REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
 RISK_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/risks
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue

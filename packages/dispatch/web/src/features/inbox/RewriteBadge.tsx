@@ -28,6 +28,10 @@ const REWRITING = "Rewriting…";
 const FAILED = "Rewrite failed";
 const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
+/** How a press of Rewrite failed is told: it tries again, or, for a run of the person's own
+ *  instructions, opens them again to change. */
+const TRY_AGAIN = "Try again (r)";
+const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
 
 /**
  * Each colour the badge draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -50,9 +54,12 @@ const ON_PAGE = {
  * when (`AskHeader`'s `badge`): **Rewriting…** while a person's Rewrite runs, **Rewritten** once
  * a rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
  * the original wording in place and reads **Original** until it is pressed again (`toggleKey`,
- * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), and why it failed
- * is its tooltip alone. `onRetry` is absent where nothing can be rewritten again from the page. A
- * state this release does not know draws nothing.
+ * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), or, where the run
+ * followed the person's instructions (its `instructions`), opens them again to change, and why
+ * it failed is its tooltip alone. A rewrite in place that kept what its instructions asked to
+ * change carries the rules that kept it (`reason`), which its tooltip says first, as Rewrite
+ * failed's says why it failed. `onRetry` is absent where nothing can be rewritten again from the
+ * page. A state this release does not know draws nothing.
  *
  * Inside `NoTooltips` the badge draws no `title`: what its tooltip says - why a rewrite failed and
  * that a press tries again, or what a press shows - is its description, read after its name, as a
@@ -69,7 +76,7 @@ export function RewriteBadge({
 }: {
   onRetry?: () => void;
   onToggle: () => void;
-  rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
+  rewrite: Pick<TextRewrite, "instructions" | "reason" | "state"> | undefined;
   /** The reader's own rewrite is out, before the read says so. */
   running?: boolean;
   showingOriginal: boolean;
@@ -104,7 +111,11 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const tip = told(onRetry === undefined ? reason : `${reason} Try again (r)`);
+    const tip = told(
+      onRetry === undefined
+        ? reason
+        : `${reason} ${rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS}`
+    );
     return (
       <>
         <button
@@ -133,8 +144,11 @@ export function RewriteBadge({
     : showingOriginal
       ? ON_PAGE.original
       : ON_PAGE.rewritten;
+  // The rules that kept what the instructions asked to change, where any did, come first.
+  const reason = rewrite.reason;
+  const kept = reason === undefined ? "" : `${reason} `;
   const tip = told(
-    showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`
+    `${kept}${showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`}`
   );
   return (
     <>
