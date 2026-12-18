@@ -774,6 +774,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The suffixes of clients the document refused, which the room refuses a page's update of at
+	// once (refuseRefusedSuffixes).
+	refused, err := readRefusedSuffixes(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	// The document's count of deletes, read from a live row, is the instance's own from here: the
 	// gate refuses every run of an instance that recorded a count below the row's, so a room that
 	// is open when the document is deleted stores nothing after it, whether or not the room's
@@ -924,7 +930,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// before arming the note so an idle room retains no encoded whole-state copy. The note that
 	// classifies each commit is armed last, below, once everything a commit reaches is in place.
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
-	instance := s.keepInstance(room, doc, counted, retired, deletes)
+	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
@@ -1014,6 +1020,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 		return refusal
 	}
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
+		return refusal
+	}
+	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
 	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
@@ -1143,7 +1152,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: instance.queueParked()})
 		}
 		if len(logged.Guarded) > 0 {
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, seq: instance.queueParked()})
+			// The sender's origin goes with the guarded bytes: where a refusal that committed
+			// meanwhile cuts them to nothing, the appender refuses that sender's frame
+			// (storeParkedEntry), which must get no 1.
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, seq: instance.queueParked()})
 		}
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)

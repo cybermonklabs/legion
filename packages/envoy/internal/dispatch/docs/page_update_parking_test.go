@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -134,11 +135,28 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatalf("the overlapping landing did not log its one winning refusal: %s", lines)
 	}
 	release()
-	sender.readUntil("U's answer after its held append continues", func() bool { return len(sender.statuses) == 2 })
+	// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): U's append waited behind the
+	// lock while P's landing refused U's client, so the append cut U to nothing and stored
+	// nothing. #8370 answered U's frame 1, and the page deletes a row on a 1, so it deleted a row
+	// Postgres never holds. U's frame now gets no 1: the appender closes U's sender with the
+	// refused-update close, which drops the SyncStatus the hold held for it, and the page keeps
+	// U's row as unsent. ClosePeer sends no refusal message, so the page parks the row one
+	// reconnect later, when the room refuses its resend at once with the message (below): no
+	// typing is lost. Nothing is stored and nothing reaches another page either way, so
+	// LINUX-3245's goal holds.
+	sender.readToTheEnd("U's sender after its cut append")
+	requireRefusedUpdateClose(t, sender, 1)
 	predecessorPage.readUntil("P's answer after its append may continue", func() bool { return len(predecessorPage.statuses) == 2 })
-	if sender.statuses[1] != 1 || predecessorPage.statuses[1] != 1 {
-		t.Fatalf("parked U and predecessor P answers = %v and %v, want ordinary acknowledgement", sender.statuses, predecessorPage.statuses)
+	if predecessorPage.statuses[1] != 1 {
+		t.Fatalf("predecessor P answers = %v, want ordinary acknowledgement", predecessorPage.statuses)
 	}
+	again := dialWritableStatusFramePage(t, server.URL, room)
+	again.handshake()
+	answered := len(again.statuses)
+	again.sendSync(ygsync.EncodeUpdate(f.update))
+	again.readToTheEnd("U's resend on the page's next connection")
+	requireRefusedUpdateClose(t, again, answered)
+	requireRefusalMessage(t, again, f.client, f.clock)
 	waitForLandedAppends(t, service, room)
 	for _, row := range storedRows(t, database, room) {
 		requireGuardedClient(t, row.update, f.client, f.clock, false)
@@ -339,7 +357,14 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-func TestTheRefusedClientsLaterUpdateParksForGood(t *testing.T) {
+// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): a page's later update of a client
+// whose suffix the document refused waits for a refused struct and can never integrate. #8370
+// parked it and answered its frame 1, and the page deletes a row on a 1, so it deleted a row
+// Postgres never holds. The room now refuses it at once, with the refusal message and the
+// refused-update close, as a resent refused part is refused, and the page keeps the row as work
+// it cannot send. Nothing is stored and nothing reaches another page either way, so LINUX-3245's
+// goal holds.
+func TestTheRefusedClientsLaterUpdateIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, true)
 	if _, e := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); e != nil {
@@ -350,20 +375,40 @@ func TestTheRefusedClientsLaterUpdateParksForGood(t *testing.T) {
 	server := newTestServer(t, s)
 	page := dialWritableStatusFramePage(t, server.URL, room)
 	page.handshake()
+	answered := len(page.statuses)
 	page.sendSync(ygsync.EncodeUpdate(f.later))
-	page.readUntil("dependent suffix's acknowledgement", func() bool { return len(page.statuses) == 2 })
-	if page.statuses[1] != 1 {
-		t.Fatal("dependent suffix was refused merely for parking")
-	}
-	if s.srv.GetDoc(room).PendingStats().Guarded == 0 {
-		t.Fatal("dependent suffix did not park")
-	}
+	page.readToTheEnd("the refused client's later update")
+	requireRefusedUpdateClose(t, page, answered)
+	requireRefusalMessage(t, page, f.client, f.clock)
 	waitForLandedAppends(t, s, room)
 	for _, row := range storedRows(t, db, room) {
 		requireGuardedClient(t, row.update, f.client, f.clock, false)
 	}
 	if guardedMarkerCount(t, db, room) != 0 {
 		t.Fatal("refused suffix was stored with a fresh marker")
+	}
+}
+
+// requireRefusedUpdateClose fails unless page's socket ended with the refused-update close and
+// got no SyncStatus 1 past the first answered it had before the refused frame.
+func requireRefusedUpdateClose(t *testing.T, page *statusFramePage, answered int) {
+	t.Helper()
+	var closed *gws.CloseError
+	if !errors.As(page.ended, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
+		t.Fatalf("the refused frame's socket ended with %v, want the refused-update close", page.ended)
+	}
+	if slices.Contains(page.statuses[answered:], 1) {
+		t.Fatalf("the refused frame's socket received SyncStatus %v after its %d earlier ones, want no 1", page.statuses[answered:], answered)
+	}
+}
+
+// requireRefusalMessage fails unless page read the refusal message naming client's suffix from
+// clock on.
+func requireRefusalMessage(t *testing.T, page *statusFramePage, client crdt.ClientID, clock uint64) {
+	t.Helper()
+	want := fmt.Sprintf("%s[[%d,%d]]", contracts.DocumentUpdateRefusedMessagePrefix, uint64(client), clock)
+	if !slices.Contains(page.stateless, want) {
+		t.Fatalf("the refused frame's socket read the stateless messages %q, want %q", page.stateless, want)
 	}
 }
 

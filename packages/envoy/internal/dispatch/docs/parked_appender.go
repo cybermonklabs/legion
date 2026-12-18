@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The appender of a room's parked bytes. A commit can park bytes - structs or deletions that wait
@@ -153,12 +155,25 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
 	}
-	// A guarded entry whose every struct belongs to a refused client's suffix stores nothing and
-	// answers version 0 (cutRefusedGuards, under the document's lock): those bytes are refused and
-	// never stored, so no store is owed for them, and the entry counts as settled, as #8370 answers
-	// such a suffix 1 ("parks for good"). An instance the append found marked also answers 0, and
-	// is failed instead (droppedRefusal).
-	if version > 0 || (entry.guarded && !entry.instance.cursor.droppedRefusal() && !s.roomFailed(room)) {
+	if version > 0 {
 		entry.instance.storedParked(entry.seq)
+		return
 	}
+	// An instance the append found marked answers version 0 too, and is failed instead
+	// (droppedRefusal); so is a failed room.
+	if !entry.guarded || entry.instance.cursor.droppedRefusal() || s.roomFailed(room) {
+		return
+	}
+	// Every struct of this guarded entry belongs to a suffix a refusal committed while the append
+	// waited, so the append cut it to nothing and stored nothing (cutRefusedGuards, under the
+	// document's lock): those bytes are refused and never stored. Their frame must get no 1 (spec
+	// R1, R3): the sender is closed with the refused-update close first, which drops the
+	// SyncStatus the hold still holds for it (ygo's ClosePeer decides the close, and a peer's held
+	// frames are not sent once its close is decided), and only then is the entry counted settled,
+	// so no other socket's SyncStatus waits on it and the room does not fail. ClosePeer sends no
+	// refusal message, so the page keeps the row as unsent; its next connection's resend of it is
+	// refused at once with the message (refuseRefusedSuffixes, from the suffix the refusal added),
+	// and the page parks it then: one reconnect later, with no typing lost.
+	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	entry.instance.storedParked(entry.seq)
 }

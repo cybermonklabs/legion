@@ -48,6 +48,13 @@ type roomInstance struct {
 	// catch-up closes it. A browser update carrying any of their structs is refused
 	// (refuseRetiredClients).
 	retired map[crdt.ClientID]struct{}
+	// refused is, by client, the first clock of the suffix the document refused of that client
+	// (doc_refused_clients): the room's load reads it (readRefusedSuffixes) and each refusal this
+	// process wins adds to it (refuseGuardedLater). A page's update that carries a struct of a
+	// refused suffix is refused at once, with the refusal message (refuseRefusedSuffixes), as a
+	// resent refused part is: such a struct can never integrate, and its frame must get no 1.
+	refusedMu sync.Mutex
+	refused   map[crdt.ClientID]uint64
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
 	// because the document's issue is closed - the room's own append of one, an append of a
@@ -242,7 +249,7 @@ func (s *Service) tookResidentVersion(room string, version persistence.Version) 
 // no lock, so another process's append can commit between that read and the moment this room is
 // resident, and its notification can be decided while the room is still loading, when there is no
 // room to catch up. Without this the room would be born behind with nothing left to come for it.
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, deletes int64) *roomInstance {
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		// A room ygo loaded without reading the store through this service's persistence stands
@@ -251,7 +258,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	}
 	load := value.(*roomLoad)
 	instance := load.start(deletes)
-	instance.resident, instance.retired = counted, retired
+	instance.resident, instance.retired, instance.refused = counted, retired, refused
 	listResident(&s.instances, live, instance)
 	// The cleanup holds the service weakly because runtime.AddCleanup keeps a cleanup's closure
 	// alive for as long as the object it is attached to, and the service reaches every resident
