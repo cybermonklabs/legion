@@ -155,16 +155,17 @@ func TestMergeBotRedGroupAnUnknownCauseHoldsAOneMemberGroupAfterItsRunAloneOnMai
 	})
 }
 
-// A split in halves keeps each unit whole: the units of 2 and 3 layers and the plain pull
-// request each go into one half.
+// A split in halves keeps each unit whole: of a unit of 3 layers and 2 plain pull requests, the
+// halves nearest the midpoint by count that split no unit are the unit and the two others. A bot
+// that cuts at the midpoint by member, inside the unit, fails.
 func TestMergeBotStackASplitInHalvesKeepsEachUnitWhole(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.group.Members = slices.Concat(stack(1, 2), []mergebot.Member{{Number: 3, Head: "head-3"}}, stack(4, 5, 6))
+	r.group.Members = slices.Concat(stack(1, 2, 3), []mergebot.Member{{Number: 4, Head: "head-4"}, {Number: 5, Head: "head-5"}})
 	r.recordGroup(t)
 	r.g.jobs[100] = redStagingJobs()
 	r.step(t)
-	if got := r.first(t); got.Verdict != mergebot.StagingSplits || !slices.EqualFunc(got.Halves, [][]int{{1, 2, 3}, {4, 5, 6}}, slices.Equal) {
-		t.Fatalf("the staging ended %q with halves %v, want halves [[1 2 3] [4 5 6]]", got.Verdict, got.Halves)
+	if got := r.first(t); got.Verdict != mergebot.StagingSplits || !slices.EqualFunc(got.Halves, [][]int{{1, 2, 3}, {4, 5}}, slices.Equal) {
+		t.Fatalf("the staging ended %q with halves %v, want halves [[1 2 3] [4 5]]", got.Verdict, got.Halves)
 	}
 }
