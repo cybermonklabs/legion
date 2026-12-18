@@ -122,8 +122,8 @@ func TestCarryTypeScript(t *testing.T) {
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not carry clean:\n%s", o)
 		}
-		if !slices.Equal(o.result.Moves, []string{tsMoveID}) {
-			t.Errorf("Moves = %v, want [%s]", o.result.Moves, tsMoveID)
+		if !slices.Equal(o.result.Moves, []string{tsMoveID + "-planted-control"}) {
+			t.Errorf("Moves = %v, want [%s-planted-control]", o.result.Moves, tsMoveID)
 		}
 		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
 			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)

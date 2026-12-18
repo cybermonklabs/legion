@@ -36,10 +36,7 @@ go_test(
     # the bridge's TypeScript with `bun install --frozen-lockfile` into the test's own cache
     # directory, from the declared copy of that lock's install cache (carry_typescript), not from
     # npm's registry.
-    tools = [
-        "bun",
-        "carry_typescript",
-    ],  # keep
+    tools = ["bun"],  # keep
     deps = [
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
