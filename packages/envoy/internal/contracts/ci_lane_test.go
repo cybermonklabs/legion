@@ -147,8 +147,9 @@ func recordedWorkflowRun(t *testing.T, action string) ([]byte, map[string]any) {
 
 // A workflow_run of each action makes one valid envelope on its repository's workflow_run subject,
 // keyed on its delivery, whose payload is the body as GitHub sent it, every byte of it, and whose
-// summary names the action, the repository, the run's name of at most 90 runes, its id, its
-// attempt, its event and its status with its conclusion.
+// summary names the action, the repository, the run's name, its id, its attempt, its event and its
+// status with its conclusion. A name past 90 runes is cut there, and the summary itself at the 160
+// runes every summary is held to (OneLineSummary), so one long name cannot fill it.
 func TestTheWorkflowRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -157,7 +158,7 @@ func TestTheWorkflowRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 		{"requested", "", "workflow_run requested scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch queued"},
 		{"in_progress", "", "workflow_run in_progress scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch in_progress"},
 		{"completed", "", "workflow_run completed scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch completed/success"},
-		{"completed", strings.Repeat("ø", 100), "workflow_run completed scrubbed-login-1/octo-repo: " + strings.Repeat("ø", 90) + "… run 1000006 attempt 1 repository_dispatch completed/success"},
+		{"completed", strings.Repeat("ø", 100), string([]rune("workflow_run completed scrubbed-login-1/octo-repo: "+strings.Repeat("ø", 90)+"… run 1000006 attempt 1 repository_dispatch completed/success")[:159]) + "…"},
 	} {
 		t.Run(row.action+"/"+strconv.Itoa(len([]rune(row.name)))+"-rune name", func(t *testing.T) {
 			t.Parallel()
