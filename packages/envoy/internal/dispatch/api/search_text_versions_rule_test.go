@@ -658,13 +658,13 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
-		keys, whole, err := w.served.searchOwnIssueKeys(ctx, parameters)
+		keys, readWords, err := w.served.searchOwnIssueKeys(ctx, parameters)
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
 		parameters.ownKeys = keys
 		query := r3Query{text: text, sent: true}
-		if len(keys) == 0 || !whole {
+		if readWords {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,

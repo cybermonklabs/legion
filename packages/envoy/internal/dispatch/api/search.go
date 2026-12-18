@@ -2673,8 +2673,9 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // typing a key is what the bar does on every keystroke. Nor does such a query need the lexeme
 // read: the plain word that holds its key's number gives a lexeme, so its words alone choose
 // rightly. A longer query that names keys among its words takes both reads as any query does, so
-// its key words never make a query of no lexeme answer. It
-// tries meaning search first when an embedder is configured. It falls back to keywords if the
+// its key words never make a query of no lexeme answer.
+//
+// It tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, if every meaning slot stays held through an interactive search's wait for one
 // (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
 // finds results; at a cut the two statements share the bound (searchBoundsAtACut). An empty or
@@ -2749,13 +2750,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, whole, err := s.searchOwnIssueKeys(ctx, parameters)
+	keys, readWords, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
-	if len(keys) == 0 || !whole {
+	if readWords {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
 		var nodes int
 		step := trace.start(searchStepNumnode)

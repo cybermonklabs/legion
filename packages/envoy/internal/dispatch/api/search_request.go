@@ -210,7 +210,12 @@ type searchReading struct {
 const searchTermBreaks = `!&|()<`
 
 // readSearchQuery reads q as searchReading describes, in one pass over its characters. It
-// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation.
+// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation, and
+// TestReadSearchQueryKeepsNoWordTheQueryExcludes holds each of its rules beside Postgres's own
+// reading of the same query. Every reader of a query's words takes them from here, since each
+// wants only the words the person did not exclude: a reading that kept `brown` of
+// `-"quick brown"` sent that query, which ranks by nothing, down a cut's ranked-first path
+// (ranksFirstAtACut), and opened its snippet on the excluded word.
 //
 // Outside a phrase, whitespace, a searchTermBreaks character and a quote end a term. A dash
 // negates the next term that holds a word, or the next phrase: every dash of a term holding no
@@ -218,8 +223,9 @@ const searchTermBreaks = `!&|()<`
 // negates and an even one does not (`- beta` and `-beta` exclude beta; `-- beta` reads it as a
 // word, as websearch_to_tsquery's !!'beta' matches beta). A term holding no letter or digit is
 // no word, so a stray dash never becomes one, and a term's trailing dashes are no part of its
-// word. `or` in any case is the OR operator, unless a dash waits for it, which `or` then cancels
-// (`-or beta` is beta).
+// word. A bare `or` in any case is no word: websearch_to_tsquery reads it as OR between two
+// terms, and elsewhere as the word or, which the english configuration drops as a stop word; a
+// dash before it is spent on it (`- or beta` is !'or' & 'beta').
 //
 // A quote opens a phrase, which runs to the next quote or to the end of the query; the text
 // before the quote is a term of its own and the text after the closing quote starts a new one, so
@@ -307,10 +313,10 @@ var (
 	// them, or a number alone, is far more often a version, a count or a date than an issue -
 	// `linux 5 kernel`, `deploy 3 now` - and reading it as one would put an issue of that number
 	// above every row the words match. The project part has a project key's shape
-	// (contracts.ProjectKeyPattern) in any case, and the word boundaries keep a key from starting
-	// or ending inside a longer run of ASCII letters, digits and underscores, so `infra-12abc`
-	// names nothing; searchKeysIn holds the same rule for every other letter and digit.
-	searchIssueKeyInWordPattern = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})\b`)
+	// (contracts.ProjectKeyPattern) in any case. A match that runs on into a letter, a digit, a
+	// mark or a connector on either side is part of a longer word, which searchKeysIn leaves out
+	// (`infra-12abc`, `snake_INFRA-12`, `éINFRA-1`).
+	searchIssueKeyInWordPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})`)
 	// searchAuthorPattern is the shape of the author filter's value: one actor id, which holds no
 	// whitespace and is never blank.
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
@@ -354,11 +360,11 @@ func searchKeyForms(q string) (keys []string, number int) {
 // primary key, so a word that only looks like a key, such as gpt-4 or utf-8, matches no issue and
 // leads nothing.
 //
-// A key that runs on into a letter, a digit, a mark or a connector of any script is part of a
-// longer word (éAA-1, AA-1é), which Postgres reads whole, and names nothing. The keys are the
-// first contracts.SearchKindDepth a query writes: the issue arm keeps that many of each list
-// before the page places them by their order, so a later key could only take an earlier one's
-// place.
+// The pattern holds no word boundary of its own: a match that runs on into a letter, a digit, a
+// mark or a connector of any script is part of a longer word (éAA-1, AA-1é, aa-1_x), which
+// Postgres reads whole, and names nothing. The keys are the first contracts.SearchKindDepth a
+// query writes: the issue arm keeps that many of each list before the page places them by their
+// order, so a later key could only take an earlier one's place.
 //
 // Atoi cannot fail, as in searchKeyForms: the pattern matches at most nine digits.
 func searchKeysIn(words []string) []string {
@@ -403,14 +409,15 @@ func searchKeysIn(words []string) []string {
 // inside an excluded term, `-SRCH-12 retry` or `-"two SRCH-12"`, names nothing: the person asked
 // to leave it out.
 //
-// The second answer says the whole query is one of searchKeyForms' forms. Only such a query
-// answers its issue whatever its words read as (runSearch); a longer query's keys are words of it
-// like any other, so they spare it no reading of its words.
+// The second answer says whether runSearch must read the query's words before it runs a
+// statement (the numnode check, and at a cut the lexeme read). Only a query that is wholly a key
+// form naming an issue answers that issue whatever its words read as; a longer query's keys are
+// words of it like any other, so they spare it no reading of its words.
 func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, bool, error) {
 	keys, number := searchKeyForms(parameters.text)
 	switch {
 	case len(keys) != 0:
-		return keys, true, nil
+		return keys, false, nil
 	case number != 0:
 		rows, err := s.deps.Store.Pool.Query(ctx,
 			`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, parameters.numberScope())
@@ -420,9 +427,9 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParame
 		// CollectRows answers a non-nil slice when there are no rows, which is what the
 		// statement's $11::text[] needs: '{}' rather than NULL.
 		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		return named, true, err
+		return named, len(named) == 0, err
 	}
-	return searchKeysIn(parameters.queryReading().words), false, nil
+	return searchKeysIn(parameters.queryReading().words), true, nil
 }
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
