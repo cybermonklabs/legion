@@ -17,8 +17,9 @@ import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   awaitReady,
-  buildGoBinaries,
+  checkoutBinaries,
   ENVOY_MODULE,
+  prebuiltStackBin,
   type ReadyBudget,
   stopProcess,
 } from "./envoy-stack";
@@ -309,8 +310,9 @@ export interface CIResultsStackOptions {
 /**
  * Reserves the directory one stack works in, as dispatch-stack.ts's `useDispatchStackDirectory`
  * does: call it once, at a test file's module scope, and hand the path to
- * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, and its
- * `afterAll` waits for its removal, for the reason `useEnvoyStackDirectory` states.
+ * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, when no
+ * LEGION_ENVOY_STACK_BIN gives them, and its `afterAll` waits for its removal, for the reason
+ * `useEnvoyStackDirectory` states.
  */
 export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack");
@@ -375,9 +377,11 @@ function spawnLogged(
   }
 }
 
-/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step runs it by, and answers
- *  its path. */
+/** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step runs it by:
+ *  the one in the directory LEGION_ENVOY_STACK_BIN names, else one built into `bin` here. */
 async function buildAgentSecrets(bin: string): Promise<string> {
+  const prebuilt = prebuiltStackBin(["agent-secrets"]);
+  if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");
   const binary = path.join(bin, "agent-secrets");
   const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {
     cwd: ENVOY_MODULE,
@@ -462,14 +466,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     await admin.close();
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
       packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
       stack: "CI results",
       binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
     });
-    const agentSecrets = await buildAgentSecrets(bin);
+    const agentSecrets = await buildAgentSecrets(path.join(work, "bin"));
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and

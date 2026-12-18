@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"net/netip"
@@ -498,7 +497,7 @@ func writeJSONString(out *bytes.Buffer, s string) {
 
 // runMixRedact is loadgen mix-redact.
 func runMixRedact(args []string) error {
-	fs := flag.NewFlagSet("mix-redact", flag.ExitOnError)
+	fs := newCommandFlagSet("mix-redact", "", "")
 	in := fs.String("in", "", "the captured file: a page of `gcloud logging read --format=json`, with -line one stderr line of the JSON form, or with -answer a `curl -sS -i` answer (required)")
 	out := fs.String("out", "", "where the redacted fixture is written (required)")
 	entry := fs.Int("entry", 0, "the index of the page's entry the fixture keeps")
@@ -516,7 +515,9 @@ func runMixRedact(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "with -answer a captured HTTP answer.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -598,7 +599,7 @@ func fixturePage(e loggingEntry) ([]byte, error) {
 
 // runMixWrap is loadgen mix-wrap.
 func runMixWrap(args []string) error {
-	fs := flag.NewFlagSet("mix-wrap", flag.ExitOnError)
+	fs := newCommandFlagSet("mix-wrap", "", "")
 	envelope := fs.String("envelope", "", "a one-entry page of a JSON entry of the server's container, redacted by mix-redact (required)")
 	line := fs.String("line", "", "one stderr line of the JSON form, redacted by mix-redact -line (required)")
 	out := fs.String("out", "", "where the one-entry page is written (required)")
@@ -609,7 +610,9 @@ func runMixWrap(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "name are the envelope's.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

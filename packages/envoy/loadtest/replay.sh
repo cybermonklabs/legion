@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# replay.sh: the LINUX replay's own stack.sh commands (README.md), sourced by stack.sh, which
-# dispatches them and documents them in its header. Not executable.
+# replay.sh: the LINUX replay's commands, sourced by stack.sh. See `stack.sh --help` for the
+# commands and `loadgen run -h` for the replay workload. Not executable.
 #
 # It holds replay-seed-patch-check and replay-seed (the seed build at REPLAY_COMMIT, the work
 # Dispatch still owes, the dump and its parts), replay-manifest, replay-get (the manifest's parts,

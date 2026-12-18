@@ -140,7 +140,7 @@ func TestEveryDeferredDocsStatementKeepsItsQueueingOwner(t *testing.T) {
 		inTransaction(t, func(tx pgx.Tx) []owned {
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			plan, err := NewPgVersioned(service.store).appendWrites(joined, tx, artifactID, 1000, appendUpdate, true)
+			plan, err := NewPgVersioned(service.store).appendWrites(joined, tx, tx, artifactID, 1000, appendUpdate, true)
 			must(t, "plan the append", err)
 			if len(plan.statements) != 2 {
 				t.Fatalf("the append plans %d statements, want its insert and its owed update", len(plan.statements))
@@ -157,7 +157,7 @@ func TestEveryDeferredDocsStatementKeepsItsQueueingOwner(t *testing.T) {
 
 	t.Run("an append plan on a batch its caller sends", func(t *testing.T) {
 		inTransaction(t, func(tx pgx.Tx) []owned {
-			plan, err := NewPgVersioned(service.store).appendWrites(ctx, tx, artifactID, 1000, appendUpdate, true)
+			plan, err := NewPgVersioned(service.store).appendWrites(ctx, tx, tx, artifactID, 1000, appendUpdate, true)
 			must(t, "plan the append", err)
 			must(t, "send the append", sendAppendPlanOn(ctx, tx, plan))
 			return planned(plan)

@@ -213,6 +213,86 @@ func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 	}
 }
 
+// TestJudgeInputMarksAMixThatHoldsAResultsRoute: judge-input reads from the run's mix whether it
+// replays a results route, either the saved mix's own or one a -mix-change moved traffic to, and
+// the judge then judges the results family; a mix of neither route is not marked.
+func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
+	if j := readAssembledInput(t, judgeInputFixture(t)); j.ResultsMix {
+		t.Error("a mix of the issue read alone is marked as holding a results route")
+	}
+	dir := judgeInputFixture(t)
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		{Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 5000},
+		{Method: "GET", Route: "/api/v1/issues/{key}/results", Family: familyOther, Kind: kindRead, RequestsPerDay: 14877},
+	}}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mix-2026-11-30.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.ResultsMix || !hasMeasure(runJudgeMeasures(in), "results.p95") {
+		t.Errorf("a mix holding GET /api/v1/issues/{key}/results gives results_mix %t and no results.p95 line", in.ResultsMix)
+	}
+
+	moved := judgeInputFixture(t)
+	sum := summary{Mix: &mixRecord{Entries: []mixEntryRecord{{Name: "GET /api/v2/issues/{key}/checks", Offered: 10}}}}
+	if b, err = json.Marshal(sum); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moved, "summary.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if j := readAssembledInput(t, moved); !j.ResultsMix {
+		t.Error("a run that replayed GET /api/v2/issues/{key}/checks through a mix change is not marked")
+	}
+}
+
+// TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge: the run's github-fake.json reaches the judge
+// through judge-input.json with the measured window, and its budgets are judged over that window;
+// a step without the file holds no fake, and so no budget line.
+func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
+	dir := judgeInputFixture(t)
+	fake := githubFakeWindow{URL: "http://github-fake:9022", From: budgetCounts(0, 0, 0, 0, 0, 0), To: budgetCounts(1800, 0, 0, 0, 0, 0)}
+	b, err := json.Marshal(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, githubFakeFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.GitHubFake == nil || in.GitHubFake.URL != fake.URL || in.GitHubFake.To.Installations["inst-1"].Core.Charged != 1800 {
+		t.Fatalf("the judge's input holds the fake %+v, want the run's github-fake.json", in.GitHubFake)
+	}
+	if !in.Measured.From.Equal(winStart) || !in.Measured.To.Equal(winStart.Add(30*time.Minute)) {
+		t.Errorf("the measured window is %+v, want the step's 30 minutes", in.Measured)
+	}
+	if v := measureValueOf(t, runJudgeMeasures(in), "github.inst-1.core.calls_per_hour"); v != 3600 {
+		t.Errorf("1,800 calls in the 30-minute window are %g an hour, want 3,600", v)
+	}
+
+	bare := judgeInputFixture(t)
+	readAssembledInput(t, bare)
+	in, _, err = readJudgeInput(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.GitHubFake != nil || hasMeasure(runJudgeMeasures(in), measureFakeUnhandled) {
+		t.Errorf("a step without %s judged a fake: %+v", githubFakeFile, in.GitHubFake)
+	}
+}
+
 // TestReadEnvoyProcessesSplitsARestartAtOneAddress: envoy-processes.jsonl holds one record whose
 // counter drops partway, a container that restarted at the same address; readEnvoyProcesses reads it
 // as two processes, not one summed process. Seen failing first: head returned one process.

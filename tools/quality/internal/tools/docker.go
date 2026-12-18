@@ -27,14 +27,15 @@ func adapterCommand(ctx context.Context, dir string, docker bool, name string, a
 // dockerRun runs one --rm container with options, image and command in args, under a random name
 // of its own, unique to the call.
 func dockerRun(ctx context.Context, dir string, args ...string) (output, error) {
-	return dockerRunNamed(ctx, dir, "quality-"+strings.ToLower(rand.Text()), args...)
+	return dockerRunNamed(ctx, dir, "quality-"+strings.ToLower(rand.Text()), dockerCleanupWait, args...)
 }
 
-// dockerRunNamed is dockerRun with the container named name, which no other container may hold.
-// Cancellation joins the original command's client cleanup before removing by that name.
+// dockerRunNamed is dockerRun with the container named name, which no other container may hold,
+// and a cancellation cleanup that ends cleanupWait after the cancellation is observed: the original
+// command's client cleanup and then the removal by that name share that one deadline.
 // The limit: a create the daemon handles after the removal request leaves a created container
 // that never started.
-func dockerRunNamed(ctx context.Context, dir, name string, args ...string) (output, error) {
+func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
 	cancelledAt := make(chan time.Time, 1)
 	stopObservation := context.AfterFunc(ctx, func() { cancelledAt <- time.Now() })
 	defer stopObservation()
@@ -44,7 +45,7 @@ func dockerRunNamed(ctx context.Context, dir, name string, args ...string) (outp
 	}
 	// The callback only records time: removal must not race a live client's create/start.
 	// Reuse the cancellation-anchored deadline rather than granting a fresh removal budget.
-	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(dockerCleanupWait))
+	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(cleanupWait))
 	if cleanupErr != nil {
 		log.Printf("quality: Docker cancellation cleanup: %v", cleanupErr)
 	}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -18,11 +17,11 @@ import (
 // --- replay-logical-dump -------------------------------------------------------------------------
 
 func runReplayLogicalDump(args []string) error {
-	fs := flag.NewFlagSet("replay-logical-dump", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-logical-dump", "-db <name> -out <file> [flags]", "Writes a replay seed's documents and comments with UUIDs and timestamps masked.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
 	out := fs.String("out", "", "output file")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

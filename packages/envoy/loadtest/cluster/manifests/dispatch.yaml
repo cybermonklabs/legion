@@ -205,6 +205,22 @@ spec:
             # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
+            # @githubfake
+            # The run's GitHub is the fake (manifests/github-fake.yaml), with the run's throwaway App
+            # from the run's Secret. No DISPATCH_DEV_SIGNIN, so the base names the fake's Service.
+            - name: DISPATCH_GITHUB_API_BASE
+              value: http://github-fake.__NAMESPACE__.svc:9022
+            - name: DISPATCH_APP_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_APP_CLIENT_ID
+            - name: DISPATCH_APP_PEM_B64
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_APP_PEM_B64
+            # @end
           ports:
             - name: http
               containerPort: 8766

@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,7 +47,7 @@ func startOldestOwedPair(t *testing.T, seed func(database *store.Store)) *oldest
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	env := map[string]string{
 		"DISPATCH_APP_CLIENT_ID":                   "Iv1.oldestowed",
 		"DISPATCH_APP_PEM_B64":                     pemText,

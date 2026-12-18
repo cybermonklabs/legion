@@ -3,12 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -54,6 +54,9 @@ import (
 //                            the copy's public.server_processes with the image digest of its build
 //                            (loadgen fleet-peers); absent for a run with no fleet.json, when the
 //                            report carries no fleet section.
+//   - github-fake.json       the GitHub fake's counts at the window's start and end
+//                            (githubFakeWindow, loadgen run -github-fake); absent for a run that
+//                            named no fake, which has no per-read or budget measure.
 //
 // The CPU (cloudsql-cpu.json) is not assembled here: loadgen judge -job reads it from Cloud
 // Monitoring in the issue pod, over this file's window.
@@ -86,7 +89,7 @@ type podRestartsFileJSON struct {
 }
 
 func runJudgeInput(args []string) error {
-	fs := flag.NewFlagSet("judge-input", flag.ExitOnError)
+	fs := newCommandFlagSet("judge-input", "", "")
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
@@ -97,7 +100,9 @@ func runJudgeInput(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "file loadgen judge reads; runs in the run's Job.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -178,6 +183,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	githubFake, found, err := readStepFile[githubFakeWindow](filepath.Join(step, githubFakeFile), "GitHub fake's counts", "a GitHub fake counts file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 
 	j := judgeInputJSON{
 		Run:                   runIdentity(meta, sum, ws, we),
@@ -197,6 +206,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		RequestLinesUnread:    unread,
 		SampledPeaks:          sampledPeaksOf(procs),
 		Fleet:                 fleet,
+	}
+	j.ResultsMix = mixHoldsResults(mixDoc, sum)
+	if found {
+		j.GitHubFake = &githubFake
 	}
 	return j, nil
 }
@@ -335,6 +348,27 @@ func mixFamiliesAndRouteDaily(doc mixDocument) ([]routeClass, map[string]int64) 
 		}
 	}
 	return families, daily
+}
+
+// mixHoldsResults is whether the mix the run replayed holds a results route: the saved mix's own,
+// or an entry the run sent it as, which a -mix-change adds.
+func mixHoldsResults(doc mixDocument, sum summary) bool {
+	for _, r := range doc.Routes {
+		if keepResults(map[string]string{"method": r.Method, "route": r.Route}) {
+			return true
+		}
+	}
+	if sum.Mix == nil {
+		return false
+	}
+	for _, e := range sum.Mix.Entries {
+		method, route, _ := strings.Cut(e.Name, " ")
+		route, _, _ = strings.Cut(route, "?")
+		if keepResults(map[string]string{"method": method, "route": route}) {
+			return true
+		}
+	}
+	return false
 }
 
 // readStepSummary reads summary.json, refused by name when it cannot be read or does not decode.

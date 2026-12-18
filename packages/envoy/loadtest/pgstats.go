@@ -10,7 +10,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -477,7 +476,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 }
 
 func runPGStatements(args []string) error {
-	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-statements", "", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
@@ -488,12 +487,21 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top <n>] [-interval <duration>] [-window <duration>]")
 		fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" at the window's start, samples the lock waits of")
 		fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases and those waits as "+pgStatementsFileName+".")
+		fmt.Fprintln(fs.Output(), `
+pg-statements.json fields:
+  database, server_version, extension, extension_version, started_at, ended_at,
+  window_s, statements, statements_partial, lock_samples, lock_sample_failures,
+  lock_interval_s, lock_wait_source and lock_waits.
+  Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
+  rows_increase, shared_blks_read_increase and shared_blks_hit_increase.
+  Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
+  observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.`)
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
@@ -554,7 +562,7 @@ const (
 )
 
 func runPGSize(args []string) error {
-	fs := flag.NewFlagSet("pg-size", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-size", "", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgSizeFileName+")")
 	phase := fs.String("phase", "", "start, before the load, or end, after it (required)")
@@ -564,10 +572,11 @@ func runPGSize(args []string) error {
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen pg-size -step <step dir> -phase start|end (-pg <postgres url> | -pg-file <path>)")
-		fmt.Fprintln(fs.Output(), "Writes the database's size into "+pgSizeFileName+": -phase start writes start_bytes, -phase end adds end_bytes.")
+		fmt.Fprintln(fs.Output(), "Writes "+pgSizeFileName+" with database, start_at, start_bytes, end_at and end_bytes.")
+		fmt.Fprintln(fs.Output(), "-phase start writes the start values. end_at and end_bytes are null until -phase end writes them.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {

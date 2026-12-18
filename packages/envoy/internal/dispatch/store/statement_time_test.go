@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type statementSeriesKeyTest struct {
@@ -1051,7 +1052,7 @@ func cutSavepointCaller(ctx context.Context, p *Pool) error {
 }
 
 func trackedTxCommitCaller(ctx context.Context, p *Pool) error {
-	tx, err := p.Begin(WithTransactionTracking(ctx))
+	tx, err := p.Begin(poolguard.WithTransactionTracking(ctx))
 	if err != nil {
 		return err
 	}
@@ -1059,7 +1060,7 @@ func trackedTxCommitCaller(ctx context.Context, p *Pool) error {
 }
 
 func trackedTxRollbackCaller(ctx context.Context, p *Pool) error {
-	tx, err := p.Begin(WithTransactionTracking(ctx))
+	tx, err := p.Begin(poolguard.WithTransactionTracking(ctx))
 	if err != nil {
 		return err
 	}

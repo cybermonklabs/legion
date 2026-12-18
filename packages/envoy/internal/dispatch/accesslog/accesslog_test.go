@@ -139,9 +139,9 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
-// next to each other.
+// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
+// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
+// and bytes stay next to each other.
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +153,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "credential=shared-token")
+	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The load test runs the server against a GitHub fake (`loadgen github-fake`) with a throwaway App
+  and seeds the copy's pull request heads at its multiple (`loadgen pr-heads`) and the copy of
+  intake's CI record through the server's own reader (`loadgen ci-revisions-seed`). Its judge
+  adds the results routes' p95, p99 and 5xx share, the GitHub requests of each results read, and
+  each installation's REST and GraphQL calls an hour against its limit, read from the fake's
+  counts at the window's start and end. `results-load.sh` runs that check on one machine. Each
+  replica of an embedding holds a vector of its own, and every table of the schema has a copy
+  rule.
+time: 2026-12-15T06:45:16Z
+custom:
+    Issue: pr6800

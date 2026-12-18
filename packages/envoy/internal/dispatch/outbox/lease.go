@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -266,8 +266,8 @@ func (o *Outbox) Run(ctx context.Context) {
 	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
-	// rather than left to deadlock the pool (store.ErrNestedAcquire).
-	publishing := store.WithTransactionTracking(ctx)
+	// rather than left to deadlock the pool (poolguard.ErrNestedAcquire).
+	publishing := poolguard.WithTransactionTracking(ctx)
 	for {
 		hold := o.standby(publishing)
 		if hold == nil {
@@ -594,7 +594,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	// oldestUnsentReadEvery (oldestUnsent.readEvery), and not on this loop: a scan returns only
 	// once every batch it started has, so a send waiting for its acknowledgement would hold the
 	// read back for as long as it waits. The reader runs beside the batches' statements, not
-	// between them, so it reads on a hold mark of its own (store.ForConcurrentWorker), and through
+	// between them, so it reads on a hold mark of its own (poolguard.ForConcurrentWorker), and through
 	// Deps.UnsentReads rather than the outbox's pool. Deferred calls run last first: the reader is
 	// stopped and waited for before serve(false), so no read of this hold ends after it, nor after
 	// the next hold's serve(true).
@@ -602,7 +602,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	defer o.unsent.serve(false)
 	var reader sync.WaitGroup
 	defer reader.Wait()
-	reads, endReads := context.WithCancel(store.ForConcurrentWorker(ctx))
+	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
 	defer endReads()
 	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
@@ -834,7 +834,7 @@ type lanes struct {
 	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
 	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
 	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (store.ErrNestedAcquire) - and never
+	// share one mark of its one-connection-per-caller rule (poolguard.ErrNestedAcquire) - and never
 	// across a send.
 	statements    sync.Mutex
 	afterGateWait func()

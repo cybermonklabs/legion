@@ -209,10 +209,10 @@ func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 }
 
 func runSeedRefs(args []string) error {
-	fs := flag.NewFlagSet("seed-refs", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-refs", "[flags]", "Adds production-shaped dispatch:// references to the seed through the Dispatch API.\nPrints counts of target documents, versions and citations. The stack and seed default to $LOADTEST_ROOT.")
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -397,10 +397,13 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 }
 
 func runRefsShape(args []string) error {
-	fs := flag.NewFlagSet("refs-shape", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-shape", "[flags]", `Compares the seeded LGA issues' references responses with production's shape.
+Prints response sizes, version counts, author-list statistics and PASS or FAIL.
+Exits 1 on a failed check. Run after stack.sh reset, with Dispatch running.
+The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -477,11 +480,12 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 }
 
 func runRefsFetch(args []string) error {
-	fs := flag.NewFlagSet("refs-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-fetch", "-out <file> [flags]", `Writes one TSV row per seeded issue: key, HTTP status, ETag, body SHA-256 and byte count.
+Run after stack.sh reset, with Dispatch running. The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
 	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

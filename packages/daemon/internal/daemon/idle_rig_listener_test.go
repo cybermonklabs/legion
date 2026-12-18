@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, built once per test
-// process (testbuild.EnvoyBinary) and run as its own process for the rig: the one component that
+// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, supplied by
+// testbuild.EnvoyBinary and run as its own process for the rig: the one component that
 // sees a message published to a role topic no live session holds and a message sent to the agent
 // subject of a session that is gone, and reports both to the daemon on notifications.legion.wake.
 //

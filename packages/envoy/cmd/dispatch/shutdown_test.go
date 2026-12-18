@@ -2108,7 +2108,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 				failed = err
 				return true
 			}
-			response, err := http.DefaultClient.Do(request)
+			response, err := dispatchTestClient.Do(request)
 			if err == nil {
 				// A body read to its end puts its connection back in the client's pool before the
 				// caller's next request asks for one. Closed unread, Go's transport drains it after
@@ -2168,7 +2168,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 			failed = err
 			return withOutput[string]{}, true
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			return readWith("GET /healthz: "+err.Error(), p.Output), false
 		}
@@ -2282,6 +2282,15 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 	return answer
 }
 
+// dispatchTestClient sends the package's shared requests to the Dispatch processes its tests start
+// (dispatchProcess's health waits and trySend, the merge bot proof's own requests) on a transport of
+// its own. httptest.Server.Close closes http.DefaultTransport's idle connections, and the package's
+// parallel tests close their servers beside these requests, which an answer with no body would meet
+// as "CloseIdleConnections called"
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). Its transport is a
+// clone of the default, made before TestMain runs.
+var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 // trySend sends body to path as JSON, under header, and answers whatever the process answers. It
 // never fails the test, so a goroutine may call it.
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
@@ -2293,7 +2302,7 @@ func (p *dispatchProcess) trySend(method, path, body string, header http.Header)
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return httpAnswer{}, err
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -93,6 +92,14 @@ type judgeInput struct {
 	SampledPeaks          *sampledPeaks
 	// Fleet is the run's fleet.peers (reportFleet), carried into the report ungated; not a measure.
 	Fleet *reportFleet
+	// GitHubFake is the GitHub fake's counts at the window's start and end, nil for a run that
+	// named no fake, whose server has no GitHub App: such a run has no per-read or budget measure.
+	GitHubFake *githubFakeWindow
+	// Measured is the measured window, [From, To), that the budgets scale to an hour.
+	Measured reportWindow
+	// ResultsMix is whether the mix the run replayed holds a results route, which decides whether
+	// the results family is judged: a run that meant to drive it and served none is unmeasured.
+	ResultsMix bool
 }
 
 // replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
@@ -168,6 +175,12 @@ func runJudgeMeasures(in judgeInput) []measure {
 		measures = append(measures,
 			percentileMeasure(id95, h, 0.95, p95Limit),
 			percentileMeasure(id99, h, 0.99, p99Limit))
+	}
+
+	// The results family, and with the GitHub fake the requests of each read and the budgets.
+	measures = append(measures, resultsMeasures(in)...)
+	if in.GitHubFake != nil {
+		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
 	}
 
 	// The global 5xx rate.
@@ -549,7 +562,7 @@ func runJudge(args []string) error {
 // judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does), and then judges. Its exit
 // status stays the run's verdict (0 all pass, 1 a fail, 2 an unmeasured).
 func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := flag.NewFlagSet("judge", flag.ExitOnError)
+	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and reads the clone's CPU, then judges (the run's second step)")
@@ -570,7 +583,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -750,6 +765,10 @@ type judgeInputJSON struct {
 	// when the step holds one; absent for a run with no fleet.json, when the report carries none.
 	// judge-input assembles it and the report carries it ungated, beside the run's identity.
 	Fleet *reportFleet `json:"fleet,omitempty"`
+	// GitHubFake is the run's github-fake.json, absent for a run that named no GitHub fake.
+	GitHubFake *githubFakeWindow `json:"github_fake,omitempty"`
+	// ResultsMix is whether the mix the run replayed holds a results route (mixHoldsResults).
+	ResultsMix bool `json:"results_mix,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and cloudsql-cpu.json from step into a judgeInput.
@@ -781,6 +800,9 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		RequestLineP95:        j.RequestLineP95,
 		RequestLinesUnread:    j.RequestLinesUnread,
 		SampledPeaks:          j.SampledPeaks,
+		GitHubFake:            j.GitHubFake,
+		Measured:              j.Run.Window,
+		ResultsMix:            j.ResultsMix,
 	}
 	if cpuBytes, err := os.ReadFile(filepath.Join(step, cloudsqlCPUFileName)); err == nil {
 		var cpu cloudsqlCPUFile

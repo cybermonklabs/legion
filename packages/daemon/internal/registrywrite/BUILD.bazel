@@ -1,0 +1,29 @@
+# The listenerwire test of packages/envoy runs go list -deps -export over this package, so that
+# package's go_srcs (//packages/envoy/listenerwire:commands_go_srcs), which its go_test holds in
+# its data, holds this library's sources, and the library is visible to it.
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "registrywrite",
+    srcs = ["registrywrite.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/registrywrite",
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/listenerwire:__pkg__",  # keep
+    ],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "registrywrite_test",
+    srcs = ["registrywrite_test.go"],
+    embed = [":registrywrite"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/testlog",
+        "//packages/envoy/listenerwire",
+    ],
+)

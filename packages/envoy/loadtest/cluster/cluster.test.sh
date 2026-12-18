@@ -99,16 +99,18 @@
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
-# the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
-# PATH could not find, equal to the committed file (else it says it skipped that). That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
-# `go run`, so it needs go's module proxy, or offline
-# GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
-# residual notes are replay-residual.md's lines, then the seed
-# check's anchors by placement rule (with the share on the nearest surviving block) and its
+# sha256s, before it fetches a helm or writes a render, and re-renders nats.yaml from the unchanged
+# archive on a PATH with no curl and no jq, with no call that bash's search of that PATH could not
+# find, equal to the committed file. That render runs the helm on PATH where it answers the
+# version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs it, and
+# otherwise the helm row of .github/ci-tools.yaml, which this part fetches first with
+# .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
+# it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
+# and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
+# no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh (a
+# stand-in of a copied tree here, so no network), renders with that helm, and refuses one that
+# answers another version; (i) the run's residual notes are replay-residual.md's lines, then the
+# seed check's anchors by placement rule (with the share on the nearest surviving block) and its
 # sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
 # holds the checker's fields and a clean run's and a mismatching run's counts, and nulls (never 0)
 # for a missing summary line, a timeout (exit 124) and a check not run, and renderer_matches false
@@ -197,8 +199,8 @@
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
 # daemon that lives; (gg) nats_provision makes its log before its port-forward starts, so its
-# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at the
-# pool's bound for the suite, which envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS,
+# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at
+# Bazel's bound for the part, which the target cluster_test hands it as LEGION_PROOF_DEADLINE_MS,
 # where it is set, naming their fact, and only on their fact where it is not; (ii) up labels each
 # pod it makes (six manifests applied and the runner pod created) with the first of OMP_SESSION_ID,
 # DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one note and records
@@ -221,7 +223,7 @@
 # the phase open-docs and its curves leave the drive's steps out.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -966,6 +968,15 @@ case $verb in
         ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
+      # loadgen pr-heads' list of the copy's heads, which github_fake_start reads for the fake's
+      # -repos. FAKE_SEEDED_HEADS_EMPTY: a copy that holds no head.
+      "cat /work/copy/seeded-heads.json")
+        if [ -n "${FAKE_SEEDED_HEADS_EMPTY:-}" ]; then
+          echo '{"multiple": 10, "written": 0, "heads": []}'
+        else
+          echo '{"multiple": 10, "written": 2, "heads": [{"repo": "acme/widgets", "number": 7, "sha": "1111111111111111111111111111111111111111", "state": "open", "check_runs": 3, "seeded": false}, {"repo": "acme/gears", "number": 9, "sha": "2222222222222222222222222222222222222222", "state": "merged", "check_runs": 2, "seeded": true}]}'
+        fi
+        ;;
       "tar -C /work/steps/"*)
         # Each step's meta.json starts now, so the steps' start order is the order they ran.
         jq --arg start "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" '.start = $start' "$FAKE_DIR/stepdir/meta.json" >"$FAKE_DIR/meta.tmp"
@@ -2029,6 +2040,20 @@ for sub in up seed step series soak db-size redeploy replay-prepare replay colle
 done
 [ ! -s "$fake/kubectl.log" ] || fail "a subcommand without --namespace called kubectl"
 pass "every subcommand refuses a missing --namespace before any kubectl call"
+
+# Help does not need --namespace, a run-job separator or valid settings for a cluster run.
+local sub flag
+for sub in up run-job; do
+  for flag in --help -h; do
+    LOADTEST_PG_DISK_MIN_FREE_PCT=invalid \
+      "$cluster" "$sub" "$flag" >"$tmp/help.out" 2>"$tmp/help.err" ||
+      fail "cluster.sh $sub $flag failed: $(cat "$tmp/help.err")"
+    [ -s "$tmp/help.out" ] && [ ! -s "$tmp/help.err" ] ||
+      fail "cluster.sh $sub $flag did not print clean help"
+  done
+done
+[ ! -s "$fake/kubectl.log" ] || fail "cluster subcommand help called kubectl"
+pass "cluster subcommand help needs no namespace, run-job separator or valid cluster settings"
 
 # ---- (b) up's refusals -----------------------------------------------------------------------------
 
@@ -4173,19 +4198,25 @@ pass "two starts of one runner job name get directories of their own, a start ne
 
 # ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
 
-# A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
-# refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
-# the fakes' PATH, where the fake go records any call.
+# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
+# has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
+# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
+# any call, and the helm first on its PATH answers another version than HELM pins, so a render
+# that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/loadtest/cluster"
+  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts" "$tmp/render-old-helm"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
-  chart=$tree/loadtest/cluster/nats-$version.tgz
-  cp -- "$here/../common.sh" "$tree/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$tree/loadtest/cluster/"
+  cluster_dir=$tree/packages/envoy/loadtest/cluster
+  chart=$cluster_dir/nats-$version.tgz
+  cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
+  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
   size=$(wc -c <"$chart")
@@ -4194,30 +4225,43 @@ pass "two starts of one runner job name get directories of their own, a start ne
   printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
-  [ -f "$fake/go.log" ] || : >"$fake/go.log"
-  go_calls=$(wc -l <"$fake/go.log")
-  ! bash "$tree/loadtest/cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
+  ! PATH=$tmp/render-old-helm:$PATH bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
     fail "render-nats.sh rendered a chart whose sha256 is $got"
   grep -qxF "render-nats.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
     fail "render-nats.sh's refusal of the changed chart does not name it and both sums"
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
-  [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "render-nats.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
+  [ ! -e "$tmp/render-fetch.log" ] || fail "render-nats.sh fetched a helm for the refused chart: $(cat "$tmp/render-fetch.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it runs go or writes a render"
+pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
-# registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs
-# it, it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
+# pins: the one on the real PATH where it answers that version, as CI's
+# .github/actions/install-helm installs it, and otherwise the helm row of .github/ci-tools.yaml,
+# which this part fetches first with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves
+# the PATH) and puts first on the render's PATH, so the render fetches nothing. A fetch that fails
+# fails this part, so a helm pin no source serves fails CI; on a machine the manifest holds no
+# helm row for, any but x86_64 and arm64, the part says it skipped the comparison.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
 # each bash it starts, runs a command_not_found_handle that logs each command its PATH search
 # could not find, whatever that call's output was sent to, and the log must stay empty.
+helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+render_helm=$(PATH=$real_path command -v helm || true)
+if [ -n "$render_helm" ] && [ "$("$render_helm" version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
+  render_helm_dir=''
+elif [[ $(uname -m) =~ ^(x86_64|aarch64|arm64)$ ]]; then
+  render_helm_dir=$tmp/render-helm
+  PATH=$real_path "$here/../../../../.github/scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
+    fail "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
+else
+  render_helm_dir=skip
+fi
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
-if PATH=$real_path command -v go >/dev/null; then
+if [ "$render_helm_dir" != skip ]; then
   (
-    path="" farms=0
+    path=$render_helm_dir farms=0
     IFS=: read -ra dirs <<<"$real_path"
     for dir in "${dirs[@]}"; do
       if [ -e "${dir:-.}/curl" ] || [ -e "${dir:-.}/jq" ]; then
@@ -4256,14 +4300,77 @@ if PATH=$real_path command -v go >/dev/null; then
     [ ! -s "$RENDER_MISSING" ] ||
       fail "render-nats.sh --pin-from ran $(sort -u -- "$RENDER_MISSING" | paste -sd, -), which its PATH does not hold; curl and jq read a registry"
     [ "$status" = 0 ] ||
-      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq; if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
+      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq: $(cat "$tmp/out")"
     diff -u "$here/manifests/nats.yaml" "$tmp/nats.yaml" >"$tmp/out" ||
       fail "manifests/nats.yaml differs from a fresh render; run render-nats.sh and commit its output"
   )
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
-  printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: no helm on PATH answers %s, and .github/ci-tools.yaml holds no helm row for a %s machine, so manifests/nats.yaml was not compared with a fresh render\n' "$helm_version" "$(uname -m)"
 fi
+
+# Where no helm on PATH answers HELM's version, render-nats.sh fetches the helm row of
+# .github/ci-tools.yaml with .github/scripts/fetch-ci-tool.sh and renders with that helm, which it
+# refuses where it answers another version. This half runs that path with no network: a copy of
+# render-nats.sh's tree at the repository paths cluster.sh reads, whose
+# .github/scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
+# stand-in, which answers `helm version` with the version FALLBACK_HELM_VERSION names, records its
+# other arguments and prints a render of one ConfigMap. The PATH is the real one with each
+# directory that holds helm replaced by links to its other entries, so the render finds no helm.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
+  helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+  repo=$tmp/fallback-repo
+  cluster_dir=$repo/packages/envoy/loadtest/cluster
+  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
+  cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
+cat >"\$2" <<'HELM'
+#!/bin/sh
+if [ "\$1" = version ]; then echo "\$FALLBACK_HELM_VERSION"; exit 0; fi
+printf '%s\n' "\$*" >"$tmp/fallback-helm.args"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
+HELM
+chmod +x "\$2"
+EOF
+  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  path='' farms=0
+  IFS=: read -ra dirs <<<"$real_path"
+  for dir in "${dirs[@]}"; do
+    if [ -e "${dir:-.}/helm" ]; then
+      farms=$((farms + 1))
+      mkdir -p "$tmp/no-helm/$farms"
+      dir=$(cd -- "${dir:-.}" && pwd)
+      links=()
+      for entry in "$dir"/*; do
+        if [ "${entry##*/}" != helm ] && [ -e "$entry" ]; then links+=("$entry"); fi
+      done
+      [ ${#links[@]} -eq 0 ] || ln -s -- "${links[@]}" "$tmp/no-helm/$farms/"
+      dir=$tmp/no-helm/$farms
+    fi
+    path+=${path:+:}$dir
+  done
+  ! PATH=$path command -v helm >/dev/null || fail "the PATH built for the helm fallback still finds helm"
+  PATH=$path FALLBACK_HELM_VERSION=$helm_version bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
+  read -r fetch_tool fetch_out <"$tmp/fallback-fetch.args" ||
+    fail "render-nats.sh with no helm on PATH did not run .github/scripts/fetch-ci-tool.sh"
+  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with .github/scripts/fetch-ci-tool.sh, want helm"
+  [ "${fetch_out##*/}" = helm ] || fail "render-nats.sh fetched helm into $fetch_out"
+  grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
+    fail "render-nats.sh did not render with the helm it fetched: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
+  grep -qx 'kind: ConfigMap' "$tmp/fallback.yaml" || fail "render-nats.sh did not write the fetched helm's render to --out"
+  ! PATH=$path FALLBACK_HELM_VERSION=v0.0.0 bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback-other.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh rendered with a fetched helm that answers v0.0.0, not HELM's $helm_version"
+  grep -qF "gave a helm that answers v0.0.0, and HELM pins $helm_version" "$tmp/out" ||
+    fail "render-nats.sh's refusal of a fetched helm of another version does not name both versions: $(cat "$tmp/out")"
+  [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
+)
+pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 
@@ -6425,10 +6532,10 @@ provision_seen=$tmp/provision-log-seen
 rm -f -- "$fake/lock.json"
 pass "nats_provision makes its log before it starts the port-forward, so its first read of the forwarded port never meets a missing file"
 
-# (hh) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
-# command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
-# at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
-# a healthy run that a loaded machine only made slow, so there is none. A probe sources
+# (hh) The suite's guard is Bazel's bound for the part and nothing else, which the target
+# cluster_test hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait
+# give up at it; with none set, as on a person's machine, a wall-time guard of the suite's own
+# would fail a healthy run that a loaded machine only made slow, so there is none. A probe sources
 # proof-wait.sh as this suite does and waits for a fact that holds at its third poll, its clock
 # reading a year later from the second poll on: with a deadline already past it fails at its first
 # poll, naming the fact; with none it holds at the third, which no guard the suite made up for
@@ -6762,6 +6869,50 @@ grep -q "key: instance$" "$fake/created.yaml" || fail "the runner Job has no sec
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the cloudsql run exited $RC: $(cat "$tmp/out")"
 pass "up --database cloudsql with a passing guard applies no Postgres StatefulSet, runs the target guard in the runner, applies Dispatch at 0 replicas with the four keys' secretKeyRefs and a command that composes DATABASE_URL, and holds no part of the Secret's password on any command line"
+}
+
+part_github_fake_up() {
+# ---- up --github-fake: the copy's Dispatch names the fake with a throwaway App --------------------
+
+fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-refused
+export "${dsn_sentinel_env[@]}"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake 5 --github-fake-image "$fake_image"
+((RC != 0)) && grep -q -- "--github-fake '5' is not sample or 0" "$tmp/out" || fail "up took --github-fake 5: exit $RC"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample
+((RC != 0)) && grep -q -- "--github-fake-image <ref@sha256> is required" "$tmp/out" || fail "up took --github-fake with no --github-fake-image: exit $RC"
+[ ! -f "$fake/applied.yaml" ] || ! grep -q '^kind:' "$fake/applied.yaml" || fail "a refused up applied a manifest"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-up
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC == 0)) || fail "up --github-fake sample exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+dispatch=$(awk '/^# dispatch.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# dispatch.yaml:/ { d = 0 } d' "$fake/applied.yaml")
+grep -A1 -- '- name: DISPATCH_GITHUB_API_BASE' <<<"$dispatch" | grep -q "value: http://github-fake.$ns.svc:9022" ||
+  fail "the copy's Dispatch names no DISPATCH_GITHUB_API_BASE of the fake's Service"
+for key in DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64; do
+  grep -q "key: $key$" <<<"$dispatch" || fail "the copy's Dispatch reads no $key from the run's Secret"
+done
+! grep -qE 'name: DISPATCH_DEV_SIGNIN$' "$fake/applied.yaml" || fail "the copy's Dispatch sets DISPATCH_DEV_SIGNIN"
+pem=$(awk '$1 == "DISPATCH_APP_PEM_B64:" { print $2; exit }' "$fake/applied.yaml")
+base64 -d <<<"$pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-Key: (2048 bit' ||
+  fail "the run's Secret holds no 2048-bit RSA key as DISPATCH_APP_PEM_B64"
+[ "$(jq -r '.github_fake.latency + " " + .github_fake.image + " " + (.github_fake.ci_revisions_seed | tostring)' "$run_dir/state.json")" = "sample $fake_image true" ] ||
+  fail "state.json does not record the fake: $(jq -c .github_fake "$run_dir/state.json")"
+! grep -qF -- "$pem" "$fake/kubectl.log" "$fake/kubectl-calls.log" 2>/dev/null || fail "a recorded kubectl command line holds the App key"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the github-fake run exited $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-none
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up with no fake exited $RC: $(cat "$tmp/out")"
+! grep -qE 'DISPATCH_GITHUB_API_BASE|DISPATCH_APP_' "$fake/applied.yaml" || fail "a run that names no fake applied a GitHub App or base"
+run_cluster down --namespace "$ns"
+pass "up --github-fake sample names the fake's Service as the copy's DISPATCH_GITHUB_API_BASE with a throwaway 2048-bit App key from the run's Secret and no DISPATCH_DEV_SIGNIN, records the fake in state.json, keeps the key off every command line, refuses a bad delay and a missing image, and a run with no fake gets neither"
 }
 
 part_cloudsql_broker() {
@@ -7419,6 +7570,70 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
 pass "tenfold runs up, copy, replay-mix and down in one process, in that order, leaving the judge's input (judge-input.json, which carries the final metrics and request lines) in the Job's log and running no judge"
+}
+
+part_tenfold_github_fake() {
+# ---- tenfold --github-fake: the heads seed, the fake, the intake-record seed and the replay's fake -
+
+local fake_image change pr_at fake_at scale_at seed_at run_at
+fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+change='move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake
+export FAKE_FAST_SLEEP='70 30'
+export FAKE_RANK_SECRET_PW=$rank_secret_pw
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --mix-change 'move 0.5 GET /api/v1/issues/{key}/results' --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC != 0)) && grep -q -- "--mix-change 'move 0.5 GET /api/v1/issues/{key}/results' is not" "$tmp/out" ||
+  fail "tenfold took a --mix-change with no target: exit $RC"
+
+reset_fake
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
+# The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from.
+grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
+  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json' "$fake/runner-starts" ||
+  fail "tenfold ran no loadgen pr-heads on the copy: $(grep -- /work/loadgen "$fake/runner-starts")"
+# The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
+# repositories.
+awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
+grep -q "image: $fake_image" "$tmp/github-fake.yaml" || fail "the fake's Deployment does not run $fake_image"
+grep -qF 'args: [github-fake, -listen, ":9022", -latency, "sample", -repos, "acme/gears,acme/widgets"]' "$tmp/github-fake.yaml" ||
+  fail "the fake does not serve the copy's repositories at the sampled delay: $(grep 'args:' "$tmp/github-fake.yaml")"
+# The order: the heads seed and the fake's rollout before the copy's Dispatch starts, the
+# intake-record seed after it serves, and the replay after both, naming the fake and the change.
+pr_at=$(grep -n -m1 'pr-heads' "$fake/kubectl.log" | cut -d: -f1)
+fake_at=$(grep -n -m1 'rollout status deployment/github-fake' "$fake/kubectl.log" | cut -d: -f1)
+scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+seed_at=$(grep -n -m1 'ci-revisions-seed' "$fake/kubectl.log" | cut -d: -f1)
+run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
+# shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
+[ -n "$pr_at" ] && [ -n "$fake_at" ] && [ -n "$scale_at" ] && [ -n "$seed_at" ] && [ -n "$run_at" ] &&
+  ((pr_at < fake_at && fake_at < scale_at && scale_at < seed_at && seed_at < run_at)) ||
+  fail "tenfold's order is not pr-heads, the fake's rollout, Dispatch up, ci-revisions-seed, the replay (kubectl.log lines $pr_at, $fake_at, $scale_at, $seed_at, $run_at)"
+grep -q '^ci-revisions-seed sh -c' "$fake/runner-starts" &&
+  grep -qF '/work/loadgen ci-revisions-seed -nats nats://nats.loadtest-test.svc:4222 -heads /work/copy/seeded-heads.json -dispatch http://dispatch.loadtest-test.svc:8766 -replicas 3 ' "$fake/runner-starts" ||
+  fail "the intake-record seed is not loadgen ci-revisions-seed on the copy's NATS and Dispatch at 3 replicas: $(grep -- ci-revisions-seed "$fake/runner-starts")"
+grep -qF -- '-github-fake http://github-fake.loadtest-test.svc:9022' "$fake/runner-starts" ||
+  fail "the replay does not read the fake's counts (-github-fake)"
+grep -qF -- "-mix-change $change" "$fake/runner-starts" || fail "the replay does not carry the mix change"
+
+# A copy that holds no head gives the fake no repository to serve, and tenfold stops before the
+# copy's Dispatch starts.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-none
+FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --github-fake sample --github-fake-image "$fake_image"
+((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out" || fail "tenfold went on with a copy that holds no head: exit $RC"
+! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
+pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories before the copy's Dispatch starts, seeds the copy of intake's record once it serves, and replays with the fake's counts and the mix change; a malformed change and a copy with no head stop it"
 }
 
 part_incluster_replay_mix_fleet() {
