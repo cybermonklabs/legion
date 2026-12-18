@@ -160,8 +160,9 @@ of it: its refusal logs `github ci record refused` (or `github ci suite record r
 the webhook-refused alarm counts, and the delivery goes on to the commit's other records and its
 envelope. While the listener's copy of the CI records cannot be served (until it has
 read them whole after a start, and whenever it has stopped following them for longer than its
-2-minute stale bound), such a delivery is answered 503 (`github ci record failed`) and publishes
-nothing, a finished default-branch job's envelope included, so it is asked for again.
+2-minute stale bound), such a delivery is answered 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite) and publishes nothing, a finished default-branch
+job's envelope included, so it is asked for again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
