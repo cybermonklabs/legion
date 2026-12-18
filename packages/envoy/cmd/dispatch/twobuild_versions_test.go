@@ -946,9 +946,12 @@ type writtenVersion struct {
 }
 
 // settleThroughTheSocket types paragraph at the end of the document through a document socket of
-// writer's process, opened with the page parameters writer's own page presents, as a person typing
-// in that build's page does, once the socket's copy holds held. The room's settlement then writes
-// the next version; it answers that version's number and true.
+// writer's process, opened with the page parameters writer's own page presents and authenticated
+// with that page's token, as a person typing in that build's page does, once the socket's copy
+// holds held. A socket joins its room read-only, and the answer to its token is what makes it
+// writable (docs' Service.authorizeSchemaVersion), so the socket must answer writable before
+// anything is typed. The room's settlement then writes the next version; it answers that
+// version's number and true.
 //
 // Where the page admission's rule (admittedScope) admits writer's own page read-only while both
 // builds serve - as it does on both builds once the newer one creates elements of a manifest
@@ -969,6 +972,9 @@ func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide
 	address := "ws://127.0.0.1:" + strconv.Itoa(writer.process.port) + "/ws/doc/" + artifactID + "?" + writer.page.query.Encode()
 	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
 	defer editor.Close()
+	if scope, err := editor.AwaitAuthentication(t, writer.page.token); err != nil || scope != writableScope {
+		t.Fatalf("the %s admits its own page's socket (%s) with scope %q, %v; want %q, as the page admission states", writer.name, writer.page, scope, err, writableScope)
+	}
 	holding := func(peer *docstest.Peer) string {
 		if rendered := markdown(peer); !strings.Contains(rendered, held) {
 			return rendered
