@@ -1682,6 +1682,7 @@ go_test(
         "references_in_plan_test.go",
         "references_jit_test.go",
         "references_linked_into_test.go",
+        "references_private_project_test.go",
         "references_published_events_test.go",
         "references_real_size_test.go",
         "references_reasoning_kinds_test.go",
