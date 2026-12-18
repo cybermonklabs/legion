@@ -360,6 +360,9 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			})
 		}
 	})
+	if t.Failed() {
+		return
+	}
 	if kinds.Load() == 0 {
 		storetest.SkipWithoutDatabase(t)
 		t.Fatal("every kind of object skipped with a test database set, so the walk reached no route")

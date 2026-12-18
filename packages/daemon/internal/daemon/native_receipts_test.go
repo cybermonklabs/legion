@@ -61,7 +61,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 		}
 		testwait.Eventually(t, "the daemon's initial sampled pass to finish", func() bool { return len(rateLines(t, logs.String())) >= 2 })
 	}) {
-		t.FailNow()
+		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
 	}
 	if skipped {
 		t.Skip("the subtest boot_and_stop skipped, its reason on its own line, so no daemon ran whose receipts this test reads")
