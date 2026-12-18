@@ -12,7 +12,7 @@ import (
 // group before it ends.
 func QueueOrder(groups []QueueGroup) ([]QueueEntry, []int) {
 	type placed struct {
-		entry QueueEntry
+		entry *QueueEntry
 		group int
 	}
 	total := 0
@@ -25,14 +25,14 @@ func QueueOrder(groups []QueueGroup) ([]QueueEntry, []int) {
 	}
 	all := make([]placed, 0, total)
 	for i, group := range groups {
-		for _, entry := range group.Entries {
-			all = append(all, placed{entry: entry, group: i})
+		for j := range group.Entries {
+			all = append(all, placed{entry: &group.Entries[j], group: i})
 		}
 	}
 	slices.SortStableFunc(all, func(a, b placed) int { return cmp.Compare(a.entry.Position, b.entry.Position) })
 	entries := make([]QueueEntry, total)
 	for k, p := range all {
-		entries[k] = p.entry
+		entries[k] = *p.entry
 		ends[p.group] = k + 1
 	}
 	for i := 1; i < len(groups); i++ {

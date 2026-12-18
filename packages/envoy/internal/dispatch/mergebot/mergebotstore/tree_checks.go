@@ -278,8 +278,6 @@ type snapshotSuffixStay struct {
 
 // Resolve every possible suffix stay once for this complete snapshot. The indexed
 // candidate query applies this evidence before ordering and limiting the result.
-// The snapshot's entries are walked in queue order (mergebot.QueueOrder), and each
-// stay's Position is its entry's place in that order, counted from 1.
 func (s *Store) snapshotSuffixStays(ctx context.Context, repo string, members []mergebot.Member, snapshot mergebot.QueueRead) ([]snapshotSuffixStay, error) {
 	entries, _ := mergebot.QueueOrder(snapshot.Groups)
 	if len(entries) < len(members) {
