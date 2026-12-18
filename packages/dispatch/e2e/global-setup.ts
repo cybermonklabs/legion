@@ -65,7 +65,15 @@ import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
-import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import {
+  baseUrlOf,
+  devSignInPath,
+  listAgents,
+  mintSessionCookie,
+  resetLogins,
+  sessionCookieFrom,
+  sessionCookiesVariable,
+} from "./api";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
@@ -294,6 +302,26 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  // Each stack's session cookies of the logins every reset keeps, minted once here for its
+  // workers (e2e/api.ts `sessionCookiesVariable`): a cookie is the stack's own server's, so each
+  // worker otherwise minted its own in its first row. A second setup in this process (Playwright's
+  // UI mode) mints its own stacks' again.
+  delete process.env[sessionCookiesVariable];
+  if (harnessSignIn === "dev") {
+    const cookies = await Promise.all(
+      stacks.map(async (stack) =>
+        Object.fromEntries(
+          await Promise.all(
+            resetLogins.map(async (login) => [
+              login,
+              await mintSessionCookie(login, baseUrlOf(environmentOf(stack))),
+            ])
+          )
+        )
+      )
+    );
+    process.env[sessionCookiesVariable] = JSON.stringify(cookies);
+  }
   // The block states the run's specs list, each seeded once in one stack and copied to the others
   // before any row (e2e/run-block-states.ts).
   await seedRunBlockStates(stacks, process.argv, config.rootDir);
