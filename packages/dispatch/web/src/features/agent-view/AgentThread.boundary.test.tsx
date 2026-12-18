@@ -21,6 +21,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
@@ -996,29 +997,53 @@ test("a task card opens its subagent's own rows through its transcript cursor, a
   }
 });
 
-test("selecting a subagent in the bar whose starting call a loaded turn holds scrolls its task card into view", async () => {
+// The follow hook keeps the reader's place in the thread, so the page's own scroll there is
+// recorded as the page's (`placeInView`, `features/doc/readers-place.ts`), not as the reader's.
+test("selecting a subagent in the bar whose starting call a loaded turn holds brings its task card to the middle of the thread, as the page's own move", async () => {
   const user = userEvent.setup();
-  const scrolled: Element[] = [];
-  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element
-  ) {
-    scrolled.push(this);
+  const geometry = layOutThread();
+  // The live view fills the window, so the page itself has nothing to scroll.
+  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => VIEW_PX,
   });
+  const CARD_PX = 40;
   const child = subagent("Child", "task", { activity: "Printing hostname" });
   try {
     render(
       <Harness
         messages={threadOf([
-          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
-          { kind: "subagents", seq: 2, subagents: [child], v: 1 },
+          ...turns(5),
+          turnFrame(6, "a5", 1_005, [callPart("task", { kind: "subagent" })]),
+          ...turns(5, 6),
+          { kind: "subagents", seq: 12, subagents: [child], v: 1 },
         ])}
         subagents={[child]}
       />
     );
+    const thread = screen.getByTestId("agent-thread");
+    const card = within(callOf("task")).getByTestId("agent-task-card");
+    const turn = card.closest<HTMLElement>("[data-message-id]");
+    if (turn === null) throw new Error("no turn holds the task card");
+    // The card is the top of its turn, so centring the turn would leave the card off centre.
+    card.getBoundingClientRect = () =>
+      new DOMRect(0, turn.getBoundingClientRect().top, 800, CARD_PX);
+    await waitFor(() => expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(0));
+
     await user.click(within(screen.getByTestId("agent-pinned-subagents")).getByRole("button"));
-    expect(scrolled).toEqual([within(callOf("task")).getByTestId("agent-task-card")]);
+
+    const shown = card.getBoundingClientRect();
+    expect((shown.top + shown.bottom) / 2).toBe(VIEW_PX / 2);
+    expect(thePageLeftItThere(thread)).toBe(true);
   } finally {
-    scroll.mockRestore();
+    cleanup();
+    geometry.restore();
+    if (pagePort === undefined) {
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    } else {
+      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
+    }
   }
 });
 

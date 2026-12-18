@@ -1244,7 +1244,7 @@ export function AgentThread({
     );
     const shown = card ?? turn;
     if (shown === undefined) return;
-    shown.scrollIntoView({ block: "center" });
+    placeInView(shown, { block: "center" });
     setTarget(null);
   });
   // The calls of a question waiting for the person, one string so the selector compares by value.
