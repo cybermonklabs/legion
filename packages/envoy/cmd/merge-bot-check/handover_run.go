@@ -118,17 +118,19 @@ func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRe
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("handover refuses the production repository")
 	}
-	rc := &apiClient{http: c.http, github: c.github, githubToken: os.Getenv("GH_RULESET_TOKEN")}
-	if c.githubToken == "" || rc.githubToken == "" {
+	rulesetToken := os.Getenv("GH_RULESET_TOKEN")
+	if c.githubToken == "" || rulesetToken == "" {
 		return fmt.Errorf("GH_TOKEN and GH_RULESET_TOKEN are required for the scratch repository's writes")
 	}
 	r.Repo, r.Order = o.repo, o.order
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
+		return err
+	}
+	// The ruleset client shares the guarded transport, so it too never follows a redirected write.
+	rc := &apiClient{http: c.http, github: c.github, githubToken: rulesetToken}
 	rules, err := rc.scratchMergeQueueRuleset(ctx, o.repo, checkQueueShape)
 	r.Ruleset = rules
 	if err != nil {
-		return err
-	}
-	if err := c.requireMainDefault(ctx, o.repo); err != nil {
 		return err
 	}
 	var nonce [8]byte

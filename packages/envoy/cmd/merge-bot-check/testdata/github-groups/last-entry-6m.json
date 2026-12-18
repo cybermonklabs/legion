@@ -398,6 +398,7 @@
           "check_response_timeout_minutes": 180
         }
       }
-    ]
+    ],
+    "enforcement": "active"
   }
 }

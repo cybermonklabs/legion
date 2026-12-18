@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -38,20 +37,18 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 }
 
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
-	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
-		return fmt.Errorf("github-groups refuses the production repository")
-	}
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
-	var err error
-	if r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings); err != nil {
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
 		return err
 	}
-	if err := c.requireMainDefault(ctx, o.repo); err != nil {
+	var err error
+	r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings)
+	if err != nil {
 		return err
 	}
 	base, baseTree, err := c.mainHead(ctx, o.repo)
@@ -375,6 +372,7 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 			}
 		}
 	}
+	checkScratchEnforcement(r.Ruleset, &out)
 	settings := checkMergeQueueSettings(r.Ruleset)
 	out.unknown = append(out.unknown, settings.unknown...)
 	out.failures = append(out.failures, settings.failures...)

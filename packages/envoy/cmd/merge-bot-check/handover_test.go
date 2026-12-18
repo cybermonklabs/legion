@@ -439,6 +439,12 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		{name: "unread queue settings", unknown: true, fault: "merge queue grouping_strategy is unreadable", plant: func(h handoverSteps) {
 			h.r.Ruleset.Rules[1].Parameters.GroupingStrategy = nil
 		}},
+		{name: "a disabled scratch ruleset", unknown: true, fault: "enforcement is disabled, not active", plant: func(h handoverSteps) {
+			h.r.Ruleset.Enforcement = "disabled"
+		}},
+		{name: "a scratch ruleset with no enforcement", unknown: true, fault: "records no enforcement", plant: func(h handoverSteps) {
+			h.r.Ruleset.Enforcement = ""
+		}},
 		{name: "a ruleset step with no checks", unknown: true, fault: "recorded no required check or queue size", plant: func(h handoverSteps) {
 			h.r.Steps[h.find(0, 0, buildRaise)].Required = nil
 		}},

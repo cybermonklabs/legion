@@ -53,6 +53,8 @@ type handoverStandIn struct {
 	// of github-merged-without-ci-ok.json.
 	ignoreRequired string
 	rulesetWrites  int
+	// repoAs is the full_name GitHub answers for the scratch repository; empty answers acme/spike.
+	repoAs string
 }
 
 type standInPull struct {
@@ -255,9 +257,13 @@ func (s *handoverStandIn) handler() http.HandlerFunc {
 			s.rulesetWrites++
 			write(map[string]any{"id": 28951581})
 		case path == "/rulesets/28951581":
-			write(map[string]any{"id": 28951581, "bypass_actors": []any{}, "rules": s.rules})
+			write(map[string]any{"id": 28951581, "enforcement": "active", "bypass_actors": []any{}, "rules": s.rules})
 		case path == "":
-			write(map[string]any{"default_branch": "main"})
+			name := "acme/spike"
+			if s.repoAs != "" {
+				name = s.repoAs
+			}
+			write(map[string]any{"id": 42, "full_name": name, "default_branch": "main"})
 		case path == "/git/ref/heads/main":
 			write(map[string]any{"object": map[string]any{"sha": s.main}})
 		case strings.HasPrefix(path, "/git/commits/"):
@@ -493,6 +499,17 @@ func TestHandoverRefusesBeforeAnyWrite(t *testing.T) {
 				t.Fatalf("exit %d after %d requests, want %d naming %q and no request: %s", code, requests, tc.code, tc.message, &stderr)
 			}
 		})
+	}
+}
+
+// handover runs the shared scratch guard first: a name GitHub answers as cybermonklabs/legion is
+// refused before the ruleset or anything else is written.
+func TestHandoverGuardsTheScratchRepository(t *testing.T) {
+	s := newHandoverStandIn(t)
+	s.repoAs = "cybermonklabs/legion"
+	code, live, _, _, _ := runHandoverAgainst(t, s)
+	if code != 3 || s.rulesetWrites != 0 || len(s.pulls) != 0 || !strings.Contains(live, "is cybermonklabs/legion") {
+		t.Fatalf("exit %d after %d ruleset writes and %d pull requests; want UNKNOWN naming legion and no write: %s", code, s.rulesetWrites, len(s.pulls), live)
 	}
 }
 

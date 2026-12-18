@@ -524,6 +524,7 @@ func checkHandover(r *handoverRecord, _ options) result {
 	if len(j.out.unknown) > 0 {
 		return j.out
 	}
+	checkScratchEnforcement(r.Ruleset, &j.out)
 	shape := checkQueueShape(r.Ruleset)
 	j.out.unknown = append(j.out.unknown, shape.unknown...)
 	j.out.failures = append(j.out.failures, shape.failures...)

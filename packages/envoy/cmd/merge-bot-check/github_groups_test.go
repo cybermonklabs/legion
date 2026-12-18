@@ -16,6 +16,8 @@ func TestGithubGroupsFromFile(t *testing.T) {
 		{"all-merge", 0, ""},
 		{"last-entry-6m", 1, "6m0s from the last entry"},
 		{"untimed-entry", 3, "#10 has an AddedToMergeQueueEvent with no time"},
+		{"ruleset-disabled", 3, "enforcement is disabled, not active"},
+		{"ruleset-no-enforcement", 3, "records no enforcement"},
 		{"one-left-out", 1, "#10"},
 		{"control-nothing-merged", 0, ""},
 		{"control-one-merged", 1, "#1"},
