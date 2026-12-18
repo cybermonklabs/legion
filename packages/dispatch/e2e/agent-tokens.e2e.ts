@@ -1129,10 +1129,8 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
 // desktop picture's width: their table's 949 px fit, so each token is one line of the table, the
 // 40-character name stands whole, the 103-character name is cut with an ellipsis and carries the
 // whole name as its title, which a hover shows, and Edit and Revoke stand in view at the row's
-// end. Then the page again in the 1440 px window with the Settings width main gives and none set
-// by the test: it draws that table, each token one line of it, the 40-character name whole, and
-// Edit and Revoke in view at each row's end.
-test("c-c-token-layout (2): in a 1,072 px Settings column and at the width main gives each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
+// end.
+test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
   const minted = await mintSevenNames();
@@ -1188,28 +1186,38 @@ test("c-c-token-layout (2): in a 1,072 px Settings column and at the width main 
   await page
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2.png") });
+});
 
+// The same seven tokens in a 1440 px window with the Settings width main gives and none set by
+// the test: the page draws the table of (2), each token one line of it, the 40-character name
+// whole, and Edit and Revoke in view at each row's end.
+test("c-c-token-layout (2): at 1440 px with the width main gives each token is one line of the table, the 40-character name whole, with Edit and Revoke in view at each row's end", async ({
+  page,
+}, testInfo) => {
+  const minted = await mintSevenNames();
+  const forty = minted[1];
+  if (forty === undefined) throw new Error("the 40-character name is not made");
+  await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
-  await expect(table).toBeVisible();
+  await expect(page.getByRole("table", { name: "Agent tokens" })).toBeVisible();
   await framesPassed(page);
-  const atMain = await nameDrawn(tokenRow(page, NAME_40), forty);
+  const wholeName = await nameDrawn(tokenRow(page, NAME_40), forty);
   expect(
-    { fits: atMain.words <= atMain.box + 0.5, whole: atMain.whole },
-    "the 40-character name stands whole at the width main gives"
+    { fits: wholeName.words <= wholeName.box + 0.5, whole: wholeName.whole },
+    "the 40-character name stands whole"
   ).toEqual({ fits: true, whole: true });
   for (const token of minted) {
-    const each = tokenRow(page, token.name);
-    const lines = await drawnLinesOf(each);
-    expect(lines, `the lines of ${token.name}'s row at the width main gives`).toBe(1);
-    await each.scrollIntoViewIfNeeded();
-    const eachBox = await each.boundingBox();
+    const row = tokenRow(page, token.name);
+    expect(await drawnLinesOf(row), `the lines of ${token.name}'s row`).toBe(1);
+    await row.scrollIntoViewIfNeeded();
+    const rowBox = await row.boundingBox();
     for (const label of [`Edit ${token.name}`, `Revoke ${token.name}`]) {
-      const button = each.getByRole("button", { exact: true, name: label });
+      const button = row.getByRole("button", { exact: true, name: label });
       await expect(button).toBeInViewport({ ratio: 1 });
       const at = await button.boundingBox();
       expect(
-        at && eachBox && eachBox.x + eachBox.width - (at.x + at.width),
-        `${label} at the row's end at the width main gives`
+        at && rowBox && rowBox.x + rowBox.width - (at.x + at.width),
+        `${label} at the row's end`
       ).toBeLessThanOrEqual(label.startsWith("Revoke") ? 24 : 96);
     }
   }
@@ -1389,6 +1397,21 @@ test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Creat
   const made = await makeToken(page, "Shown once");
   await expectShownFirst(page, made);
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440.png") });
+});
+
+// The same at 1440 px with the Settings width main gives and none set by the test, where the seven
+// tokens are the table: the panel stands in the viewport above the table and holds the focus.
+test("c-c-token-layout (4): at 1440 px with the width main gives, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
+  page,
+}, testInfo) => {
+  await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(page.getByRole("table", { name: "Agent tokens" })).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Shown once");
+  await expectShownFirst(page, made);
+  await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440-main-width.png") });
 });
 
 // The same seven-token setup at 390 px on the phone project, including both long names.
