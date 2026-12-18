@@ -1556,6 +1556,7 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
     // running and could take the new Send for it.
     await c.start(undefined, "untold-owed-no-reread");
     await baselineTurn(c);
+    const { uuid, message, token, frame } = c;
     c.newAttempt();
     await refuted(
       c,
@@ -1572,6 +1573,8 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
       })
     );
     await c.crash(true);
+    // take-bars-replay and the restart lines it reads name the cut's attempt.
+    Object.assign(c, { uuid, message, token, frame });
   }
 
   c.restoreJournal(cut.durable);
