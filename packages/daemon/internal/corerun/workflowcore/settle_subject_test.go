@@ -31,6 +31,9 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
 	accepting := workflow.Task{ID: "s", Line: []workflow.LineStep{impl, accept, merge}, At: 2, State: workflow.TaskRunning}
 	signedOff := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Architect, Completed: 100}}
+	acceptingFirst := workflow.Task{ID: "f", Line: []workflow.LineStep{accept, merge}, At: 1, State: workflow.TaskRunning}
+	signedOffFirst := []workflow.Row{{Task: "f", Place: 1, Role: workflow.Architect, Completed: 100}}
+	otherRole := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Reviewer, Completed: 100}}
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
@@ -45,6 +48,10 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task signed off at its owner's acceptance", tasks: []workflow.Task{done, accepting}, rows: signedOff, want: "s", ok: true},
 		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
 		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
+		// The core's own reading of a sign-off (workflow.SignedOff), not a second one: an acceptance with no
+		// step before it accepts nothing, and a completed row of another role is no sign-off.
+		{name: "a sign-off of an acceptance with no step before it", tasks: []workflow.Task{done, acceptingFirst}, rows: signedOffFirst, want: "", ok: false},
+		{name: "a completed row of another role at the acceptance's place", tasks: []workflow.Task{done, accepting}, rows: otherRole, want: "", ok: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

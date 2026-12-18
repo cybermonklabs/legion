@@ -114,7 +114,7 @@ func (st *stepping) settleSignOffs() {
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		if !signedOff(st.s, t) {
+		if !SignedOff(st.s, t) {
 			continue
 		}
 		step, _ := stepAt(t, t.At)
@@ -132,11 +132,12 @@ func signOffHeld(s State) bool {
 	return holds
 }
 
-// signedOff says whether t stands signed off at its owner's acceptance: running there with no wait,
+// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait,
 // a step before it, the step the sign-off accepts, and the acceptance's row completed, which is how
 // the loader presents the owner's sign-off. The store clears a place's sign-off when that place's
-// next run starts, so a completed row of the acceptance t stands at is a sign-off of this visit.
-func signedOff(s State, t Task) bool {
+// next run starts, so a completed row of the acceptance t stands at is a sign-off of this visit. The
+// settle's sign-off pass moves such a task, and the loader reads its pull request for that move.
+func SignedOff(s State, t Task) bool {
 	step, ok := stepAt(t, t.At)
 	_, before := stepAt(t, t.At-1)
 	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting && before &&

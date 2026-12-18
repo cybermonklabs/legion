@@ -154,11 +154,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventSignOff:
-		task := e.SignOffTask
-		if i := slices.IndexFunc(s.Tasks, atAcceptance); task == "" && i >= 0 {
-			task = s.Tasks[i].ID
+		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
 		}
-		err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 	}
 	if err != nil {
 		return workflow.State{}, err
@@ -170,8 +168,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (LEGION's decision of 2026-12-17 05:01Z,
 // INFRA-3570; the copy's MergedGate.GatePullLoaded); else a task held for its children; else a task
-// signed off at its owner's acceptance (atAcceptance, signedOffRow), whose move enters the step
-// after the acceptance.
+// signed off at its owner's acceptance (workflow.SignedOff, the core's own reading), whose move enters
+// the step after the acceptance.
 func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return s.Tasks[i].ID, true
@@ -179,7 +177,7 @@ func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
-	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return atAcceptance(t) && signedOffRow(s, t) }); i >= 0 {
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
 	return "", false
@@ -198,19 +196,6 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 		place = step.At
 	}
 	return l.place(place)
-}
-
-// atAcceptance says whether t runs at its owner's acceptance with no wait: the task a sign-off
-// moves, whose pull request, linked pull requests and implementer the load reads (subjectOf) as it
-// reads those of a report's task, since its move enters the step after the acceptance.
-func atAcceptance(t workflow.Task) bool {
-	return t.State == workflow.TaskRunning && t.Wait == "" && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Accepting
-}
-
-// signedOffRow says whether s holds t's acceptance row completed, the owner's sign-off as the load
-// presents it (signOffRows), so the settle's sign-off pass may move t.
-func signedOffRow(s workflow.State, t workflow.Task) bool {
-	return slices.ContainsFunc(s.Rows, func(r workflow.Row) bool { return r.Task == t.ID && r.Place == t.At && r.Completed != 0 })
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
