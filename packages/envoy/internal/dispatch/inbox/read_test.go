@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -501,7 +502,7 @@ func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 // shared agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
-	people := store.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("inbox-tests"), nil)
+	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("inbox-tests"), nil)
 	for _, login := range []string{alice, bob} {
 		if err := people.Record(t.Context(), login); err != nil {
 			t.Fatal(err)

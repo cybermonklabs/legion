@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -135,7 +136,7 @@ type meInboxBench struct {
 
 func newMeInboxBench(t *testing.T, database *store.Store) *meInboxBench {
 	t.Helper()
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	generation, err := sessions.EnsureSession(t.Context(), meInboxSpeedReader)
 	if err != nil {
 		t.Fatalf("establish the reader's session: %v", err)

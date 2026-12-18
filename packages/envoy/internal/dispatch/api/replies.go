@@ -695,6 +695,10 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]model.A
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 		}
 	})
+	for index := range rows {
+		row := &rows[index]
+		row.SubjectPiece = row.SubjectPiece && len(row.SubjectTree) != 0
+	}
 }
 
 // withAfter is a Dismissed page read's parameters with the after its statement reads forward
