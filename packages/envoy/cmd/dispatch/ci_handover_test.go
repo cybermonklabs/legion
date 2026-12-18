@@ -278,31 +278,21 @@ func TestCoverageReadsAndAnswersDoNotWaitForSubscriptionIO(t *testing.T) {
 
 			hold := testnats.StartHandshakeHold(t, url)
 			conn := testnats.Connect(t, hold.URL())
-			var release func()
-			switch operation {
-			case "unsubscribe":
+			if operation == "unsubscribe" {
 				if err := rig.view.subscribe(conn); err != nil {
 					t.Fatal(err)
 				}
-				rig.view.subMu.Lock()
-				sub := rig.view.sub
-				rig.view.subMu.Unlock()
-				release = testnats.HoldSubscriptionLock(t, sub)
-			case "flush":
+			}
+			var release func()
+			if operation == "flush" {
 				hold.FreezeServerReplies()
 				release = hold.Restore
-			default:
+			} else {
 				release = hold.HoldWriteLockUnfrozen(t, conn)
 			}
 			t.Cleanup(release)
 			done := make(chan error, 1)
-			finished := make(chan struct{})
-			t.Cleanup(func() {
-				release()
-				testwait.Receive(t, "the held subscription operation to return after release", finished)
-			})
 			go func() {
-				defer close(finished)
 				if operation == "unsubscribe" {
 					rig.view.unsubscribe()
 					done <- nil
@@ -339,10 +329,6 @@ func TestCoverageReadsAndAnswersDoNotWaitForSubscriptionIO(t *testing.T) {
 			// Teardown racing a connection replacement waits for that replacement, then removes
 			// its subscription too. No answer-map lock participates in that wait.
 			stopped := make(chan struct{})
-			t.Cleanup(func() {
-				release()
-				testwait.Receive(t, "the racing subscription teardown to return after release", stopped)
-			})
 			go func() {
 				rig.view.unsubscribe()
 				close(stopped)

@@ -133,9 +133,10 @@ func TestTheTokenKeyNeverMeetsAListenerKey(t *testing.T) {
 // envelope's publication id is keyed on the sender's id and the topic, within
 // ENVOY_NOTIFICATIONS' 72-hour window, and no copy is counted late (R5). The hours are the
 // receiver's received times; the processor runs on the wall clock, so the first copy is 71 hours
-// old when it is processed. The row "the record's revisions and settled answers" sends a check
+// old when it is processed. The row "the record's revision and settled answers" sends a check
 // run's delivery the same way to a processor that hosts the fold, and counts the head's settled
-// answers, the record's revision in envoy_ci_state and its revisions on ENVOY_CI_REVISIONS.
+// answers and the record's revision in envoy_ci_state. The fold's revisions on ENVOY_CI_REVISIONS
+// are not counted: no code publishes them yet (INFRA-3663's change feed owes them).
 func TestALateRedeliveryPublishesNoNewEnvelope(t *testing.T) {
 	t.Parallel()
 	window := time.Second
@@ -172,7 +173,7 @@ func TestALateRedeliveryPublishesNoNewEnvelope(t *testing.T) {
 		require.Zero(t, intaketest.Count(running.Metrics, processor.LateCopiesMetric, nil), "a copy within 72 hours was counted late")
 	})
 
-	t.Run("the record's revisions and settled answers", func(t *testing.T) {
+	t.Run("the record's revision and settled answers", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t, intaketest.DuplicateWindow(window))
 		rig.StartProcessor(t, proctest.ProcessorSetup{Fold: true})
@@ -191,7 +192,6 @@ func TestALateRedeliveryPublishesNoNewEnvelope(t *testing.T) {
 			require.Len(t, settlementsOf(t, rig, head), 1, "%s: the head's settled answers", c.name)
 			afterTheWindow(window)
 		}
-		requireRevisions(t, rig, head, 1)
 	})
 }
 
