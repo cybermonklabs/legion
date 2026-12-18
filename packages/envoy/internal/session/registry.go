@@ -761,18 +761,18 @@ func (r *SessionRegistry) following() bool {
 	return r.watcher == nil || r.watcher.Following()
 }
 
-// judgedAtLocked is the moment a row of the copy is judged at, its state (StateOf) and its
-// deadline (cachedSession.expired), for a reading taken at now. While the copy is served without
-// following its bucket - a read under way, or a disconnect before one, inside the stale bound -
-// it is the moment the copy stopped following, the start of its stale episode
-// (kvwatch.Watcher.StaleEpisode), so a re-read drops no row for age while it runs: a row that read
-// live then still reads live until a read completes. The watcher says when the episode began and
-// whether the copy is served in one reading, so a disconnect during a read's completion, which
-// leaves the episode running, keeps that moment. Otherwise it is now: while the copy follows,
-// while a cold copy has completed no read yet (StaleEpisode reports it not servable), and once
-// the copy is refused past the stale bound, when a reader that does not ask Servable first would
-// otherwise read a session live for as long as no read completes. A row the read delivers, or a
-// write the copy takes meanwhile, carries a later registration and reads live by its own. A
+// judgedAtLocked is the moment the listing with AtStaleEpisodeStart and LiveCount judge a row's
+// state at (StateOf), for a reading taken at now. While the copy is served without following its
+// bucket - a read under way, or a disconnect before one, inside the stale bound - it is the moment
+// the copy stopped following, the start of its stale episode (kvwatch.Watcher.StaleEpisode), so
+// those two drop no row for age while a re-read runs: a row that read live then still reads live
+// to them until a read completes. The watcher says when the episode began and whether the copy is
+// served in one reading, so a disconnect during a read's completion, which leaves the episode
+// running, keeps that moment. Otherwise it is now: while the copy follows, while a cold copy has
+// completed no read yet (StaleEpisode reports it not servable), and once the copy is refused past
+// the stale bound, when a reader that does not ask Servable first would otherwise read a session
+// live for as long as no read completes. A row the read delivers, or a write the copy takes
+// meanwhile, carries a later registration and reads live by its own. A
 // registry built from a struct literal, which only a test does, has no watcher and judges at now.
 // Callers hold r.mu.
 func (r *SessionRegistry) judgedAtLocked(now time.Time) time.Time {
@@ -983,9 +983,11 @@ func (r *SessionRegistry) Windows() (live, horizon time.Duration) {
 }
 
 // EntryState is entry's state on this registry's windows, as of now, for a caller holding a
-// record this registry's cache did not answer for: a read of the bucket the copy did not take
-// (Refresh). A caller naming a session asks Lookup, which reads the record and judges it
-// together.
+// record it read itself: a role resolution's holder record, from the cache or the bucket alike
+// (roles.ResolveHolder), a record a session lookup read from the bucket after its cache missed, a
+// role predecessor's record read from the bucket stream's leader, and the registration GET
+// /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads the record and
+// judges it together.
 func (r *SessionRegistry) EntryState(entry SessionEntry) State {
 	return r.stateOf(entry, r.now())
 }
@@ -1052,8 +1054,9 @@ func (r *SessionRegistry) CacheSize() int {
 	return r.cache.Len()
 }
 
-// LiveCount returns the number of live sessions List would answer, counted under the shared lock
-// with no allocation: the rows that read live, judged as List judges them (judgedAtLocked). It
+// LiveCount returns the number of live sessions GET /v1/sessions would list, counted under the
+// shared lock with no allocation: the rows that read live at the moment judgedAtLocked names, as
+// the listing with AtStaleEpisodeStart judges them, for the envoy_active_sessions gauge. It
 // counts no unresponsive row, whatever the bucket's maximum age is — with a maximum age far longer
 // than the live window, the rows that have not expired are every row the bucket holds, and
 // counting those would report a box full of stalled sessions as a box full of working ones.
@@ -1195,11 +1198,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
-// it, read through a handle of epoch. It judges the entry's deadline at the current time, not at
-// the moment Get judges it at (judgedAtLocked), so during a stale episode it can miss an entry Get
-// still answers. An entry past its deadline reads as absent, and so does one whose revision
-// belongs to another epoch, so the write reads the bucket and writes at the revision it finds
-// there.
+// it, read through a handle of epoch. An entry past its deadline reads as absent, as Get, Refresh
+// and RefreshFromLeader report it, and so does one whose revision belongs to another epoch, so the
+// write reads the bucket and writes at the revision it finds there.
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
 	now := r.now()
 	r.mu.RLock()
@@ -1552,17 +1553,15 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 }
 
 // Get returns the entry sessionID's cached record carries, or nats.ErrKeyNotFound when the cache
-// holds none or holds one past its deadline at the moment judgedAtLocked names: the start of the
-// copy's stale episode while the copy is served without following its bucket, and now otherwise.
-// So a row whose deadline passed only during that episode, which the expiry timer leaves in the
-// cache meanwhile (expireDue), is still answered.
-// Its one measure is the bucket's maximum age — the age at which the bucket itself drops a record,
-// which the registry expires its rows by (SetTTL) — and never the live window or the gone
-// horizon: it answers the record of a session in any state while the bucket would still hold it,
-// and nothing once the bucket would not. So it says nothing about whether a session is answering,
-// and no caller may read its not-found as a session's death: with the deployed maximum age past
-// the gone horizon, the shape this registry's windows are written for (WithSessionMaxAge), a
-// record it does not find is one no state could be read from either.
+// holds none or holds one past its deadline, even while the copy retains that row for List
+// because it does not follow its bucket (expireDue). Its one measure is the bucket's maximum age
+// — the age at which the bucket itself drops a record, which the registry expires its rows by
+// (SetTTL) — and never the live window or the gone horizon: it answers the record of a session in
+// any state while the bucket would still hold it, and nothing once the bucket would not. So it
+// says nothing about whether a session is answering, and no caller may read its not-found as a
+// session's death: with the deployed maximum age past the gone horizon, the shape this registry's
+// windows are written for (WithSessionMaxAge), a record it does not find is one no state could be
+// read from either.
 //
 // It is the read for a caller that enriches what it already holds (a title, a last registration)
 // and asks nothing of the session's state. A caller that must tell an unresponsive session from
@@ -1573,13 +1572,8 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	now := r.now()
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
-	if !ok {
-		r.mu.RUnlock()
-		return SessionEntry{}, nats.ErrKeyNotFound
-	}
-	at := r.judgedAtLocked(now)
 	r.mu.RUnlock()
-	if cs.expired(at) {
+	if !ok || cs.expired(now) {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1592,29 +1586,27 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 // started for it — so every caller that would take something away from a session, or tell a
 // sender its destination has ended, asks here rather than reading a not-found from Get as death.
 //
-// The state is the record's age alone, at the moment judgedAtLocked names, never its membership
-// of this cache: a row past the bucket's backstop deadline, which Get reports absent, still reads
-// unresponsive here while its registration is within the horizon. The entry is the record the
-// cache holds, so a caller can report the last registration (UpdatedAt) of a gone session whose
-// row is still here; a session with no row at all answers the zero entry, and LastSeen is what
-// still knows when it was last seen. It takes only the shared lock and changes nothing.
+// The state is the record's age alone, never its membership of this cache: a row the copy kept
+// through a re-read is judged again, and a row past the bucket's backstop deadline, which Get
+// reports absent, still reads unresponsive here while its registration is within the horizon. The
+// entry is the record the cache holds, so a caller can report the last registration (UpdatedAt) of
+// a gone session whose row is still here; a session with no row at all answers the zero entry, and
+// LastSeen is what still knows when it was last seen. It takes only the shared lock and changes
+// nothing.
 func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 	now := r.now()
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
+	r.mu.RUnlock()
 	if !ok {
-		r.mu.RUnlock()
 		return SessionEntry{}, Gone
 	}
-	at := r.judgedAtLocked(now)
-	r.mu.RUnlock()
-	return cs.entry, r.stateOf(cs.entry, at)
+	return cs.entry, r.stateOf(cs.entry, now)
 }
 
 // Refresh reads sessionID's entry from the session bucket itself, with the direct get nats.go
 // answers a KV read with, applies it to the cache as a delivered record is applied, and then
-// answers through Get if the cache takes the read, or through uncachedLocked otherwise.
-// The cache follows the bucket through a watcher and so trails it: a
+// answers as Get does. The cache follows the bucket through a watcher and so trails it: a
 // session another listener registered a moment ago, or one this listener has not re-read since
 // its connection to the bus came back, can be in the bucket and not yet here. A caller that
 // acts on a session being missing asks here — one about to take something away from a session
@@ -1639,11 +1631,8 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 // or one the revision fence drops because the cache holds a higher revision of the key, which may
 // belong to a bucket incarnation the watcher has not yet found replaced. The bucket answered for
 // the session a moment ago, and answering from a cache that did not take that answer would tell
-// the caller a live session is gone. Such a read is answered by uncachedLocked: a delete or purge
-// marker, a value that does not decode and a row past its TTL at the current time are not found.
-// Get, which answers a read the cache takes, judges the deadline at the moment judgedAtLocked
-// names instead: during a stale episode the copy serves, Get still answers a row whose deadline
-// passed only since the episode began, and this answer does not.
+// the caller a live session is gone. It answers as Get would for the same row: a delete or purge
+// marker, a value that does not decode and a row past its TTL are not found.
 func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
@@ -1655,9 +1644,8 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 
 // RefreshFromLeader is Refresh with the leader of the session bucket's stream answering the read
 // (bus.KeyValue.GetFromLeader) instead of whichever copy of the bucket a direct get reaches: it
-// applies what it read to the cache as Refresh does, answers as Refresh does (Get for a read the
-// cache takes, uncachedLocked for one it does not), and maps every error the same way, ctx's end
-// included. It is bounded as Refresh is (bus.BoundedOn):
+// applies what it read to the cache as Refresh does, answers as Get would for that row, and maps
+// every error the same way, ctx's end included. It is bounded as Refresh is (bus.BoundedOn):
 // nats.go fails no request its connection drops, so a leader read lost with its connection ends
 // at the loss, with bus.ErrRequestLostWithConnection, rather than holding its caller until ctx ends.
 //
@@ -1747,13 +1735,10 @@ func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.Key
 }
 
 // uncachedLocked answers entry, a read of the bucket the cache did not take (applyRead, for
-// Refresh and RefreshFromLeader alike: the epoch moved, or the revision fence dropped it). A
-// delete or purge marker, and a value that does not decode, are not found here, and so is a row
-// past its TTL, measured as the cache measures one (decodeLocked) but judged at now, the time
-// applyRead took before it offered the read to the cache. A read the cache takes is answered by
-// Get instead, which judges the deadline at the moment judgedAtLocked names, so during a stale
-// episode the copy serves, this answers not found for a row whose deadline passed only since the
-// episode began, where Get would still answer it. Callers hold r.mu.
+// Refresh and RefreshFromLeader alike), as Get would answer the row applying it leaves: a delete
+// or purge marker, and a value that does not decode, which applying evicts, are not found, and
+// so is a row past its TTL, measured as the cache measures one (decodeLocked). Callers hold
+// r.mu.
 func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (SessionEntry, error) {
 	if entry.Op != kvwatch.OpPut {
 		return SessionEntry{}, nats.ErrKeyNotFound
@@ -1768,22 +1753,18 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 // LastSeen returns a recently expired or explicitly removed session's final
 // heartbeat time. It is retained for the registry's retention (one TTL unless
 // WithLastSeenRetention set longer) after the session left the cache, so callers
-// can report why an otherwise durable reference stopped resolving. It takes only the shared lock
-// and changes nothing. A cached row is judged against its deadline at the moment judgedAtLocked
-// names, as Get judges it, and a row not past its deadline then answers 0, as a live session
-// does. While the copy is served in a stale episode, that moment is the episode's start, so a row
-// whose deadline passed only since then answers 0 although it is past its deadline at the current
-// time. A row past its deadline at the judged moment answers its last heartbeat: its UpdatedAt
-// while the copy does not follow its bucket, for as long as the copy retains the row, and, while
-// the copy follows and the judged moment is now, what the expiry timer's removal will record (its
-// UpdatedAt until the retention past the moment it left the live view, departedLocked), so the
-// answer is the same before and after the removal.
+// can report why an otherwise durable reference stopped resolving. A live
+// session answers 0. It takes only the shared lock and changes nothing: an
+// expired entry the expiry timer has not removed yet, which is also a row the copy retains while
+// it does not follow its bucket, answers what its removal will record (its UpdatedAt until the
+// retention past the moment it left the live view, departedLocked), so the answer is the same
+// before and after the removal.
 func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if cs, ok := r.cache.Get(sessionID); ok {
-		if !cs.expired(r.judgedAtLocked(now)) {
+		if !cs.expired(now) {
 			return 0
 		}
 		// A row past its deadline that the copy retains because it does not follow its bucket
@@ -1812,12 +1793,12 @@ type ListEntry struct {
 	State State `json:"state"`
 }
 
-// ListOption selects which states List and ListByIDs answer for. It is an option rather than an
-// argument so that List() stays the live-only listing every caller already writes, and only the
-// caller that wants more names what it wants.
+// ListOption selects which states List and ListByIDs answer for, and the moment they judge each
+// row at. It is an option rather than an argument so that List() stays the live-only listing every
+// caller already writes, and only the caller that wants more names what it wants.
 type ListOption func(*listOpts)
 
-type listOpts struct{ unresponsive bool }
+type listOpts struct{ unresponsive, atStaleEpisodeStart bool }
 
 // IncludeUnresponsive adds the unresponsive rows to the live ones List and ListByIDs answer with,
 // for a caller that must show, or route to, a session that has stopped answering but is not gone.
@@ -1825,59 +1806,73 @@ func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
 }
 
+// AtStaleEpisodeStart judges each row at the moment judgedAtLocked names instead of the current
+// time: while the copy is served without following its bucket, the moment it stopped following.
+// The copy cannot see the heartbeats that renewed a session after that moment, so a listing that
+// shows the sessions answering (GET /v1/sessions, with or without its ids filter) keeps listing a
+// session that read live then, until a read completes or the copy passes its stale bound. Its
+// cost is that a session that ended after that moment is listed live too. A caller that acts on a
+// session being live or gone now passes no such option, and neither do Lookup, Get and LastSeen,
+// which always judge at the current time.
+func AtStaleEpisodeStart() ListOption {
+	return func(o *listOpts) { o.atStaleEpisodeStart = true }
+}
+
 // List returns the sessions the in-memory cache holds that are live, each with its state and its
 // last registration, and with IncludeUnresponsive the unresponsive ones as well. A row is judged
-// by its own last registration (StateOf) at the moment judgedAtLocked names, never by its presence
-// here: while the copy is served without following its bucket, a session that read live when the
-// copy stopped following stays listed live, one that has ended since included, until a read
-// completes or the copy passes its stale bound (Servable). A gone row is never listed; the expiry
+// by its own last registration (StateOf), never by its presence here: a row the copy kept through
+// a re-read is judged again, so a listener refilling its cache no longer leaves a working session
+// out, and a stale copy no longer holds a session live. It is judged at the current time, or with
+// AtStaleEpisodeStart at the moment that option names. A gone row is never listed; the expiry
 // timer and the session reaper are what remove it.
 //
 // It takes only the shared lock and changes nothing. Cache-only: no JetStream round-trips, so it
 // can't hang on a slow KV leader the way the old Keys()+per-key Get() loop did. It never refuses:
 // whether the copy can be served at all is Servable's to say.
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
-	opts := listOptions(include)
-	now := r.now()
-	r.mu.RLock()
-	at := r.judgedAtLocked(now)
-	entries := make([]ListEntry, 0, r.cache.Len())
-	for key, cs := range r.cache.All() {
-		state := r.stateOf(cs.entry, at)
-		if !opts.includes(state) {
-			continue
+	return r.listed(include, func() int { return r.cache.Len() }, func(add func(string, SessionEntry)) {
+		for key, cs := range r.cache.All() {
+			add(key, cs.entry)
 		}
-		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
-	}
-	r.mu.RUnlock()
-	sortListEntries(entries)
-	return entries, nil
+	}), nil
 }
 
 // ListByIDs returns the cached registrations of the given distinct ids, sorted by SessionID.
 // It looks up only those keys, leaving out missing and gone sessions. Like List, it judges each
-// row at the moment judgedAtLocked names, uses the shared lock, makes no bus read, and includes
-// unresponsive sessions only when asked.
+// row at the current time or at the moment AtStaleEpisodeStart names, uses the shared lock, makes
+// no bus read, and includes unresponsive sessions only when asked.
 func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
+	return r.listed(include, func() int { return len(ids) }, func(add func(string, SessionEntry)) {
+		for _, id := range ids {
+			if cs, ok := r.cache.Get(id); ok {
+				add(id, cs.entry)
+			}
+		}
+	}), nil
+}
+
+// listed is List's and ListByIDs' one collector. Under the shared lock it picks once the moment
+// every row is judged at - judgedAtLocked's with AtStaleEpisodeStart, the current time otherwise -
+// so one listing never judges two rows at two moments (the watcher's episode can end between two
+// reads of it). Then it judges each row that rows hands to add at that moment, keeps those the
+// options include, and sorts them. capacity sizes the answer under the same lock.
+func (r *SessionRegistry) listed(include []ListOption, capacity func() int, rows func(add func(string, SessionEntry))) []ListEntry {
 	opts := listOptions(include)
 	now := r.now()
-	entries := make([]ListEntry, 0, len(ids))
 	r.mu.RLock()
-	at := r.judgedAtLocked(now)
-	for _, id := range ids {
-		cs, ok := r.cache.Get(id)
-		if !ok {
-			continue
-		}
-		state := r.stateOf(cs.entry, at)
-		if !opts.includes(state) {
-			continue
-		}
-		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	at := now
+	if opts.atStaleEpisodeStart {
+		at = r.judgedAtLocked(now)
 	}
+	entries := make([]ListEntry, 0, capacity())
+	rows(func(id string, entry SessionEntry) {
+		if state := r.stateOf(entry, at); opts.includes(state) {
+			entries = append(entries, ListEntry{SessionID: id, SessionEntry: entry, State: state})
+		}
+	})
 	r.mu.RUnlock()
 	sortListEntries(entries)
-	return entries, nil
+	return entries
 }
 
 // listOptions applies the caller's state options to the live-only default.
@@ -1970,8 +1965,8 @@ func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64,
 
 // lastSeenRecord is the record a session whose final heartbeat was lastSeen keeps for the
 // retention after it left the cache at left, or false when none is kept (no TTL, or no heartbeat
-// time). While the copy follows its bucket, LastSeen answers an expired entry still in the cache
-// from the same record, so its answer does not change when the expiry timer removes the entry.
+// time). LastSeen answers an expired entry still in the cache from the same record, so it answers
+// the same before and after the entry's removal.
 func (r *SessionRegistry) lastSeenRecord(lastSeen int64, left time.Time) (lastSeenSession, bool) {
 	if r.ttl <= 0 || lastSeen <= 0 {
 		return lastSeenSession{}, false

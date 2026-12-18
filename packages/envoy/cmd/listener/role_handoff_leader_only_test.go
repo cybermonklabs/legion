@@ -34,36 +34,25 @@ import (
 // crossingClock is the session registry's clock of a row in which this listener's cached record of
 // a role's holder reads live when a resolution looks it up and lapsed when the resolution judges
 // it. Until running, it answers registered, the moment the cached registration is stamped with.
-// Once running, it answers judged, except that the first lookReads reads after each read of the
-// role's claim (claimReadArms) answer looked: a resolution reads the claim, then looks its holder
-// up in the cache and checks the record that look answered at the current time (holderRecord),
-// then judges that record (roles.ResolveHolder), with no other read of this clock between. A
-// resolution that reads the holder from the leader instead spends both on applying and answering
-// what it read (session.SessionRegistry.RefreshFromLeader) and judges the leader's record at
-// judged.
+// Once running, it answers judged, except that the first read after each read of the role's claim
+// (armed, claimReadArms) answers looked: a resolution reads the claim, then looks its holder up in
+// the cache, then judges the record that look answered, with no other read of this clock between
+// (holderRecord, roles.ResolveHolder). A resolution that reads the holder from the leader instead
+// spends looked on applying what it read (session.SessionRegistry.RefreshFromLeader) and judges
+// the leader's record at judged.
 type crossingClock struct {
 	registered, looked, judged time.Time
-	running                    atomic.Bool
-	looks                      atomic.Int32
+	running, armed             atomic.Bool
 }
 
-// lookReads is how many reads of the clock a resolution makes from its claim read up to its
-// judgement: holderRecord's Lookup and EntryState.
-const lookReads = 2
-
 func (c *crossingClock) now() time.Time {
-	if !c.running.Load() {
+	switch {
+	case !c.running.Load():
 		return c.registered
+	case c.armed.CompareAndSwap(true, false):
+		return c.looked
 	}
-	for {
-		left := c.looks.Load()
-		if left <= 0 {
-			return c.judged
-		}
-		if c.looks.CompareAndSwap(left, left-1) {
-			return c.looked
-		}
-	}
+	return c.judged
 }
 
 // claimReadArms is the role bucket with each read of role's claim, a direct get (Get) or a read
@@ -91,7 +80,7 @@ func (kv claimReadArms) NewestFromLeader(ctx context.Context, key string) (natsg
 
 func (kv claimReadArms) arm(key string) {
 	if key == kv.role {
-		kv.clock.looks.Store(lookReads)
+		kv.clock.armed.Store(true)
 	}
 }
 

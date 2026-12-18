@@ -2239,7 +2239,10 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
-		var include []session.ListOption
+		// The listing judges each row at the moment the session copy stopped following its bucket
+		// while the copy is served unfollowed (session.AtStaleEpisodeStart), so a re-read or a
+		// disconnect does not drop a working session whose renewals the copy cannot see.
+		include := []session.ListOption{session.AtStaleEpisodeStart()}
 		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(include, session.IncludeUnresponsive())
 		}
@@ -2925,11 +2928,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// moment ago, in the bucket and not yet in this listener's cache, is found. The read is
 		// the leader's because it decides the claim's write: on a replicated bucket a copy that
 		// has not applied the registration would refuse the claim as unregistered, or hand the
-		// predecessor rule below an instance id the session has replaced.
-		// session.SessionRegistry.RefreshFromLeader answers nats.ErrKeyNotFound for a claimant
-		// the bucket holds no record of, for one whose stored record session.DecodeEntry refuses
-		// (ErrEntryUnbound, or a decode error) and for one whose record it judges past the
-		// bucket's maximum age.
+		// predecessor rule below an instance id the session has replaced. RefreshFromLeader
+		// applies what it read to the cache and answers as Get does, so nats.ErrKeyNotFound is the
+		// answer for a claimant the bucket holds no record of, for one whose stored record
+		// session.DecodeEntry refuses (ErrEntryUnbound, or a decode error) and for one whose record
+		// is past that age.
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			readCtx, cancelRead := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))

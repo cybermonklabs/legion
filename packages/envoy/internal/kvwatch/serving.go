@@ -225,9 +225,10 @@ func (w *Watcher) advanceApplied(epoch, seq uint64) {
 // last completed (stopFollowing) and runs across any number of reads that complete nothing, a
 // disconnect during a read's completion included, until a read restores following. The time is
 // zero while the copy follows its bucket: completeRead clears it under mu in the write that
-// restores following. It is measured on the watcher's clock (WithNow). A cache that judges its
-// rows by their age reads them at that moment while the copy is served unfollowed, since it
-// cannot see the records that renewed them then, and at its own now otherwise.
+// restores following. It is measured on the watcher's clock (WithNow). The session registry's
+// listing for GET /v1/sessions (session.AtStaleEpisodeStart) and its live count judge their rows'
+// ages at that moment while the copy is served unfollowed, since the copy cannot see the records
+// that renewed them then, and at the current time otherwise.
 func (w *Watcher) StaleEpisode() (since time.Time, servable bool) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

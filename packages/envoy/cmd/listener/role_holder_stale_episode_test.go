@@ -19,13 +19,14 @@ import (
 )
 
 // A role resolution judges its holder's record at the current time (roles.ResolveHolder,
-// EntryState), while Lookup judges a cached row at the moment the copy's stale episode began. So
-// a holder whose cached row read live when the episode began, and has passed its live window
-// since, is read from the session bucket, as every holder the cache does not show live at the
-// current time is: a renewal the bucket holds makes it live, and a read lost with the connection
-// is the resolution's read error, never a holder taken for lapsed on the cache's word alone.
-// Control: a holder that registered during the episode reads live at the current time, and the
-// resolution takes its cached record with no bucket read.
+// EntryState), and holderRecord takes the cached record only when Lookup, which judges at the
+// current time too, reads it live. So a holder whose cached row read live when the copy's stale
+// episode began, which the listing GET /v1/sessions makes (session.AtStaleEpisodeStart) still
+// shows live, and has passed its live window since, is read from the session bucket, as every
+// holder the cache does not show live at the current time is: a renewal the bucket holds makes it
+// live, and a read lost with the connection is the resolution's read error, never a holder taken
+// for lapsed on the cache's word alone. Control: a holder that registered during the episode reads
+// live at the current time, and the resolution takes its cached record with no bucket read.
 func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testing.T) {
 	t.Parallel()
 	const role, liveWindow = "stale-episode-holder", 10 * time.Second
@@ -71,10 +72,10 @@ func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testin
 		t.Fatalf("the copy is not served %s into its stale episode, so the episode's judged moment is not under test: %v", liveWindow+5*time.Second, err)
 	}
 	for _, holder := range []string{renewed, lost} {
-		entry, state := sessions.Lookup(holder)
-		if state != session.Live || sessions.EntryState(entry) == session.Live {
-			t.Fatalf("%s reads %s in the cache and %s at the current time, want live and not live: the row is not one that read live only when the episode began",
-				holder, state, sessions.EntryState(entry))
+		rows, err := sessions.ListByIDs([]string{holder}, session.IncludeUnresponsive(), session.AtStaleEpisodeStart())
+		if err != nil || len(rows) != 1 || rows[0].State != session.Live || sessions.EntryState(rows[0].SessionEntry) == session.Live {
+			t.Fatalf("%s is listed at the episode's start as %+v, %v; want one row, live then and not live at the current time: the row is not one that read live only when the episode began",
+				holder, rows, err)
 		}
 	}
 	register(fresh)

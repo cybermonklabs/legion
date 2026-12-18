@@ -32,13 +32,13 @@ type roleHolderSessions struct {
 }
 
 // Holder is the claim holder's record for a resolution, whatever state that record is in: the
-// cached one while it reads live at the current time, and otherwise the session bucket itself
-// (Refresh), because the cache follows the bucket through a watcher and so trails it - a session
-// another listener registered a moment ago, or one this listener has not re-read since its bus
-// connection came back, is in the bucket before it is here, and a holder that re-registered while
-// its cached record stood stalled must be found. The bucket read is bounded by
-// roleHolderReadTimeout within ctx, timed on s.clock, as every role path's session read is, so a
-// route answers inside the budget its own caller holds.
+// cached one while it reads live, and otherwise the session bucket itself (Refresh), because the
+// cache follows the bucket through a watcher and so trails it - a session another listener
+// registered a moment ago, or one this listener has not re-read since its bus connection came
+// back, is in the bucket before it is here, and a holder that re-registered while its cached
+// record stood stalled must be found. The bucket read is bounded by roleHolderReadTimeout within
+// ctx, timed on s.clock, as every role path's session read is, so a route answers inside the
+// budget its own caller holds.
 //
 // nats.ErrKeyNotFound is the registry's word that no record stands, a key no session can register
 // under among them (session.SessionRegistry.Refresh, bus.ErrRefused); the resolution reads it as
@@ -61,15 +61,15 @@ func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (sessi
 // it holds no record: the holder reads lapsed, and the session holding the role live is passed
 // over.
 //
-// Like Holder, it answers the cached record while that reads live at the current time, so only a
-// holder this listener's cache does not show live costs the leader a read. What the leader answers
-// is applied to the cache (RefreshFromLeader), so the next resolution of that holder finds it
-// there. A cached record read live can pass its live deadline before the resolution judges it,
-// and the handover then walks with no holder; that takes nothing away, since the copy waits on the
-// lane for the next handover, so the handover keeps the cache's answer. The resolutions whose miss
-// refuses a send or hands its message off, which no read takes back, read every holder from the
-// leader instead (leaderHolderSessions). Its bucket read is bounded by roleHolderReadTimeout, timed
-// on clock.
+// Like Holder, it answers the cached record while that reads live, so only a holder this
+// listener's cache does not show live costs the leader a read. What the leader answers is applied
+// to the cache (RefreshFromLeader), so the next resolution of that holder finds it there. A cached
+// record read live can pass its live deadline before the resolution judges it, and the handover
+// then walks with no holder; that takes nothing away, since the copy waits on the lane for the
+// next handover, so the handover keeps the cache's answer. The resolutions whose miss refuses a
+// send or hands its message off, which no read takes back, read every holder from the leader
+// instead (leaderHolderSessions). Its bucket read is bounded by roleHolderReadTimeout, timed on
+// clock.
 type cachedThenLeaderHolderSessions struct {
 	*session.SessionRegistry
 	clock clock.Timeouts
@@ -80,16 +80,11 @@ func (s cachedThenLeaderHolderSessions) Holder(ctx context.Context, sessionID st
 }
 
 // holderRecord is a resolution's read of the record of its claim's holder (roles.SessionLookup's
-// Holder): the cached record while it reads live at the current time, and otherwise read's answer
-// from the session bucket, bounded by roleHolderReadTimeout within ctx (sendRequestBound's share
-// of it in a test build's shorter budget), timed on clk. While the copy is served without
-// following its bucket, Lookup judges a cached row at the moment the copy stopped following,
-// and the resolution judges the record it gets at the current time (EntryState). So a row that
-// read live only when the copy stopped following is read from the bucket, as any row not live at
-// the current time is: a renewal the bucket holds answers live, and a read the connection lost is
-// the resolution's read error, never a holder lapsed on the copy's word alone.
+// Holder): the cached record while it reads live, and otherwise read's answer from the session
+// bucket, bounded by roleHolderReadTimeout within ctx (sendRequestBound's share of it in a test
+// build's shorter budget), timed on clk.
 func holderRecord(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string, read func(context.Context, string) (session.SessionEntry, error)) (session.SessionEntry, error) {
-	if entry, state := sessions.Lookup(sessionID); state == session.Live && sessions.EntryState(entry) == session.Live {
+	if entry, state := sessions.Lookup(sessionID); state == session.Live {
 		return entry, nil
 	}
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
