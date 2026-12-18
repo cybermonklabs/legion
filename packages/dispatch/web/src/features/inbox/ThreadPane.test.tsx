@@ -11,7 +11,6 @@ import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../.
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
@@ -110,9 +109,6 @@ async function drawFallback(
   thread: MyReplyThreadRow,
   check: (body: HTMLElement) => void
 ): Promise<void> {
-  // On the fake clock from before the first render, so the settle the pane would wait out
-  // before a document read is a timer this row moves the clock past.
-  jest.useFakeTimers();
   const { fake, view } = renderThread(<ThreadPane thread={thread} />);
   try {
     await waitFor(() =>

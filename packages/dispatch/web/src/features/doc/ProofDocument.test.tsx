@@ -1537,9 +1537,16 @@ test.each(["pending", "placement"] as const)(
       };
       return handle;
     };
-    const drawHeader = (toolbar: DocumentToolbar | undefined) => (
-      <ConnectionDot connection={toolbar?.connection ?? "connecting"} pending={toolbar?.pending} />
-    );
+    const drawHeader = (toolbar: DocumentToolbar | undefined) => {
+      if (toolbar === undefined) throw new Error("the document reported no toolbar");
+      return (
+        <ConnectionDot
+          artifactId={toolbar.artifactId}
+          connection={toolbar.connection ?? "connecting"}
+          pending={toolbar.pending}
+        />
+      );
+    };
     let header: RenderResult | undefined;
     const { connections, margin, pending, status, sync, toolbar, view } = renderProofDocument({
       fake,

@@ -281,8 +281,8 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 
 const currentAnchorColumns = `anchor->>'artifact_id', anchor->>'mark_id'`
 
-var currentCommentMarksQuery = readableCommentRows(currentAnchorColumns+`, resolved, suggestion`,
-	`anchor is not null and ((anchor->>'artifact_id')::uuid, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`) + ` order by created_at, id`
+const currentCommentMarksQuery = `select ` + currentAnchorColumns + `, resolved, suggestion` + readableCommentRows +
+	`anchor is not null and ((anchor->>'artifact_id')::uuid, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[])) order by created_at, id`
 
 var currentAskMarksQuery = `select ` + currentAnchorColumns + ` from asks where anchor is not null and (` +
 	store.CanonicalUUID(`anchor->>'artifact_id'`) + `, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`

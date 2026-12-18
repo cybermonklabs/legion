@@ -16,6 +16,7 @@ import { KeepNewIssuePage } from "../issue-page/new-page-parameter";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
@@ -42,6 +43,7 @@ function DocumentCard({ host }: { host: AskBlockHost }): ReactNode {
           <MarkdownBody
             markdown={decision("quoted", "A quoted decision?")}
             surface="answers-answer"
+            taskComments={WHOLE_TEXT}
           />
         </>,
         host.footer
@@ -64,6 +66,7 @@ function Painted({
   const { portals } = useRenderedMarkdown(root, markdown, tree, paint, {
     documentAsks: documentAsks ? { Card: DocumentCard } : undefined,
     references,
+    taskComments: WHOLE_TEXT,
   });
   return <div ref={root}>{portals}</div>;
 }

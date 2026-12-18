@@ -31,6 +31,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { createPendingReports } from "../doc/connection";
 import { KeptEditsLine, KeptEditsPanel } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups } from "./kept-rows";
 
@@ -333,13 +334,20 @@ test("the Inbox line is not shown for rows that wait only on a document that is 
   }
 });
 
+/** The pending reports a live document hands its connection dot, holding the store's `state`. */
+function reportsOf(state: transport.PendingState) {
+  const reports = createPendingReports();
+  reports.report(state);
+  return reports;
+}
+
 test("a document's connection dot links to its kept rows, and its read-only notice opens the rows that wait, each beside its status region", () => {
   const kept = renderSignedIn(
     "alice",
     <ConnectionDot
       artifactId="doc-1"
       connection="connected"
-      pending={{ count: 0, kept: 2, readOnly: false, stored: true }}
+      pending={reportsOf({ count: 0, kept: 2, readOnly: false, stored: true })}
     />
   );
   expect(screen.getByTestId("kept-edits-link").getAttribute("href")).toBe("/unsent-edits/doc-1");
@@ -352,7 +360,7 @@ test("a document's connection dot links to its kept rows, and its read-only noti
     <ConnectionDot
       artifactId="doc-1"
       connection="connected"
-      pending={{ count: 2, kept: 0, readOnly: true, stored: true }}
+      pending={reportsOf({ count: 2, kept: 0, readOnly: true, stored: true })}
     />
   );
   const notice = screen.getByRole("link", {

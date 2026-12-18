@@ -64,6 +64,7 @@ test("T1: a past version has version controls but no connection dot", async () =
       reference={{ key: "CORE-1", kind: "spec" }}
       showDiff={false}
       toolbar={{
+        artifactId: "spec-1",
         connection: undefined,
         copyBlockLink: async () => false,
         isNamingVersion: false,

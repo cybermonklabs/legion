@@ -401,12 +401,12 @@ func editorRowDeletes(statements []string) []string {
 	return deletes
 }
 
-// Every process prunes each editorLiveWindow, whether or not a row is stale, so a prune writes
-// only where a row was last seen editorPruneAge ago: one beside alice's fresh row alone runs no
-// delete and leaves her row, and one beside bob's row of a process gone past the prune age
-// deletes his row and leaves hers. Each prune is read off a tracer on the pool it runs on, which
-// must see the prune's statements, so a prune that ran nothing cannot pass for one that wrote
-// nothing.
+// A process that holds an editor or a row prunes each editorLiveWindow, whether or not a row is
+// stale, so a prune writes only where a row was last seen editorPruneAge ago: one beside alice's
+// fresh row alone runs no delete and leaves her row, and one beside bob's row of a process gone
+// past the prune age deletes his row and leaves hers. Each prune is read off a tracer on the pool
+// it runs on, which must see the prune's statements, so a prune that ran nothing cannot pass for
+// one that wrote nothing.
 func TestEditorPresencePrunesOnlyWhereARowIsStale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -443,13 +443,15 @@ func TestEditorPresencePrunesOnlyWhereARowIsStale(t *testing.T) {
 
 // A killed process's rows stop counting once their seen_at is editorLiveWindow old, which no
 // heartbeat of theirs renews, and every row a process left a prune age ago is deleted by
-// whichever process prunes: here alice's row of a killed process is past the window, bob's of a
-// live process is fresh, and carol's of a long-gone process is past the prune age. The count is
-// bob alone until alice edits on a live process too.
+// whichever process prunes while it holds an editor: here alice's row of a killed process is past
+// the window, bob's of a live process is fresh, and carol's of a long-gone process is past the
+// prune age. The count is bob alone until alice edits on a live process too. This service holds no
+// editor and no row through a resync window, so it prunes nothing; once dave edits on it, its next
+// resync prunes carol's row and keeps alice's.
 func TestTheEditorCountLeavesOutALapsedProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, _, artifactID, _ := newEditedDocument(t, database, nil)
+	service, serverURL, artifactID, stored := newEditedDocument(t, database, nil)
 	requireEditorCount(t, service, artifactID, new(0), "no editor row and no registered process")
 
 	killed, live, gone := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -460,7 +462,14 @@ func TestTheEditorCountLeavesOutALapsedProcess(t *testing.T) {
 	insertEditorRow(t, database, artifactID, live, "alice", 0)
 	requireEditorCount(t, service, artifactID, new(2), "alice editing on a live process too")
 
-	testwait.Until(t, "this service's writer to prune the rows of the process gone past the prune age", func() ([]string, bool) {
+	testwait.Span(t, editorLiveWindow+2*time.Second,
+		"the writer's resync ticks on the real clock, which neither synctest.Wait nor the test's state reaches, and a "+
+			"resync of a writer with no editor and no row leaves no state and no later action shows it")
+	if named := editorRows(t, database, artifactID, gone); !slices.Equal(named, []string{"user:carol"}) {
+		t.Fatalf("the row of the process gone past the prune age reads %q after a resync of a writer with no editor, want carol's still", named)
+	}
+	connectEditor(t, serverURL, artifactID, "dave", stored)
+	testwait.Until(t, "this service's writer, holding dave's editor, to prune the rows of the process gone past the prune age", func() ([]string, bool) {
 		named := editorRows(t, database, artifactID, gone)
 		return named, len(named) == 0
 	})

@@ -7,3 +7,7 @@ export const editorAttributes = {
   "aria-multiline": "true",
   role: "textbox",
 } as const;
+
+/** The selector of a drawn document editor's root, by the role and name `editorAttributes` set,
+ *  which the document links e2e (`e2e/doc-links-page.ts`) reads the editor by. */
+export const EDITOR_SELECTOR = `[role="${editorAttributes.role}"][aria-label="${editorAttributes["aria-label"]}"]`;

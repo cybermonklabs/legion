@@ -777,7 +777,7 @@ var AnchorMarkTypes = []string{
 // LiveDocumentRefusalCodes are the error codes Dispatch can send when it refuses a document subscription.
 var LiveDocumentRefusalCodes = []string{
 	"INVALID_FRAME",
-	"ARTIFACT_NOT_FOUND",
+	"ARTIFACT_TEXT_NOT_FOUND",
 	"ARTIFACT_DELETED",
 	"NOT_DOCUMENT",
 	"DOC_SERVICE_UNAVAILABLE",

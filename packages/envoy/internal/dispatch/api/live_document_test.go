@@ -616,8 +616,8 @@ func TestADocumentViewAnswersASubscribeWithItsStart(t *testing.T) {
 
 // A view is refused with the code the text
 // read of the same id refuses alice with, and no start: an id no artifact holds and a string that
-// is no id ARTIFACT_NOT_FOUND, a file NOT_DOCUMENT, a document the service cannot read the code
-// documentErrorCode gives (a document holding an element this build does not know,
+// is no id ARTIFACT_TEXT_NOT_FOUND, a file NOT_DOCUMENT, a document the service cannot read the
+// code documentErrorCode gives (a document holding an element this build does not know,
 // DOC_NEWER_CONTENT). A subscribe carrying a resume, which the decoded LiveSubscribe keeps, is
 // INVALID_FRAME: the view takes none. The socket's control subscription then reads its own frame
 // of a change with no frame of a refused sub before it.
@@ -1012,11 +1012,13 @@ func TestADocumentViewReadsAgainAfterItsListenerReconnects(t *testing.T) {
 	requireDocumentState(t, "the frame of the reconnect's read", frame.Token, frame.Unsettled, frame.Version, edited)
 }
 
-// State table row 14: the document's delete ends the subscription with an error frame
-// ARTIFACT_DELETED and nothing after it, first with the delete's notice heard, then with no
-// room resident and every notice of the document dropped, where the next reread ends it at its
-// deadline. The control subscription's frame of a later change comes with no frame of the ended
-// sub before it.
+// State table row 14: the document's removal ends the subscription with an error frame
+// ARTIFACT_TEXT_NOT_FOUND, the code the by-id text read answers a removed document with, and
+// nothing after it, first with the removal's notice heard, then with no room resident and every
+// notice of the document dropped, where the next reread ends it at its deadline. A document an
+// earlier build's delete marked ends its subscription ARTIFACT_DELETED at the first read that
+// finds the mark, and a new view of it is refused the same. The control subscription's frame of
+// each later change comes with no frame of an ended sub before it.
 func TestADocumentViewEndsWhenItsDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	rereads := clocktest.New(documentViewEpoch)
@@ -1029,12 +1031,15 @@ func TestADocumentViewEndsWhenItsDocumentIsRemoved(t *testing.T) {
 	removed := emptyDocument(t, rig.handler, issue.Key, "Removed.md")
 	subscribeDocument(t, client, "removed", removed.ID)
 	removedDocument(t, rig.handler, removed.ID)
-	if refusal := awaitDocumentRefusal(t, client, "removed"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
-		t.Fatalf("the delete ended removed with %+v, want ARTIFACT_DELETED", refusal)
+	if refusal := awaitDocumentRefusal(t, client, "removed"); refusal.Code != apicode.ArtifactTextNotFound.V1Name() {
+		t.Fatalf("the removal ended removed with %+v, want ARTIFACT_TEXT_NOT_FOUND", refusal)
 	}
-	client.send(t, liveSubscribe("already-deleted", documentView(removed.ID), ""))
-	if refusal := awaitDocumentRefusal(t, client, "already-deleted"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
-		t.Fatalf("a new view of the deleted document answered %+v, want ARTIFACT_DELETED", refusal)
+	if code := textReadRefusal(t, rig.handler, removed.ID); code != apicode.ArtifactTextNotFound.V1Name() {
+		t.Fatalf("the text read of the removed document refuses %s, want ARTIFACT_TEXT_NOT_FOUND", code)
+	}
+	client.send(t, liveSubscribe("already-removed", documentView(removed.ID), ""))
+	if refusal := awaitDocumentRefusal(t, client, "already-removed"); refusal.Code != apicode.ArtifactTextNotFound.V1Name() {
+		t.Fatalf("a new view of the removed document answered %+v, want ARTIFACT_TEXT_NOT_FOUND", refusal)
 	}
 	rig.edit(t, control, "A change after the removal.\n")
 	if frame, changed := awaitDocumentFrame(t, client, "control"), readDocumentText(t, rig.handler, control); frame.Token != changed.Token {
@@ -1052,10 +1057,26 @@ func TestADocumentViewEndsWhenItsDocumentIsRemoved(t *testing.T) {
 	removedDocument(t, rig.handler, unheard.ID)
 	requireNoFrameUnread(t, client, "a removal whose every notice was dropped, before the reread")
 	rereads.Set(reread)
-	if refusal := awaitDocumentRefusal(t, client, "unheard"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
-		t.Fatalf("the reread ended unheard with %+v, want ARTIFACT_DELETED", refusal)
+	if refusal := awaitDocumentRefusal(t, client, "unheard"); refusal.Code != apicode.ArtifactTextNotFound.V1Name() {
+		t.Fatalf("the reread ended unheard with %+v, want ARTIFACT_TEXT_NOT_FOUND", refusal)
 	}
 	rig.edit(t, control, "A change after the unheard removal.\n")
+	if frame, changed := awaitDocumentFrame(t, client, "control"), readDocumentText(t, rig.handler, control); frame.Token != changed.Token {
+		t.Fatalf("the control's frame carries %s, want %s", frame.Token, changed.Token)
+	}
+
+	marked := emptyDocument(t, rig.handler, issue.Key, "Marked.md")
+	subscribeDocument(t, client, "marked", marked.ID)
+	markDeleted(t, rig.database, marked.ID, 1)
+	rig.wakeWatch(t, marked.ID)
+	if refusal := awaitDocumentRefusal(t, client, "marked"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
+		t.Fatalf("the read that found the mark ended marked with %+v, want ARTIFACT_DELETED", refusal)
+	}
+	client.send(t, liveSubscribe("already-marked", documentView(marked.ID), ""))
+	if refusal := awaitDocumentRefusal(t, client, "already-marked"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
+		t.Fatalf("a new view of the marked document answered %+v, want ARTIFACT_DELETED", refusal)
+	}
+	rig.edit(t, control, "A change after the mark.\n")
 	if frame, changed := awaitDocumentFrame(t, client, "control"), readDocumentText(t, rig.handler, control); frame.Token != changed.Token {
 		t.Fatalf("the control's frame carries %s, want %s", frame.Token, changed.Token)
 	}
@@ -1304,7 +1325,7 @@ func TestADocumentViewMissesNoChangeThatRacesItsStart(t *testing.T) {
 
 // Section 4.2, "Every refusal of the view": each state-table row that refuses reads a code
 // contracts.LiveDocumentRefusalCodes holds: rows 2 to 5 at the subscribe, and row 14 once the
-// document is removed.
+// document is removed and once an earlier build's delete mark is found on it.
 func TestADocumentViewRefusesOnlyWithItsContractCodes(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentViewRig(t, nil)
@@ -1333,6 +1354,11 @@ func TestADocumentViewRefusesOnlyWithItsContractCodes(t *testing.T) {
 	subscribeDocument(t, client, "removed", removed.ID)
 	removedDocument(t, rig.handler, removed.ID)
 	codes["row 14, the document removed"] = awaitDocumentRefusal(t, client, "removed").Code
+	marked := emptyDocument(t, rig.handler, issue.Key, "Marked.md")
+	subscribeDocument(t, client, "marked", marked.ID)
+	markDeleted(t, rig.database, marked.ID, 1)
+	rig.wakeWatch(t, marked.ID)
+	codes["row 14, the document an earlier build's delete marked"] = awaitDocumentRefusal(t, client, "marked").Code
 
 	for row, code := range codes {
 		if !slices.Contains(contracts.LiveDocumentRefusalCodes, code) {

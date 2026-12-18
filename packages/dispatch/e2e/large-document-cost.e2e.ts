@@ -42,7 +42,8 @@ import { installReactCommitMeasurement } from "./large-document-react-commits";
 import { buildLargeDocumentSeed, census, type LargeDocumentSeed } from "./large-document-seed";
 import { measureStartToEdit, START_TO_EDIT_TIMEOUT_MS } from "./large-document-start-to-edit";
 import { sql } from "./psql";
-import { resetDatabase, sqlLiteral } from "./seed";
+import { resetDatabase } from "./reset";
+import { sqlLiteral } from "./seed";
 import { median } from "./shard-split";
 import { asUser } from "./users";
 

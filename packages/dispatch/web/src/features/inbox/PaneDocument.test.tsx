@@ -31,7 +31,6 @@ import { installFakeMermaidWorker } from "../refs/mermaid-worker-fixture";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { DocumentPane } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";

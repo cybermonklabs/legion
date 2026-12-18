@@ -265,7 +265,10 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
           const readAfterRefusal = () => {
             if (!active || failed) return;
             closeConnection?.();
-            backOff(refusals, "the server keeps refusing its connection; reload the page to try again");
+            backOff(
+              refusals,
+              "the server keeps refusing its connection; reload the page to try again"
+            );
             refusals += 1;
           };
           const socket = connect(artifactId, {

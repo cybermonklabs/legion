@@ -1,9 +1,10 @@
 import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import {
-  type DocumentConnection,
-  deletePendingEdits,
+  discardPendingEdits,
   openPendingEdits,
-} from "@legion/proof-editor/transport";
+  readKeptRows,
+} from "@legion/proof-editor/pending-store";
+import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, renderHook, waitFor } from "@testing-library/react";
 import { Profiler, type ReactNode } from "react";
@@ -81,6 +82,7 @@ function fixture() {
           onConstructed,
           onBuilt,
           onTorndown,
+          writer: WRITER,
         }),
       { initialProps: artifactId, wrapper: underRuntime }
     );
@@ -96,6 +98,14 @@ function fixture() {
     root,
     unbind,
   };
+}
+
+/** The login and document every row the hook's connection writes names. */
+const WRITER = { document: undefined, login: "alice" };
+
+/** Discards every row of `artifactId`: the process keeps one IndexedDB across the file's rows. */
+async function discardAll(artifactId: string): Promise<void> {
+  await discardPendingEdits((await readKeptRows(artifactId, WRITER.login)).map((row) => row.key));
 }
 
 async function flush() {
@@ -237,35 +247,35 @@ test("H7: another failed read reports its error without connecting", async () =>
   expect(f.fake.connections).toHaveLength(0);
 });
 
+// An answer that the document is gone or deleted blocks the admission like any other failure, and
+// deletes no saved row: the block shows the rows the browser kept of it.
 test.each([
-  [404, "ARTIFACT_NOT_FOUND", 0],
-  [404, "PROXY_NOT_FOUND", 1],
-  [410, "ARTIFACT_DELETED", 0],
-  [410, "PROXY_NOT_FOUND", 1],
-] as const)("H8: a %d with %s leaves %d saved edits", async (status, code, kept) => {
-  const artifactId = `${ID}-${status}-${code}`;
-  const store = await openPendingEdits(artifactId, 1);
-  if (store === undefined) throw new Error("Could not open pending edits");
-  await store.record(Uint8Array.of(0)).written;
-  store.close();
-  const f = fixture();
-  f.readText.mockRejectedValue(new ApiError(status, { code, error: "Not found" }));
-  const hook = f.render(artifactId);
-  try {
-    await waitFor(() => expect(hook.result.current.admission?.kind).toBe("failed"));
-    const reopened = await openPendingEdits(artifactId, 2);
-    if (reopened === undefined) throw new Error("Could not reopen pending edits");
+  [404, "ARTIFACT_TEXT_NOT_FOUND", "removed"],
+  [404, "ARTIFACT_NOT_FOUND", "removed"],
+  [404, "PROXY_NOT_FOUND", "failed"],
+  [410, "ARTIFACT_DELETED", "deleted"],
+  [410, "PROXY_NOT_FOUND", "failed"],
+] as const)(
+  "H8: a %d with %s blocks the admission as %s and keeps the saved edit",
+  async (status, code, kind) => {
+    const artifactId = `${ID}-${status}-${code}`;
+    const store = await openPendingEdits(artifactId, 1);
+    if (store === undefined) throw new Error("Could not open pending edits");
+    await store.record(Uint8Array.of(0)).written;
+    store.close();
+    const f = fixture();
+    f.readText.mockRejectedValue(new ApiError(status, { code, error: "Not found" }));
+    const hook = f.render(artifactId);
     try {
-      expect(await reopened.count()).toBe(kept);
+      await waitFor(() => expect(hook.result.current.admission?.kind).toBe(kind));
+      expect(await readKeptRows(artifactId, WRITER.login)).toHaveLength(1);
+      expect(f.fake.connections).toHaveLength(0);
     } finally {
-      reopened.close();
+      hook.unmount();
+      await discardAll(artifactId);
     }
-    expect(f.fake.connections).toHaveLength(0);
-  } finally {
-    hook.unmount();
-    await deletePendingEdits(artifactId);
   }
-});
+);
 
 test.each([SCHEMA_ERROR, REBUILD_ERROR])(
   "H9: a successful refetch after %s starts a new admission",
@@ -429,6 +439,7 @@ test("H22: the header gets a connected document's kept edits, their clearing by 
       expect(hook.result.current.pending.read()).toEqual(kept);
       header = render(
         <ConnectionDot
+          artifactId={ID}
           connection={hook.result.current.connection}
           pending={hook.result.current.pending}
         />
@@ -483,6 +494,7 @@ test.each([true, false])(
         header = render(
           <Profiler id="pending-header" onRender={() => commits++}>
             <ConnectionDot
+              artifactId={ID}
               connection={hook.result.current.connection}
               pending={hook.result.current.pending}
             />
@@ -572,9 +584,9 @@ test("H16: a delete close and a schema refusal count in one run of refusals", as
   });
 });
 
-// The close itself drops no saved edit: the read after it answers the count the next connection
-// sends, and that connection's sweep drops the rows written at a lower count
-// (`deleteStalePendingEdits`).
+// The close drops no saved edit, and neither does the connection after it: the read after the
+// close answers the count the next connection sends, and that connection keeps every row this
+// browser kept at a lower count and sends none of them (`onDeletedSinceOpened`).
 test("H23: a delete close reads the document again and connects with the new count, keeping every saved edit", async () => {
   const artifactId = `${ID}-delete-close`;
   for (const [client, count] of [
@@ -601,23 +613,17 @@ test("H23: a delete close reads the document again and connects with the new cou
     expect(f.fake.editors[0]?.destroyed).toBe(true);
     expect(f.onTorndown).toHaveBeenCalledTimes(1);
     expect(f.fake.callbacks[1]?.deleteCount).toBe(1);
-    const reopened = await openPendingEdits(artifactId, 3);
-    if (reopened === undefined) throw new Error("Could not reopen pending edits");
-    try {
-      expect(await reopened.count()).toBe(2);
-    } finally {
-      reopened.close();
-    }
+    expect(await readKeptRows(artifactId, WRITER.login)).toHaveLength(2);
   } finally {
     hook.unmount();
-    await deletePendingEdits(artifactId);
+    await discardAll(artifactId);
   }
 });
 
-// A read that finds the document deleted drops the rows written at the count this tab last read,
-// in this mount or an earlier one, or lower: a row at a higher count is a tab's that read the
-// document after a restore this tab has not heard of.
-test("H24: a 410 ARTIFACT_DELETED drops the saved edits through the count an earlier mount read", async () => {
+// A read that finds the document deleted deletes no saved row, whatever count it was written at:
+// the block shows every row the browser kept of it, those written at the count an earlier mount
+// read among them.
+test("H24: a 410 ARTIFACT_DELETED keeps the saved edits of every count an earlier mount read", async () => {
   const artifactId = `${ID}-deleted-through-count`;
   for (const [client, count] of [
     [1, 0],
@@ -643,20 +649,14 @@ test("H24: a 410 ARTIFACT_DELETED drops the saved edits through the count an ear
   );
   const second = f.render(artifactId);
   try {
-    await waitFor(() => expect(second.result.current.admission?.kind).toBe("failed"));
-    const higher = await openPendingEdits(artifactId, 9, 2);
-    if (higher === undefined) throw new Error("Could not reopen pending edits");
-    try {
-      await waitFor(async () =>
-        expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([3])
-      );
-    } finally {
-      higher.close();
-    }
+    await waitFor(() => expect(second.result.current.admission?.kind).toBe("deleted"));
+    expect((await readKeptRows(artifactId, WRITER.login)).map((row) => row.clientId)).toEqual([
+      1, 2, 3,
+    ]);
     expect(f.fake.connections).toHaveLength(1);
   } finally {
     second.unmount();
-    await deletePendingEdits(artifactId);
+    await discardAll(artifactId);
   }
 });
 

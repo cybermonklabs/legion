@@ -238,10 +238,13 @@ export interface LiveDocumentFrame extends LiveDocumentState {
   readonly type: "document";
 }
 
-/** The codes an error frame can carry when Dispatch refuses a document subscription. */
+/** The codes an error frame can carry when Dispatch refuses a document subscription. Past a
+ *  malformed subscribe (`INVALID_FRAME`), each is the code the by-id text read refuses the same
+ *  reader with: a document Dispatch does not hold, a removed one and one of a project the reader
+ *  does not read are `ARTIFACT_TEXT_NOT_FOUND`. */
 export const LIVE_DOCUMENT_REFUSAL_CODES = [
   "INVALID_FRAME",
-  "ARTIFACT_NOT_FOUND",
+  "ARTIFACT_TEXT_NOT_FOUND",
   "ARTIFACT_DELETED",
   "NOT_DOCUMENT",
   "DOC_SERVICE_UNAVAILABLE",

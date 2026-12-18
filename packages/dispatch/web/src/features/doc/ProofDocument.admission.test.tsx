@@ -106,10 +106,14 @@ async function saveTyped(
   stored.close();
 }
 
-/** The notice the page's toolbar last reported beside its connection, if it reported one. */
+/** The notice the page's toolbar shows beside its connection now, if it reported a connection: its
+ *  pending reports are read at the call, as the indicator reads them, since a report alone does
+ *  not republish the toolbar. */
 function toolbarNotice(toolbar: { current: DocumentToolbar | undefined }): string | undefined {
   const shown = toolbar.current;
-  return shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending);
+  return shown?.connection === undefined
+    ? undefined
+    : pendingNotice(shown.connection, shown.pending?.read());
 }
 
 answerTextReadsWithTheSeededText();

@@ -28,8 +28,9 @@ import (
 // A page whose document subscription is refused INVALID_FRAME treats that process as serving
 // no document view, not as reporting that the document has no editors.
 //
-// Access is the text read's (textDocument): a subscription is refused ARTIFACT_NOT_FOUND for an id
-// that names no artifact or is no id, ARTIFACT_DELETED for a deleted document, NOT_DOCUMENT for an
+// Access is the by-id text read's (textDocument, textNotFound): a subscription is refused
+// ARTIFACT_TEXT_NOT_FOUND for an id that names no artifact or is no id, a removed document among
+// them, ARTIFACT_DELETED for a document an earlier build's delete marked, NOT_DOCUMENT for an
 // artifact that is no document, and the code documentErrorCode gives for a document the service
 // cannot read, else INTERNAL; every code is one of contracts.LiveDocumentRefusalCodes. It asks for
 // no scope, as the text read asks for none.
@@ -96,13 +97,15 @@ func (state documentViewState) sends(sent documentViewState) bool {
 	return state.token != sent.token || !intPointersEqual(state.editors, sent.editors)
 }
 
-// documentViewRefusal is the error frame refusing a document view for err, as the text read would
-// refuse it: an *apiError by its code (ARTIFACT_NOT_FOUND, NOT_DOCUMENT), a deleted document by
-// artifactDeletedError's code and message, a document the service cannot read by documentErrorCode's
-// code, with the message writeHandlerError writes for it, and anything else INTERNAL. A code
+// documentViewRefusal is the error frame refusing a document view for err, as the by-id text read
+// would refuse it: an id it does not hold by textNotFound's 404 ARTIFACT_TEXT_NOT_FOUND, another
+// *apiError by its code (NOT_DOCUMENT), a deleted document by artifactDeletedError's code and
+// message, a document the service cannot read by documentErrorCode's code, with the message
+// writeHandlerError writes for it, and anything else INTERNAL. A code
 // contracts.LiveDocumentRefusalCodes does not hold is INTERNAL too.
 // The socket sets its sub.
 func documentViewRefusal(err error) LiveError {
+	err = textNotFound(err)
 	code, message := apicode.InternalError, "the document's text could not be read"
 	var apiErr *apiError
 	var deleted *artifactDeletedRefusal
@@ -142,7 +145,7 @@ type deferredStreamer interface {
 
 // startDocumentView checks a document view and starts its subscription. It refuses session_id,
 // window, query, at and project; a member no view declares is ignored, as every client frame
-// ignores one. An artifact_id that is no string is no id, ARTIFACT_NOT_FOUND as the text read
+// ignores one. An artifact_id that is no string is no id, ARTIFACT_TEXT_NOT_FOUND as the text read
 // answers one. The subscription's goroutine reads the access the text read reads (textDocument)
 // with the socket's own context, and then joins the document's watch.
 func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
@@ -156,7 +159,8 @@ func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub
 	}
 	var artifactID string
 	if err := json.Unmarshal(view.ArtifactID, &artifactID); err != nil {
-		refusal := liveRefusal(sub, apicode.ArtifactNotFound.V1Name(), "artifact not found")
+		refusal := documentViewRefusal(errorf(apicode.ArtifactNotFound, "artifact not found"))
+		refusal.Sub = sub
 		return nil, &refusal
 	}
 	deferred, ok := stream.(deferredStreamer)
@@ -171,10 +175,10 @@ func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub
 }
 
 // runDocumentView is one document view's whole life: it refuses the view the access the text read
-// refuses, a document of a project its caller does not read among them, answered as a document
-// that does not exist (documentReadBy), and answers a document that does not exist as the text read
-// does (textNotFound), or joins the document's watch, and then queues the subscription's deferred
-// entry each time it is ready, until ctx ends or the subscription has been refused.
+// refuses (documentViewRefusal), a document of a project its caller does not read among them,
+// answered as a document that does not exist (documentReadBy), or joins the document's watch, and
+// then queues the subscription's deferred entry each time it is ready, until ctx ends or the
+// subscription has been refused.
 func (s *server) runDocumentView(ctx context.Context, stream deferredStreamer, subscription *documentViewSub, artifactID string) {
 	artifact, err := textDocument(loadLiveArtifactRowByID(ctx, s.deps.Store.Pool, artifactID))
 	if err == nil {
@@ -184,7 +188,7 @@ func (s *server) runDocumentView(ctx context.Context, stream deferredStreamer, s
 		if ctx.Err() != nil {
 			return
 		}
-		subscription.refuse(documentViewRefusal(textNotFound(err)))
+		subscription.refuse(documentViewRefusal(err))
 		subscription.relay(ctx, stream)
 		return
 	}

@@ -35,8 +35,8 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
 import { servedAskOfBlock } from "../doc/typed-block-drawing";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
+
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
   height: number;

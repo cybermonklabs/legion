@@ -29,7 +29,7 @@ const (
 	editorHeartbeat = 5 * time.Second
 	// editorLiveWindow is how fresh a row's seen_at must be for EditorCount to count it, and how
 	// often the presence writer writes every room's whole set again, which repairs a row the
-	// database lost.
+	// database lost, and prunes while it holds editors or rows.
 	editorLiveWindow = 15 * time.Second
 	// editorPruneAge is how old a row's seen_at must be, whichever process wrote it, before the
 	// presence writer deletes it: what a process killed without its Shutdown left behind.
@@ -182,10 +182,11 @@ func (p *editorPresence) markDirty(room string) {
 
 // run is the writer's loop until ctx ends: it writes the dirty rooms editorFlushLinger after the
 // first of them turned dirty, stamps this process's rows every editorHeartbeat, and every
-// editorLiveWindow marks every room it holds editors of or has rows of dirty and prunes the rows
-// every process left editorPruneAge ago. A room whose write failed is tried again at its retry
-// (retryLater) or at its next change, whichever comes first, and the other rooms are written as
-// they turn dirty meanwhile.
+// editorLiveWindow marks every room it holds editors of or has rows of dirty and, where it marked
+// one, prunes the rows every process left editorPruneAge ago. A process that holds no editor and
+// no row makes no statement. A room whose write failed is tried again at its retry (retryLater)
+// or at its next change, whichever comes first, and the other rooms are written as they turn
+// dirty meanwhile.
 func (p *editorPresence) run(ctx context.Context) {
 	defer close(p.done)
 	defer func() {
@@ -205,8 +206,9 @@ func (p *editorPresence) run(ctx context.Context) {
 			p.stamp(ctx)
 			continue
 		case <-resync.C:
-			p.markHeldRooms()
-			p.prune(ctx)
+			if p.markHeldRooms() {
+				p.prune(ctx)
+			}
 		case <-p.wake:
 			linger := time.NewTimer(editorFlushLinger)
 			select {
@@ -318,24 +320,31 @@ func (p *editorPresence) stamp(ctx context.Context) {
 // markHeldRooms marks dirty every room this process holds an editor of and every room its writes
 // left rows of, so the next pass writes each one's whole set again: a row the database lost comes
 // back, and a row of a room that has no editor here any more goes. A room whose write failed is
-// left to its retry (retryLater).
-func (p *editorPresence) markHeldRooms() {
+// left to its retry (retryLater). It reports whether it marked any room.
+func (p *editorPresence) markHeldRooms() bool {
+	marked := false
 	p.service.rooms.Range(func(key, _ any) bool {
 		if room := key.(string); p.failing[room] == nil && p.service.hasEditors(room) {
 			p.markDirty(room)
+			marked = true
 		}
 		return true
 	})
 	for room := range p.written {
 		if p.failing[room] == nil {
 			p.markDirty(room)
+			marked = true
 		}
 	}
+	return marked
 }
 
-// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago. Every process
-// prunes each editorLiveWindow, whether or not such a row stands, so it reads first and deletes
-// only once the read finds one: a prune with nothing to delete writes nothing.
+// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago. A process
+// prunes at each editorLiveWindow while it holds an editor or a row (markHeldRooms), whether or
+// not a stale row stands, so it reads first and deletes only once the read finds one: a prune with
+// nothing to delete writes nothing. A process with neither prunes nothing and reads nothing, so an
+// idle one makes no statement: the rows a killed process left stop counting once editorLiveWindow
+// passes (EditorCount), and go at the next prune of a process that holds an editor or a row.
 func (p *editorPresence) prune(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, editorStatementTimeout)
 	defer cancel()

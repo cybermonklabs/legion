@@ -101,8 +101,10 @@ async function withDocumentConnection(
       onSynced() {
         synced = true;
       },
+      onUpdateRefused() {},
       schemaCreatable: 1,
       schemaVersion: 1,
+      writer: { document: undefined, login: "alice" },
     });
     await run({
       connection,
@@ -177,10 +179,11 @@ test.each([
     text: "shared valid",
   },
   {
+    // A read-only admission restores no row (pending-sync's admit), so it judges none.
     title: "rows from two clients on read-only admission",
     scope: "readonly",
     restore: true,
-    scratchDocs: 2,
+    scratchDocs: 0,
     text: "shared",
   },
 ])(
