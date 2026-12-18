@@ -11,9 +11,9 @@
  * unanswered. Where a row of Claude Code's transcript holds its words, which nothing but the words
  * ties to the Send, whether Claude Code has it cannot be told: it goes neither as the turn nor as a
  * card, and gets the cannot-tell reply; where the transcript cannot be read, the frame stays
- * unresolved, announced to the bridge undecided, until a read decides it. Any other keeps its
- * card. A frame of an attempt a release with write receipts handled keeps its card and asks
- * Dispatch nothing.
+ * unresolved, announced to the bridge undecided, until a read decides it. One whose attempt another
+ * answer settled reaches Claude Code in no form. A frame of an attempt a release with write
+ * receipts handled keeps its card and asks Dispatch nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -109,9 +109,11 @@ interface DispatchFake {
  * Dispatch after the earlier release accepted S2's attempt 1 with no write receipt (`legacy`), or
  * with no acceptance of it at all (`none`), storing `body` as its words at `createdAt`, when it
  * also opened the attempt. Its thread of S2 holds the attempt, this session's, answered by `reply`
- * where one is given, or holding the reason `replyReason` of an error reply that settled nothing.
- * An accept of an attempt no session accepted answers as a Dispatch with write receipts does,
- * the receipt pending. A read of the thread fails where `threadFails` says so.
+ * where one is given, or holding the reason `replyReason` of an error reply that settled nothing,
+ * with `attempt`'s fields over it, and recovery answers with `recovered`'s fields over the
+ * acceptance. An accept of an attempt no session accepted answers as a Dispatch with write
+ * receipts does, the receipt pending, or fails with `acceptRefusal` where one is given. A read of
+ * the thread fails where `threadFails` says so.
  */
 function dispatchFake(input: {
   readonly acceptance: "legacy" | "none"
@@ -120,6 +122,9 @@ function dispatchFake(input: {
   readonly body?: string | undefined
   readonly createdAt?: string
   readonly threadFails?: () => boolean
+  readonly attempt?: Record<string, unknown>
+  readonly recovered?: Record<string, unknown>
+  readonly acceptRefusal?: Error
 }): DispatchFake {
   const fake: DispatchFake = {
     requests: [],
@@ -145,6 +150,7 @@ function dispatchFake(input: {
         ) => {
           fake.requests.push(`accept ${id}#${attempt}`)
           fake.accepts.push(options)
+          if (input.acceptRefusal !== undefined) throw input.acceptRefusal
           return {
             ...stored(id, attempt),
             ...(input.acceptance === "none" ? { write_receipt: "pending" } : {}),
@@ -159,7 +165,7 @@ function dispatchFake(input: {
               "this session has no acceptance of this attempt to recover",
             )
           }
-          return stored(id, attempt)
+          return { ...stored(id, attempt), ...input.recovered }
         },
         getMessageThread: async (id: string) => {
           fake.requests.push(`thread ${id}`)
@@ -183,6 +189,7 @@ function dispatchFake(input: {
                     ? { accepted_as: "user_turn", accepted_at: input.createdAt ?? CREATED_AT }
                     : { accepted_as: null, accepted_at: null }),
                   ...(input.replyReason === undefined ? {} : { reply_reason: input.replyReason }),
+                  ...input.attempt,
                 },
               ],
             },
@@ -488,8 +495,9 @@ test("a Send the earlier release accepted that Dispatch holds no answer of, and 
 })
 
 // Another session's reply, or this session's real one, answered the attempt: the person has read
-// that answer, so the Send is never handed over and the frame keeps its card.
-test("a Send whose attempt anything but this session's moved-Send reply answered keeps its card and is never handed over", async () => {
+// that answer, so the Send runs in no form, neither as the person's turn nor as a card, and
+// nothing is posted.
+test("a Send whose attempt anything but this session's moved-Send reply answered reaches Claude Code in no form, and nothing is posted", async () => {
   for (const reply of [
     { author: "ses_other", body: MOVED_ACCEPTED_SEND_REPLY },
     { author: SESSION, body: "Shipped." },
@@ -497,13 +505,63 @@ test("a Send whose attempt anything but this session's moved-Send reply answered
     const fake = dispatchFake({ acceptance: "legacy", reply })
     const pane = await restartedPane(fake, [])
     try {
-      await expectCard(pane)
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
+      expect(pane.lines).toEqual([])
       expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+      expect(pane.takes).toEqual([])
     } finally {
       await pane.close()
     }
   }
 })
+
+// What the person reads of the attempt on Dispatch decides how often Claude Code runs the Send: a
+// withdrawal, a failure and an error reply of another reason told them, and an acceptance with a
+// write receipt is one a release with write receipts made, which may have written it, so none runs
+// it; an acceptance Dispatch records as no user turn runs it once, as its card.
+test.each([
+  ["a Stop withdrew it", { attempt: { withdrawn_at: CREATED_AT } }, 0, true],
+  ["it failed", { attempt: { state: "failed" } }, 0, true],
+  [
+    "an error reply of another reason answered it",
+    { attempt: { reply_reason: "another" } },
+    0,
+    true,
+  ],
+  [
+    "a release with write receipts accepted it",
+    { recovered: { write_receipt: "pending" } },
+    0,
+    false,
+  ],
+  [
+    "Dispatch records its acceptance as no user turn",
+    { recovered: { accepted_as: null } },
+    1,
+    false,
+  ],
+] as const)(
+  "a Send the earlier release accepted where %s reaches Claude Code that many times",
+  async (_name, record, runs, threadRead) => {
+    const fake = dispatchFake({ acceptance: "legacy", ...record })
+    const pane = await restartedPane(fake, [])
+    try {
+      if (runs === 1) await expectCard(pane)
+      else {
+        expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
+        expect(pane.lines).toEqual([])
+      }
+      expect(fake.requests).toEqual(
+        threadRead ? [`recover ${S2}#1`, `thread ${S2}`] : [`recover ${S2}#1`],
+      )
+      expect(fake.replies).toEqual([])
+      expect(pane.takes).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 /** A picture of S2's, as a person's message gives it, and a Send of that picture and no words. */
 const PICTURE = "dispatch://agent/ses_claude/artifact/s2-shot-png@v1"
@@ -552,6 +610,41 @@ test("a Send the earlier release recorded handled and never accepted, whose word
     }
   }
 })
+
+// Dispatch refuses that accept for good where the message is a card by nature (ACCEPT_NOT_* and
+// ACCEPT_WRITTEN_BY_AGENT), where it is stale, and where the session's token is refused: Claude
+// Code's transcript holds no row and no card of the Send, so its card reaches Claude Code once,
+// naming no person's message, and nothing is posted.
+test.each([
+  ["ACCEPT_STALE", 409],
+  ["ACCEPT_NOT_DIRECT", 409],
+  ["ACCEPT_NOT_WRITTEN_BY_PERSON", 409],
+  ["ACCEPT_WRITTEN_BY_AGENT", 409],
+  ["ACCEPT_NOT_ASIDE_OR_STEER", 409],
+  ["ACCEPT_NOT_REQUESTED_BY_PERSON", 409],
+  ["ACCEPT_NOT_REQUESTED_BY_AUTHOR", 409],
+  ["ACCEPT_FORBIDDEN", 403],
+  ["UNAUTHORIZED", 401],
+] as const)(
+  "a Send the earlier release recorded handled and never accepted, whose accept Dispatch refuses with %s, reaches Claude Code once, as its card",
+  async (code, status) => {
+    const fake = dispatchFake({
+      acceptance: "none",
+      acceptRefusal: new DispatchServiceError(code, status, `refused: ${code}`),
+    })
+    const pane = await restartedPane(fake, [])
+    try {
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      expect(pane.lines).toHaveLength(1)
+      expect(pane.lines[0]?.message).toBeUndefined()
+      expect(String(pane.lines[0]?.content)).toContain("frame words")
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`, `accept ${S2}#1`])
+      expect(fake.replies).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 // A row of its words, alone or in a card the earlier release showed when its accept failed, may
 // be the Send's: whether Claude Code has it cannot be told, so nothing is accepted, nothing goes
@@ -1075,10 +1168,10 @@ test("a Send answered with this session's moved-Send reply whose line the bridge
   }
 })
 
-// Another session's moved-Send reply answered S2's attempt, so the frame keeps its card; the
-// bridge answers the card transcript_unread, never writing it. That reply stays the attempt's
-// answer: the card's cannot-tell reply finds it settled and posts nothing.
-test("a card of a Send another session's moved-Send reply answered, which the bridge answers transcript_unread, gets no cannot-tell reply", async () => {
+// Another session's moved-Send reply answered S2's attempt, so its frame writes the bridge no
+// line, card or turn, and a bridge that would answer a line transcript_unread never gets one to
+// answer: that reply stays the attempt's answer, and nothing is posted.
+test("a frame of a Send another session's moved-Send reply answered writes no line beside a bridge that cannot tell, and gets no cannot-tell reply", async () => {
   const fake = dispatchFake({
     acceptance: "legacy",
     reply: { author: "ses_other", body: MOVED_ACCEPTED_SEND_REPLY },
@@ -1086,9 +1179,8 @@ test("a card of a Send another session's moved-Send reply answered, which the br
   const pane = await restartedPane(fake, [], { bridge: "cannot tell" })
   try {
     expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
-    expect(pane.lines).toHaveLength(1)
-    expect(pane.lines[0]?.message).toBeUndefined()
-    expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`, `thread ${S2}`])
+    expect(pane.lines).toEqual([])
+    expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
     expect(fake.replies).toEqual([])
   } finally {
     await pane.close()

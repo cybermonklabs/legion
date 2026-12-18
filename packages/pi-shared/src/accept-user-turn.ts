@@ -103,12 +103,12 @@ export class UserTurnAcceptanceUnresolvedError extends Error {
   }
 }
 
-/** A frame of a Send a release before write receipts recorded handled, where the host's record of
- *  its words (`HandledSendWords`, "unread") cannot be read, or, where Dispatch holds no acceptance
- *  of the attempt by this session, Dispatch's thread of the Send cannot: whether the host has the
- *  Send stays undecided until a read can tell, so the frame stays unresolved, with no card and no
- *  turn, and each redelivery reads again. A host that reports held Sends reports it held while it
- *  stays so. */
+/** A frame of a Send a release before write receipts recorded handled, where Dispatch, or the
+ *  host's record of the Send's words (`HandledSendWords`, "unread"), cannot tell whether the Send
+ *  reached the host: a read of either failed, or answered nothing of this attempt. Whether the host
+ *  has the Send stays undecided until a read can tell, so the frame stays unresolved, with no card
+ *  and no turn, and each redelivery reads again (`handledTurn`). A host that reports held Sends
+ *  reports it held while it stays so. */
 export class UserTurnUndecidedError extends UserTurnAcceptanceUnresolvedError {}
 
 /** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
@@ -439,6 +439,24 @@ function isStaleRefusal(error: unknown): boolean {
     error.fromDispatch &&
     error.status === 409 &&
     error.code === "ACCEPT_STALE"
+  );
+}
+
+/** Whether Dispatch itself refused a request of a frame of a handled attempt (`operation`, as in
+ *  `isFinalUserTurnRefusal`) because the Send's outcome lies elsewhere, so it runs in no form here.
+ *  Of an accept: the attempt failed, which the person was told (`ACCEPT_FAILED`), another attempt
+ *  of the message is accepted (`ACCEPT_ALREADY_ACCEPTED`), or a newer attempt superseded this one
+ *  (`ACCEPT_SUPERSEDED`), and that attempt runs the Send. Of a recovery: another attempt is
+ *  accepted, or the message does not exist (`MESSAGE_NOT_FOUND`), which the recovery route alone
+ *  tells apart from a failed read. */
+function refusalSettles(error: unknown, operation: "accept" | "recover"): boolean {
+  if (!(error instanceof DispatchServiceError) || !error.fromDispatch) return false;
+  if (error.status === 404) return operation === "recover" && error.code === "MESSAGE_NOT_FOUND";
+  if (error.status !== 409) return false;
+  return (
+    error.code === "ACCEPT_ALREADY_ACCEPTED" ||
+    (operation === "accept" &&
+      (error.code === "ACCEPT_FAILED" || error.code === "ACCEPT_SUPERSEDED"))
   );
 }
 
@@ -922,11 +940,15 @@ async function recoveryStep(
  * receipts handled, whose words a row of the host's record holds or whose attempt Dispatch holds
  * answered with the cannot-tell reason, returns "cannot-tell": whether the host has the Send
  * cannot be told, so no turn, card or handoff follows, and the host answers the attempt with its
- * cannot-tell reply (`handledTurn`); one whose words the host's record cannot read rejects with
- * UserTurnUndecidedError, a kind of unresolved acceptance. Unresolved acceptance rejects with
+ * cannot-tell reply (`handledTurn`). One whose outcome Dispatch shows already reached the person
+ * or lies elsewhere, with another attempt or with no message at all, or whose attempt Dispatch
+ * holds as another session's, returns "settled": no turn, card or handoff, and nothing posted. One
+ * of which Dispatch or the host's record cannot tell whether the Send reached the host rejects
+ * with UserTurnUndecidedError, a kind of unresolved acceptance, and one whose recipient check
+ * fails rejects with that check's error. Unresolved acceptance rejects with
  * UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call but
- * the attempt's turn at its owner (`actOnAttempt`), which the accept holds throughout. A frame of
- * an attempt this session holds a reservation of recovers it (`recoveredUserTurn`); any other
+ * the attempt's turn at its owner (`actOnAttempt`), which the accept holds throughout. A frame
+ * of an attempt this session holds a reservation of recovers it (`recoveredUserTurn`); any other
  * frame of an attempt not yet handled makes a fresh accept (`freshUserTurn`), which states the
  * host's bridge's hold where that hold covers the frame's wait (`waitedBehindBridge`). An accepted
  * turn comes with the frame's claim on the attempt's handoff, taken before the owner lets go, which
@@ -962,10 +984,14 @@ export function acceptUserTurn(
 ): Promise<AcceptedUserTurnDelivery | "taken" | undefined>;
 export function acceptUserTurn(
   options: UserTurnAcceptOptions & { readonly handledSends: HandledSendRecovery }
-): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined>;
+): Promise<
+  AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | "settled" | undefined
+>;
 export function acceptUserTurn(
   options: UserTurnAcceptOptions
-): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined> {
+): Promise<
+  AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | "settled" | undefined
+> {
   const { rendered } = options;
   if (!isUserTurnCandidate(rendered)) return Promise.resolve(undefined);
   const { delivery } = rendered;
@@ -981,19 +1007,20 @@ export function acceptUserTurn(
 /** A frame's accept of the attempt `key` names, holding the attempt (`acceptUserTurn`). A frame
  *  that would recover an attempt whose handoff another frame still owns leaves it to that frame:
  *  it rejects as unresolved, saying nothing. A frame of an attempt already handled and holding no
- *  reservation keeps its card, but where a release before write receipts handled the attempt and
- *  the host's read and Dispatch show the Send never reached the host, or that whether it did cannot
- *  be told, or the host's read fails, which leaves the frame unresolved (`handledTurn`).
- *  The host's record of its Stops' withdrawals is read before a fresh accept and again once
- *  Dispatch answered: a frame of an attempt a Stop withdrew makes no fresh accept and keeps no
- *  card, and one whose withdrawal's answer was owed when its request started finishes it
+ *  reservation keeps its card, but where a release before write receipts handled the attempt:
+ *  there Dispatch and the host's read decide (`handledTurn`), and a frame neither can decide yet
+ *  stays unresolved. The host's record of its Stops' withdrawals is read before a fresh accept and
+ *  again once Dispatch answered: a frame of an attempt a Stop withdrew makes no fresh accept and
+ *  keeps no card, and one whose withdrawal's answer was owed when its request started finishes it
  *  (`finishWithdrawal`), or refuses it where Dispatch refused the unaccepted path's accept as
  *  stale (`refuseStaleWithdrawal`), before the host reads the withdrawal again. */
 async function frameAccept(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined> {
+): Promise<
+  AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | "settled" | undefined
+> {
   const { withdrawals } = options;
   const withdrawn = (): boolean => isWithdrawn(withdrawals, key);
   // A confirmed outcome needs no request or handoff, including a confirmed withdrawal.
@@ -1019,7 +1046,7 @@ async function frameAccept(
       handledSends?.handledBeforeReceipts(key) === true
         ? await handledTurn(options, handledSends, delivery, key)
         : undefined;
-    if (handled === "cannot-tell") return handled;
+    if (handled === "cannot-tell" || handled === "settled") return handled;
     if (handled === "card") return undefined;
     if (handled === undefined) {
       options.warn({ delivery, reason: "handled" });
@@ -1080,21 +1107,35 @@ function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolea
  * A frame's first accept of an attempt: it records the attempt, then asks Dispatch to accept it
  * once. A failure before any request can have reached Dispatch, and Dispatch's final refusal,
  * keep the frame's card and retire its reservation; any other failure leaves it unresolved.
- * `stated` is an attempt a release before write receipts recorded handled and never accepted
- * (`unacceptedHandledTurn`): the accept says so, so Dispatch takes it past its minute. Any other
- * frame whose wait the host's bridge held throughout says that instead (`waitedBehindBridge`).
+ * `handledBefore` is the client a frame of an attempt a release before write receipts recorded
+ * handled and never accepted read Dispatch with (`unacceptedHandledTurn`): the accept is made with
+ * it and says the attempt was handled so, so Dispatch takes it past its minute, and a refusal that
+ * shows the Send's outcome lies elsewhere makes it run in no form ("settled", `refusalSettles`).
+ * Any other frame whose wait the host's bridge held throughout says that instead
+ * (`waitedBehindBridge`).
  */
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
+  key: string
+): Promise<AcceptedUserTurnDelivery | undefined>;
+async function freshUserTurn(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
   key: string,
-  stated?: "before_receipts"
-): Promise<AcceptedUserTurnDelivery | undefined> {
+  handledBefore: DispatchClient
+): Promise<AcceptedUserTurnDelivery | "settled" | undefined>;
+async function freshUserTurn(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string,
+  handledBefore?: DispatchClient
+): Promise<AcceptedUserTurnDelivery | "settled" | undefined> {
   await options.handle(key, delivery);
-  let client: DispatchClient | undefined;
+  let client = handledBefore;
   try {
     options.checkRecipient();
-    client = await options.dispatch();
+    client ??= await options.dispatch();
     if (client !== undefined) options.checkRecipient();
   } catch (error) {
     return keptCard(options, delivery, key, error);
@@ -1111,7 +1152,11 @@ async function freshUserTurn(
       ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
       : undefined;
   const handled =
-    stated ?? (waitedBehindBridge(options, Date.now()) ? "behind_bridge_hold" : undefined);
+    handledBefore !== undefined
+      ? "before_receipts"
+      : waitedBehindBridge(options, Date.now())
+        ? "behind_bridge_hold"
+        : undefined;
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
@@ -1138,8 +1183,10 @@ async function freshUserTurn(
     if (
       !writeOutcomeUnknown(error) &&
       (recipientMoved || isFinalUserTurnRefusal(error, "fresh-accept"))
-    )
-      return keptCard(options, delivery, key, error);
+    ) {
+      const kept = await keptCard(options, delivery, key, error);
+      return handledBefore !== undefined && refusalSettles(error, "accept") ? "settled" : kept;
+    }
     return unresolved(options, delivery, error);
   }
   return answeredTurn(options, delivery, key, answer);
@@ -1151,32 +1198,36 @@ async function freshUserTurn(
  * asks Dispatch, so the frame a restart brings back may be of a Send it accepted and then never
  * handed over, or of one a stop ended it on before it accepted it. Where Dispatch holds this
  * session's acceptance of the attempt made without a write receipt, which only such a release
- * makes, it is the person's turn where Dispatch and the host's record of the words show the Send
- * never reached the host, "cannot-tell" where they show that whether it did cannot be told, and it
- * stays unresolved where the host's record cannot be read (`handledSendOutcome`). Where Dispatch
- * holds no acceptance of it, the unaccepted path decides (`unacceptedHandledTurn`). Else
- * undefined, and the frame keeps its card. The Send becomes the turn however long ago Dispatch
- * opened its attempt: the listener's stream brings a frame back only within its duplicate window
+ * makes, Dispatch's thread and the host's record of the words decide (`handledSendOutcome`). An
+ * acceptance with a write receipt is one a release with write receipts made, which may have
+ * written the Send, so it runs in no form ("settled"), and an acceptance Dispatch records as no
+ * user turn keeps the card. Where Dispatch holds no acceptance of it, the unaccepted path decides
+ * (`unacceptedHandledTurn`). A refusal of the recovery that shows the Send's outcome lies
+ * elsewhere runs it in no form ("settled", `refusalSettles`), and the host is told it. A Dispatch
+ * that cannot be read, refuses the recovery otherwise or answers nothing of this message leaves
+ * the frame undecided (`UserTurnUndecidedError`), and each redelivery reads again: a card could
+ * show the Send a second time. A recipient check that fails runs the frame in no form here
+ * (`ensureRecipient`). The Send becomes the turn however long ago Dispatch opened its attempt: the
+ * listener's stream brings a frame back only within its duplicate window
  * (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), and the host holds it to no bound of its
- * own. A failure to read Dispatch keeps the card.
+ * own.
  */
 async function handledTurn(
   options: UserTurnAcceptOptions,
   recovery: HandledSendRecovery,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "card" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "card" | undefined> {
   let client: DispatchClient | undefined;
+  let answer: AcceptedDeliveryAnswer;
   try {
     options.checkRecipient();
     client = await options.dispatch();
-    if (client !== undefined) options.checkRecipient();
-  } catch {
-    return undefined;
-  }
-  if (client === undefined) return undefined;
-  let answer: AcceptedDeliveryAnswer;
-  try {
+    // A session with no Dispatch has no read that could ever decide the frame: kept undecided, it
+    // would come back until Envoy's stream drops it at its duplicate window, and the Send would
+    // never run. Such a session accepts no Send, so it shows each one as its card.
+    if (client === undefined) return undefined;
+    options.checkRecipient();
     answer = await client.recoverMessageDelivery(
       delivery.id,
       delivery.attempt,
@@ -1184,19 +1235,23 @@ async function handledTurn(
       { beforeFirstSend: options.checkRecipient }
     );
   } catch (error) {
-    return isNoAcceptance(error)
-      ? unacceptedHandledTurn(options, recovery, client, delivery, key)
-      : undefined;
+    ensureRecipient(options, delivery);
+    if (client !== undefined && isNoAcceptance(error)) {
+      return unacceptedHandledTurn(options, recovery, client, delivery, key);
+    }
+    if (refusalSettles(error, "recover")) {
+      warnUnaccepted(options, delivery, error);
+      return "settled";
+    }
+    throw new UserTurnUndecidedError(delivery, error);
   }
   try {
     const turn = turnFromAccept(answer);
-    if (
-      turn === undefined ||
-      turn.messageId !== delivery.id ||
-      answer.accepted_as !== "user_turn" ||
-      answer.write_receipt != null
-    )
-      return undefined;
+    if (turn === undefined || turn.messageId !== delivery.id) {
+      throw new Error("recovery answered without this message's stored body and mode");
+    }
+    if (answer.write_receipt != null) return "settled";
+    if (answer.accepted_as !== "user_turn") return undefined;
     const thread = await client.getMessageThread(delivery.id, options.actorId);
     const outcome = await handledSendOutcome(
       thread,
@@ -1208,8 +1263,22 @@ async function handledTurn(
     if (outcome === "turn") return { delivery, turn, receipt: "legacy" };
     return outcome;
   } catch (error) {
-    if (error instanceof UserTurnUndecidedError) throw error;
-    return undefined;
+    throw error instanceof UserTurnUndecidedError
+      ? error
+      : new UserTurnUndecidedError(delivery, error);
+  }
+}
+
+/** Throws the error of the host's recipient check where that check fails for the frame of
+ *  `delivery`, and tells the host why. A failed check proves the frame is no longer this session's
+ *  to hand over, its relay closed or the session moved, so the frame runs in no form here, and the
+ *  check's own error returns it to whoever takes it next. */
+function ensureRecipient(options: UserTurnAcceptOptions, delivery: DispatchDelivery): void {
+  try {
+    options.checkRecipient();
+  } catch (error) {
+    warnUnaccepted(options, delivery, error);
+    throw error;
   }
 }
 
@@ -1221,14 +1290,18 @@ async function handledTurn(
  * Dispatch to accept with. So where Dispatch's thread shows the attempt this session's, never
  * accepted, not withdrawn, not failed and unanswered, the host's record of the Send's words
  * decides, as for an accepted attempt (`handledSendOutcome`): no row of them, a card's row that
- * names the message among them, makes the one accept such an attempt gets (`freshUserTurn`), which
- * states that the earlier release recorded it handled, so Dispatch takes it past its minute; a row
- * of them makes it one that cannot be told, as does an answer that gave the cannot-tell reason.
- * Where the record cannot be read, or Dispatch's thread cannot, the frame stays unresolved
+ * names the message among them, makes the one accept such an attempt gets (`freshUserTurn`), made
+ * with `client`, which states that the earlier release recorded it handled, so Dispatch takes it
+ * past its minute; a row of them makes it one that cannot be told, as does an answer that gave the
+ * cannot-tell reason. An attempt the thread shows withdrawn, failed or otherwise answered runs in
+ * no form ("settled"), and so does one it shows another session's, which the host is told of.
+ * Where the record or the thread cannot be read, or the thread shows no such attempt, one accepted
+ * since recovery asked, or no time of the message, the frame stays unresolved
  * (`UserTurnUndecidedError`), and each redelivery reads again: a card could show the Send a second
- * time, and nothing yet tells whether it never ran. A Send the record can match nothing of keeps its
- * card, as does an attempt the thread shows any other way. "card" is the accept's own final
- * refusal, which keeps the card and has said why.
+ * time, and nothing yet tells whether it never ran. A Send the record can match nothing of keeps
+ * its card. "card" is the accept's own final refusal, which keeps the card and has said why, but
+ * for one that shows the Send's outcome lies elsewhere, which runs it in no form ("settled"); an
+ * accept whose recipient check failed rejects with that check's error.
  */
 async function unacceptedHandledTurn(
   options: UserTurnAcceptOptions,
@@ -1236,7 +1309,7 @@ async function unacceptedHandledTurn(
   client: DispatchClient,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "card" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "card" | undefined> {
   let words: HandledSendWords;
   try {
     const thread = await client.getMessageThread(delivery.id, options.actorId);
@@ -1245,26 +1318,44 @@ async function unacceptedHandledTurn(
         ? thread.message
         : thread.replies?.find((reply) => reply.id === delivery.id);
     const attempt = message?.deliveries?.find((each) => each.attempt === delivery.attempt);
-    if (
-      message === undefined ||
-      attempt === undefined ||
-      attempt.session_id !== options.actorId ||
-      attempt.accepted_at != null ||
-      attempt.withdrawn_at != null ||
-      attempt.state === "failed" ||
-      attempt.reply_id != null
-    )
-      return undefined;
+    if (message === undefined || attempt === undefined) {
+      throw new Error("Dispatch's thread shows no such attempt");
+    }
+    if (attempt.session_id !== options.actorId) {
+      warnUnaccepted(
+        options,
+        delivery,
+        new Error(`Dispatch holds this attempt as session ${attempt.session_id}'s`)
+      );
+      return "settled";
+    }
+    // An accept an earlier process sent can commit after recovery answered that there was none:
+    // the next frame's recovery finds it.
+    if (attempt.accepted_at != null) {
+      throw new Error("Dispatch holds the attempt accepted since recovery asked");
+    }
+    if (attempt.withdrawn_at != null || attempt.state === "failed" || attempt.reply_id != null)
+      return "settled";
     if (attempt.reply_reason === "transcript_unread") return "cannot-tell";
+    if (attempt.reply_reason != null) return "settled";
     const createdAt = Date.parse(message.created_at);
-    if (attempt.reply_reason != null || !Number.isFinite(createdAt)) return undefined;
+    if (!Number.isFinite(createdAt)) throw new Error("Dispatch's thread gives the message no time");
     words = await recovery.words(message.body, createdAt, delivery.id);
   } catch (error) {
     throw new UserTurnUndecidedError(delivery, error);
   }
   switch (words) {
-    case "absent":
-      return (await freshUserTurn(options, delivery, key, "before_receipts")) ?? "card";
+    case "absent": {
+      const accepted = await freshUserTurn(options, delivery, key, client);
+      if (accepted !== undefined) return accepted;
+      // A frame no longer this session's shows nothing. Otherwise Dispatch refused the accept for
+      // good, and the words check found no row and no card of the Send in the host's record, so its
+      // card runs it once and repeats nothing: a message ACCEPT_NOT_* or ACCEPT_WRITTEN_BY_AGENT
+      // names is a card by nature, and one refused as stale, forbidden or unauthenticated goes the
+      // ordinary way of a Send Dispatch did not accept.
+      options.checkRecipient();
+      return "card";
+    }
     case "row":
       return "cannot-tell";
     case "unread":
@@ -1276,13 +1367,47 @@ async function unacceptedHandledTurn(
 
 /**
  * What Dispatch's `thread` of the Send `delivery` names shows of its attempt, before the host's
- * record of its words is read: "turn" where Dispatch's record leaves the attempt one that never
- * reached the host, "cannot-tell" where Dispatch holds it answered with the cannot-tell reason,
- * and undefined where the frame keeps its card. An attempt whose one answer is the moved-Send
- * reply this session posted never reached the host when that reply went out: a closing relay
- * posts it only for a frame whose handoff never started. Any other answer, a withdrawal or a
- * failure settled the attempt with something the person has read, so the Send is not handed
- * over. The Claude Code bridge copies this rule (`unreached`), held to it by
+ * record of its words is read: the message's time where Dispatch's record leaves the attempt one
+ * that never reached the host, "cannot-tell" where Dispatch holds it answered with the cannot-tell
+ * reason, "settled" where its outcome already reached the person, and undefined where the thread
+ * cannot tell: it shows no such attempt, no reply the attempt names, or no time of the message. An
+ * attempt whose one answer is the moved-Send reply this session posted never reached the host when
+ * that reply went out: a closing relay posts it only for a frame whose handoff never started. Any
+ * other answer, a withdrawal or a failure settled the attempt with something the person has read.
+ */
+function attemptRecord(
+  thread: MessageRead,
+  delivery: Pick<DispatchDelivery, "id" | "attempt">,
+  actorId: string
+): { readonly createdAt: number } | "cannot-tell" | "settled" | undefined {
+  const message =
+    thread.message.id === delivery.id
+      ? thread.message
+      : thread.replies?.find((reply) => reply.id === delivery.id);
+  const attempt = message?.deliveries?.find((each) => each.attempt === delivery.attempt);
+  if (message === undefined || attempt === undefined) return undefined;
+  if (attempt.withdrawn_at != null || attempt.state === "failed") return "settled";
+  if (attempt.reply_reason === "transcript_unread") return "cannot-tell";
+  if (attempt.reply_reason != null) return "settled";
+  if (attempt.reply_id != null) {
+    const reply = thread.replies?.find((each) => each.id === attempt.reply_id);
+    if (reply === undefined) return undefined;
+    if (
+      reply.author.kind !== "session" ||
+      reply.author.id !== actorId ||
+      reply.body !== MOVED_ACCEPTED_SEND_REPLY
+    )
+      return "settled";
+  }
+  const createdAt = Date.parse(message.created_at);
+  return Number.isFinite(createdAt) ? { createdAt } : undefined;
+}
+
+/**
+ * What Dispatch's `thread` of the Send `delivery` names shows of its attempt (`attemptRecord`):
+ * "turn" where Dispatch's record leaves the attempt one that never reached the host,
+ * "cannot-tell" where Dispatch holds it answered with the cannot-tell reason, and undefined
+ * otherwise. The Claude Code bridge copies this rule (`unreached`), held to it by
  * `packages/contracts/fixtures/handled-send-replies.json`.
  */
 export function handledAttemptOutcome(
@@ -1290,38 +1415,21 @@ export function handledAttemptOutcome(
   delivery: Pick<DispatchDelivery, "id" | "attempt">,
   actorId: string
 ): "turn" | "cannot-tell" | undefined {
-  const message =
-    thread.message.id === delivery.id
-      ? thread.message
-      : thread.replies?.find((reply) => reply.id === delivery.id);
-  const attempt = message?.deliveries?.find((each) => each.attempt === delivery.attempt);
-  if (message === undefined || attempt === undefined) return undefined;
-  if (attempt.withdrawn_at != null || attempt.state === "failed") return undefined;
-  if (attempt.reply_reason === "transcript_unread") return "cannot-tell";
-  if (attempt.reply_reason != null) return undefined;
-  if (attempt.reply_id != null) {
-    const reply = thread.replies?.find((each) => each.id === attempt.reply_id);
-    if (
-      reply === undefined ||
-      reply.author.kind !== "session" ||
-      reply.author.id !== actorId ||
-      reply.body !== MOVED_ACCEPTED_SEND_REPLY
-    )
-      return undefined;
-  }
-  if (!Number.isFinite(Date.parse(message.created_at))) return undefined;
-  return "turn";
+  const record = attemptRecord(thread, delivery, actorId);
+  if (typeof record === "object") return "turn";
+  return record === "cannot-tell" ? record : undefined;
 }
 
 /**
- * What Dispatch's record of the Send `delivery` (`handledAttemptOutcome`) and the host's record of
- * its words show of its attempt: "turn" where it never reached the host, "cannot-tell" where
- * whether it did cannot be told, and undefined where the frame keeps its card. A later process of
- * that release may still have shown the frame as a card since the moved-Send reply, and an
- * attempt with no answer at all may have reached the host before its process died, so for either
- * the host's own record decides (`HandledSendRecovery.words`): no row of the words makes the turn,
- * and a row of them, which nothing ties to the Send, makes it one that cannot be told. A record
- * that cannot be read leaves the frame unresolved (`UserTurnUndecidedError`), as on the
+ * What Dispatch's record of the Send `delivery` (`attemptRecord`) and the host's record of its
+ * words show of its attempt: "turn" where it never reached the host, "cannot-tell" where whether
+ * it did cannot be told, "settled" where its outcome already reached the person, so it runs in no
+ * form, and undefined where the frame keeps its card. A later process of that release may still
+ * have shown the frame as a card since the moved-Send reply, and an attempt with no answer at all
+ * may have reached the host before its process died, so for either the host's own record decides
+ * (`HandledSendRecovery.words`): no row of the words makes the turn, and a row of them, which
+ * nothing ties to the Send, makes it one that cannot be told. A thread that cannot tell, or a
+ * record that cannot be read, leaves the frame unresolved (`UserTurnUndecidedError`), as on the
  * unaccepted path: a card could show the Send a second time, and nothing yet tells whether it
  * never reached the host, so each redelivery reads again until a read decides it. A Send the
  * record can match nothing of keeps the card.
@@ -1332,15 +1440,16 @@ async function handledSendOutcome(
   actorId: string,
   body: string,
   recovery: HandledSendRecovery
-): Promise<"turn" | "cannot-tell" | undefined> {
-  const outcome = handledAttemptOutcome(thread, delivery, actorId);
-  if (outcome !== "turn") return outcome;
-  const message =
-    thread.message.id === delivery.id
-      ? thread.message
-      : thread.replies?.find((reply) => reply.id === delivery.id);
-  if (message === undefined) return undefined;
-  switch (await recovery.words(body, Date.parse(message.created_at), delivery.id)) {
+): Promise<"turn" | "cannot-tell" | "settled" | undefined> {
+  const record = attemptRecord(thread, delivery, actorId);
+  if (record === undefined) {
+    throw new UserTurnUndecidedError(
+      delivery,
+      new Error("Dispatch's thread cannot tell what became of the attempt")
+    );
+  }
+  if (typeof record !== "object") return record;
+  switch (await recovery.words(body, record.createdAt, delivery.id)) {
     case "absent":
       return "turn";
     case "row":

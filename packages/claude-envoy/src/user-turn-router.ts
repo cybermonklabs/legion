@@ -1662,7 +1662,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
     handoffEnds: Promise<unknown>,
-  ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined> =>
+  ): Promise<
+    AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | "settled" | undefined
+  > =>
     acceptUserTurn({
       actorId,
       ...(inboxReceipts === undefined
@@ -3049,6 +3051,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (accept === undefined) return undefined
         if (accept === "taken") return { handoff: startHandoff }
+        // Dispatch shows the outcome of a Send an earlier release handled already reached the
+        // person, or holds its attempt as another session's: the frame hands Claude Code nothing,
+        // as a turn or as a card, and posts nothing.
+        if (accept === "settled") {
+          return {
+            handoff: (): Promise<PersonWriteOutcome> => {
+              startHandoff()
+              return Promise.resolve("refused")
+            },
+          }
+        }
         if (accept === "cannot-tell") {
           // A transcript row that nothing but its words ties to a Send an earlier release
           // handled, or the cannot-tell reason Dispatch already holds of its attempt, leaves
