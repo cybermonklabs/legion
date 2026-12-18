@@ -25,6 +25,20 @@ const (
 	headModified       = "Head branch was modified. Review and try the merge again."
 )
 
+// GitHub's answers the probe did not record, as the stand-in gives them: a merge with no approval
+// counted, and an approval by the pull request's author.
+const (
+	approvalRefusal = "At least 1 approving review is required by reviewers with write access."
+	ownApproval     = "Can not approve your own pull request"
+)
+
+// The tokens the stand-in tells apart, and the reviewer App's login as GitHub answers it.
+const (
+	standToken       = "test-installation-token"
+	standReviewToken = "test-review-token"
+	standReviewer    = "legion-reviewer[bot]"
+)
+
 // Every fixture is a run on the probe's two-layer stacks.
 var stackReplayFlags = []string{"--layers", "2"}
 
@@ -60,9 +74,14 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 // merge_commit_sha; the checker reads under 2022-11-28, so each merged pull request's
 // merge_commit_sha is the commit main's log shows for it. The rules add squash-only and legion's
 // required_linear_history beside the probe's rules, which held neither; rules-probe-spike keeps
-// them as the probe read them. The writes keep the run's posts and merge calls, and leave out its
-// tree, commit, ref, pull request and stack writes. failure_posts stay empty: the probe posted no
-// failure, and the check does not judge them.
+// them as the probe read them. The writes keep the run's reviews, posts and merge calls, and leave
+// out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the probe
+// posted no failure, and the check does not judge them. The probe's repository required no
+// approval, so the probe posted no review: each review here holds the fields the run keeps from
+// GitHub's answer to POST .../pulls/{n}/reviews, with a made-up id and time, legion-reviewer[bot]
+// as its login and the pull request's tested head as its commit_id. moved-head's top layer has a
+// second review at its moved head, and its moved_head_read, a read of the pull request that found
+// the moved head before the first post, is made up the same way.
 func TestGithubStackFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -88,6 +107,10 @@ func TestGithubStackFromFile(t *testing.T) {
 		{"stack-state-unreadable", 3, []string{"stack #46's state is unread"}},
 		{"main-history-unreadable", 3, []string{"layer #44's merge commit is unread"}},
 		{"legion-repository", 1, []string{"not a scratch repository"}},
+		{"approval-missing", 1, []string{"layer #44 merged with no approval from legion-reviewer[bot] at its merged head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec"}},
+		{"approval-other-login", 1, []string{"layer #45 merged with no approval from legion-reviewer[bot] at its merged head 7b1943c28b86fc1880afacebd1ba6191af4312b6", "sjawhar-agent[bot]"}},
+		{"approval-other-head", 1, []string{"plain pull request #43 merged with no approval from legion-reviewer[bot] at its merged head bae2f672250cab3933c6832ad03a6b5a16989696", "d0a895b9d7f192fe0840e3639e275bb0f74686f2"}},
+		{"approval-unreadable", 3, []string{"review 6100000002 of #44 is unreadable"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,6 +258,43 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 3, []string{"moved-head did not test what it names"}},
 		{"merge-queue-action without the action", func(r map[string]any) { stackSet(r, "", "negatives", 2, "merge_async", "merge_action") }, nil, 3, []string{"merge-queue-action did not test what it names"}},
 		{"no-merge-method naming squash", func(r map[string]any) { stackSet(r, "squash", "negatives", 0, "merge_async", "merge_method") }, nil, 3, []string{"no-merge-method did not test what it names"}},
+		{"a negative request merged with no layer merged", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"result": "merged", "result_message": "Pull request was merged."}, "negatives", 1, "merge_async")
+		}, nil, 3, []string{"lower-layer-unchecked: the request reads merged, but no layer reads merged"}},
+		{"a plain merge answered for a rate limit", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"http_status": 429, "merged": false, "merge_sha": "", "message": "API rate limit exceeded"}, "group", "plain_merge")
+		}, nil, 3, []string{"the plain merge of #43 answered HTTP 429", "did not judge"}},
+		{"moved-head with no read of its moved head", func(r map[string]any) {
+			delete(stackValue(r, "negatives", 3).(map[string]any), "moved_head_read")
+		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
+		{"moved-head read its moved head after the first post", func(r map[string]any) {
+			stackSet(r, "2026-12-18T03:46:06.500Z", "negatives", 3, "moved_head_read", "at")
+		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
+		{"moved-head read the tested head", func(r map[string]any) {
+			stackSet(r, "87d286cd5aed59fbfb922922e1625f04cf186743", "negatives", 3, "moved_head_read", "sha")
+		}, nil, 3, []string{"moved-head did not test what it names", "never read the moved head"}},
+		{"a review that is not an approval", func(r map[string]any) { stackSet(r, "COMMENTED", "group", "reviews", 1, "state") }, nil, 1, []string{"layer #44 merged with no approval from legion-reviewer[bot]"}},
+		{"no approvals at all", func(r map[string]any) { stackSet(r, []any{}, "group", "reviews") }, nil, 1, []string{"plain pull request #43 merged with no approval from legion-reviewer[bot]"}},
+		{"the group's reviews unread", func(r map[string]any) { stackSet(r, nil, "group", "reviews") }, nil, 3, []string{"the group's reviews are unread"}},
+		{"a review with no id", func(r map[string]any) { stackSet(r, 0, "group", "reviews", 0, "id") }, nil, 3, []string{"review 0 of #43 is unreadable"}},
+		{"an unreadable review in a negative case", func(r map[string]any) { stackSet(r, "", "negatives", 1, "reviews", 0, "login") }, nil, 3, []string{"review 6100000006 of #44 is unreadable"}},
+		{"a negative case's reviews unread", func(r map[string]any) { stackSet(r, nil, "negatives", 0, "reviews") }, nil, 3, []string{"no-merge-method's reviews are unread"}},
+		{"lower-layer-unchecked without an approval on its lower layer", func(r map[string]any) { stackDrop(r, 0, "negatives", 1, "reviews") }, nil, 3, []string{"lower-layer-unchecked did not test what it names"}},
+		{"moved-head without an approval at its moved head", func(r map[string]any) { stackDrop(r, 2, "negatives", 3, "reviews") }, nil, 3, []string{"moved-head did not test what it names"}},
+		{"merge-queue-action with its top layer approved by another login", func(r map[string]any) {
+			stackSet(r, "sjawhar-agent[bot]", "negatives", 2, "reviews", 1, "login")
+		}, nil, 3, []string{"merge-queue-action did not test what it names"}},
+		{"no-merge-method merged with squash commits and no approval", func(r map[string]any) {
+			for i, sha := range []string{"squash-of-37", "squash-of-38"} {
+				stackSetAll(r, map[string]any{"merged_at": "2026-12-18T03:43:5" + strconv.Itoa(i) + "Z", "merge_commit_sha": sha, "merged_by": "legion-implementer[bot]"}, "negatives", 0, "stack", i)
+			}
+			stackSetAll(r, map[string]any{"result": "merged", "result_message": "Pull request was merged."}, "negatives", 0, "merge_async")
+			stackSet(r, []any{
+				map[string]any{"sha": "squash-of-37", "tree": "tree-37", "parents": []any{"07747f89ebc5f206bf567e9b61119bfc70b0cab2"}},
+				map[string]any{"sha": "squash-of-38", "tree": "tree-38", "parents": []any{"squash-of-37"}},
+			}, "negatives", 0, "merge_commits")
+			stackSet(r, []any{}, "negatives", 0, "reviews")
+		}, nil, 1, []string{"no-merge-method: layer #37 merged with no approval from legion-reviewer[bot] at its merged head 25e034ca814a0f9f84d72d70508ef23b580f3e33"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -268,7 +328,7 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"app"`, `"group"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"writes"`} {
+	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"app"`, `"group"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"reviews"`, `"moved_head_read"`, `"writes"`} {
 		if !bytes.Contains(b, []byte(key)) {
 			t.Errorf("recording lacks %s", key)
 		}
@@ -298,10 +358,15 @@ func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
 			t.Errorf("help omits %s: %s", flag, text)
 		}
 	}
-	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs"} {
+	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token"} {
 		if strings.Contains(text[flags:], flag) {
-			t.Errorf("help still offers %s, which Verification v45's c-github-stack does not name: %s", flag, text)
+			t.Errorf("help offers %s, which Verification v45's c-github-stack and the reviewer token's rule do not allow: %s", flag, text)
 		}
+	}
+	// The reviewer App's token is read from the environment, never from a flag, so that it stays out
+	// of argv and of the record.
+	if !strings.Contains(text[:flags], "GH_REVIEW_TOKEN") {
+		t.Errorf("help does not name GH_REVIEW_TOKEN before its flags: %s", text)
 	}
 }
 
@@ -337,8 +402,10 @@ func TestGithubStackRefusesTheProductionRepository(t *testing.T) {
 // to merge"), a merge with no squash method, and a stack whose layer at or below the requested one
 // lacks the App's merge-bot success at its head; otherwise it lands each layer bottom first as one
 // squash commit, merged by legion-implementer[bot]. A call whose sha is not the layer's head is
-// refused at once, as PUT .../merge refuses a moved head. Each take* knob makes it take, instead of
-// refuse, the one call its negative case makes.
+// refused at once, as PUT .../merge refuses a moved head. A merge of a pull request with no approval
+// by a login other than its author is refused, and only the reviewer token may approve: an approval
+// sent with the author's token is refused as GitHub refuses an author's own. Each take* knob makes
+// it take, instead of refuse, the one call its negative case makes.
 type stackStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -352,12 +419,19 @@ type stackStandIn struct {
 	takeQueue     bool // merge a call with the merge_queue action
 	takeMovedHead bool // merge a call whose sha is not the top layer's head
 
+	ignoreReviews      bool   // count none of the run's approvals, as for a reviewer without write access
+	lagHead            int    // GET .../pulls/<n> answers a pushed head only after this many reads
+	moveMainAfterPlain bool   // land another commit on main right after the plain pull request merges
+	refusePlain        bool   // answer PUT .../pulls/1/merge with GitHub's 405 refusal
+	reviewToken        string // GH_REVIEW_TOKEN for the run; newStackStandIn sets standReviewToken
+
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
 	branches  map[string]string
 	prs       map[int]*standPR
 	stacks    map[int][]int
 	checks    map[string][]standCheck // head to each check posted there, in order
+	reviews   map[int][]standReview   // pull request to each review GitHub took, in order
 	checkApps map[int]int64           // check run id to its App
 	asyncs    map[string]*standAsync
 	main      string
@@ -373,13 +447,23 @@ type standCommit struct {
 
 type standPR struct {
 	branch, base, head string
+	heads              []string // every head the pull request held, in order
+	pending            string   // a pushed head GET .../pulls/<n> does not answer yet
+	lag                int      // reads before pending becomes head
 	merged             *time.Time
 	mergeCommit        string
 }
 
+// standCheck and standReview keep at, the index in requests of the request that made them.
 type standCheck struct {
 	app        int64
 	conclusion string
+	at         int
+}
+
+type standReview struct {
+	login, commit, state string
+	at                   int
 }
 
 type standAsync struct {
@@ -393,7 +477,8 @@ func newStackStandIn(t *testing.T) *stackStandIn {
 	return &stackStandIn{
 		t: t, commits: map[string]standCommit{"base": {tree: "tree()"}}, trees: map[string][]string{"tree()": nil},
 		branches: map[string]string{}, prs: map[int]*standPR{}, stacks: map[int][]int{}, checks: map[string][]standCheck{},
-		checkApps: map[int]int64{}, asyncs: map[string]*standAsync{}, main: "base",
+		checkApps: map[int]int64{}, asyncs: map[string]*standAsync{}, reviews: map[int][]standReview{}, main: "base",
+		reviewToken: standReviewToken,
 	}
 }
 
@@ -435,6 +520,14 @@ func (s *stackStandIn) appPassed(head string) bool {
 	return last == "success"
 }
 
+// approved is whether GitHub counts an approval of pull request n: one by a login other than its
+// author, legion-implementer[bot].
+func (s *stackStandIn) approved(n int) bool {
+	return !s.ignoreReviews && slices.ContainsFunc(s.reviews[n], func(r standReview) bool {
+		return r.state == "APPROVED" && r.login != "legion-implementer[bot]"
+	})
+}
+
 // stackOf answers the stack holding number, its layers and the place of number there, from 0.
 func (s *stackStandIn) stackOf(number int) (int, []int, int) {
 	for id, layers := range s.stacks {
@@ -459,6 +552,10 @@ func (s *stackStandIn) resolve(a *standAsync) {
 			a.status, a.message = "failed", probeRefusal
 			return
 		}
+		if !s.approved(n) {
+			a.status, a.message = "failed", approvalRefusal
+			return
+		}
 	}
 	for _, n := range a.layers {
 		s.land(n, a.squash)
@@ -476,6 +573,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+		review := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reviews")
+		if r.Header.Get("Authorization") == "Bearer "+standReviewToken && !review {
+			t.Errorf("the reviewer token reached %s %s", r.Method, r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -525,18 +626,35 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(http.StatusCreated, map[string]any{"ref": body["ref"], "object": map[string]any{"sha": body["sha"]}})
 		case strings.HasPrefix(path, "/git/refs/heads/") && r.Method == http.MethodPatch:
 			branch := strings.TrimPrefix(path, "/git/refs/heads/")
-			s.branches[branch] = body["sha"].(string)
+			sha := body["sha"].(string)
+			s.branches[branch] = sha
 			for _, pr := range s.prs {
-				if pr.branch == branch {
-					pr.head = body["sha"].(string)
+				if pr.branch != branch {
+					continue
+				}
+				pr.heads = append(pr.heads, sha)
+				if s.lagHead > 0 {
+					pr.pending, pr.lag = sha, s.lagHead
+				} else {
+					pr.head = sha
 				}
 			}
-			answer(http.StatusOK, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"sha": body["sha"]}})
+			answer(http.StatusOK, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"sha": sha}})
 		case path == "/pulls" && r.Method == http.MethodPost:
 			n := len(s.prs) + 1
 			head := body["head"].(string)
-			s.prs[n] = &standPR{branch: head, base: body["base"].(string), head: s.branches[head]}
+			s.prs[n] = &standPR{branch: head, base: body["base"].(string), head: s.branches[head], heads: []string{s.branches[head]}}
 			answer(http.StatusCreated, map[string]int{"number": n})
+		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "reviews" && r.Method == http.MethodPost:
+			n := number()
+			if r.Header.Get("Authorization") != "Bearer "+standReviewToken {
+				answer(http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []string{"Review " + ownApproval}, "status": "422"})
+				return
+			}
+			commit, _ := body["commit_id"].(string)
+			state := map[any]string{"APPROVE": "APPROVED"}[body["event"]]
+			s.reviews[n] = append(s.reviews[n], standReview{login: standReviewer, commit: commit, state: state, at: len(s.requests)})
+			answer(http.StatusOK, map[string]any{"id": 7000 + len(s.requests), "user": map[string]any{"login": standReviewer, "type": "Bot"}, "state": state, "commit_id": commit, "submitted_at": time.Now().UTC().Truncate(time.Second)})
 		case path == "/stacks" && r.Method == http.MethodPost:
 			var layers []int
 			for _, n := range body["pull_requests"].([]any) {
@@ -562,6 +680,13 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 		case len(parts) == 2 && parts[0] == "pulls" && r.Method == http.MethodGet:
 			n := number()
 			pr := s.prs[n]
+			if pr.pending != "" {
+				if pr.lag > 0 {
+					pr.lag--
+				} else {
+					pr.head, pr.pending = pr.pending, ""
+				}
+			}
 			// Under API version 2022-11-28 an open pull request's merge_commit_sha is its test merge.
 			read := map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "state": "open", "head": map[string]string{"sha": pr.head}, "base": map[string]string{"ref": pr.base}, "created_at": time.Now().UTC(), "merged_at": pr.merged, "merge_commit_sha": fmt.Sprintf("test-merge-%d", n), "merged_by": nil}
 			if pr.merged != nil {
@@ -576,7 +701,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			id := len(s.checkApps) + 1
 			s.checkApps[id] = queueWriterAppID
 			if body["name"] == "merge-bot" {
-				s.checks[sha] = append(s.checks[sha], standCheck{app: queueWriterAppID, conclusion: body["conclusion"].(string)})
+				s.checks[sha] = append(s.checks[sha], standCheck{app: queueWriterAppID, conclusion: body["conclusion"].(string), at: len(s.requests)})
 			}
 			at, _ := time.Parse(time.RFC3339Nano, body["completed_at"].(string))
 			answer(http.StatusCreated, map[string]any{"id": id, "name": body["name"], "head_sha": sha, "status": "completed", "conclusion": body["conclusion"], "completed_at": at.Truncate(time.Second), "app": map[string]any{"id": queueWriterAppID, "slug": "legion-implementer"}})
@@ -627,15 +752,22 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			n := number()
 			pr := s.prs[n]
 			switch {
+			case n == 1 && s.refusePlain:
+				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + probeRefusal + "\n\n", "status": "405"})
 			case body["sha"] != pr.head:
 				answer(http.StatusConflict, map[string]string{"message": headModified})
 			case body["merge_method"] != "squash":
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": mergeCommitRefusal})
 			case !s.appPassed(pr.head):
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + probeRefusal + "\n\n", "status": "405"})
+			case !s.approved(n):
+				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + approvalRefusal + "\n\n", "status": "405"})
 			default:
 				s.land(n, true)
 				answer(http.StatusOK, map[string]any{"sha": s.main, "merged": true, "message": "Pull Request successfully merged"})
+				if n == 1 && s.moveMainAfterPlain {
+					s.main = s.commit(s.treeOf(append(slices.Clone(s.trees[s.commits[s.main].tree]), "elsewhere/landed.txt")), s.main)
+				}
 			}
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
@@ -651,11 +783,22 @@ func runStackAgainst(t *testing.T, s *stackStandIn, args ...string) (int, string
 	fastGroupsBounds(t, 30*time.Second)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
-	t.Setenv("GH_TOKEN", "test-installation-token")
+	t.Setenv("GH_TOKEN", standToken)
+	t.Setenv("GH_REVIEW_TOKEN", s.reviewToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), append([]string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}, args...), &stdout, &stderr)
 	out := stdout.String() + stderr.String()
+	// Neither token may reach the record.
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Errorf("the run wrote no record: %v", err)
+	}
+	for _, token := range []string{standToken, standReviewToken} {
+		if bytes.Contains(b, []byte(token)) {
+			t.Errorf("the record holds the token %q", token)
+		}
+	}
 	stdout.Reset()
 	stderr.Reset()
 	replay := run(t.Context(), append([]string{"github-stack", "--from-file", record}, args...), &stdout, &stderr)
@@ -679,6 +822,7 @@ func (s *stackStandIn) merged() []int {
 func TestGithubStackStandIn(t *testing.T) {
 	t.Run("the group lands, and GitHub refuses each negative case", func(t *testing.T) {
 		s := newStackStandIn(t)
+		s.lagHead = 2
 		code, out, replay := runStackAgainst(t, s)
 		if code != 0 || replay != 0 || len(s.prs) != 12 {
 			t.Fatalf("live exit %d, replay exit %d, %d pull requests, want 12: %s", code, replay, len(s.prs), out)
@@ -718,6 +862,25 @@ func TestGithubStackStandIn(t *testing.T) {
 		if !slices.ContainsFunc(s.checks[s.prs[12].head], func(c standCheck) bool { return c.conclusion == "success" }) {
 			t.Errorf("moved-head posted no success on its moved head %s", s.prs[12].head)
 		}
+		// Every head each pull request held has the reviewer App's approval, sent before the App's
+		// first merge-bot success at that head.
+		for n := 1; n <= 12; n++ {
+			for _, head := range s.prs[n].heads {
+				first := slices.IndexFunc(s.checks[head], func(c standCheck) bool { return c.conclusion == "success" })
+				approval := slices.IndexFunc(s.reviews[n], func(r standReview) bool {
+					return r.login == standReviewer && r.state == "APPROVED" && r.commit == head
+				})
+				switch {
+				case approval < 0:
+					t.Errorf("#%d has no approval by %s at its head %s", n, standReviewer, head)
+				case first >= 0 && s.reviews[n][approval].at > s.checks[head][first].at:
+					t.Errorf("#%d's approval at %s came after the App's merge-bot success there", n, head)
+				}
+			}
+		}
+		if len(s.prs[12].heads) != 2 {
+			t.Errorf("moved-head's top layer held heads %v, want its tested head and one moved head", s.prs[12].heads)
+		}
 	})
 	for _, tc := range []struct {
 		name  string
@@ -755,6 +918,52 @@ func TestGithubStackStandIn(t *testing.T) {
 		code, out, _ := runStackAgainst(t, s)
 		if code != 3 || len(s.checks) != 0 || len(s.asyncCalls) != 0 || !strings.Contains(out, "stack object") {
 			t.Fatalf("live exit %d, posts on %v, merge-async calls %v: %s", code, s.checks, s.asyncCalls, out)
+		}
+	})
+	t.Run("approvals that GitHub does not count leave every merge refused, and the check fails", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.ignoreReviews = true
+		code, out, replay := runStackAgainst(t, s)
+		if code != 1 || replay != 1 || len(s.merged()) != 0 || !strings.Contains(out, "GitHub refused the plain merge of #1") || !strings.Contains(out, approvalRefusal) {
+			t.Fatalf("live exit %d, replay exit %d, merged %v: %s", code, replay, s.merged(), out)
+		}
+	})
+	t.Run("with no reviewer token the run refuses before any write", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.reviewToken = ""
+		code, out, _ := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || len(writes) != 0 || !strings.Contains(out, "GH_REVIEW_TOKEN") {
+			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
+		}
+	})
+	t.Run("an approval sent with the author's token is refused, and the run stops before its first post", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.reviewToken = standToken
+		code, out, _ := runStackAgainst(t, s)
+		if code != 3 || len(s.checks) != 0 || len(s.merged()) != 0 || !strings.Contains(out, ownApproval) {
+			t.Fatalf("live exit %d, posts on %v, merged %v: %s", code, s.checks, s.merged(), out)
+		}
+	})
+	t.Run("main moving after the plain merge stops the run before any layer post", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.moveMainAfterPlain = true
+		code, out, _ := runStackAgainst(t, s)
+		layerPosts := 0
+		for n := 2; n <= 4; n++ {
+			layerPosts += len(s.checks[s.prs[n].head])
+		}
+		if code != 3 || layerPosts != 0 || len(s.asyncCalls) != 0 || !strings.Contains(out, "main is ") {
+			t.Fatalf("live exit %d, %d layer posts, merge-async calls %v: %s", code, layerPosts, s.asyncCalls, out)
+		}
+	})
+	t.Run("a refused plain merge leaves merge-bot failure on its head", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.refusePlain = true
+		code, out, replay := runStackAgainst(t, s)
+		checks := s.checks[s.prs[1].head]
+		if code != 1 || replay != 1 || len(checks) < 2 || checks[len(checks)-1].conclusion != "failure" || !strings.Contains(out, "GitHub refused the plain merge of #1") {
+			t.Fatalf("live exit %d, replay exit %d, checks on #1's head %v: %s", code, replay, checks, out)
 		}
 	})
 	// GitHub answers a renamed repository's old name with the repository it now names, and re-sends
