@@ -10,11 +10,11 @@ import (
 	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -135,7 +135,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
-	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
 }
 

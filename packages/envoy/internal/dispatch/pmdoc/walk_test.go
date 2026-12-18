@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // walker is the shape walk and referenceWalk share, so one recorder runs either.
@@ -542,7 +543,7 @@ func checkWalkedTree(tree *Node) (mismatches int, first string, census walkCensu
 		if strings.ContainsFunc(value, func(r rune) bool { return r > 0xFFFF }) {
 			census.astralTexts++
 		}
-		if got, want := len16(value), referenceLen16(value); got != want {
+		if got, want := text.Units16(value), referenceLen16(value); got != want {
 			note(fmt.Sprintf("len16 = %d, want %d at %s", got, want, describeVisit(visit)))
 		}
 	}
@@ -612,7 +613,7 @@ func markedReadBack(parsed *Node) (*Node, int, error) {
 func middleThird(value string) (from, to int) {
 	runes := []rune(value)
 	first, last := len(runes)/3, len(runes)-len(runes)/3
-	return units16(runes[:first]), units16(runes[:last])
+	return text.RunesUnits16(runes[:first]), text.RunesUnits16(runes[:last])
 }
 
 // walk agrees with referenceWalk on a corpus of real specs, as parsed and as read back from a live

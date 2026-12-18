@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "align.go",
         "bounds.go",
-        "offsets.go",
         "split.go",
         "windows.go",
     ],
@@ -26,17 +25,19 @@ go_test(
         "decision_refusals_test.go",
         "decision_test.go",
         "lone_cr_reader_copy_test.go",
-        "offsets_test.go",
         "split_lone_cr_test.go",
         "split_test.go",
+        "units16_cases_test.go",
         "windows_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":itemblocks"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )

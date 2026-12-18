@@ -12,7 +12,7 @@ package pmdoc
 // like.
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
-// yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
+// yTextDeltaInTransaction, formatAttributes and text.Units16 - are live code, and each frozen copy
 // calls them directly. frozenImageAlt calls altReadsBack rather than the altReadsBackFn seam, so
 // a test that swaps the seam measures the live function alone. textRangeMarks is the exception:
 // updateYText walks the delta itself now, so the frozen copy is its only caller and it lives
@@ -28,6 +28,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func frozenFindAllUnits(haystack, needle []uint16) []int {
@@ -98,8 +100,8 @@ func frozenImageAlt(alt string, context inlineContext) string {
 	return written
 }
 
-func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(text)
+func frozenUpdateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
+	operations, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -121,25 +123,25 @@ func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node)
 	}
 	index, remove, insert := simpleDiff(current, desired)
 	if remove > 0 {
-		text.Delete(txn, index, remove)
+		ytext.Delete(txn, index, remove)
 	}
 	if insert != "" {
-		text.Insert(txn, index, insert, nil)
+		ytext.Insert(txn, index, insert, nil)
 	}
 
-	actual, err := yTextDeltaInTransaction(text)
+	actual, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
 	offset := 0
 	for _, node := range want {
-		length := len16(node.Text)
+		length := text.Units16(node.Text)
 		attributes, matches, err := textRangeMarks(actual, offset, length, node.Marks)
 		if err != nil {
 			return err
 		}
 		if !matches {
-			text.Format(txn, offset, length, formatAttributes(attributes, node.Marks))
+			ytext.Format(txn, offset, length, formatAttributes(attributes, node.Marks))
 		}
 		offset += length
 	}
@@ -160,7 +162,7 @@ func textRangeMarks(operations []crdt.Delta, from, length int, marks []Mark) (cr
 		if !ok {
 			return nil, false, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 		}
-		end := offset + len16(value)
+		end := offset + text.Units16(value)
 		if from < end && offset < to {
 			if !equalYMarks(operation.Attributes, marks) {
 				matches = false
@@ -371,7 +373,7 @@ func context16Corpus() string {
 func BenchmarkContext16(b *testing.B) {
 	value := context16Corpus()
 	const window = 80
-	middle := len16(value) / 2
+	middle := text.Units16(value) / 2
 	from, to := middle-window/2, middle+window/2
 	b.Run("live", func(b *testing.B) {
 		b.ReportAllocs()
@@ -585,7 +587,7 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 	// The pairs and the hard strings position_test.go's own tables hold, each cut whole and in
 	// halves, a cut inside a surrogate pair among them.
 	for _, value := range append([]string{"a" + pairA + "b"}, len16Cases...) {
-		units := len16(value)
+		units := text.Units16(value)
 		f.Add(value, 0, units)
 		f.Add(value, units/2, units)
 		f.Add(value, 1, units/2)
@@ -595,7 +597,7 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 			return
 		}
 		// context16's callers cut a window inside the text: 0 <= from <= to <= its UTF-16 length.
-		units := len16(value)
+		units := text.Units16(value)
 		from, to = int(uint(from)%uint(units+1)), int(uint(to)%uint(units+1))
 		if from > to {
 			from, to = to, from
