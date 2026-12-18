@@ -156,7 +156,8 @@ export interface SeededWorkspace {
  *  decision block (`awaitDecisionBlock`), and at the end for the Inbox rows it declares
  *  (`awaitSeededInbox`), which every caller reads next. Each wait gets the whole of `boundMs`, the
  *  bound its caller's own checks use, so a browser row's seed gives up before the row's own
- *  clock ends it and hides the wait's message. The abort of `signal` stops the Inbox wait. */
+ *  clock ends it and hides the wait's message; `Number.POSITIVE_INFINITY` gives the waits no
+ *  bound of their own (`awaitFact`). The abort of `signal` stops either wait. */
 export async function seedWorkspace({
   boundMs,
   signal,
@@ -216,7 +217,8 @@ export async function seedWorkspace({
   const decisionBlockId = await awaitDecisionBlock(
     workflow.key,
     async () => (await getIssue(workflow.key)).open_asks ?? [],
-    boundMs
+    boundMs,
+    signal
   );
   await Promise.all([
     patchIssue(workflow.key, { labels: ["dispatch"], priority: 1, status: "in_progress" }),
