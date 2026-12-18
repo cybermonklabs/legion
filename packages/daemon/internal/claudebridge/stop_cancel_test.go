@@ -1759,10 +1759,11 @@ func TestAHeldResultAloneDoesNotSettleAStopWhoseFrameHasNoCancelAnswer(t *testin
 // waits queued behind, then writes an assistant line, whose output record the journal is still
 // syncing when Claude Code removes F at the stop's cancel, answering it true, answers the interrupt
 // and ends its own turn aborted, so all those lines wait behind that record. A stop whose records
-// were durable at its press is not settled from those held lines: once they are acted on, F's
-// withdrawal is durable before the stop answers, and the stop is answered stopped naming F, F's
-// line withdrawn, and F written once. A bridge that settles any stop from a held answer to its
-// cancel answers this one stopped at once, without F.
+// were durable at its press is not settled from those held lines, also past its margin, where a
+// stop pressed with its records pending answers without what is not durable yet: once they are
+// acted on, F's withdrawal is durable before the stop answers, and the stop is answered stopped
+// naming F, F's line withdrawn, and F written once. A bridge that settles any stop from a held
+// answer to its cancel answers this one stopped at its margin, without F.
 func TestAStopPressedWithItsRecordsDurableNamesASendWhoseCancelAnswerWaitsBehindAnotherRecord(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
 	files.holdSyncs(t)
@@ -1783,6 +1784,10 @@ func TestAStopPressedWithItsRecordsDurableNamesASendWhoseCancelAnswerWaitsBehind
 	})
 	if got, answered := stop.answerWithin(time.Second); answered {
 		t.Fatalf("the stop was answered %+v while Claude Code's answers wait behind the output record; the bridge logged:\n%s", got, r.log)
+	}
+	clock.raise(stopMargin)
+	if got, answered := stop.answerWithin(time.Second); answered {
+		t.Fatalf("the stop was answered %+v at its margin while Claude Code's answers wait behind the output record; the bridge logged:\n%s", got, r.log)
 	}
 	holding(files, false)
 	freeHeldSyncs(files)
