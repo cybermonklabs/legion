@@ -432,7 +432,8 @@ func ownedWait(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (r
 	return issue, nil
 }
 
-// placeTask puts the one task of stored, issue's plan, where s says, with its runs (SeedAt).
+// placeTask puts the one task of stored, issue's plan, where s says, through the writes PutTasks
+// makes, with its runs (SeedAt).
 func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored *record.StoredPlan, s standing) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
@@ -457,43 +458,12 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		_, err := endOpenRuns(ctx, tx, records, issue, keep)
 		return err
 	}
-	moved := s.state
-	if moved == record.TaskHeld || moved == record.TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
-		moved = record.TaskRunning
-		if !place.Started() {
-			moved = record.TaskWaiting
-		}
+	want := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, Place: place, State: s.state, HoldReason: s.reason}
+	if s.state == record.TaskStopped {
+		want.StoppedReason = "task " + task.Task + " of " + issue.Key + " was stopped by its owner"
 	}
-	if place.Started() && (task.State == record.TaskWaiting || task.State == record.TaskStopped) {
-		// A task that stands at a place started there, or started again there after its stop, through
-		// the store's one write of a start, and its join, where it has one, ended before its step ran.
-		attempt, err := records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		if attempt > 0 {
-			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, record.JoinEnd{}); err != nil {
-				return err
-			}
-		}
-		task.Place, task.State = record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning
-	}
-	if task.Place != place || task.State != moved {
-		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
-			return err
-		}
-	}
-	switch s.state {
-	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
-			return err
-		}
-	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
-			return err
-		}
+	if err := PutTasks(ctx, tx, records, time.Now().UTC(), []record.PlanTask{want}); err != nil {
+		return err
 	}
 	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
