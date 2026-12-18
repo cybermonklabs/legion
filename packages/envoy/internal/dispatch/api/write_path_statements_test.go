@@ -59,7 +59,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"close-asks-0":   {59, 67},
 		"close-asks-5":   {73, 107},
 		"close-asks-20":  {88, 197},
-		"close-docs-50":  {327, 382},
+		"close-docs-50":  {527, 582},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))
@@ -201,7 +201,11 @@ const writePathCloseDocuments = 50
 
 // writePathCloses measures, once each on a server of its own, a person's close of an issue that
 // holds 0, 5 and 20 open asks an agent opened, and of an issue that holds 50 documents of which
-// none owes a settlement.
+// none owes a settlement and none is loaded in a room. The document service unloads a room a
+// minute after its last use, by the wall clock, so whether the uploads' rooms are still loaded at
+// the close would turn on the runner's speed; the row unloads them first (Evict), as
+// TestExpertPressStatementCounts does for its one document, and so measures the close on unloaded
+// rooms every time.
 func writePathCloses(t *testing.T) map[string]writePathCount {
 	t.Helper()
 	rig := newWritePathRig(t)
@@ -245,6 +249,25 @@ func writePathCloses(t *testing.T) map[string]writePathCount {
 		t.Fatalf("%s holds %d documents, %d of them owing a settlement; want %d and 0", key, documents, owing,
 			writePathCloseDocuments)
 	}
+	documentRows, err := rig.database.Pool.Query(t.Context(),
+		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, key)
+	if err != nil {
+		t.Fatalf("list the documents of %s: %v", key, err)
+	}
+	documentIDs, err := pgx.CollectRows(documentRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the documents of %s: %v", key, err)
+	}
+	for _, id := range documentIDs {
+		if err := rig.documents.Evict(t.Context(), id); err != nil {
+			t.Fatalf("unload the room of document %s: %v", id, err)
+		}
+	}
+	if resident := rig.documents.ResidentRooms(); slices.ContainsFunc(documentIDs, func(id string) bool {
+		return slices.Contains(resident, id)
+	}) {
+		t.Fatalf("a room of %s's documents is still loaded after its eviction: %v", key, resident)
+	}
 	counts["close-docs-50"], _ = rig.measure(t, "close-docs-50", http.MethodPatch, "/api/v1/issues/"+key,
 		map[string]any{"status": "done"}, http.StatusOK)
 	return counts
@@ -276,14 +299,20 @@ func newWritePathRig(t *testing.T) *writePathRig {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
 	// The settle delay is past every -timeout this package runs under, so no settlement runs on
-	// its own timer during the test; the close row settles its documents itself.
+	// its own timer during the test; the close row settles its documents itself. The near-copy
+	// gate and the related-item check run past the run too (nearCopyVerdictBound,
+	// meaningVerdictBound): a create's count holds the work each does, and under production's
+	// 2 s and 5 s limits a slow runner's spent limit would end that work early and change the
+	// create rows' counts.
 	var deps Deps
 	rig.handler, _, deps = newTestServer(t, testServerOptions{
-		store:    database,
-		tracer:   tracer,
-		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-		envoyURL: listener.URL,
-		settle:   xidFixtureSettlesNothing,
+		store:          database,
+		tracer:         tracer,
+		identity:       identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		envoyURL:       listener.URL,
+		settle:         xidFixtureSettlesNothing,
+		duplicateBound: nearCopyVerdictBound(t),
+		relatedBound:   meaningVerdictBound(t),
 	})
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
