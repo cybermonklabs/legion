@@ -491,8 +491,7 @@ const (
 // and low and the largest process, the agent; the next hour's line carries that hour's readings
 // alone.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
@@ -900,8 +899,7 @@ func untilStdinEnds() {
 // (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
 // writes each score itself; the hour's line counts the child's one raise and no failed write.
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags).
+	t.Parallel()
 	if !inMicroVMStage(t) {
 		return
 	}

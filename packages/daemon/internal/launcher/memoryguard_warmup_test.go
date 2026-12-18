@@ -76,7 +76,7 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 		managers[i] = &manager{role: r.role, log: log, stderr: own, child: &child{pid: r.init, agent: warmUpAgentExe}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, managers, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), managers, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -138,8 +138,7 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 // reading and two more start after it. At the mark, below the urgent share, the warm-up and its
 // git must receive the first two signals in that reading.
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	exe := launcherExe(t)
 	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, shim: 1001, agent: 1002}
 	const warmUp, warmUpGit = 1003, 1004
@@ -177,8 +176,7 @@ func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T
 // rule ended it, so the daemon tells no role of an end it did not cause; the guard still signals
 // each one, and a command's end beside it is reported as before.
 func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	exe := launcherExe(t)
 
 	// The guard must signal the warm-up and its git in the same reading.
