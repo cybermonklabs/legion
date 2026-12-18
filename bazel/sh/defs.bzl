@@ -21,6 +21,9 @@ timed_service_test around `<name>_service` when a deadline is set. The deadline 
 startup and cleanup too. The service_test owns the caller's env and the public test forwards args.
 service_runner_test builds that wrapping around any shell runner and its args; bazel/bun/defs.bzl's
 bun_test builds its service owners with it too.
+An external harness inherits the job's PATH and the URLs of the job's servers (job_url_inherit).
+One whose program is a Go test (a Go test binary, or `go test`) sets go_program and inherits the
+PATH alone: a Go test takes its servers from its own services (go_program_inherit).
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
@@ -55,7 +58,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_service_inherit", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -67,8 +70,8 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 # the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
 # LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins.
 # Being inherited, both values are in the test's key; each is the same on every runner of one
-# image. IMAGE_TAG + <label> names each image such a test loads, as job-service= names a service
-# owner's job services, so a part of it starts the same images (bazel/go/defs.bzl).
+# image. IMAGE_TAG + <label> names each image such a test loads, so a part of it starts the same
+# images (bazel/go/defs.bzl).
 REQUIRES_DOCKER = "requires-docker"
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
@@ -192,7 +195,7 @@ def deadline_of(rule):
             return int(tag[len(_DEADLINE_TAG):])
     return None
 
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], job_services = [], **kwargs):
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
     With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
@@ -217,14 +220,12 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       size: the test's size, if it gives one.
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for src (bazel/go/services.bzl); none by default.
-      job_services: services of bazel/go/services.bzl whose servers the job runs and src also
-        reads, as go_test's: their URLs are inherited, and the target stays external.
       **kwargs: passed to sh_test.
     """
     if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
         fail("%s: a %s test runs with-tools.sh, which loads its images before it; a Go test, a bun_test and a tool_harness_test take images" % (name, REQUIRES_DOCKER))
-    if services or job_services:
-        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs)
+    if services:
+        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
         return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
@@ -245,19 +246,15 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         **kwargs
     )
 
-def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs):
+def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs):
     """deadline_test with services: src as `<name>_run`, the test of a service_test, the
     service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
     named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
     target = "deadline_test //%s:%s" % (native.package_name(), name)
-    error = job_services_error(target, services, job_services)
-    if error:
-        fail(error)
     env = kwargs.pop("env", {})
     given = service_env(target, services, env)
-    service_env(target, job_services, env)
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
-    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_inherit(job_services))
+    env_inherit = kwargs.pop("env_inherit", [])
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_run",
@@ -268,7 +265,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     )
     # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
     # and service_test_tags then drops only the exits (bazel/go/services.bzl says why).
-    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), job_services)
+    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,
@@ -297,8 +294,24 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """External tests alone inherit the job's service URLs and its PATH (EXTERNAL_INHERIT)."""
+    """An external test that runs no Go test program inherits the job's server URLs and its PATH
+    (EXTERNAL_INHERIT); any other test inherits neither. A test whose program is a Go test takes
+    go_program_inherit's env_inherit instead."""
     return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
+
+def go_program_inherit(target, env_inherit, external):
+    """The env_inherit of target (its macro and label), a test whose program is a Go test: its own,
+    with the job's PATH, which holds the job's tools, where the test is external. It takes none of
+    JOB_URLS: a Go test takes its servers from its own services, never a job's, so env_inherit that
+    names one is refused (job_url_refusal). A service owner passes external = False: one in the
+    sandbox inherits no PATH, and service_runner_test gives one outside it the PATH itself."""
+    env_inherit = list(env_inherit or [])
+    refusal = job_url_refusal(target, env_inherit)
+    if refusal:
+        fail(refusal)
+    if external and "PATH" not in env_inherit:
+        env_inherit.append("PATH")
+    return env_inherit
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
@@ -334,7 +347,7 @@ def service_deadline_test(name, service, deadline, args, tags, data = [], timeou
         **kwargs
     )
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, go_program = False, **kwargs):
     """The harness src.
 
     Args:
@@ -354,6 +367,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
       services: the servers the target starts for the harness (bazel/go/services.bzl); none by
         default.
       env: the harness's environment.
+      go_program: whether the program the harness runs is a Go test (a Go test binary, or `go
+        test`): its env_inherit then takes go_program_inherit's rule, not job_url_inherit's.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -362,6 +377,15 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
+    package = native.package_name()
+    caller = "harness_test //%s:%s" % (package, name)
+    if go_program:
+        env_inherit = go_program_inherit(caller, kwargs.pop("env_inherit", None), not services and "external" in test_tags(tags, cacheable = cacheable))
+    elif services:
+        # A service owner runs in the sandbox, and inherits only what it names.
+        env_inherit = kwargs.pop("env_inherit", [])
+    else:
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable))
     if src.startswith("//"):
         if checkout or parts or services:
             fail("%s: checkout, parts and services take src as a file of this package" % name)
@@ -372,13 +396,12 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             data = data + ["//:bazel_pins"],
             args = args,
             env = env,
-            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+            env_inherit = env_inherit,
             tags = tags,
             cacheable = cacheable,
             **kwargs
         )
         return
-    package = native.package_name()
     path = package + "/" + src if package else src
     if checkout:
         if "no-sandbox" not in tags:
@@ -396,7 +419,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             data = [src] + data + ["//:bazel_pins"],
             args = runner_args + args,
             env = env,
-            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+            env_inherit = env_inherit,
             tags = tags,
             cacheable = cacheable,
             **kwargs
@@ -411,12 +434,13 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         tags = tags,
         deadline = deadline,
         services = services,
-        caller = "harness_test //%s:%s" % (package, name),
+        caller = caller,
+        env_inherit = env_inherit,
         cacheable = cacheable,
         **kwargs
     )
 
-def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
+def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], outside_sandbox = False, **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
@@ -426,15 +450,22 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     service_test (with a deadline, the manual `<name>_service`, which the public timed_service_test
     `<name>` bounds) carries args, env with each server's URL beside it (service_env, whose refusal
     names caller), the run attributes and the public tags: the owner runs in the sandbox under
-    block-network, without the sandbox exits, but for the one exception service_test_tags names.
-    test_tags comes first, so a target tagged with an exit keeps its external
-    (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused
-    (docker_images_check): block-network's namespace of its own cannot reach Docker.
+    block-network, without the sandbox exits (service_test_tags). test_tags comes first, so a target
+    tagged with an exit keeps its external (bazel/go/services.bzl's service_test_tags says why). A
+    requires-docker owner is refused (docker_images_check): block-network's namespace of its own
+    cannot reach Docker.
+
+    An owner outside_sandbox, whose runner reads what no sandbox holds (dispatch_build_test's that
+    prepares a build from the checkout's git history with the host's go), keeps the tags test_tags
+    gives the target, its sandbox exits and external among them, and takes no block-network. As an
+    external test does, it inherits the job's PATH; it inherits none of the job's server URLs, since
+    it starts its own. svcinit starts them on the host's loopback and holds each port it assigned
+    until the server binds it (bazel/go/services.bzl's SANDBOX_EXITS).
     """
     docker_images_check(caller, tags, [], services)
     given = service_env(caller, services, env)
     data = {native.package_relative_label(label): label for label in service_data(services, data + [runner])}.values()
-    env_inherit = kwargs.pop("env_inherit", [])
+    env_inherit = list(kwargs.pop("env_inherit", []))
     sh_test(
         name = name + "_inner",
         srcs = [runner],
@@ -442,7 +473,11 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         tags = ["manual", "ci-service-inner"] + inner_tags,
         **kwargs
     )
-    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), [])
+    if outside_sandbox:
+        public_tags = test_tags(tags, cacheable = cacheable)
+        env_inherit += [key for key in ["PATH"] if key not in env_inherit]
+    else:
+        public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
     service_test(

@@ -199,9 +199,9 @@ func rewrite(t *testing.T, name, old, replacement string) {
 }
 
 // A failed test that can read a state no input shows (one that runs outside Bazel's sandbox, by the
-// no-sandbox or local tag or the rule's local = True; one tagged requires-network; one tagged
-// job-service=<service>, a server the job's tests share) keeps its target, so a member whose change
-// reaches it still leaves, but the file is not complete, so no group lands on it.
+// no-sandbox or local tag or the rule's local = True; one tagged requires-network) keeps its
+// target, so a member whose change reaches it still leaves, but the file is not complete, so no
+// group lands on it.
 func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.T) {
 	t.Parallel()
 	rule := func(attributes string) string {
@@ -215,7 +215,6 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
 		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
-		{"a server the job's tests share", rule(`{"name":"tags","stringListValue":["external","requires-network","job-service=postgres_pg_stat"]}`), "job-service=postgres_pg_stat"},
 		{"no rule of the target", `{"type":"RULE","rule":{"name":"//b:b_test","ruleClass":"sh_test"}}` + "\n", "no rule of //a:a_test was read"},
 		{"rules that are no JSON", "not json\n", "the failed targets' rules are not query JSON"},
 		{"no rules", "", "the failed targets' rules are unreadable"},

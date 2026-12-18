@@ -223,15 +223,14 @@ type failedRule struct {
 // undeclaredState names what lets the test fail from a state no input shows, so its failure cannot
 // show that a group whose members reach none of its inputs is not at fault: the tags no-sandbox and
 // local, and local = True, run it outside Bazel's sandbox; requires-network lets it reach the
-// network (bazel/go/services.bzl's SANDBOX_EXITS); job-service=<service> gives it a server the
-// job's tests share (its JOB_SERVICE_TAG).
+// network (bazel/go/services.bzl's SANDBOX_EXITS).
 func (r failedRule) undeclaredState() []string {
 	var found []string
 	if r.local {
 		found = append(found, "local = True")
 	}
 	for _, tag := range r.tags {
-		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || strings.HasPrefix(tag, "job-service=") {
+		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" {
 			found = append(found, tag)
 		}
 	}

@@ -107,9 +107,12 @@ SERVICES = {
 
 # The tags that take a test out of the sandbox or let it reach the network. A target with services
 # runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# and its servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
-# svcinit on Linux still holds each port it assigned until the server binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
+# and its servers answer on its own loopback. The one owner that keeps its exits is
+# dispatch_build_test's that prepares a build from git history (bazel/sh/defs.bzl's
+# service_runner_test, outside_sandbox). Where no linux-sandbox runs (processwrapper-sandbox, or
+# such an owner), svcinit on Linux still holds each port it assigned until the server binds it
+# (bazel/patches' rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or
+# connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
 
 def without(tags, dropped):
@@ -120,10 +123,11 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
-# and Bun macros add them to a test's env_inherit, every one for an external test (EXTERNAL_INHERIT)
-# and those of its job_services for a service owner (job_service_inherit), so a test whose result
-# may be reused reads no job's server.
+# The URLs of the servers a CI job runs. No configuration passes them to every test: the shell and
+# Bun macros add them to the env_inherit of an external test that runs no Go test program
+# (EXTERNAL_INHERIT), so a test whose result may be reused reads no job's server. A Go test takes
+# its servers from its own services, never a job's: no macro gives a Go test target one, and the
+# macros refuse one it names (job_url_refusal).
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -133,24 +137,25 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
-# What an external test inherits from the job besides the variables it names: the job's server
-# URLs, and the job's PATH, which holds every tool the job's steps installed. A test whose result
-# may be reused takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a
-# declared tool's program only as that declared tool (bazel/tools/defs.bzl).
+# What an external test inherits from the job besides the variables it names: the job's PATH, which
+# holds every tool the job's steps installed, and, for a test that runs no Go test program, the
+# job's server URLs. A test whose result may be reused takes neither: under --config=ci its PATH is
+# one constant (.bazelrc), so it runs a declared tool's program only as that declared tool
+# (bazel/tools/defs.bzl).
 EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
 
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
 
-def job_service_urls(job_services):
-    """The variables the services job_services names give a test, which an owner inherits from the job."""
-    return [key for service in job_services for key in SERVICES[service].env]
-
-def job_service_inherit(job_services):
-    """What an owner of job_services inherits from the job: their URLs, and, since such an owner is
-    external, the job's PATH (EXTERNAL_INHERIT)."""
-    return job_service_urls(job_services) + (["PATH"] if job_services else [])
+def job_url_refusal(target, env_inherit):
+    """The refusal of the Go test target `target` (its macro and label) whose env_inherit names one
+    of JOB_URLS, or an empty string. A Go test target is a go_test, its parts and wrappers, a
+    dispatch_build_test, and a harness whose program is a Go test."""
+    named = [key for key in JOB_URLS if key in env_inherit]
+    if not named:
+        return ""
+    return "%s: env_inherit names %s, the URL of a server a CI job runs: a Go test takes its servers from its own services (bazel/go/services.bzl), not a job's" % (target, ", ".join(named))
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -187,35 +192,12 @@ def service_data(services, data):
                 data = data + [label]
     return data
 
-# The prefix of the tag that names each retained job service an owner's service_test reads
-# (job_services), from which go_test_part gives a part the same job_services.
-JOB_SERVICE_TAG = "job-service="
-
-def service_test_tags(tags, job_services):
+def service_test_tags(tags):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
-    which the owner runs without.
+    which the owner runs without, and block-network, so its tests reach nothing but the servers it
+    starts.
 
     A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
-    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
-    no job's server runs under block-network, so its tests reach nothing but the servers it
-    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
-    and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
-    kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
-    if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
-    return kept + ["block-network"]
-
-def job_services_error(target, services, job_services):
-    """The refusal of an invalid mixed-ownership declaration of target (the macro and its label,
-    as service_env names it), or an empty string: job_services needs services of the target's own,
-    and no service is both."""
-    if not job_services:
-        return ""
-    if not services:
-        return "%s: job_services requires non-empty services" % target
-    for service in job_services:
-        if service in services:
-            return "%s: %s is in both services and job_services" % (target, service)
-    return ""
+    not stop such a read: the external test_tags gave the target for it stays."""
+    return without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]

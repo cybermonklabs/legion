@@ -67,8 +67,7 @@ go_test(
 )
 
 # The container rows need the host's Docker socket, so they run outside the sandbox and are not
-# cached. The two URLs are empty, so nothing of the package takes the job's NATS, which an
-# external test inherits where the runner exports it.
+# cached. They start the NATS releases they test, and read no other server.
 go_test_part(
     name = "testnats_container_test",
     of = "testnats_test",
@@ -79,8 +78,6 @@ go_test_part(
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
     env = {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
     },
     env_inherit = [],
     services = [],
