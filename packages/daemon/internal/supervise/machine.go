@@ -4283,15 +4283,8 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamAnswered:
-<<<<<<< ours
-		// A registration reaches the machine on its HTTP request, and the operator's suspend and
-		// resume on theirs, not behind the stream's queue. So an answer of a launch whose session
-||||||| base
-		// A registration reaches the machine on its HTTP request, and the operator's suspend and
-=======
 		// A registration reaches the machine on its HTTP request, and the operator's stop and
 		// retry on theirs, not behind the stream's queue. So an answer of a launch whose session
->>>>>>> theirs
 		// the claim has left can arrive after a fresh session registered, and would name a model
 		// that never served that session; and an answer of an earlier launch of the claim's own
 		// session can arrive after a resume moved the generation on, and is that session's answer
@@ -4338,26 +4331,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-<<<<<<< ours
 		// The send's request is read here, fenced out or not: a late refusal naming it names a
 		// send whose outcome is known, not the send in flight (Machine.prompts).
 		m.notePrompt(ev.DeliveryID, ev.Request, false)
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, ev.send, false)
-||||||| base
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, false)
-=======
 		m.keepCarried(ctx, ev)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.send, false)
->>>>>>> theirs
 	case PromptRefused:
-<<<<<<< ours
 		m.notePrompt(ev.DeliveryID, ev.Request, false)
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, ev.send, errors.Is(ev.Err, errSendAnswered))
-||||||| base
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, errors.Is(ev.Err, errSendAnswered))
-=======
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
->>>>>>> theirs
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4450,7 +4431,6 @@ func timesADelivery(kind TimerKind) bool {
 // claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
 //
-<<<<<<< ours
 // So is the outcome of a send this machine no longer holds that wrote no prompt because an answer
 // reached it first (unsent, errSendAnswered), whatever the row holds: a rebuild forgot the send
 // (giveBackHeld) when the answer's decision met a refused claim write, and the row it read holds
@@ -4462,27 +4442,7 @@ func timesADelivery(kind TimerKind) bool {
 // forgotten send's outcome from a newer send's of the same task: an outcome of another attempt
 // than the machine's latest send (send, else lastSend once that send's outcome cleared it) is
 // stale (fence=send), even after the latest send's own outcome.
-//
-// An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
-// whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, send *sending, unsent bool) (bool, error) {
-||||||| base
-// So is the outcome of a send this machine no longer holds that wrote no prompt because an answer
-// reached it first (unsent, errSendAnswered), whatever the row holds: a rebuild forgot the send
-// (giveBackHeld) when the answer's decision met a refused claim write, and the row it read holds
-// no result of that answer. No prompt went out, so the outcome is no transport loss (refused) and
-// nothing of the task follows from it; it is dropped as stale, and the task stays as the rebuild
-// left it. For a send the machine holds, the answer's own mark says as much (sending.resulted).
-//
-// An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
-// whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, unsent bool) (bool, error) {
-=======
-// An outcome of a send forgotten by a rebuild is also moot if no prompt was written because an
-// answer reached it first (errSendAnswered). It is not a transport loss. The send pointer tells a
-// forgotten send from a newer send of the same stable delivery id and generation.
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending, unsent bool) (bool, error) {
->>>>>>> theirs
 	current := m.send
 	if current == nil {
 		current = m.lastSend

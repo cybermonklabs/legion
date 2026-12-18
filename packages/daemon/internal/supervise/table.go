@@ -167,52 +167,22 @@ type StreamLateRefusal struct {
 // pending id (creditNews), read where the acknowledgement is decided (acked): the fence passes
 // only an acknowledgement of the pending id (fenceOutcome), and the shim answers every prompt of
 // that id after the first from its record.
-<<<<<<< ours
-// Started is what the runtime answered when this send started the working copy at its branch
-// first (Delivery.StartAt), nil for a send that started nothing; the fence keeps it on the pending
-// delivery (keepStarted). send is the attempt that posted it: a task keeps its delivery id across
-// its sends, so only the attempt tells a forgotten send's outcome from a newer one's (fenceOutcome).
-// Request is the request id the prompt went out under (runtime.Conn.Prompt), which a late refusal
-// of this prompt names (Machine.prompts).
-||||||| base
-=======
 // CarriedStart is whether the prompt carried the command that starts the working copy at the
-// issue's branch (keepCarried).
->>>>>>> theirs
+// issue's branch (keepCarried). send is the attempt that posted it: a task keeps its delivery id
+// across its sends, so only the attempt tells a forgotten send's outcome from a newer one's
+// (fenceOutcome). Request is the request id the prompt went out under (runtime.Conn.Prompt), which
+// a late refusal of this prompt names (Machine.prompts).
 type PromptAcked struct {
-<<<<<<< ours
-	Claim      claim.Token
-	Generation uint64
-	DeliveryID string
-	Request    string
-	Started    *runtime.StartedAt
-	send       *sending
-||||||| base
-	Claim      claim.Token
-	Generation uint64
-	DeliveryID string
-	Started    *runtime.StartedAt
-=======
 	Claim        claim.Token
 	Generation   uint64
 	DeliveryID   string
+	Request      string
 	CarriedStart bool
 	send         *sending
->>>>>>> theirs
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
-<<<<<<< ours
-// goroutine. Started, Request and send are as on PromptAcked: a send that started the working copy
-// and then failed its adoption or its prompt has still moved the working copy, so the next send
-// does not move it again and still says it moved.
-||||||| base
-// goroutine. Started is as on PromptAcked: a send that started the working copy and then failed
-// its adoption or its prompt has still moved the working copy, so the next send does not move it
-// again and still says it moved.
-=======
-// goroutine.
->>>>>>> theirs
+// goroutine. Request and send are as on PromptAcked.
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
@@ -2107,41 +2077,15 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // alone, as for every other prompt — the claim and the delivery together where it takes the
 // session's agent (recordSessionAgent).
 //
-<<<<<<< ours
 // It does record the prompt outstanding (awaitResult), and the copy the task's confirmation
 // credits (copyTurnNews, turnNews): the one rule's news (creditNews), the news every prompt of the
 // task's id written to this process carried, since the shim answers every prompt of an id after
 // the first from its record, and none where two of them differed. The acknowledgement is the one
-// word that the send's adoption of the working copy and its identity mint went through and that
-// the agent took the prompt, so a send refused at either, or answered busy, records none, and a
-// task no prompt of which was acknowledged stays one the question a restart leaves never takes a
-// turn of the agent's own for (unsentNews). The copy is written with the delivery, so a restart
-// reads what the prompt it may find running carried (Delivery.ShimRecord, restoredShimCopy).
-||||||| base
-// It does record what the prompt carried of news of the approved design, the pending delivery's
-// own news (PromptAcked says why that is the prompt's), with the prompt (awaitResult), and as the
-// copy the task's confirmation credits (copyTurnNews): the news of the first prompt still
-// outstanding, whose turn is the session's next (turnNews). The acknowledgement is the one word that
-// the send's adoption of the working copy and its identity mint went through and that the agent
-// took the prompt, so a send refused at either, or answered busy, records none, and a task no
-// prompt of which was acknowledged stays one the question a restart leaves never takes a turn of
-// the agent's own for (unsentNews). The copy is written with the delivery, so a restart reads what
-// the prompt it may find running carried. An acknowledgement the shim gave from its own record, for
-// a send under an id it already carried (shimwire's Dedupe), is of the same news as the send it
-// forwarded, since every send under one id carries the same news.
-=======
-// It does record what the prompt carried of news of the approved design, the pending delivery's
-// own news (PromptAcked says why that is the prompt's), with the prompt (awaitResult), and as the
-// copy the task's confirmation credits (copyTurnNews): the news of the first prompt still
-// outstanding, whose turn is the session's next (turnNews). The acknowledgement is the one word that
-// the agent took the prompt, so a send that failed before it, or that the agent answered busy,
-// records none, and a task no prompt of which was acknowledged stays one the question a restart
-// leaves never takes a turn of
-// the agent's own for (unsentNews). The copy is written with the delivery, so a restart reads what
-// the prompt it may find running carried. An acknowledgement the shim gave from its own record, for
-// a send under an id it already carried (shimwire's Dedupe), is of the same news as the send it
-// forwarded, since every send under one id carries the same news.
->>>>>>> theirs
+// word that the agent took the prompt, so a send that failed before it, or that the agent answered
+// busy, records none, and a task no prompt of which was acknowledged stays one the question a
+// restart leaves never takes a turn of the agent's own for (unsentNews). The copy is written with
+// the delivery, so a restart reads what the prompt it may find running carried
+// (Delivery.ShimRecord, restoredShimCopy).
 //
 // An acknowledgement whose prompt's result was already handled is dropped by fenceOutcome, which
 // sees the result's sending record marked answered before acked and takeAck run. One of a task a
@@ -2260,29 +2204,11 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
-<<<<<<< ours
-// (runtime.ErrPromptRefused), the shim refused to adopt the working copy ahead of it
-// (runtime.ErrAdoptRefused), or the transport lost the send. Either way a turn that confirmed the
-// send meanwhile was not this send's, and the delivery keeps its id — the shim drops a refused
-// delivery's record, so the next send of it is a real prompt, and the shim answers a lost one it
-// did see without a second turn. The confirmation goes with it unless
-||||||| base
-// (runtime.ErrPromptRefused), the shim refused to adopt the working copy ahead of it
-// (runtime.ErrAdoptRefused), or the transport lost the send. Either way a turn that confirmed the
-// send meanwhile was not this send's, and the delivery keeps its id — the shim drops a refused
-// delivery's record, and answers a lost one it did see without a second turn. The confirmation
-// goes with it unless another prompt of the task is still outstanding (Machine.outstanding): the
-// pinned Oh My Pi refuses this send because it is preparing or running that prompt's turn, the
-// very turn whose start, with this send in flight, confirmed the task, so it stays the task's.
-// a refused delivery's record, and so does this machine's copy of it (Machine.shimCopy), and the
-// shim answers a lost one it did see without a second turn. The confirmation goes with it unless
-=======
 // (runtime.ErrPromptRefused), the daemon's store could not read the issue's mark ahead of it
 // (runtime.ErrBranchStartMarkUnavailable), or the transport lost the send. Either way a turn that
 // confirmed the send meanwhile was not this send's, and the delivery keeps its id — the shim drops
-// a refused delivery's record, and so does this machine's copy of it (Machine.shimCopy), and the
-// shim answers a lost one it did see without a second turn. The confirmation goes with it unless
->>>>>>> theirs
+// a refused delivery's record, so the next send of it is a real prompt, and the shim answers a lost
+// one it did see without a second turn. The confirmation goes with it unless
 // another prompt of the task is still outstanding (Machine.outstanding): the pinned Oh My Pi
 // refuses this send because it is preparing or running that prompt's turn, the very turn whose
 // start, with this send in flight, confirmed the task, so it stays the task's.

@@ -72,16 +72,8 @@ type RetroRun uint64
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
 // that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
 // the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and the
-<<<<<<< ours
-// delivery keeps that id for as long as it waits. Two readers ask it: the send, which drops the task
-// once its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end
-// of a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
-||||||| base
-=======
 // delivery keeps that id for as long as it waits. The send drops the task once its tree takes
 // such a wake no more (sendPending, Deps.RetroWakeHolds).
->>>>>>> theirs
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
@@ -1503,32 +1495,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-<<<<<<< ours
-	// The roles of an issue can share a working copy, so a phase task that adopts its task's
-	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld).
-	//
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
-	// held the same way, whatever adopts answers: the start moves that working copy too, and
-	// the branch moved whether or not this daemon mints the role's identity.
-	if m.adopts(*p, commits) || p.StartAt.owed() {
-		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
-		if err != nil || held {
-			return err
-		}
-	}
-||||||| base
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
-	// the branch moved whether or not this daemon mints the role's identity.
-		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
-		if err != nil || held {
-			return err
-		}
-	}
-=======
->>>>>>> theirs
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
 	// wires no answer to RootHears is still written from the record first (currentRootTask), since
 	// the text it was queued with holds no resume, only the news its start carries or nothing at
@@ -2490,45 +2456,10 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // task whose acknowledged prompt carried the command carries it at every later send
 // (StartAt.Carried) and reads no mark.
 //
-<<<<<<< ours
-// The issue's mark that its generation's start ran (Deps.BranchStarted, Deps.MarkBranchStarted)
-// brackets the start. A send that still owes its start reads the mark first and, where it stands at
-// the task's generation, starts nothing and sends the task without the start's sentences: another
-// task of the generation started the working copy, and a worker may have worked in it since. A send
-// whose task's start ran, here or at an earlier send (StartAt.Started), writes the mark next,
-// before the adoption and the prompt, so the mark stands before any worker of the generation begins
-// its task's turn. A read or a write that failed sends nothing and adopts nothing either: the
-// outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), which keeps a start this
-// send ran, and the next send reads or writes again.
-//
-// The send's start, its adoption and its prompt run in that order outside the lock, after
-// sendPending's holds were read, and the adoption alone can take hundreds of milliseconds. An
-// answer of an earlier prompt of the task can make the send moot in that time (sending.resulted):
-// a result reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon
-// matched to no prompt — confirms the task and, in an idle claim, retires it. So the send asks
-// once more just before its prompt is written (answeredBeforePrompt), and one an answer reached
-// writes none; its outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not
-// the machine still holds the send.
-||||||| base
-// The issue's mark that its generation's start ran (Deps.BranchStarted, Deps.MarkBranchStarted)
-// brackets the start. A send that still owes its start reads the mark first and, where it stands at
-// the task's generation, starts nothing and sends the task without the start's sentences: another
-// task of the generation started the working copy, and a worker may have worked in it since. A send
-// whose task's start ran, here or at an earlier send (StartAt.Started), writes the mark next,
-// before the adoption and the prompt, so the mark stands before any worker of the generation begins
-// its task's turn. A read or a write that failed sends nothing and adopts nothing either: the
-// outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), which keeps a start this
-// send ran, and the next send reads or writes again.
 // The issue's mark is read outside the lock before the prompt is written. An answer of an earlier
 // send can make this send moot while the read is in flight (sending.resulted). The send checks
 // again before writing its prompt (answeredBeforePrompt); its unsent outcome is fenced out even
 // if a rebuild has forgotten the send (fenceOutcome).
-=======
-// The issue's mark is read outside the lock before the prompt is written. An answer of an earlier
-// send can make this send moot while the read is in flight (sending.resulted). The send checks
-// again before writing its prompt (answeredBeforePrompt); its unsent outcome is fenced out even
-// if a rebuild has forgotten the send (fenceOutcome).
->>>>>>> theirs
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it). The id carries every rendering of the task
@@ -2555,18 +2486,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-<<<<<<< ours
-	// A phase task's prompt puts the agent to work in its task's working copy, which its send
-	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
-	at, _ := d.phaseCopy(m.claim.Issue)
-	if at != "" && at != m.agentCopy {
-		m.agentCopy = ""
-	}
-	send := &sending{id: d.ID, generation: generation, copy: at}
-||||||| base
-=======
 	send := &sending{id: d.ID, generation: generation}
->>>>>>> theirs
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
@@ -2578,20 +2498,12 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		// its outcome's decision share one fresh context, one after another.
 		working := m.worker()
 		var err error
-<<<<<<< ours
 		var request string
-		var started *runtime.StartedAt
-		if starting {
-||||||| base
-		var started *runtime.StartedAt
-		if starting {
-=======
 		starts := false
 		switch {
 		case d.StartAt.Carried:
 			prompt = workingCopyLine(d, true) + prompt
 		case d.StartAt.Set():
->>>>>>> theirs
 			var marked bool
 			if marked, err = m.branchStarted(working, holder, d); err == nil && !marked {
 				starts = true
@@ -2606,9 +2518,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 			request, err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Started: started, send: send}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, CarriedStart: starts, send: send}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, Started: started, send: send}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, send: send}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
@@ -2938,17 +2850,9 @@ const (
 //   - Otherwise, while a send of the pending task is in flight and no answer has made it moot
 //     (sendUnanswered), the turn is that send's (turnBySend; the INFRA-264 race, where the
 //     prompt's own turn starts before its acknowledgement), and its confirmation credits what that
-<<<<<<< ours
 //     send carried to the agent, the copy of the shim's record of the pending id (creditNews). A
-//     turn of another input's that starts while the send is still adopting the working copy or
-//     minting its identity is taken the same way, and the send's own outcome takes it back with
-||||||| base
-//     send carried to the agent, the copy of the shim's record of the pending id (promptCopy). A
-=======
-//     send carried to the agent, the copy of the shim's record of the pending id (promptCopy). A
 //     turn of another input's that starts while the send still reads the issue's mark of its
 //     start at the branch is taken the same way, and the send's own outcome takes it back with
->>>>>>> theirs
 //     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
 //     result that ran no turn, a let-go while the send or its prompt is outstanding
 //     (untellInFlight), and, after a build from the store forgot the send, the bound that ends the
