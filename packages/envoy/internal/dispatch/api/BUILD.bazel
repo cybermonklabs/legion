@@ -1493,6 +1493,7 @@ go_test(
         "meaning_vectors_fill_test.go",
         "meaning_vectors_indexes_test.go",
         "meaning_vectors_owner_repair_test.go",
+        "merge_bot_chain_departures_test.go",
         "merge_bot_groups_test.go",
         "merge_bot_journal_test.go",
         "merge_bot_rank_test.go",
