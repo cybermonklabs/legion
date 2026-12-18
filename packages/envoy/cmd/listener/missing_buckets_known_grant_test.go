@@ -122,8 +122,10 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 // server refuses it no read. A wait that reads that bucket even once fails this test: the server
 // refuses the read (1 here). So does a wait that waits a refused read out for its whole
 // ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
-// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
-// (v1OpenWithoutTheBucket).
+// listening: the wait's 2 s bound below fails it.
+// TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet fails a start whose known-session
+// lookup waits the client's request wait in place of the store's open wait, not one that waits a
+// ten-second bound of the bus's own.
 func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)

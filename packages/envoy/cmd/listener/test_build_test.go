@@ -38,12 +38,16 @@ func silentCutListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
-// shortGrantBackoffListenerBinary builds the listener with promptListenerBuildFlags and
-// a 100 ms wait after a copied bucket's grant refusal. The test waits for the bucket to open,
-// not for a span of time.
-func shortGrantBackoffListenerBinary(t testing.TB) string {
+// shortGrantHeldRequestWaitListenerBinary builds the listener with promptListenerBuildFlags, a
+// 100 ms wait after a copied bucket's grant refusal (copiedBucketNoGrantBackoffBuild), and
+// sendRequestBudgetBuild at processStoreRequestWait, whose scaled request wait
+// (listenerRequestWaitOptions) every bus client takes. It leaves storeRequestWaitBuild unset. A
+// known-session store's open wait is its own, so a start whose denied bucket lookup waits that
+// open wait opens /v1, and one whose lookup waits a bus request wait does not before the test
+// binary's deadline. The test waits for the bucket to open, not for a span of time.
+func shortGrantHeldRequestWaitListenerBinary(t testing.TB) string {
 	t.Helper()
-	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms")
+	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms -X main.sendRequestBudgetBuild="+processStoreRequestWait.String())
 }
 
 // shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
