@@ -104,7 +104,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 }
 
 // TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket's checks,
-// once a second at production's CredentialCheck, resolve its person from memory and read the
+// once a second at production's CredentialCheck, resolve its person at each check and read the
 // project only once each roomReadInterval (paceRoomReads). The listed person is taken off the
 // private project's list right after the upgrade: the socket stays open through every check
 // before roomReadInterval has passed, where a read of the project would have closed it, and closes

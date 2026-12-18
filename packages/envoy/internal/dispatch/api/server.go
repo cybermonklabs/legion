@@ -979,8 +979,8 @@ type Background struct {
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// TimeAuth wraps a handler mounted beside the API route table that resolves a caller (the
-	// /auth routes that resolve one, and the GitHub proxy) so each request carries an
-	// authentication-time accumulator observed once the handler
+	// /auth routes that resolve one, the RUM forward and the GitHub proxy) so each request carries
+	// an authentication-time accumulator observed once the handler
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc

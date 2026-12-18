@@ -699,7 +699,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     cookie, of a newer generation than the old cookie's entry, reads through, and the issuer
 //     refuses its refresh, which ends the sign-in. The old cookie is then refused here, where its
 //     entry would otherwise have served it.
-//   - A sign-in under another Google account (GET /auth/callback: PgPeopleStore.SignInSubject),
+//   - A sign-in under another Google account (GET /auth/callback: PgPeopleStore.signIn),
 //     which ends every session of the address.
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
