@@ -15,17 +15,26 @@ import (
 )
 
 // windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
-// writersOnly:true, without each review of an account in readers; without it, whole.
+// writersOnly:true, without each review of an account in readers; without it, whole. Each review's
+// author carries its account type (__typename) only where query asks for it, as GitHub answers a
+// selection, so a read that stops asking for the type reads none.
 func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any {
-	if !strings.Contains(query, "writersOnly:true") {
-		return nodes
+	writersOnly, typed := strings.Contains(query, "writersOnly:true"), strings.Contains(query, "__typename")
+	if nodes == nil && !writersOnly {
+		return nil
 	}
 	kept := []any{}
 	for _, node := range nodes {
 		review, _ := node.(map[string]any)
 		author, _ := review["author"].(map[string]any)
-		if login, _ := author["login"].(string); readers[login] {
+		if login, _ := author["login"].(string); writersOnly && readers[login] {
 			continue
+		}
+		if _, held := author["__typename"]; held && !typed {
+			review, author = maps.Clone(review), maps.Clone(author)
+			delete(author, "__typename")
+			review["author"] = author
+			node = review
 		}
 		kept = append(kept, node)
 	}

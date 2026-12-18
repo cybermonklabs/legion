@@ -18,8 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"pod's or a Google account's, and a Legion daemon's own token (legion-status) are 403 HEAD_APPROVAL_SESSION_ORIGIN " +
 			"before GitHub is read; a person's sign-in or machine login, an entry naming a person (a role pod's) and an account " +
 			"entry naming no person and no project approve. The broker's answer names no entry, so any other token of an entry " +
-			"naming a person and a project approves as a role pod's does, today four entries with a fixed session that no person " +
-			"or role pod starts (two scheduled jobs', two run-hold pods'). Dispatch then reads the pull request from " +
+			"naming a person and a project approves as a role pod's does. Dispatch then reads the pull request from " +
 			"GitHub now: a head that is not its current head is 409 HEAD_NOT_CURRENT, and an approval of an earlier head does not " +
 			"carry; a pull request whose commits GitHub listed in part (it lists at most 250), whose commit list ends at another " +
 			"commit than the head it answered, or whose commits' Omp-Session " +

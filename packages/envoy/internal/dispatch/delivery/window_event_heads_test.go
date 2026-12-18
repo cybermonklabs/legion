@@ -166,8 +166,9 @@ func TestTheReconcileRevokesTheWriteAccessOfAnEventApproval(t *testing.T) {
 // A review event from an account that cannot write to the repository (a drive-by approval on a
 // public repository) is kept with its event head after the writers-only read that leaves it out:
 // write_access false, that read recorded, the pull request's reviews read, and no approval counted.
-// Negative control: before the read, the window reads #7's reviews as unread, since no writers-only
-// read has answered mallory's approval yet.
+// A later pass and refresh read #7 from GitHub no more: an answered approval is no unconfirmed one
+// (unconfirmedReview). Negative control: before the read, the window reads #7's reviews as unread,
+// since no writers-only read has answered mallory's approval yet.
 func TestANonWritersEventApprovalIsKeptAndCountsForNothing(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -194,6 +195,23 @@ func TestANonWritersEventApprovalIsKeptAndCountsForNothing(t *testing.T) {
 	}
 	if windowReadsReviewsUnread(t, r, 7) {
 		t.Fatalf("#7's reviews read as unread after the writers-only read, want them read")
+	}
+	fake.mu.Lock()
+	answering := fake.directReads
+	fake.mu.Unlock()
+	if answering != 1 {
+		t.Fatalf("the pass read #7 directly %d times, want once: the writers-only read that answers mallory", answering)
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.directReads != answering {
+		t.Fatalf("a later refresh and pass read #7 directly %d more times, want none: mallory's approval was answered", fake.directReads-answering)
 	}
 }
 
