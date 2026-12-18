@@ -1594,7 +1594,10 @@ async function stopDuringG(
 ): Promise<void> {
   const { session, view, f } = owed;
   const g = await framePastOwed(ctx, owed, part, facts, `${part} row G, past the owed F`, plan);
-  if (plan.kind === "hold")
+  const holds =
+    plan.kind === "hold" ||
+    ((plan.kind === "tool" || plan.kind === "agent") && plan.next?.kind === "hold");
+  if (holds)
     await waitFor("the stand-in to hold G's answer", () => ctx.provider.holding(g.token), 90_000);
   await during?.();
   await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
@@ -1725,32 +1728,44 @@ async function owedPart(ctx: RowContext, variant: OwedVariant, facts: Rec): Prom
         return;
       }
       case "subagent": {
+        // On 2.1.310 and 2.1.311 the Agent tool runs the subagent in the background and answers
+        // at once, so G's answer after it is held to keep G's turn open; the subagent's own
+        // request is answered, so it ends and its rows reach its file.
         const child = token("CHILD");
-        ctx.provider.plan(child, { kind: "hold" });
+        ctx.provider.plan(child, { kind: "text" });
         await stopDuringG(
           ctx,
           owed,
           part,
           facts,
-          { kind: "agent", prompt: `Subagent work: reply with ${child}.` },
+          { kind: "agent", prompt: `Subagent work: reply with ${child}.`, next: { kind: "hold" } },
           async () => {
             await waitFor(
-              "the subagent's request at the stand-in",
-              () => ctx.provider.holding(child),
+              "the stand-in to answer the subagent",
+              () =>
+                ctx.provider.carrying(child).some((request) => request.answeredAt !== undefined),
               90_000
-            );
-            const files = subagentFiles(owed.session);
+            ).catch(() => undefined);
+            const files = await waitFor(
+              "the subagent's rows in a subagent file",
+              () => {
+                const found = subagentFiles(owed.session).filter((file) => file.bytes > 0);
+                return found.length > 0 ? found : undefined;
+              },
+              60_000,
+              500
+            ).catch(() => []);
             facts.subagentFiles = files;
             check(
               files.length > 0,
               `${part}: G's turn starts a subagent, whose rows are in a subagent file, before the reads return`,
               {
                 files,
+                childRequests: ctx.provider.carrying(child).length,
               }
             );
           }
         );
-        ctx.provider.release(child);
         await readsReturnAndWithdraw(ctx, owed, part, facts);
         return;
       }
@@ -1860,36 +1875,43 @@ async function stopWhileRecording(
 async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Rec): Promise<void> {
   const { session, view, f } = owed;
   const g = token("G");
-  const steps = 60;
+  // The shim reads only the bridge's own frames, and each step's frame (tool_execution_start)
+  // carries the step's command: a 4 KiB comment in each fills a 64 KiB pipe in about 16 steps,
+  // and puts framesHighWater (64) frames in the bridge's queue some 32 steps later.
+  const steps = 100;
+  const pad = "x".repeat(4096);
   let plan: Plan = { kind: "text" };
-  for (let step = steps; step > 1; step--)
-    plan = { kind: "tool", command: `true # ${g} step ${step}`, next: plan };
-  plan = {
-    kind: "tool",
-    command: `head -c 70000 /dev/zero | tr '\\0' x; echo # ${g} step 1`,
-    next: plan,
-  };
+  for (let step = steps; step > 0; step--)
+    plan = { kind: "tool", command: `true # ${g} step ${step} ${pad}`, next: plan };
   ctx.provider.plan(g, plan);
+  const results = () =>
+    ctx.provider.requests.filter(
+      (request) => request.main && request.toolResult && (request.context[g] ?? 0) > 0
+    ).length;
   session.pauseShim();
   let pressed: Promise<StopPress>;
   try {
     await sendPastOwed(owed, part, facts, `${part} row G, a long turn of tool calls`, g);
     const behind = await waitFor(
       "the shim to fall behind the bridge's frames",
-      () => session.lines(/the shim has \d+ frames unread/)[0],
-      180_000,
+      () => session.lines(/the shim has \d+ frames unread/, owed.restartedAt)[0],
+      120_000,
       100
     ).catch(() => undefined);
     await waitFor(
       "the stand-in to answer G's last request",
-      () =>
-        ctx.provider.requests.filter(
-          (request) => request.main && request.toolResult && (request.context[g] ?? 0) > 0
-        ).length >= steps,
-      300_000,
+      () => results() >= steps,
+      120_000,
       200
     ).catch(() => undefined);
     await sleep(3_000);
+    const offered = await view.stopOffered();
+    Object.assign(facts, { behind: behind?.line, results: results(), offered });
+    check(
+      behind !== undefined && offered,
+      `${part}: the shim falls behind the bridge's frames, so Claude Code's output waits unread, and the view still offers Stop in G's turn`,
+      { behind: behind?.line, results: results(), offered }
+    );
     pressed = view.stop();
     const deferred = await waitFor(
       "the Stop to wait for Claude Code's output",
@@ -1897,7 +1919,7 @@ async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Re
       10_000,
       50
     ).catch(() => undefined);
-    Object.assign(facts, { behind: behind?.line, deferred: deferred?.line });
+    facts.deferred = deferred?.line;
   } finally {
     session.resumeShim();
   }

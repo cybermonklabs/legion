@@ -16,7 +16,8 @@ export type Plan =
   | { kind: "hold"; after?: Plan }
   // A tool call: Bash running `command`, with `description`; the request that carries its result
   // gets `next` where given, else "OK <token>". A `next` that is a tool call or a subagent with a
-  // `next` of its own goes on so, one result at a time.
+  // `next` of its own goes on so, one result at a time; a `next` that holds is held under the
+  // turn's token, which releases it.
   | { kind: "tool"; command: string; background?: boolean; description?: string; next?: Plan }
   // A subagent: Claude Code's Agent tool (Task where the request names no Agent tool), its child
   // given `prompt`, whose own request is answered from the plan of a token the prompt carries;
@@ -205,14 +206,15 @@ export class Provider {
         this.nexts.set(next, plan.next);
     }
     record.plan = plan.kind;
-    if (plan.kind === "hold" && planned !== undefined) {
+    const holder = planned ?? next;
+    if (plan.kind === "hold" && holder !== undefined) {
       const hold = Promise.withResolvers<void>();
-      this.holds.set(planned, hold);
-      this.held.add(planned);
-      this.write({ kind: "held", seq: record.seq, token: planned });
+      this.holds.set(holder, hold);
+      this.held.add(holder);
+      this.write({ kind: "held", seq: record.seq, token: holder });
       await hold.promise;
-      this.held.delete(planned);
-      this.write({ kind: "released", seq: record.seq, token: planned });
+      this.held.delete(holder);
+      this.write({ kind: "released", seq: record.seq, token: holder });
       plan = plan.after ?? { kind: "text" };
     }
     // A stalled answer starts at once and finishes when the row releases its token.
