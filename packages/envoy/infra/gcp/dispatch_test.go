@@ -989,6 +989,8 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
 		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
 		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},
+		{"a lowercase seed as the database's name", "databaseName", func(a *gcp.DispatchArgs) { a.DatabaseName = pulumi.StringRef(lower) }},
+		{"a lowercase seed inside the login's name", "databaseUser", func(a *gcp.DispatchArgs) { a.DatabaseUser = pulumi.StringRef("dispatch_" + lower) }},
 		{"a seed in rbacSecurityGroup", "rbacSecurityGroup", func(a *gcp.DispatchArgs) {
 			a.RbacSecurityGroup = pulumi.StringRef("gke-security-groups@" + lower + ".example.com")
 		}},
@@ -1051,6 +1053,11 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
 				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
 			}}
+		}},
+		{"a lowercase seed inside the existing network's self link", "existingNetwork", func(a *gcp.DispatchArgs) {
+			a.ExistingCluster = exampleExistingCluster()
+			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
+			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

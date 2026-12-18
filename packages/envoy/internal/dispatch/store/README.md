@@ -331,22 +331,47 @@ For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the tabl
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
 
-**BM25 word counts.**
-`search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
-The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read that scores from text.
-A check (`search_items_bm25_counts_elements`) refuses a NULL vector or length and a row with fewer lengths than vectors or more.
-Two AFTER triggers on `search_items` write the table: an insert of a long text writes its counts, and an update that changes the text replaces them, or deletes them where the new text is at or below the threshold.
-An upsert that leaves the row as it was fires neither, so a text is tokenized once when it is written and once each time it changes, and never by an unchanged write.
-Any other writer of `search_items`, an older binary's worker included, fires them the same way.
-The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
-It walks `search_items` in key order from the cursor in `search_items_bm25_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
-It reads each item it writes `FOR SHARE`, so a writer that holds no search items lock and changes the text meanwhile either commits first, and its text is the one the fill tokenizes, or waits for the fill's commit, and its trigger then replaces the fill's counts.
-A fill already finished costs one read of its record, takes no lease and writes no line.
-The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale.
-Search still scores candidates from their original text.
+**The bm25 indexes' configuration.**
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
+Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
+
+## Repacking search_items after a bm25 index build
+
+pg_textsearch 1.5.1, the version Cloud SQL offers, has a defect, written up for the pg_textsearch project as "Multi-term scores leave out a term after a merge when the index was built over HOT-updated rows".
+A build of a bm25 index reads the heap and records each HOT-updated row under its chain's root.
+Where a root's line pointer comes after the row's live version on its page, the index's documents are out of CTID order.
+A later segment merge assumes that order and writes some posting lists out of document order, and the multi-word scorer then leaves a query word out of those rows' scores.
+Single-word scores stay right, and so do the scores a search computes from text.
+An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
+A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
+
+So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+
+Before it:
+
+- No other build on `search_items` runs, nor any other large rewrite of the database, and no deploy that changes `search_items` runs until the repack ends: pg_repack 1.5.2 holds only `ACCESS SHARE` between its two locks, so DDL can run beside it.
+- Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
+- The login is a member of `cloudsqlsuperuser` and of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`).
+- No index on `search_items` is `INVALID`: pg_repack refuses such a table. Let `api.RunSearchIndexBuild` finish its build, or drop the leftover.
+- The client is the extension's version: pg_repack refuses a client and a library that differ.
+
+The command, from a host that reaches the instance, after `create extension if not exists pg_repack` as that login:
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0 -c idle_in_transaction_session_timeout=0' \
+pg_repack --host=<instance> --username=<login> --dbname=<database> --no-superuser-check \
+  --table=public.search_items --wait-timeout=10 --no-kill-backend --echo
+```
+
+`max_parallel_maintenance_workers=0` keeps the builds serial: pg_textsearch 1.5.1's parallel build has defects of its own with HOT chains and with partial indexes.
+pg_repack holds `ACCESS EXCLUSIVE` on `search_items` twice, briefly, to add its log trigger and to swap the tables, and `ACCESS SHARE` in between, so searches and writes go on; it replays the writes made meanwhile before the swap.
+`--no-kill-backend` has it give up, having changed nothing, where it cannot take that lock within 10 s, rather than cancel the queries that hold it.
+It takes about as long as building every search index (above) plus the copy.
+Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
+`drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
+After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
 
 ## Meaning vectors
 
