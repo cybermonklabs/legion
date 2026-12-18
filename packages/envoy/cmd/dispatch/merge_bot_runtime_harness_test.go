@@ -74,6 +74,17 @@ type runtimePull struct {
 	Head, BaseRef string
 	Files         []string
 }
+
+// runtimePullFile is the one file pull request number edits, which the base commit adds:
+// pkg/one.go, pkg/two.go and pkg/three.go for the first three, which the staging scenarios name,
+// and pkg/p<number>.go for each later one.
+func runtimePullFile(number int) string {
+	if number <= 3 {
+		return []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"}[number-1]
+	}
+	return fmt.Sprintf("pkg/p%d.go", number)
+}
+
 type runtimeQueueEntry struct {
 	Number      int
 	Head, Group string
@@ -108,9 +119,8 @@ type runtimeScenario struct {
 	MissingPrivate            int
 	Stacked                   bool
 	DispatchCI                bool // dispatch CI mode for a scenario whose name does not say it
-	// Pulls is how many pull requests the scenario opens, 3 where it is 0: the first three edit
-	// pkg/one.go, pkg/two.go and pkg/three.go, and each later one pkg/p<number>.go, which the
-	// base commit adds for it.
+	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
+	// its own (runtimePullFile).
 	Pulls int
 	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
 	OneIssue bool
@@ -272,17 +282,15 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
 		t.Fatal(err)
 	}
-	baseFiles := map[string]string{"pkg/one.go": "one\n", "pkg/two.go": "two\n", "pkg/three.go": "three\n", "pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
-	for number := 4; number <= pulls; number++ {
-		baseFiles[fmt.Sprintf("pkg/p%d.go", number)] = fmt.Sprintf("p%d\n", number)
+	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
+	for number := 1; number <= pulls; number++ {
+		file := runtimePullFile(number)
+		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i := range pulls {
-		file := fmt.Sprintf("pkg/p%d.go", i+1)
-		if i < 3 {
-			file = []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"}[i]
-		}
+		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, "feature-1"
