@@ -171,7 +171,7 @@ theorem settle_leaves : SettleLeaves := by
   have hleft := SettleLeave.pass_leaves C hz t ht
   generalize (returnLacking C).s = z at hz ht hh hleft ⊢
   obtain ⟨-, hnf, hrw⟩ := hh
-  rcases hz.states t ht with hs | hs | hs | hs
+  rcases hz.states t ht with hs | hs | hs | hs | hs
   · rcases hz.waits t ht hs with hw | hw | hw | hw
     · exact absurd hrw (by rw [hs, hw]; simp)
     · exact absurd ⟨hs, hw⟩ hnw
@@ -190,7 +190,7 @@ theorem settle_leaves : SettleLeaves := by
     · by_cases hi : RejoinsIdle z t
       · exact Or.inr (Or.inr (Or.inl ⟨hs, hi⟩))
       · obtain ⟨h1, h2⟩ := hleft (Or.inl hs)
-        refine Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, hc, ?_⟩)))))
+        refine Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hs, hc, ?_⟩))))))
         rintro (h | h | h)
         · rw [h1] at h
           exact absurd h (by decide)
@@ -199,6 +199,9 @@ theorem settle_leaves : SettleLeaves := by
         · exact hi h
   · exact absurd (show Finished t from Or.inl (by unfold isDone; rw [hs]; decide)) hnf
   · exact absurd (show Finished t from Or.inl (by unfold isDone; rw [hs]; decide)) hnf
+  · rcases hz.stopped t ht hs with hc | hc
+    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hs, hc⟩)))))))
+    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, hc⟩)))))))
 
 /-- info: 'Workflow.NoObsoleteHold.settle_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_leaves

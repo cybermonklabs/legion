@@ -5325,6 +5325,21 @@
       "name": "Workflow.Faults.HoldHeldState.control_stopped",
       "module": "Cores.Workflow.Faults.HoldHeldState",
       "test": "TestLean_Faults_HoldHeldState_control_stopped"
+    },
+    {
+      "name": "Workflow.DoneOnly.step_keeps_held",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnly_step_keeps_held"
+    },
+    {
+      "name": "Workflow.DoneOnly.step_keeps_held_mem",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnly_step_keeps_held_mem"
+    },
+    {
+      "name": "Workflow.DoneOnly.step_keeps_held_coverage",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnly_step_keeps_held_coverage"
     }
   ],
   "faults": [

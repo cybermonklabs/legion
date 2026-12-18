@@ -2302,3 +2302,20 @@ func TestLean_Faults_StopUnreturned_refutes(t *testing.T) {
 func TestLean_Faults_StopUnreturned_control(t *testing.T) {
 	regFaultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.control")
 }
+
+var regDoneOnlyStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnlyStep",
+	"Workflow.DoneOnly.step_keeps_held",
+	"Workflow.DoneOnly.step_keeps_held_mem",
+	"Workflow.DoneOnly.step_keeps_held_coverage")
+
+func TestLean_DoneOnly_step_keeps_held(t *testing.T) {
+	regDoneOnlyStep.Check(t, "Workflow.DoneOnly.step_keeps_held")
+}
+
+func TestLean_DoneOnly_step_keeps_held_mem(t *testing.T) {
+	regDoneOnlyStep.Check(t, "Workflow.DoneOnly.step_keeps_held_mem")
+}
+
+func TestLean_DoneOnly_step_keeps_held_coverage(t *testing.T) {
+	regDoneOnlyStep.Check(t, "Workflow.DoneOnly.step_keeps_held_coverage")
+}
