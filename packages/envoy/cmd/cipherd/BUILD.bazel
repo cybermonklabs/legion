@@ -89,7 +89,6 @@ go_binary(
     srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each

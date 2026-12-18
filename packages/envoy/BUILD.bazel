@@ -70,6 +70,7 @@ exports_files(
         "//.github/scripts:__pkg__",
     ],
 )
+
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
 # for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
 # //packages/envoy/internal/bus, whose give-up census reads the module path from it.

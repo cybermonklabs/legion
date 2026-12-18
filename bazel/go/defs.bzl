@@ -281,8 +281,8 @@ def _aggregates():
 
 def _go_tree_srcs_impl(name, visibility):
     rules = native.existing_rules().values()
-    binaries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_binary"])
-    libraries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_library"])
+    binaries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_binary" and not rule.get("testonly")])
+    libraries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_library" and not rule.get("testonly")])
     targets = binaries or libraries
     if not targets:
         # A package with no Go target reads nothing that go_tree's globs miss.
@@ -297,7 +297,8 @@ def _go_tree_srcs_impl(name, visibility):
 # What go_tree's globs miss: a go_srcs (bazel/go/srcs.bzl) over the package's go_library targets, or
 # its go_binary targets where it has any (Gazelle makes a main package's go_library private, and its
 # binary embeds it), which holds the files they embed and the sources of every package of this
-# repository they import. A finalizer, since it reads every rule of the package.
+# repository they import. Testonly targets are left out: go_tree_srcs is not testonly, so it cannot
+# depend on one. A finalizer, since it reads every rule of the package.
 _go_tree_srcs = macro(
     implementation = _go_tree_srcs_impl,
     finalizer = True,
