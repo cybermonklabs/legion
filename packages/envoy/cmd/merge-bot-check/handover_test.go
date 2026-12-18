@@ -437,6 +437,10 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 			h.delete(h.find(0, postOf("failure", "commit-14")))
 			h.delete(h.find(0, postOf("success", "commit-14")))
 		}},
+		{name: "a stopped head with a failure alone", fault: "the record holds no stopped group: no head where the bot posted merge-bot success and did not merge", plant: func(h plant) {
+			// A head the bot only ever failed held no success, so it shows no stopped group.
+			h.delete(h.find(0, postOf("success", "commit-14")))
+		}},
 		{name: "another token merges a stopped head", fault: "#6 merged at commit-14 through another token's call while merge-bot was required", plant: func(h plant) {
 			h.r.Steps[h.find(0, callTo("agent", "PUT", "/pulls/6/merge"))].Status = 200
 		}},
