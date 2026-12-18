@@ -36,7 +36,12 @@ beforeAll(warmMarkdownRenderer);
 function approvalAsk(): Ask {
   return openAsk({
     approval: {
-      approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
+      approved: {
+        at: "2026-10-05T14:30:00Z",
+        by: { id: "alice", kind: "user" },
+        carries_version: null,
+        version: 11,
+      },
       artifact_id: "artifact-1",
       documents: null,
       name: "spec.md",
@@ -233,6 +238,34 @@ test("on an ask that offers options the action reads Ask back until an option is
     expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
   } finally {
     other.unmount();
+  }
+});
+
+// The body's question and options stand in a card that a decision block draws inside its live
+// document, so a keystroke that draws them again holds the reader's typing up. The box is the one
+// part of the body a keystroke draws: the rest is drawn again when a fact of the words changes,
+// such as the box going from empty to holding them, and not at each keystroke.
+test("a keystroke in the answer box draws the box and not the question or the options", async () => {
+  const user = userEvent.setup();
+  const drawn: string[] = [];
+  const counted: AskTextRenderer = (text) => {
+    drawn.push(text.markdown);
+    return <p>{text.markdown}</p>;
+  };
+  const view = draw(<Body ask={openAsk({ id: "ask-typed" })} renderText={counted} />);
+  try {
+    const root = bodyOf(view.container);
+    await within(root).findByRole("radio", { name: "Hold" });
+    const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (box === null) throw new Error("the body draws no answer box");
+    await user.click(box);
+    await user.keyboard("C");
+    drawn.length = 0;
+    await user.keyboard("an we wait?");
+    expect(box).toHaveValue("Can we wait?");
+    expect(drawn).toEqual([]);
+  } finally {
+    view.unmount();
   }
 });
 

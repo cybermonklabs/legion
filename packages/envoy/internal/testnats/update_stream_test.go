@@ -23,7 +23,7 @@ import (
 // No member answers an update while the group has no leader, so a helper that waits for the
 // update's answer, before its read-back or after it, takes jetStreamWait or more, and one that
 // reads from its send returns at the first read of the copy left running that holds the update, a
-// read cut at firstUpdateReadWait or at what that copy's answers set (updateReadLimit); the bound
+// read cut at firstUpdateReadWait or at what that copy's answers set (ReadLimit); the bound
 // sits far from both, and well below the fixed wait the row
 // exists to exclude.
 const updateReturnBound = jetStreamWait / 2
@@ -332,7 +332,7 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 // firstUpdateReadWait.
 func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *testing.T) {
 	t.Parallel()
-	limit := &updateReadLimit{limit: firstUpdateReadWait}
+	limit := NewReadLimit()
 	limit.lost()
 	if limit.limit != 2*firstUpdateReadWait {
 		t.Fatalf("after one lost read the next waits %s, want %s", limit.limit, 2*firstUpdateReadWait)
@@ -378,7 +378,7 @@ const slowLinkWait = 40 * time.Second
 
 // Every round trip through the link takes 1.2 s, longer than UpdateStream's first read wait, and the
 // update's answer is lost, so only a read-back whose wait grows past 1.2 s after its lost reads
-// (updateReadLimit) finds the update. A read-back that keeps firstUpdateReadWait cuts every read
+// (ReadLimit) finds the update. A read-back that keeps firstUpdateReadWait cuts every read
 // before its answer and gives up at slowLinkWait.
 //
 // The client connects before the link slows (SetLatency): the connect is the row's setup, and
@@ -512,7 +512,7 @@ func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t 
 			release()
 			<-returned
 		}()
-		testwait.Idle(t, jetStreamWait, "jetStreamWait outlasts UpdateStream's own timers: the shared wait's pace between its tries, and the read wait before it sends the update again after the leader-unknown 503, which updateReadLimit keeps at or below jetStreamWait and which these rows' reads, each of which returns at once on the bubble's clock, leave at firstUpdateReadWait")
+		testwait.Idle(t, jetStreamWait, "jetStreamWait outlasts UpdateStream's own timers: the shared wait's pace between its tries, and the read wait before it sends the update again after the leader-unknown 503, which ReadLimit keeps at or below jetStreamWait and which these rows' reads, each of which returns at once on the bubble's clock, leave at firstUpdateReadWait")
 		select {
 		case <-returned:
 			t.Fatalf("UpdateStream of stream %s returned while its update was held unanswered, failing with %q and returning %+v; want it to wait for the update's answer, since a read holds every setting it compares before the update lands", stream, recorder.message, info)

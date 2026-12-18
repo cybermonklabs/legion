@@ -44,7 +44,8 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	// A claim this route lands hands the role's kept lane to its new holder (runTakenRoleDrain),
 	// so the route needs the delivery configuration that drain runs on, as every other test that
 	// claims through it gives it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
@@ -542,14 +543,24 @@ type staleLostWriteKV struct {
 }
 
 func (kv *staleLostWriteKV) Update(key string, value []byte, revision uint64) (uint64, error) {
-	if key == kv.role && !kv.injected {
-		kv.injected = true
-		if _, err := kv.KeyValue.Put(key, kv.replacement); err != nil {
-			return 0, err
-		}
-		return 0, errors.New("claim write response lost")
+	if lost, err := kv.loseFirstUpdate(key); lost {
+		return 0, err
 	}
 	return kv.KeyValue.Update(key, value, revision)
+}
+
+// loseFirstUpdate takes the first update of kv.role, through this handle or its jetstream twin
+// (staleLostWriteJS): it stores replacement in the update's place through the legacy handle and
+// answers the update as a lost response. It reports whether it took the update.
+func (kv *staleLostWriteKV) loseFirstUpdate(key string) (bool, error) {
+	if key != kv.role || kv.injected {
+		return false, nil
+	}
+	kv.injected = true
+	if _, err := kv.KeyValue.Put(key, kv.replacement); err != nil {
+		return true, err
+	}
+	return true, errors.New("claim write response lost")
 }
 
 func TestConditionalClaimDoesNotReportSuccessFromStaleReplicaAfterLostWrite(t *testing.T) {

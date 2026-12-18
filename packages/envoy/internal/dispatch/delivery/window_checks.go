@@ -113,37 +113,54 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 // pending or waiting) or a status still pending. A name in failed is in neither of the others,
 // whatever another run or status of it says. A concluded run that neither passed nor failed does
 // not put its name in passed or running, and neither of those holds a name s holds no run or
-// status of. Each list is sorted.
-func windowCheckResults(s cistore.Summary) (failed, passed, running []string) {
+// status of. strict holds each name whose every producer concluded success, independently of the
+// failed-list mask. Neutral and skipped runs can pass the window but never count as strict
+// success. Each list is sorted.
+func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
 	type result struct {
-		notPassed, running bool
+		produced, failed, notPassed, notStrict, running bool
 	}
-	failed = s.FailedChecks()
-	results := map[string]result{}
-	note := func(name string, passed, running bool) {
-		if _, isFailed := slices.BinarySearch(failed, name); !isFailed {
-			held := results[name]
-			held.notPassed = held.notPassed || !passed
-			held.running = held.running || running
-			results[name] = held
-		}
+	results := make(map[string]result, len(s.CheckRuns)+len(s.Statuses)+len(s.Failed.Checks)+len(s.Cancelled.Checks))
+	for _, name := range s.Failed.Checks {
+		results[name] = result{failed: true}
+	}
+	for _, name := range s.Cancelled.Checks {
+		results[name] = result{failed: true}
 	}
 	for _, run := range s.CheckRuns {
 		class := cievidence.Conclusion(run.Conclusion).Class()
-		note(run.Name, class == cievidence.ClassPass || class == cievidence.ClassNoResult, class == cievidence.ClassNotCompleted)
+		r := results[run.Name]
+		r.produced = true
+		r.notPassed = r.notPassed || !(class == cievidence.ClassPass || class == cievidence.ClassNoResult)
+		r.notStrict = r.notStrict || class != cievidence.ClassPass
+		r.running = r.running || class == cievidence.ClassNotCompleted
+		results[run.Name] = r
 	}
 	for _, status := range s.Statuses {
-		note(status.Context, status.State == "success", status.State == "pending")
+		r := results[status.Context]
+		r.produced = true
+		r.failed = r.failed || status.State == "failure" || status.State == "error"
+		r.notPassed = r.notPassed || status.State != "success"
+		r.notStrict = r.notStrict || status.State != "success"
+		r.running = r.running || status.State == "pending"
+		results[status.Context] = r
 	}
+	failed = []string{}
 	for _, name := range slices.Sorted(maps.Keys(results)) {
-		switch r := results[name]; {
+		r := results[name]
+		switch {
+		case r.failed:
+			failed = append(failed, name)
 		case r.running:
 			running = append(running, name)
 		case !r.notPassed:
 			passed = append(passed, name)
 		}
+		if r.produced && !r.notStrict {
+			strict = append(strict, name)
+		}
 	}
-	return failed, passed, running
+	return failed, passed, running, strict
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.

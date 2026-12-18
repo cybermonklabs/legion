@@ -24,7 +24,8 @@ type introspectionResponse = oauthwire.Introspection
 // names the access token to read back, answered with what the broker knows about it — whether it
 // is live and, when it is, the session, the person and the projects it carries, the Google
 // account the credential behind a person's token records, the scope it was granted, when it
-// expires and the key it is bound to.
+// expires, the key it is bound to, and how long the answer holds (valid_for, at most
+// oauthwire.MaxValidFor), which the provider counts after the token's checks and the hold's.
 //
 // A token the broker does not know, one it has revoked and one that has expired are all answered
 // with active false (RFC 7662 Section 2.2), so the answer discloses nothing to a caller holding a

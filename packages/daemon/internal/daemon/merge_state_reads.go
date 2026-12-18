@@ -10,8 +10,8 @@ import (
 
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -202,7 +202,7 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 		w.mergeStateMu.Unlock()
 		for _, read := range reads {
 			if follow, start := started[read]; start {
-				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), read, follow)
+				go w.mergeStateLadder(pg.Worker(ctx, pg.ClassOutbox), read, follow)
 			}
 		}
 	}
@@ -460,8 +460,8 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 		}
 		pull, readAt = w.readMergeabilityAnswer(ctx, current, pull, readAt)
 	}
-	if pull.Merged {
-		if err := w.recordReadMerge(ctx, current, pull, "merged:"+w.mergeabilityEventID(current, answeredAt)); err != nil {
+	if ended, err := w.recordReadEnd(ctx, current, pull, answeredAt); ended {
+		if err != nil {
 			return record.MergeStateUnread, false, &current, fmt.Errorf("%w: %w", errUnapplied, err)
 		}
 		return record.MergeStateUnread, false, nil, nil

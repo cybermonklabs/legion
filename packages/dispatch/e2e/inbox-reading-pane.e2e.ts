@@ -1,5 +1,6 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
   createIssue,
@@ -28,6 +29,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -68,6 +70,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
+import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -1031,6 +1034,35 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
   }
 });
 
+// The view's strip slides away from a scroll the reader asked for, Skip to the answer's among
+// them, so it does not cover what that scroll brought into view.
+// SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
+test("on a phone Skip to the answer slides the strip away @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    await page.goto(INBOX);
+    await selectRow(page, seed.decisionAskId);
+    const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
+    await expect(block).toContainText(DECISION_QUESTION);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    const scroller = paneScroller(page);
+    const start = await scroller.evaluate((element) => element.scrollTop);
+    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(start);
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+  } finally {
+    await alice.close();
+  }
+});
+
 // Below 1280 px a key's pick of an option opens the row's reading view and presses the option
 // once the view has drawn it, and a decision block's options are drawn only once its document is
 // read: the view draws a skeleton until then. A focus on the page's body as the block draws says
@@ -1686,13 +1718,15 @@ test("an approval whose spec changed since its request is approved from the Inbo
   }
 });
 
-// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
 test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The page's clock spends the wait for a retry at once (`spendPageClock`): installed before
+    // the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
@@ -1700,9 +1734,16 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     const head = await pairedHead(page, seed.askId);
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
-    // The refusal stays the one write: nothing tries the answer again on its own.
-    await page.waitForTimeout(1000);
-    expect(sent).toHaveLength(1);
+    // The refusal stays the one write: nothing tries the answer again on its own. The page's clock
+    // runs past the longest wait the store makes before it tries a write again (`MAX_BACKOFF_MS`),
+    // and the round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      MAX_BACKOFF_MS + 1,
+      () => sent.length,
+      1,
+      "the answer was sent again"
+    );
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
       state: "awaiting",

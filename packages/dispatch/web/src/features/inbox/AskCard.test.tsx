@@ -654,7 +654,12 @@ function decisionBlockFixture(name: string): string {
 }
 
 const earlierApproval = {
-  approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
+  approved: {
+    at: "2026-10-05T14:30:00Z",
+    by: { id: "alice", kind: "user" },
+    carries_version: null,
+    version: 11,
+  },
 } satisfies Partial<NonNullable<Ask["approval"]>>;
 
 /** An open approval request for version 12 of `spec.md`, carrying `approval` as given. */
@@ -2084,6 +2089,35 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// Answer sends the text as written, so an opening indent stays indented code; a box of whitespace
+// alone still answers nothing.
+test("Answer sends a text that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const sent: AnswerAskInput[] = [];
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste(" \n\t\n ");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await user.clear(field);
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { expected_edited_at: null, selected: [], text: "\n    code\n1) b  \n" },
+      ])
+    );
+  } finally {
+    view.unmount();
   }
 });
 
