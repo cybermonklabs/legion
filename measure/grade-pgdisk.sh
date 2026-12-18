@@ -21,7 +21,7 @@ sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
 locale-gen > "$out/locale.log" 2>&1
 locale -a | tee "$out/locales.txt"
 
-useradd -m -u 1000 runner
+useradd -m -u 1001 runner
 chown -R runner: /work "$src"
 
 cat > /work/run-as-runner.sh << 'EOF'
