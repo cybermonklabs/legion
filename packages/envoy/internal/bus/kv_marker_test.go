@@ -42,7 +42,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 		}
 
 		header := nats.Header{epochHead: []string{epochVal}}
-		if err := kv.DeleteWithHeader(key, rev, header); err != nil {
+		if err := kv.DeleteWithHeader(ctx, key, rev, header); err != nil {
 			t.Fatalf("DeleteWithHeader(%s, %d): %v", key, rev, err)
 		}
 
@@ -114,7 +114,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("put role-no-header: %v", err)
 		}
-		if err := kv.DeleteWithHeader("role-no-header", noHeaderRev, nil); err != nil {
+		if err := kv.DeleteWithHeader(ctx, "role-no-header", noHeaderRev, nil); err != nil {
 			t.Fatalf("DeleteWithHeader(role-no-header, %d, nil): %v", noHeaderRev, err)
 		}
 		noHeaderEntry, err := kv.ReadFromLeader(ctx, "role-no-header")
@@ -144,7 +144,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 			t.Fatalf("second put %s: %v", key, err)
 		}
 
-		err = kv.DeleteWithHeader(key, rev1, nats.Header{epochHead: []string{"1764758400000456"}})
+		err = kv.DeleteWithHeader(ctx, key, rev1, nats.Header{epochHead: []string{"1764758400000456"}})
 		if !IsCASConflict(err) {
 			t.Fatalf("DeleteWithHeader(%s, stale rev %d) = %v, want an error IsCASConflict reads", key, rev1, err)
 		}
@@ -159,7 +159,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 		}
 
 		// Absent key at a non-zero revision is also a CAS conflict and leaves the key absent.
-		err = kv.DeleteWithHeader("role-never-existed", 42, nats.Header{epochHead: []string{"1764758400000789"}})
+		err = kv.DeleteWithHeader(ctx, "role-never-existed", 42, nats.Header{epochHead: []string{"1764758400000789"}})
 		if !IsCASConflict(err) {
 			t.Fatalf("DeleteWithHeader(absent key, rev 42) = %v, want an error IsCASConflict reads", err)
 		}
@@ -189,7 +189,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 			{"a key outside nats.go's key alphabet", "ses:bad", ErrInvalidKey, `"ses:bad"`, nats.ErrInvalidKey},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				err := kv.DeleteWithHeader(tc.key, 1, header)
+				err := kv.DeleteWithHeader(testwait.Context(t), tc.key, 1, header)
 				if !errors.Is(err, tc.want) || !errors.Is(err, ErrRefused) {
 					t.Fatalf("DeleteWithHeader error = %v, want %v, an ErrRefused", err, tc.want)
 				}

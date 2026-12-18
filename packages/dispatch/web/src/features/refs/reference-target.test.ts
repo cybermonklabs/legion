@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import {
   focusManager,
   QueryClient,
@@ -9,23 +9,27 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
-import { refocus } from "../issue-page/window-focus-fixture";
-import { comment as commentFixture } from "../margin/margin-fixture";
-import { agentsQuery } from "./agent-registry";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import { appClient, refocus } from "../issue-page/window-focus-fixture";
+import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
+import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
+  askQuery,
   blockQuery,
+  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
   messageQuery,
@@ -101,6 +105,11 @@ function spyReads() {
       edges: [],
       node: { id: "CORE-1/spec#intro", kind: "block" },
     } as never),
+    // The names read of a document the issue's summary leaves out, which asks whether a delete
+    // marked it: nothing answers to any address here, so each is gone.
+    getReferenceTargets: spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+    })),
   };
   restore = () => {
     for (const spy of Object.values(spies)) {
@@ -190,11 +199,136 @@ test("a summary or block read that failed is fetched again when the window regai
   );
 });
 
+/** A link to an ask, a comment and an issue message of CORE-1. */
+const POST_LINKS: readonly DispatchReferenceRoute[] = [
+  { id: "ask-1", key: "CORE-1", kind: "ask" },
+  { id: "comment-1", key: "CORE-1", kind: "comment" },
+  { id: "m-1", key: "CORE-1", kind: "message" },
+];
+
+/** Has the reads behind `POST_LINKS` answer `words`: the ask's question, the comment's body and
+ *  the message's body, which title the three links. */
+function answerPosts(
+  reads: ReturnType<typeof spyReads>,
+  [ask, comment, message]: readonly [string, string, string]
+): void {
+  reads.getAsk.mockResolvedValue({ ask: { ...anchoredAsk, question: ask } } as never);
+  reads.getComment.mockResolvedValue({
+    comment: { ...commentFixture, body: comment },
+    replies: [],
+  } as never);
+  reads.getMessage.mockResolvedValue({
+    message: { body: message, ...messageCorrectionFields() },
+    replies: [],
+  } as never);
+}
+
+// A link to an ask, a comment or a message reads its post as a link to an issue reads its
+// summary: a read in error - its first load failed, or a refresh failed over the answer it held -
+// is fetched again when the window regains focus, so the link recovers on the open page. That a
+// healthy one is not, however long ago it answered, is a row of `LINKS` in
+// `reference-read-ledger.test.ts`.
+test("a link to an ask, a comment or a message whose read failed is fetched again when the window regains focus", async () => {
+  const reads = spyReads();
+  const titles = ["Should this ship?", "why?", "Ship on Friday."] as const;
+  answerPosts(reads, titles);
+  const posts = [reads.getAsk, reads.getComment, reads.getMessage];
+  const failNext = () => {
+    for (const read of posts) read.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+  };
+  const calls = () => posts.map((read) => read.mock.calls.length);
+  const keys = [
+    askQuery("ask-1").queryKey,
+    commentQuery("comment-1").queryKey,
+    messageQuery("CORE-1", "m-1").queryKey,
+  ];
+  const client = appClient();
+  const statuses = () => keys.map((queryKey) => client.getQueryState(queryKey)?.status);
+  failNext();
+  const links = POST_LINKS.map((route) => renderTarget(client, route));
+  const shown = () => links.map((link) => link.result.current.title);
+  try {
+    await waitFor(() => expect(statuses()).toEqual(["error", "error", "error"]));
+    expect(calls()).toEqual([1, 1, 1]);
+    await act(() => refocus(client));
+    await waitFor(() => expect(shown()).toEqual([...titles]));
+    expect(calls()).toEqual([2, 2, 2]);
+
+    // An event's refresh fetches each read directly, and here it fails: the read is in error
+    // over the answer it held, which the link goes on showing.
+    failNext();
+    await act(() =>
+      Promise.all(
+        keys.map((queryKey) =>
+          client
+            .getQueryCache()
+            .find({ exact: true, queryKey })
+            ?.fetch()
+            .catch(() => undefined)
+        )
+      )
+    );
+    await waitFor(() => expect(statuses()).toEqual(["error", "error", "error"]));
+    expect(shown()).toEqual([...titles]);
+    expect(calls()).toEqual([3, 3, 3]);
+    await act(() => refocus(client));
+    await waitFor(() => expect(statuses()).toEqual(["success", "success", "success"]));
+    expect(calls()).toEqual([4, 4, 4]);
+  } finally {
+    for (const link of links) link.unmount();
+  }
+});
+
+// A healthy link to a post is fetched again by an event that can change the post, handed to the
+// scheduler the live feed hands it to (`refreshQueries` of `eventRefreshTargets`): an edit of the
+// ask, of the comment and of the message each brings its link the post's new words.
+test("an event that names an ask, a comment or a message fetches the link to it again", async () => {
+  const reads = spyReads();
+  answerPosts(reads, ["Should this ship?", "why?", "Ship on Friday."]);
+  const client = appClient();
+  const links = POST_LINKS.map((route) => renderTarget(client, route));
+  const shown = () => links.map((link) => link.result.current.title);
+  try {
+    await waitFor(() => expect(shown()).toEqual(["Should this ship?", "why?", "Ship on Friday."]));
+    const edited = ["Should this ship on Monday?", "why not?", "Ship on Monday."] as const;
+    answerPosts(reads, edited);
+    // The edit of ask-1 as the feed carries it; the feed's union is wider than an ask's edit, and
+    // this is the shape its reader reads.
+    const askEdited = {
+      actor: { id: "bob", kind: "user" },
+      created_at: "2026-11-30T00:00:00Z",
+      id: 7,
+      issue_key: "CORE-1",
+      notify: true,
+      payload: { anchor: null, id: "ask-1", issue_key: "CORE-1" },
+      project: "CORE",
+      seq: 7,
+      type: "ask.edited",
+    } as unknown as DispatchEvent;
+    // A second after the loads began, so the scheduler's interval holds no refresh back.
+    setSystemTime(new Date(Date.now() + MIN_REFETCH_INTERVAL_MS));
+    act(() => {
+      for (const event of [
+        askEdited,
+        correction("comment", "comment-1", true),
+        correction("message", "m-1", true),
+      ]) {
+        refreshQueries(client, eventRefreshTargets(event, "alice"));
+      }
+    });
+    await waitFor(() => expect(shown()).toEqual([...edited]));
+  } finally {
+    for (const link of links) link.unmount();
+    setSystemTime();
+  }
+});
+
 // A target Dispatch answers does not exist is an answer, drawn as the words its writer wrote, so
-// its 404 is asked once a page: the first reference that mounts asks it, with the tries the
-// dashboard's retry rule allows, and a second and a third reference to it - another mention,
-// the same body drawn again - read the answer that is there rather than ask again
-// (`REFERENCE_READ`). An event that invalidates the read still asks once more.
+// its 404 is asked once a page: the first reference that mounts asks it once, with no retry
+// though the dashboard's retry rule retries other failures (`referenceRetry`), and a second and a
+// third reference to it - another mention, the same body drawn again - read the answer that is
+// there rather than ask again (`REFERENCE_READ`). An event that invalidates the read still asks
+// once more.
 test("a target Dispatch answers does not exist is asked once, however many references to it mount", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-404" })
@@ -204,8 +338,8 @@ test("a target Dispatch answers does not exist is asked once, however many refer
   });
   const route = { key: "CORE-404", kind: "issue" } as const;
   const { queryKey } = issueSummaryQuery("CORE-404");
-  // The tries of one read: the request and the two retries `queryRetry` allows a 404.
-  const oneRun = 3;
+  // One read is one request: a 404 is no failure `queryRetry` tries again for a drawn reference.
+  const oneRun = 1;
   const first = renderTarget(queryClient, route);
   const mounted = [first];
   try {
@@ -221,6 +355,11 @@ test("a target Dispatch answers does not exist is asked once, however many refer
       expect(later.result.current.missing).toBe(true);
       expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
     }
+
+    // A focus is not another try of this answer either, though the query is in error.
+    await act(() => refocus(queryClient));
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
+    expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
 
     await act(() => queryClient.invalidateQueries({ queryKey }));
     expect(getIssueSummary).toHaveBeenCalledTimes(2 * oneRun);
@@ -247,8 +386,8 @@ test("a target that has gone since it was read is asked once, however many refer
   });
   const route = { key: "CORE-1", kind: "issue" } as const;
   const { queryKey } = issueSummaryQuery("CORE-1");
-  // The tries of one read that answers 404: the request and the two retries `queryRetry` allows.
-  const oneRun = 3;
+  // One read that answers 404 is one request: a drawn reference's read does not retry it.
+  const oneRun = 1;
   const first = renderTarget(queryClient, route);
   const mounted = [first];
   try {
@@ -272,6 +411,10 @@ test("a target that has gone since it was read is asked once, however many refer
     mounted.push(third);
     expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
     expect(third.result.current.missing).toBe(true);
+    expect(getIssueSummary).toHaveBeenCalledTimes(1 + oneRun);
+
+    await act(() => refocus(queryClient));
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
     expect(getIssueSummary).toHaveBeenCalledTimes(1 + oneRun);
   } finally {
     for (const hook of mounted) hook.unmount();
@@ -471,11 +614,17 @@ function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["
 
 // A link to a block is titled by the block's text, from its graph read, which an event that can
 // change the block fetches again. An edit that deletes the block makes the read answer 404: the
-// link drops the title it showed and reads as a freshly loaded page's link (no title, so its
-// short form). A gone block of a comment or message has the link read the post, whose mark says
-// whether its author deleted it; these posts stand. A pinned reference to the removed block
-// answers 200 with the pin's `removed` state and keeps the pinned text; any other failure keeps
-// the title it last read.
+// link drops its title and falls back to its short form. A document delete makes a block read
+// answer 410 ARTIFACT_DELETED, pinned or not: the link drops its title and reads the delete mark.
+// A gone block of a comment or message reads the post to check its deletion. A pinned reference
+// to a removed block keeps the pinned text; any other failure keeps the title it last read.
+const blockDocumentDeletion = {
+  code: "ARTIFACT_DELETED",
+  deleted_at: "2026-09-09T02:00:00Z",
+  deleted_by: { id: "alice", kind: "user" },
+  error: "document deleted",
+} as const;
+
 test.each([
   [
     "a comment block deleted by its author",
@@ -493,6 +642,12 @@ test.each([
     "a spec block deleted by a document edit",
     { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
     new ApiError(404, { code: "NOT_FOUND", error: "no block" }),
+    undefined,
+  ],
+  [
+    "a spec block whose document a delete marked",
+    { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
+    new ApiError(410, blockDocumentDeletion),
     undefined,
   ],
   [
@@ -555,11 +710,66 @@ test.each([
       await act(() => queryClient.refetchQueries({ queryKey: ["references", "to"] }));
       expect(getReferences).toHaveBeenCalledTimes(2);
       await waitFor(() => expect(hook.result.current.title).toBe(kept));
+      if (answer instanceof ApiError && answer.code === "ARTIFACT_DELETED") {
+        expect(hook.result.current.deleted).toEqual({
+          at: blockDocumentDeletion.deleted_at,
+          by: blockDocumentDeletion.deleted_by,
+        });
+        expect(hook.result.current.missing).toBe(false);
+      }
     } finally {
       hook.unmount();
     }
   }
 );
+
+// A fresh read of a document block answers 410 ARTIFACT_DELETED instead of giving its text.
+// The link reads that mark for current and pinned document blocks. A comment block's 410
+// still leaves it missing and does not fetch the comment, as only its 404 would.
+test.each([
+  [
+    "a block of a project document",
+    { block: { id: "b2" }, kind: "document", project: "CORE", slug: "runbook-md" } as const,
+  ],
+  [
+    "a pinned block of an issue's spec",
+    { block: { id: "b2", pin: "1" }, key: "CORE-1", kind: "spec" } as const,
+  ],
+  [
+    "a block of a comment on a project document",
+    {
+      block: { id: "b3" },
+      item: { id: "c-2", kind: "comment" },
+      kind: "document",
+      project: "CORE",
+      slug: "runbook-md",
+    } as const,
+  ],
+] as const)("a link to %s whose read answers 410 gives no block text", async (_case, route) => {
+  const reads = spyReads();
+  reads.getReferences.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+  try {
+    const documentBlock = !("item" in route);
+    await waitFor(() =>
+      expect(hook.result.current.deleted).toEqual(
+        documentBlock
+          ? { at: blockDocumentDeletion.deleted_at, by: blockDocumentDeletion.deleted_by }
+          : null
+      )
+    );
+    await waitFor(() => expect(hook.result.current.missing).toBe(!documentBlock));
+    expect(hook.result.current.title).toBeUndefined();
+    expect(reads.getComment).not.toHaveBeenCalled();
+    expect(reads.getMessage).not.toHaveBeenCalled();
+  } finally {
+    hook.unmount();
+  }
+});
 
 // A reference to a post, or to a block of one, answers the post's marks beside its text: the
 // time its author edited it, and its deletion. A block of a post that stands reads its node
@@ -952,11 +1162,10 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
   expect(artifactAtAddress(null, "notes-md")).toBeUndefined();
 });
 
-// The registry is the shell's poller's to refresh: a session reference reads the answer the page
-// holds, older than the registry's `staleTime` here, and asks for it on no mount of its own.
+// Seed data older than staleTime so a refetch on an individual reference's mount cannot hide.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  restore = () => listAgents.mockRestore();
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],
     dir: "/workspaces/legion",
@@ -970,15 +1179,16 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     state: "running",
     title,
   });
+  const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
+  const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(
-    agentsQuery().queryKey,
-    [
-      listed("11111111-1111-4111-8111-111111111111", "  Planner  "),
-      listed("22222222-2222-4222-8222-222222222222", "   "),
-    ],
-    { updatedAt: Date.now() - 60_000 }
-  );
+  const updatedAt = Date.now() - 60_000;
+  const first = planner.session_id;
+  const second = untitled.session_id;
+  seedChunk(queryClient, namesValues({ sessions: [first] }), [planner, untitled], { updatedAt });
+  seedChunk(queryClient, namesValues({ sessions: [first, second] }), [planner, untitled], {
+    updatedAt,
+  });
   const read = (session: string) => {
     const hook = renderTarget(queryClient, { kind: "agent-session", session });
     const { known, missing, title } = hook.result.current;
@@ -995,5 +1205,5 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     missing: false,
     title: undefined,
   });
-  expect(listAgents).not.toHaveBeenCalled();
+  expect(listAgentStates).not.toHaveBeenCalled();
 });

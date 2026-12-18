@@ -117,26 +117,29 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 }
 
 // keptRoleDeps is the publish route and the role-claim route over one listener's stores, as main
-// wires them.
+// wires them, with the routes' bounds (holdRouteBounds) and the delivery configuration's bounds
+// (holdDeliveryBounds) held.
 func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
-// heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
-// fake clock of its own (session.WithSessionClock over a clocktest fake), and hands that fake back
-// to the row. The registry stamps each registration with the fake and judges it by the fake, live
-// for session.LiveWindow; the fake reads the moment the harness was built until the row moves it,
-// so a holder registered live stays live however long the row takes. The harness's own
-// sessionClock then stamps and judges nothing: a heartbeat the row writes itself
-// (storeSessionHeartbeat) is stamped from the returned fake, and the row moves that fake to age a
-// session.
+// heldSessionHarness is the delivery harness over client with both of its registries on a fake
+// clock of its own (newListenerDeliveryHarnessAt), and hands that fake back to the row. The session
+// registry stamps each registration with the fake and judges it by the fake, live for
+// session.LiveWindow; the fake reads the moment the harness was built until the row moves it, so a
+// holder registered live stays live however long the row takes, and a claim the routes stamp with a
+// registration time is judged on the clock that stamped it. The harness's own sessionClock then
+// stamps and judges nothing: a heartbeat the row writes itself (storeSessionHeartbeat) is stamped
+// from the returned fake, and the row moves that fake to age a session.
 func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	held := clocktest.New(time.Now())
-	return newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(held.Now)), held
+	return newListenerDeliveryHarnessAt(t, client, held.Now, nil), held
 }
 
 // heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
@@ -148,7 +151,9 @@ func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clockte
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
-	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client, held
 }
 
 // publishToRole sends message to role's topic through the publish route and returns its answer.
@@ -802,7 +807,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
 			delivered := make(chan contracts.Envelope, 8)
 			consumer := "listener-kept-" + id.New()
-			durable, err := startListenerSubscription(harness.client, consumer, func(message *natsgo.Msg) {
+			durable, err := startListenerSubscription(t.Context(), harness.client, consumer, func(message *natsgo.Msg) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(message.Data, &item); err == nil {
 					delivered <- item

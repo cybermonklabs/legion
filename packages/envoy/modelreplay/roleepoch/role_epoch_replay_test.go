@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
@@ -95,7 +96,7 @@ type replayer struct {
 }
 
 func replayTrace(t *testing.T, url string, states []decodedState, taken map[string]int) {
-	conn := testnats.Connect(t, url)
+	conn := bustest.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	if err != nil {
@@ -275,7 +276,7 @@ func (r *replayer) renew(session, process, role string) (store.RoleRenewal, erro
 	if err != nil {
 		return store.RoleRenewal{}, err
 	}
-	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, func(name string) bool { return name == storeRole(role) }, nil)
+	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) bool { return name == storeRole(role) }, nil)
 }
 
 func (r *replayer) lastMessage(role string) (*natsgo.RawStreamMsg, error) {

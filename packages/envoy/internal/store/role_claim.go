@@ -31,9 +31,9 @@ var ErrRoleClaimContended = errors.New("the role's claim record changed under ev
 // process, the role and the predecessor - and any two of them swapped would still compile and
 // would still write a claim, naming the wrong session or taking the role from the wrong one.
 //
-// The zero value of a field is a caller that states nothing there: no process, no predecessor,
-// no precondition and nothing supersedable, which is the hard last-claim-wins claim SetRole
-// makes.
+// The zero value of a field is a caller that states nothing there: no process, no registration
+// time, no predecessor, no precondition and nothing supersedable, which is the hard
+// last-claim-wins claim SetRole makes.
 type RoleClaimRequest struct {
 	// SessionID is the session the claim makes the holder of Role, and MachineID the machine
 	// its interest record is written for (UpsertWithin).
@@ -43,6 +43,20 @@ type RoleClaimRequest struct {
 	// records as the process that holds the role (RoleClaim.ClientInstanceID). A caller with
 	// no instance to give states none, and the claim then names no process.
 	ClientInstanceID string
+	// RegisteredAt is the registration time (session.SessionEntry.UpdatedAt, Unix milliseconds)
+	// the claimant's registration refresh wrote in the same request, just before this claim
+	// (session.SessionRegistry.PutClearingGap, from cmd/listener's roleSetHandler). The claim is
+	// stamped claimed and renewed at it (RoleClaim.ClaimedAt, RoleClaim.RenewedAt) in place of this
+	// registry's clock. A role lookup judges a holder by its registration time
+	// (session.StateOf), and POST /v1/roles/set judges a claim held under the claimant's own
+	// session id by the claim's renewal (ClaimRenewedWithin). With one stamp for both, a holder
+	// the lookup reads as lapsed is one whose claim the route reads as no longer renewed; a claim
+	// stamped at its own write, a few bus round trips after the refresh, read as renewed for that
+	// much longer, and a claimant that claimed as soon as the lookup answered 404 was refused 409.
+	// The stamp is that time as it stands, never the later of it and the claim it replaces
+	// (Registry.RenewRoleClaims says why). Zero, for a caller that refreshes no registration,
+	// stamps this registry's clock.
+	RegisteredAt int64
 	// Role is the role claimed, whose lane topic the claim writes onto the holder's interest
 	// record (contracts.RoleTopicPrefix).
 	Role string
@@ -119,9 +133,12 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 //
 // req.ClientInstanceID is the client instance of the claimant's own process, which the claim
 // records as the process that holds the role (RoleClaim.ClientInstanceID), and the claim is
-// stamped claimed and renewed at the same moment (ClaimedAt and RenewedAt, one reading of this
-// registry's clock), so a claim is live from the instant it lands. A caller with no instance to
-// give states none, and the claim then names no process.
+// stamped claimed and renewed at the same moment (ClaimedAt and RenewedAt): req.RegisteredAt, the
+// registration time the claimant's refresh wrote in the same request, where the caller states one
+// (RoleClaimRequest.RegisteredAt says why), and one reading of this registry's clock otherwise. So
+// a claim is live when it lands: that registration time is no earlier than the refresh's own start
+// (session.SessionRegistry.PutClearingGap), and a claim's tries end inside its route's budget. A
+// caller with no instance to give states none, and the claim then names no process.
 //
 // The record it writes is a fresh claim and never the standing one amended: every field this
 // build knows is written anew, and only the keys this build does not know are carried over from
@@ -249,8 +266,13 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			}
 		}
 		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
-		// in it that this build does not know.
-		now := nowTime.UnixMilli()
+		// in it that this build does not know. It is stamped at the registration time its request
+		// wrote, where the caller states one (RoleClaimRequest.RegisteredAt), and otherwise at the
+		// clock reading this try took.
+		now := req.RegisteredAt
+		if now == 0 {
+			now = nowTime.UnixMilli()
+		}
 		claim = RoleClaim{
 			HolderSessionID:   req.SessionID,
 			ClaimedAt:         now,
@@ -292,9 +314,15 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// a few milliseconds, well inside the claim route's budget. A claim that meets a conflict
 		// at every try until its tries end writes nothing and is ErrRoleClaimContended, which its
 		// client meets as a 503 to retry.
+		//
+		// Every read after a lost conflict, the outright claim's read before its next try and the
+		// read below that names the claim that stands to a loser, reads past the record the lost
+		// write was conditional on (readRoleRecordPastFromLeader): a bucket of more than one copy
+		// refuses the write while the write that won is still being replicated, before its leader
+		// stores that write, and a read at once would answer the record both writers read.
 		var answered bool
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
-			return roles.Update(req.Role, data, writeRev)
+			return roles.UpdateWithin(tries, req.Role, data, writeRev)
 		})
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
@@ -311,7 +339,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 					nextWriteRev uint64
 					nextFloor    uint64
 				)
-				if nextClaim, nextWriteRev, nextFloor, readErr = r.readRoleRecordFromLeader(tries, req.Role); readErr == nil {
+				if nextClaim, nextWriteRev, nextFloor, readErr = r.readRoleRecordPastFromLeader(tries, req.Role, writeRev); readErr == nil {
 					oldClaim = nextClaim
 					writeRev = nextWriteRev
 					floorEpoch = nextFloor
@@ -336,8 +364,16 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// this session - the claimant's own process's, another process's, or a claim that
 		// names none - leaves that record alone. It carries the lane topic of the role that
 		// session now holds, the interest half of the claim that stands (rollBackUnlessHeld).
-		current, holderErr, rollbackErr := r.rollBackUnlessHeld(cleanup, req, roleTopic)
-		if rollbackErr != nil {
+		var (
+			current   RoleClaim
+			holderErr error
+		)
+		if answered && bus.IsCASConflict(err) {
+			current, _, _, holderErr = r.readRoleRecordPastFromLeader(cleanup, req.Role, writeRev)
+		} else {
+			current, holderErr = r.RoleClaimFromLeader(cleanup, req.Role)
+		}
+		if rollbackErr := r.rollBackUnlessHeld(cleanup, req, roleTopic, current, holderErr); rollbackErr != nil {
 			return Interest{}, RoleClaim{}, errors.Join(err, holderErr, rollbackErr)
 		}
 		holder := current.HolderSessionID
@@ -483,14 +519,16 @@ func (r *Registry) claimCleanupContext(ctx context.Context) (context.Context, co
 }
 
 // rollBackClaimTopic is rollBackUnlessHeld for a claim that wrote nothing because its BeforeTry
-// refused a try or every try met a conflict until its tries ended. It runs in the reserve of ctx's
-// budget (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that
-// fails is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the
+// refused a try or every try met a conflict until its tries ended, over the role's claim it reads
+// from the role bucket stream's leader. It runs in the reserve of ctx's budget
+// (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that fails
+// is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the
 // role.
 func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest, roleTopic string) {
 	cleanup, cancel := r.claimCleanupContext(ctx)
 	defer cancel()
-	if _, _, err := r.rollBackUnlessHeld(cleanup, req, roleTopic); err != nil {
+	current, holderErr := r.RoleClaimFromLeader(cleanup, req.Role)
+	if err := r.rollBackUnlessHeld(cleanup, req, roleTopic, current, holderErr); err != nil {
 		r.logger().Warn("registry role claim that wrote nothing left its claimant's role topic",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
@@ -498,21 +536,21 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 	}
 }
 
-// rollBackUnlessHeld is the one rollback rule of a claim that wrote nothing: it reads the role's
-// claim within cleanup and, unless that claim names the claimant's session - whose interest record
-// then keeps the topic of the role it holds - takes the role's lane topic back off that record and
-// merges it back if a claim of the session landed meanwhile (restoreClaimTopic). It answers the
-// claim it read, the read's error, and the removal's.
-func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string) (RoleClaim, error, error) {
-	current, holderErr := r.RoleClaimFromLeader(cleanup, req.Role)
+// rollBackUnlessHeld is the one rollback rule of a claim that wrote nothing, over current, the
+// role's claim its caller read within cleanup from the role bucket stream's leader, and that
+// read's error, holderErr: unless current names the claimant's session - whose interest record
+// then keeps the topic of the role it holds - it takes the role's lane topic back off that record
+// and merges it back if a claim of the session landed meanwhile (restoreClaimTopic). A claim the
+// read could not answer names no session, so its topic goes back. It answers the removal's error.
+func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string, current RoleClaim, holderErr error) error {
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
-		return current, nil, nil
+		return nil
 	}
 	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}); err != nil {
-		return current, holderErr, err
+		return err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)
-	return current, holderErr, nil
+	return nil
 }
 
 // restoreClaimTopic merges the role's lane topic back into the claimant's interest record after a

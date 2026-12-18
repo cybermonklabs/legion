@@ -3,7 +3,7 @@
  *
  *  **The reset runs as an automatic fixture, not as a hook each file copies.** By default a row
  *  of this suite seeds what it reads and must read nothing the row before it left, so it starts
- *  from an emptied database (`resetDatabase`, e2e/seed.ts). That used to be four lines at the
+ *  from an emptied database (`resetDatabase`, e2e/reset.ts). That used to be four lines at the
  *  top of every spec file -
  *
  *      test.beforeEach(async () => {
@@ -58,7 +58,7 @@
 
 import { test as base } from "@playwright/test";
 
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 /** What a spec may set with `test.use`. */

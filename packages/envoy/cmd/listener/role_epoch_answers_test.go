@@ -26,6 +26,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -223,7 +224,7 @@ func newEpochClusterRig(t *testing.T) *epochClusterRig {
 		t.Fatalf("connect the listener to the cluster: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(3))
+	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(3))
 	if err != nil {
 		t.Fatalf("open the listener's registry on the cluster: %v", err)
 	}
@@ -255,8 +256,17 @@ type grantThenAnother struct {
 
 func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := kv.KeyValue.Update(key, value, last)
-	if err != nil || key != kv.role {
-		return revision, err
+	if err == nil {
+		kv.landed(key, value)
+	}
+	return revision, err
+}
+
+// landed keeps value and runs then, once, when value is the first record of role naming claimant
+// that an update through this handle or its jetstream twin (grantThenAnotherJS) has landed.
+func (kv *grantThenAnother) landed(key string, value []byte) {
+	if key != kv.role {
+		return
 	}
 	if claim, decodeErr := store.DecodeRoleClaim(value); decodeErr == nil && claim.HolderSessionID == kv.claimant {
 		written := slices.Clone(value)
@@ -264,7 +274,6 @@ func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint6
 			kv.then()
 		}
 	}
-	return revision, err
 }
 
 // requireRoleReadClaimedAt reads GET /v1/roles/<role> through the rig's routes, after step, and
@@ -310,7 +319,7 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	if err != nil {
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
-	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, nil, nil)
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil)
 	if err != nil || !slices.Contains(renewal.Renewed, role) {
 		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
 	}

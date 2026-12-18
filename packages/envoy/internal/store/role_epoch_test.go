@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -725,7 +726,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		row := registeredRow(t, reg, holderA)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 		defer cancel()
-		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, nil, nil)
+		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, 0, nil, nil)
 		if err == nil {
 			t.Fatalf("adoption with clock stuck at E succeeded (%+v), want error when wait outlasts context", renewal)
 		}
@@ -1066,7 +1067,10 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("seed %s's interest: %v", holderB, err)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		// The claim's tries leave the rollback a third of this budget (claimTriesContext), and the
+		// rollback's interest write is sent under that reserve only while more than the bus's
+		// 100 ms margin before its deadline is left (bus.KeyValue.UpdateWithin).
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		_, _, err := reg2.SetRoleWithPrevious(ctx, RoleClaimRequest{
 			SessionID:        holderB,
@@ -2006,7 +2010,7 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 
 	openMember := func(member int) *Registry {
 		t.Helper()
-		conn := testnats.Connect(t, cluster.Servers[member].URL())
+		conn := bustest.Connect(t, cluster.Servers[member].URL())
 		t.Cleanup(conn.Close)
 		reg, err := Open(t.Context(), conn, WithReplicas(3), WithClock(clk.Now))
 		if err != nil {

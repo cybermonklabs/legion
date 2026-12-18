@@ -36,34 +36,48 @@ func sameProducer(files *sourceFiles, a, b inputRef) bool {
 	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
 }
 
-func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
+// An sh_test may be a Go test's public wrapper: the tools, tagged, checked and deadline
+// wrappers in bazel/go/defs.bzl, or a two-build scenario in packages/envoy/scripts/defs.bzl.
+// Its own test.log contains the inner binary's output under the public label; no inner result
+// is required in the BEP. A shell harness is also an sh_test, so this rule kind alone establishes
+// no Go test: prepareReports accepts it only through its own log with Go test-level results.
+const (
+	goTestKind  = "go_test rule"
+	wrapperKind = "sh_test rule"
+)
+
+// findResult returns the bound executed result and whether it needs wrapper-log conversion.
+func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, bool, error) {
 	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
-		return nil, fmt.Errorf("BEP invocation is incomplete")
+		return nil, false, fmt.Errorf("BEP invocation is incomplete")
 	}
 	results := make(map[bep.ResultID]*bep.TestResult, len(stream.TestResults))
 	for i := range stream.TestResults {
 		r := &stream.TestResults[i]
 		if results[r.ID] != nil {
-			return nil, fmt.Errorf("BEP repeats result %+v", r.ID)
+			return nil, false, fmt.Errorf("BEP repeats result %+v", r.ID)
 		}
 		results[r.ID] = r
 	}
 	for _, announced := range stream.AnnouncedTests {
 		if results[announced] == nil {
-			return nil, fmt.Errorf("BEP is missing announced result %+v", announced)
+			return nil, false, fmt.Errorf("BEP is missing announced result %+v", announced)
 		}
 	}
 	r := results[id]
 	if r == nil || !r.HasPayload || r.Aborted != nil || r.CachedLocally || r.ExecutionInfo.CachedRemotely {
-		return nil, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
+		return nil, false, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
 	}
 	if r.Status != "PASSED" && r.Status != "FLAKY" && r.Status != "FAILED" {
-		return nil, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
+		return nil, false, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
 	}
-	configured, completed := false, false
+	goTest, shTest, completed := false, false, false
 	for _, c := range stream.Configured {
-		if c.Label == id.Label && c.TargetKind == "go_test rule" {
-			configured = true
+		if c.Label == id.Label && c.TargetKind == goTestKind {
+			goTest = true
+		}
+		if c.Label == id.Label && c.TargetKind == wrapperKind {
+			shTest = true
 		}
 	}
 	for _, c := range stream.Completed {
@@ -71,10 +85,10 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 			completed = true
 		}
 	}
-	if !configured || !completed {
-		return nil, fmt.Errorf("BEP result has no configured Go test/completed target binding")
+	if !(goTest || shTest) || !completed {
+		return nil, false, fmt.Errorf("BEP result has no configured Go test (a go_test, or a wrapper's sh_test)/completed target binding")
 	}
-	return r, nil
+	return r, shTest && !goTest, nil
 }
 
 func verifyLogBinding(files *sourceFiles, binding *bepBinding, result *bep.TestResult) error {
@@ -230,20 +244,23 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	return os.Rename(normalized, dst)
 }
 
-func inspectEvents(name, pkg string, timed bool) (events int, terminal string, failedTests int, err error) {
+// inspectEvents reads a report's test2json events: their count, the package's terminal action,
+// and of the tests' own results how many there are and how many failed.
+func inspectEvents(name, pkg string, timed bool) (events int, terminal string, tests, failedTests int, err error) {
 	f, err := os.Open(name)
 	if err != nil {
-		return 0, "", 0, err
+		return 0, "", 0, 0, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	d := json.NewDecoder(bufio.NewReader(f))
 	for {
 		var e struct {
-			Package string
-			Test    string
-			Action  string
-			Elapsed *float64
-			Output  string
+			Package    string
+			ImportPath string
+			Test       string
+			Action     string
+			Elapsed    *float64
+			Output     string
 		}
 		err = d.Decode(&e)
 		if err == io.EOF {
@@ -252,6 +269,15 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 		}
 		if err != nil {
 			return
+		}
+		// go test -json reports the build of the package's test binary under its ImportPath, with
+		// no Package. Such an event is no test event; a failed build still fails the package below.
+		if e.Package == "" && (e.Action == "build-output" || e.Action == "build-fail") {
+			if e.ImportPath != pkg && e.ImportPath != pkg+".test" && e.ImportPath != pkg+" ["+pkg+".test]" {
+				err = fmt.Errorf("events contain a build of another package %q", e.ImportPath)
+				return
+			}
+			continue
 		}
 		if e.Package != pkg || e.Action == "" || strings.Contains(e.Output, "(cached)") {
 			err = fmt.Errorf("events contain another package, cached data or no action")
@@ -266,6 +292,7 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 				}
 				terminal = e.Action
 			} else {
+				tests++
 				if e.Action == "fail" {
 					failedTests++
 				}
@@ -276,27 +303,34 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 			}
 		}
 	}
-	if events == 0 || terminal == "" {
+	switch {
+	case events == 0 || terminal == "":
 		err = fmt.Errorf("empty or incomplete go test report")
+	case terminal == "fail" && failedTests == 0:
+		err = fmt.Errorf("package failed without test-level fail events")
+	case terminal != "fail" && failedTests > 0:
+		err = fmt.Errorf("test-level fail events disagree with package terminal %s", terminal)
 	}
 	return
 }
 
+// goModules is the provider's known workspace module layout, most specific directory first.
+var goModules = []struct{ directory, importPath string }{
+	{"packages/daemon", "github.com/sjawhar/legion/daemon"},
+	{"packages/envoy/infra", "github.com/sjawhar/envoy/infra"},
+	{"packages/envoy", "github.com/sjawhar/envoy"},
+	{"tools", "github.com/sjawhar/legion/tools"},
+}
+
+// envoyPrefix is the module prefix kept.py strips: an Envoy package is named relative to it.
+const envoyPrefix = "github.com/sjawhar/envoy/"
+
 func packageForLabel(label string) (string, error) {
-	target, ok := strings.CutPrefix(label, "//")
-	if !ok {
-		return "", fmt.Errorf("report needs a repository-local Go target")
+	directory, err := labelDirectory(label)
+	if err != nil {
+		return "", err
 	}
-	directory, _, ok := strings.Cut(target, ":")
-	if !ok {
-		return "", fmt.Errorf("Go target has no explicit rule name")
-	}
-	for _, module := range []struct{ directory, importPath string }{
-		{"packages/daemon", "github.com/sjawhar/legion/daemon"},
-		{"packages/envoy/infra", "github.com/sjawhar/envoy/infra"},
-		{"packages/envoy", "github.com/sjawhar/envoy"},
-		{"tools", "github.com/sjawhar/legion/tools"},
-	} {
+	for _, module := range goModules {
 		if directory == module.directory {
 			return module.importPath, nil
 		}
@@ -307,28 +341,61 @@ func packageForLabel(label string) (string, error) {
 	return "", fmt.Errorf("target %s is outside the provider's known workspace module layout", label)
 }
 
-func raceAPIJob(name string) bool {
-	if i := strings.LastIndex(name, " / "); i >= 0 {
-		name = name[i+3:]
+func labelDirectory(label string) (string, error) {
+	target, ok := strings.CutPrefix(label, "//")
+	if !ok {
+		return "", fmt.Errorf("report needs a repository-local Go target")
 	}
-	if name == "envoy-go-race-api" {
-		return true
+	directory, _, ok := strings.Cut(target, ":")
+	if !ok {
+		return "", fmt.Errorf("Go target has no explicit rule name")
 	}
-	for _, prefix := range []string{"envoy-go-race-api (share ", "envoy-go-race-api (leg "} {
-		if rest, ok := strings.CutPrefix(name, prefix); ok {
-			digits, ok := strings.CutSuffix(rest, ")")
-			if !ok || digits == "" || digits[0] == '0' {
-				return false
+	return directory, nil
+}
+
+// packageDirectory is the repository directory of a comparator package name: an Envoy package
+// relative to envoyPrefix, any other package by its full import path in goModules.
+func packageDirectory(pkg string) (string, error) {
+	if !strings.HasPrefix(pkg, "github.com/") {
+		pkg = envoyPrefix + pkg
+	}
+	for _, module := range goModules {
+		directory := ""
+		if pkg == module.importPath {
+			directory = module.directory
+		} else if suffix, ok := strings.CutPrefix(pkg, module.importPath+"/"); ok {
+			directory = module.directory + "/" + suffix
+		}
+		if directory != "" {
+			if !validMember(directory) {
+				return "", fmt.Errorf("package %s has no valid repository directory", pkg)
 			}
-			for _, digit := range digits {
-				if digit < '0' || digit > '9' {
-					return false
-				}
-			}
-			return true
+			return directory, nil
 		}
 	}
-	return false
+	return "", fmt.Errorf("package %s is outside the provider's known workspace module layout", pkg)
+}
+
+// raceAPILeg says the source is the BEP artifact of a leg of ci.yaml's test-arm64 job, the legs
+// that run the Dispatch API's race tests (api_test and its parts, race = "on", no class tag): the
+// job is named `test-arm64 (<leg>)`, as GitHub names a leg of its matrix, and the artifact is the
+// one that leg uploads, `bazel-bep-test-arm64-<leg>` (ci.yaml's step "Keep this leg's evidence").
+// acquireSource holds the job to the run and the artifact to the job.
+func raceAPILeg(s sourceInput) bool {
+	rest, ok := strings.CutPrefix(s.JobName, "test-arm64 (")
+	if !ok {
+		return false
+	}
+	leg, ok := strings.CutSuffix(rest, ")")
+	if !ok || leg == "" || leg[0] == '0' {
+		return false
+	}
+	for _, digit := range leg {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return s.Artifact != nil && s.Artifact.Name == "bazel-bep-test-arm64-"+leg
 }
 
 type reportDataKey struct {
@@ -336,135 +403,156 @@ type reportDataKey struct {
 	member string
 }
 
-func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, scratch string, record *invocation) (base, head []string, err error) {
-	populations := map[string]map[string]bool{"base": {}, "head": {}}
+// preparedReport is one validated executed report: its manifest entry, its source, the events
+// file the readers consume and, for a BEP binding, its stream.
+type preparedReport struct {
+	input  reportInput
+	source sourceInput
+	path   string
+	stream *bep.Stream
+}
+
+// comparisonPackage is a report's package as the comparators name it: Envoy-relative, any other
+// package by its full import path.
+func comparisonPackage(r reportInput) string {
+	return strings.TrimPrefix(r.Package, envoyPrefix)
+}
+
+func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, src *sourceRepo, scratch string, record *invocation) ([]preparedReport, error) {
 	seen := make(map[string]bool)
 	data := make(map[reportDataKey]string)
 	streams := make(map[inputRef]*bep.Stream)
+	measured := false
+	prepared := make([]preparedReport, 0, len(m.Reports))
 	for i, r := range m.Reports {
 		s := files.specs[r.Data.Source]
-		expected := m.HeadSHA
-		if r.Side == "base" {
-			expected = m.BaseSHA
+		switch {
+		case r.Side == "head" && s.HeadSHA == m.HeadSHA, r.Side == "base" && s.HeadSHA == m.BaseSHA:
+		case r.Side == "base" && s.HeadSHA == m.Binding.MeasurementCommit:
+			measured = true
+		default:
+			return nil, fmt.Errorf("report %s source head is not its declared comparison side", r.Name)
 		}
-		if s.HeadSHA != expected {
-			return nil, nil, fmt.Errorf("report %s source head is not its declared comparison side", r.Name)
-		}
-		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPIJob(s.JobName) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
-			return nil, nil, fmt.Errorf("race report %s needs exact-head executed API results from envoy-go-race-api", r.Name)
+		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPILeg(files.specs[r.BEP.Stream.Source]) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
+			return nil, fmt.Errorf("race report %s needs exact-head executed API results from the BEP artifact of a test-arm64 leg: job test-arm64 (<leg>), artifact bazel-bep-test-arm64-<leg>", r.Name)
 		}
 		dk := reportDataKey{source: physicalSourceID(s), member: r.Data.Member}
 		if first, ok := data[dk]; ok {
-			return nil, nil, fmt.Errorf("report %s repeats report %s's bound input: each report needs its own individual run or result", r.Name, first)
+			return nil, fmt.Errorf("report %s repeats report %s's bound input: each report needs its own individual run or result", r.Name, first)
 		}
 		data[dk] = r.Name
 		name, err := files.get(r.Data)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		obs := reportObservation{Name: r.Name, Side: r.Side, Package: r.Package}
 		var result *bep.TestResult
+		var stream *bep.Stream
+		var wrapped bool
 		if b := r.BEP; b != nil {
 			expectedPackage, err := packageForLabel(b.Result.Label)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if r.Package != expectedPackage {
-				return nil, nil, fmt.Errorf("report %s package does not match its BEP target's module path", r.Name)
+				return nil, fmt.Errorf("report %s package does not match its BEP target's module path", r.Name)
 			}
 			streamPath, err := files.get(b.Stream)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
-			stream := streams[b.Stream]
+			stream = streams[b.Stream]
 			if stream == nil {
 				stream, err = bep.ReadFile(streamPath)
 				if err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 				streams[b.Stream] = stream
 			}
-			result, err = findResult(stream, b.Result)
+			result, wrapped, err = findResult(stream, b.Result)
 			if err != nil {
-				return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
+				return nil, fmt.Errorf("report %s: %w", r.Name, err)
+			}
+			if wrapped && r.Format != "test-log" {
+				return nil, fmt.Errorf("report %s: %s is an sh_test, a wrapped go_test's public test, and only its own test.log shows its Go tests: give the report format test-log", r.Name, b.Result.Label)
 			}
 			identity := fmt.Sprintf("%s/%d/%d/%d/%s/%+v", r.Side, s.RunID, s.Attempt, s.JobID, b.Stream.Member, b.Result)
 			if seen[identity] {
-				return nil, nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
+				return nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
 			}
 			seen[identity] = true
 			if err := verifyLogBinding(files, b, result); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			obs.BEP = &b.Result
 			if r.Format == "test-log" {
 				if r.Data != b.Log {
-					return nil, nil, fmt.Errorf("test-log data must be the bound result's log")
+					return nil, fmt.Errorf("test-log data must be the bound result's log")
 				}
 				if result.Duration <= 0 {
-					return nil, nil, fmt.Errorf("conversion needs positive BEP attempt duration")
+					return nil, fmt.Errorf("conversion needs positive BEP attempt duration")
 				}
 				converted := filepath.Join(scratch, fmt.Sprintf("report-%d.jsonl", i))
 				if err := convertLog(ctx, name, converted, r.Package, result.Duration); err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 				name = converted
 				obs.Conversion = []string{"go", "tool", "test2json", "-t", "-p", r.Package}
 				if err := record.inventory("test2json-derived", r.Data.Source, r.Name, name); err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 			} else if err := verifyEventsMapping(files, r); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		} else {
 			count := false
 			if len(r.NativeCommand) < 3 || r.NativeCommand[0] != "go" || r.NativeCommand[1] != "test" || !slices.Contains(r.NativeCommand, "-json") {
-				return nil, nil, fmt.Errorf("native report needs its actual go test -json command")
+				return nil, fmt.Errorf("native report needs its actual go test -json command")
 			}
 			for _, arg := range r.NativeCommand[2:] {
 				if strings.HasPrefix(arg, "-count") {
 					if arg != "-count=1" {
-						return nil, nil, fmt.Errorf("native producer must pass only -count=1")
+						return nil, fmt.Errorf("native producer must pass only -count=1")
 					}
 					count = true
 				}
 			}
 			if !count {
-				return nil, nil, fmt.Errorf("native producer must pass -count=1")
+				return nil, fmt.Errorf("native producer must pass -count=1")
 			}
 		}
-		obs.Events, obs.Terminal, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		var tests int
+		obs.Events, obs.Terminal, tests, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		if err == nil && wrapped && tests == 0 {
+			err = fmt.Errorf("its events hold no test's result")
+		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
-		}
-		if obs.Terminal == "fail" && obs.FailedTests == 0 {
-			return nil, nil, fmt.Errorf("report %s: package failed without test-level fail events", r.Name)
-		}
-		if obs.Terminal != "fail" && obs.FailedTests > 0 {
-			return nil, nil, fmt.Errorf("report %s: test-level fail events disagree with package terminal %s", r.Name, obs.Terminal)
+			if wrapped {
+				err = fmt.Errorf("%s is an sh_test whose test.log is no Go test output of %s, so it is no wrapped go_test's result: %w", r.BEP.Result.Label, r.Package, err)
+			}
+			return nil, fmt.Errorf("report %s: %w", r.Name, err)
 		}
 		if result != nil {
 			if (result.Status == "FAILED") != (obs.Terminal == "fail") {
-				return nil, nil, fmt.Errorf("report %s: BEP status %s disagrees with package terminal %s", r.Name, result.Status, obs.Terminal)
+				return nil, fmt.Errorf("report %s: BEP status %s disagrees with package terminal %s", r.Name, result.Status, obs.Terminal)
 			}
 		}
 		if m.Profile == "race-api-976" && (obs.Terminal != "pass" || obs.FailedTests != 0 || result.Status == "FAILED") {
-			return nil, nil, fmt.Errorf("report %s: race model requires passing BEP and event results (status %s, terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
+			return nil, fmt.Errorf("report %s: race model requires passing BEP and event results (status %s, terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
 		}
 		obs.SHA256, _, err = hashFile(name)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		record.Reports = append(record.Reports, obs)
 		if err := record.save(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		pkg := strings.TrimPrefix(r.Package, "github.com/sjawhar/envoy/")
-		populations[r.Side][pkg] = true
-		if r.Side == "base" {
-			base = append(base, name)
-		} else {
-			head = append(head, name)
+		prepared = append(prepared, preparedReport{input: r, source: s, path: name, stream: stream})
+	}
+	if measured {
+		if err := verifyMeasurement(ctx, m, src); err != nil {
+			return nil, err
 		}
 	}
 	if m.Profile == "race-api-976" {
@@ -481,35 +569,102 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 					}
 				}
 				if !bound {
-					return nil, nil, fmt.Errorf("API result %+v has no individual executed report", result.ID)
+					return nil, fmt.Errorf("API result %+v has no individual executed report", result.ID)
 				}
 			}
 		}
 	}
-	if m.Profile == "kept-go-v9" {
-		for _, pkg := range m.Options.Packages {
-			if !populations["base"][pkg] || !populations["head"][pkg] {
-				return nil, nil, fmt.Errorf("UNKNOWN %s: missing complete base/head report population", pkg)
+	return prepared, nil
+}
+
+// verifyMeasurement reads the bound measurement commit itself: a measurement report stands on the
+// base side only for a commit whose sole parent is the exact merge base, base_sha, and whose every
+// changed file is a BUILD file that only adds the `external` tag to test rules.
+func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) error {
+	b := m.Binding
+	if b.OriginalBaseSHA != m.BaseSHA {
+		return fmt.Errorf("a measurement report needs binding original_base_sha equal to base_sha")
+	}
+	commit, err := src.commit(ctx, b.MeasurementCommit)
+	if err != nil {
+		return err
+	}
+	if len(commit.Parents) != 1 || commit.Parents[0] != m.BaseSHA {
+		return fmt.Errorf("measurement commit %s has parents %v, not the sole parent %s", b.MeasurementCommit, commit.Parents, m.BaseSHA)
+	}
+	changes, err := src.measurementFiles(ctx, m.BaseSHA, b.MeasurementCommit)
+	if err != nil {
+		return err
+	}
+	if other := otherPaths(changes); len(other) > 0 {
+		return fmt.Errorf("measurement commit %s changes more than an external tag: %s", b.MeasurementCommit, strings.Join(other, "; "))
+	}
+	return nil
+}
+
+// absenceObservation is a changed package that has no base report because the provider found no
+// test target for it at the bound base commits.
+type absenceObservation struct {
+	Package   string   `json:"package"`
+	Directory string   `json:"directory"`
+	Commits   []string `json:"commits"`
+}
+
+// keptPopulation checks that the reports cover the complete changed-package list and returns the
+// comparator's base and head paths. A package with no base report stands only where the base
+// commit's own tree shows no test target for it: kept.py then prints its UNKNOWN base line.
+func keptPopulation(ctx context.Context, m *proofManifest, reports []preparedReport, src *sourceRepo, record *invocation) (base, head []string, err error) {
+	populations := map[string]map[string]bool{"base": {}, "head": {}}
+	for _, p := range reports {
+		pkg := comparisonPackage(p.input)
+		if !slices.Contains(m.Options.Packages, pkg) {
+			return nil, nil, fmt.Errorf("report package %s is absent from complete changed-package list", pkg)
+		}
+		populations[p.input.Side][pkg] = true
+		if p.input.Side == "base" {
+			base = append(base, p.path)
+		} else {
+			head = append(head, p.path)
+		}
+	}
+	commits := []string{m.BaseSHA}
+	if o := m.Binding.OriginalBaseSHA; o != "" && o != m.BaseSHA {
+		commits = append(commits, o)
+	}
+	for _, pkg := range m.Options.Packages {
+		if !populations["head"][pkg] {
+			return nil, nil, fmt.Errorf("UNKNOWN %s head: no executed head report", pkg)
+		}
+		absent := !populations["base"][pkg]
+		if absent {
+			directory, err := packageDirectory(pkg)
+			if err != nil {
+				return nil, nil, fmt.Errorf("UNKNOWN %s base: no executed base report: %w", pkg, err)
 			}
-			for _, seed := range m.Binding.Seeds {
-				for _, side := range []string{"base", "head"} {
-					bound := false
-					for _, report := range m.Reports {
-						if report.Side == side && strings.TrimPrefix(report.Package, "github.com/sjawhar/envoy/") == pkg && report.Seed != nil && *report.Seed == seed {
-							bound = true
-							break
-						}
-					}
-					if !bound {
-						return nil, nil, fmt.Errorf("UNKNOWN %s %s seed %d: missing report", pkg, side, seed)
-					}
+			for _, commit := range commits {
+				evidence, err := src.testTargetEvidence(ctx, commit, directory)
+				if err != nil {
+					return nil, nil, fmt.Errorf("UNKNOWN %s base: no executed base report: %w", pkg, err)
+				}
+				if len(evidence) > 0 {
+					return nil, nil, fmt.Errorf("UNKNOWN %s base: no executed base report, and %s has its test target (%s)", pkg, commit, strings.Join(evidence, ", "))
 				}
 			}
+			record.AbsentBase = append(record.AbsentBase, absenceObservation{Package: pkg, Directory: directory, Commits: commits})
+			if err := record.save(); err != nil {
+				return nil, nil, err
+			}
 		}
-		for _, side := range populations {
-			for pkg := range side {
-				if !slices.Contains(m.Options.Packages, pkg) {
-					return nil, nil, fmt.Errorf("report package %s is absent from complete changed-package list", pkg)
+		for _, seed := range m.Binding.Seeds {
+			for _, side := range []string{"base", "head"} {
+				if side == "base" && absent {
+					continue
+				}
+				bound := slices.ContainsFunc(reports, func(p preparedReport) bool {
+					return p.input.Side == side && comparisonPackage(p.input) == pkg && p.input.Seed != nil && *p.input.Seed == seed
+				})
+				if !bound {
+					return nil, nil, fmt.Errorf("UNKNOWN %s %s seed %d: missing report", pkg, side, seed)
 				}
 			}
 		}

@@ -2,16 +2,20 @@ package config
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -137,31 +141,20 @@ func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
 
-// defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after
-// them, that is today's seven phases. It is the one definition of the default steps.
-var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
-
-// unsetDefaultSteps is defaultStepWords read as steps, once.
-var unsetDefaultSteps = func() []plan.Step {
-	steps, err := plan.ParseSteps(strings.Join(defaultStepWords, " "))
-	if err != nil {
-		panic("config: the default steps are outside the plan's grammar: " + err.Error())
-	}
-	return steps
-}()
-
 // RunsByDefault is the project's default steps: the steps a task whose plan block names neither
 // steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
 // gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none, and for a Project the loader never
-// read, so a configuration built without the field runs today's line rather than no step. The
-// answer is the caller's own.
+// up to the owner's acceptance for a project that names none (plan.DefaultSteps, the one
+// definition of the default steps): the planner, implementer, tester, reviewer and owner's
+// acceptance, one step after another, after which a new run merges, with the retro beside the
+// merge and no retro phase. A Project the loader never read runs them too, so a configuration
+// built without the field runs the default steps rather than no step. The answer is the caller's
+// own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
 	}
-	return slices.Clone(unsetDefaultSteps)
+	return plan.DefaultSteps()
 }
 
 // ProductionCheckOff is the one word of `production_check` that takes the check away, which the
@@ -192,17 +185,20 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
-// and the merger, the review App for every other role, so a review never comes from the account
-// that wrote the change.
+// GitHubApps holds the App identities Legion's roles work as: the implement App acts for the
+// implementer, the merger, each role of the deployment whose github_app is implement and each role
+// of an issue's plan of the type implementation, the review App for every other role. With two
+// Apps, Legion's reviewer never reviews as the account that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
-	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a test deployment's setting: one
-	// App runs every role, as the Claude Code test deployment's does in a Legion pod whose secrets
-	// broker serves no review App. The loader takes it only where both roles name one app_id, and
-	// the boot then takes one bot login for both roles where it would refuse it
-	// (daemon's appLoginsAtBoot). False, the default, changes nothing.
+	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
+	// Review is Implement, whole. The loader takes it only where the file leaves review out or
+	// names the implement App's app_id, credential and installations there. With a key each role's
+	// token holds its own permission set; an App on token_command gives every role what its
+	// command's profile releases, which the daemon does not narrow to the role's set. The boot
+	// reads the App's login and installations once for both roles (daemon's appLoginsAtBoot and
+	// proveAppKeys). False, the default, changes nothing.
 	OneAppForBothRoles bool
 }
 
@@ -393,19 +389,20 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar (plan.ParseSteps), a role or role:key, or two or more such steps joined by `+`
+// (plan.StepWords), which run together (plan.Step.Together). An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer), and a `+` with white space beside it is no
+// join. A list that is no list of non-empty strings, or that names no step, is refused naming the
+// key (readStrings, then the empty list); an entry of white space alone, one of more than one
+// word, or one with a role or key that is no word of the role grammar (roleWordShape), a `+` that
+// joins no two steps among them, is refused by its place alone (roleEntryAt): a token pasted where
+// a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
+// entry is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the steps it names. It judges nothing else of the steps: the roles and types they
+// may name are the deployment's (`roles`, `role_types`), read in any order beside this key, so
+// checkDeploymentRoleKeys judges them, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -418,25 +415,24 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	for index, word := range words {
 		fields := strings.Fields(word)
 		if len(fields) != 1 {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+			return nil, roleEntryAt(key, index, defaultStepEntry)
 		}
-		role, stepKey, keyed := strings.Cut(fields[0], ":")
-		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		for at, part := range plan.StepWords(fields[0]) {
+			role, stepKey, keyed := strings.Cut(part, ":")
+			if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
+				return nil, roleEntryAt(key, index, defaultStepEntry)
+			}
+			steps = append(steps, plan.Step{Role: role, Key: stepKey, Together: at > 0})
 		}
-		steps = append(steps, plan.Step{Role: role, Key: stepKey})
-	}
-	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refusals) > 0 {
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
-		}
-		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
 	}
 	return steps, nil
 }
+
+// defaultStepEntry is what an entry of `default_steps` is in this release, as the refusal of one
+// outside the role grammar says it (roleEntryAt): one step. The reader takes steps joined by `+`
+// only so that checkDefaultSteps refuses each join in the plan's own words (plan.Supported), so
+// this refusal names no join while that check refuses every one.
+const defaultStepEntry = "an entry is one step, a role or role:key, each"
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
 // list is no channel, as an absent key is. An entry that is no channel id is named as written only
@@ -581,36 +577,46 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, role := range []string{"implement", "review"} {
-		if members[role] == nil {
-			return nil, fmt.Errorf("%s.%s is required", key, role)
-		}
+	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
+	if err != nil {
+		return nil, err
+	}
+	switched := oneApp != nil && *oneApp
+	if members["implement"] == nil {
+		return nil, fmt.Errorf("%s.implement is required", key)
+	}
+	if members["review"] == nil && !switched {
+		return nil, fmt.Errorf("%s.review is required", key)
 	}
 	implement, err := readGitHubApp(members["implement"], key+".implement")
 	if err != nil {
 		return nil, err
 	}
+	if members["review"] == nil {
+		return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
+	}
 	review, err := readGitHubApp(members["review"], key+".review")
 	if err != nil {
 		return nil, err
 	}
-	apps := &GitHubApps{Implement: implement, Review: review}
-	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
-	if err != nil {
-		return nil, err
+	if !switched {
+		return &GitHubApps{Implement: implement, Review: review}, nil
 	}
-	if oneApp == nil || !*oneApp {
-		return apps, nil
-	}
-	// The setting says one App runs both roles, so two ids are a file that says two things, which
-	// the boot would only find out after reading both Apps' logins from GitHub. The loader refuses
-	// it instead, so `legion config check` refuses it too.
+	// The setting says one App runs both roles, so a review block that names another App, or the
+	// one App by another credential or other installations, is a file that says two things: the
+	// daemon would read and mint the one App by two credentials whose reach can differ. The loader
+	// refuses it, so `legion config check` refuses it too.
 	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
 		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
 			key, key, reviewID, key, implementID)
 	}
-	apps.OneAppForBothRoles = true
-	return apps, nil
+	if review.PrivateKey != implement.PrivateKey || review.PrivateKeyCommand != implement.PrivateKeyCommand ||
+		review.PrivateKeySecret != implement.PrivateKeySecret || review.TokenCommand != implement.TokenCommand ||
+		!maps.Equal(review.Installations, implement.Installations) {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names a credential or installations %s.implement does not: the setting runs one App in both roles by the implement App's credential, so leave %s.review out",
+			key, key, key, key)
+	}
+	return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -703,14 +709,18 @@ func readPositiveInteger(value *yaml.Node, key string, max int) (*int, error) {
 // private_key_command runs with the daemon environment; private_key_secret deliberately drops only
 // SECRETSD_SESSION_TOKEN_FILE so a key grant remains attached to the daemon's launcher terminal.
 // An App on token_command has no key to resolve: the token manager runs its command per lease.
+// Under one_app_for_both_roles the review role is the implement App (readGitHubApps), so its key
+// is resolved once, and a command that waits on a person's grant runs once.
 func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	implement, err := resolveGitHubApp(apps.Implement, "github_apps.implement")
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	review, err := resolveGitHubApp(apps.Review, "github_apps.review")
-	if err != nil {
-		return GitHubApps{}, err
+	review := implement
+	if !apps.OneAppForBothRoles {
+		if review, err = resolveGitHubApp(apps.Review, "github_apps.review"); err != nil {
+			return GitHubApps{}, err
+		}
 	}
 	apps.Implement, apps.Review = implement, review
 	return apps, nil
@@ -721,7 +731,7 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	case app.PrivateKey != "", app.TokenCommand != "":
 		return app, nil
 	case app.PrivateKeyCommand != "":
-		key, err := executePrivateKeyCommand(app.PrivateKeyCommand, field+".private_key_command")
+		key, err := runKeyCommand(context.Background(), app.PrivateKeyCommand, field+".private_key_command")
 		if err != nil {
 			return GitHubApp{}, err
 		}
@@ -739,20 +749,27 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	}
 }
 
-// executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
-// daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
-// prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
-// of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
-// three 4-digit groups as written), and is kept for the failure's message. Both print it by
-// keyCommandShown: a URL's authority that holds an `@` stands as the URL rule's mark and its query
-// is taken out, a word of the command in either going with it; elsewhere a word of the command
-// that can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown; a
-// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead; and every token's run left in what is printed,
-// wherever it stands and in any case, stands as keyCommandRunShown.
-func executePrivateKeyCommand(command, field string) (string, error) {
-	keyCommand := exec.Command("sh", "-c", command)
+// runKeyCommand runs command, a key command the operator wrote (`private_key_command`,
+// `api_key_command`), under sh with the daemon's environment less its NATS seeds, and answers what
+// it printed, trimmed; field names the key in every refusal, which never carries what it
+// printed. Its stderr also goes to the daemon's own stderr a line at a
+// time as it is written, so an operator sees what `agent-secrets` prints while it waits for a
+// person's grant (that a request waits, and whose grant it waits for; of the request's id, a UUID,
+// the 8-digit and 12-digit groups print as keyCommandRunShown and the three 4-digit groups as
+// written). Both print it by keyCommandShown: a URL's authority that holds an `@` stands as the URL
+// rule's mark and its query is taken out, a word of the command in either going with it; elsewhere
+// a word of the command that can be a secret's name, or the secret pasted in its place, stands as
+// keyCommandWordShown; a line, or the whole stderr in the refusal, that still holds part of one, or
+// a PEM block's first line, is not printed, its length printed instead; and every token's run left
+// in what is printed, wherever it stands and in any case, stands as keyCommandRunShown. ctx's end
+// kills the command, and once it has ended the call waits at most keyCommandWaitDelay for a child
+// the shell started to let go of its output.
+func runKeyCommand(ctx context.Context, command, field string) (string, error) {
+	keyCommand := exec.CommandContext(ctx, "sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
+	if ctx.Done() != nil {
+		keyCommand.WaitDelay = keyCommandWaitDelay
+	}
 	words := keyCommandWords(command)
 	var stderr strings.Builder
 	live := &keyCommandLines{out: os.Stderr, field: field, words: words}
@@ -760,6 +777,9 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	result, err := keyCommand.Output()
 	live.flush()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s did not finish: %w", field, ctx.Err())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			exit.Stderr = []byte(keyCommandStderr(stderr.String(), words))
@@ -773,7 +793,12 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	return key, nil
 }
 
-// keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
+// keyCommandWaitDelay is how long a key command whose context ended may hold its output open: sh
+// killed, a child it started (`sleep`, a token helper) keeps the pipe until it exits.
+const keyCommandWaitDelay = 2 * time.Second
+
+// keyCommandWordShown stands for a word of a key command, `private_key_command` or
+// `api_key_command` (runKeyCommand), in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
 // keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
@@ -808,20 +833,21 @@ func keyCommandRunsScrubbed(text string) string {
 	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
-// keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
-// the URL rule first (redact.URLCredentials), then redact.Withheld's rule over words, the rule
-// stderrShown prints a `secrets` command's stderr by, then every token's run left scrubbed
-// (keyCommandRunsScrubbed); and ok false, nothing of it to be printed, when what Withheld leaves
-// still holds a run of a word or the text holds a PEM block's first line, which is the private key
-// itself. The URL rule reads the text first because the two later rules write words that hold a
-// space (`[a word of the command]`, `[a token's run]`), and a space ends a URL for that rule: a
-// password after such a word in a URL's userinfo would no longer read as one, in this text or in
-// the URL rule the refusal is printed through again. So a word of the command in a URL's authority
-// that holds an `@`, or in its query, goes with the mark or with the query before Withheld reads
-// it; a word that is itself such a URL is then no longer whole, and what is left of it withholds
-// the text where it holds redact.HeldRun characters of the word in a row, and prints where it holds
-// fewer. A word in a URL's path or fragment, and every other word, is replaced whole by Withheld
-// where it stands whole, which Withheld reads before the scrub can cut a run out of a copy of it.
+// keyCommandShown is text, the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) or a line of it, as the daemon prints it: the URL rule first
+// (redact.URLCredentials), then redact.Withheld's rule over words, the rule stderrShown prints a
+// `secrets` command's stderr by, then every token's run left scrubbed (keyCommandRunsScrubbed); and
+// ok false, nothing of it to be printed, when what Withheld leaves still holds a run of a word or the
+// text holds a PEM block's first line, which is the private key itself. The URL rule reads the text
+// first because the two later rules write words that hold a space (`[a word of the command]`, `[a
+// token's run]`), and a space ends a URL for that rule: a password after such a word in a URL's
+// userinfo would no longer read as one, in this text or in the URL rule the refusal is printed
+// through again. So a word of the command in a URL's authority that holds an `@`, or in its query,
+// goes with the mark or with the query before Withheld reads it; a word that is itself such a URL is
+// then no longer whole, and what is left of it withholds the text where it holds redact.HeldRun
+// characters of the word in a row, and prints where it holds fewer. A word in a URL's path or
+// fragment, and every other word, is replaced whole by Withheld where it stands whole, which
+// Withheld reads before the scrub can cut a run out of a copy of it.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
@@ -832,8 +858,9 @@ func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	return keyCommandRunsScrubbed(shown), true
 }
 
-// keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
-// (keyCommandShown), or the words that say it is withheld.
+// keyCommandStderr is the whole stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) as its refusal quotes it (keyCommandShown), or the words that say it is
+// withheld.
 func keyCommandStderr(stderr string, words []redact.Word) string {
 	text := strings.TrimSpace(stderr)
 	if shown, ok := keyCommandShown(text, words); ok {
@@ -842,10 +869,11 @@ func keyCommandStderr(stderr string, words []redact.Word) string {
 	return fmt.Sprintf("its stderr (%d bytes) holds part of the command or a private key, so it is not printed", len(text))
 }
 
-// keyCommandLines writes private_key_command's stderr to out a line at a time, each line as
-// keyCommandShown prints it, or the words that say it is withheld; every line of a PEM block, its
-// first line to its last (`-----END`), is withheld, since only its first line says it is one. flush
-// writes what is left of a line the command did not end.
+// keyCommandLines writes the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) to out a line at a time, each line as keyCommandShown prints it, or the
+// words that say it is withheld; every line of a PEM block, its first line to its last
+// (`-----END`), is withheld, since only its first line says it is one. flush writes what is left of
+// a line the command did not end.
 type keyCommandLines struct {
 	out     io.Writer
 	field   string
@@ -1043,6 +1071,32 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	if file.DispatchTokenTransitionFile != nil {
 		cfg.DispatchTokenTransitionFile = underConfig(*file.DispatchTokenTransitionFile, configDir)
 	}
+	return nil
+}
+
+// resolveControllerOnlyExchange settles `controller_only_exchange` into its effective value,
+// refusing each misuse with a message that names the keys. resolve runs it after
+// resolveDispatchTokenBroker, since beside the global broker every role already trades its own
+// credential: the setting is then taken, and changes nothing. Without the broker no issue pod
+// carries the exchange identity, so none can trade for a listener credential, and the Envoy
+// bearer's file stays required.
+func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
+	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
+		return nil
+	}
+	switch k := file.Kubernetes; {
+	case k == nil:
+		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+	case k.Pod.ControllerServiceAccount == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+	case k.Pod.ControllerServiceAccount == cmp.Or(k.Pod.ServiceAccount, defaultServiceAccount):
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account, the account the issue pods run as (the namespace's default while it is unset): the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, so one account would put the controller and the issue pods on one broker entry")
+	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+	case file.EnvoyTokenFile == nil && !cfg.DispatchTokenBroker:
+		return errors.New("controller_only_exchange needs envoy_token_file unless dispatch_token_broker is true: the setting gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer")
+	}
+	cfg.ControllerOnlyExchange = !cfg.DispatchTokenBroker
 	return nil
 }
 

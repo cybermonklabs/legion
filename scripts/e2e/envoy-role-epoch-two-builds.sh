@@ -3,7 +3,9 @@
 # listener builds write one role bucket, as a rolling release runs them.
 # Two real `envoy-listener` binaries serve one NATS
 # (internal/testnats/cmd/natsd): the one built from the commit `--base-commit` names, a build
-# before the holder epoch, and the one built from this checkout.
+# before the holder epoch, and the one built from this checkout. This checkout's fixturebuckets
+# (internal/testnats/cmd/fixturebuckets) provisions that NATS with the buckets a listener copies
+# before either listener starts, as envoy-infra provisions them before a release.
 #
 #   bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit <rev>
 #
@@ -23,8 +25,9 @@
 # claim (the merge base with main); one that does not carry it gives a base build that drops it
 # (legion-envoy-v35.111.0). The repository must hold f3f6e061 too, so the run can tell.
 #
-# Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` and the
-# run reads the port it logs (report_port, lib/rig.sh), and each listener binds PORT=0 and the
+# Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` on a
+# loopback address it claims for itself (127.0.0.1 off Linux) and the run reads the address and
+# port it logs (report_address, lib/rig.sh), and each listener binds PORT=0 on 127.0.0.1 and the
 # run reads its "envoy-listener listening" line. Both listeners run with a 30m live window and a
 # 1h role claim reap interval, so no reaper frees a claim this proof is still reading.
 #
@@ -85,7 +88,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 check=setup
 
-step() {
+run_step() {
   check=$1
   echo "== $check"
 }
@@ -162,7 +165,7 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-step prerequisites
+run_step prerequisites
 [ -n "$base_commit" ] ||
   fail "--base-commit is required: it names the commit the base build is built from (the merge base with main)"
 for tool in go git tar curl jq; do
@@ -192,7 +195,7 @@ case $ancestry in
   *) fail "git merge-base --is-ancestor $keeps_commit $base_sha failed with exit $ancestry" ;;
 esac
 
-step build
+run_step build
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-epoch-two-builds.XXXXXXXX")
 evidence=$work
 # Every program the run starts carries its mark (run_marks, lib/process-tree.sh); each start that
@@ -210,6 +213,8 @@ go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener-head" ./cmd/list
   fail "this checkout's ./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "this checkout's ./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "this checkout's ./internal/testnats/cmd/fixturebuckets did not build"
 
 # rolerecord reads and writes the envoy_roles bucket as it is stored, with the NATS client the
 # head's module already depends on. Only the bucket's public layout is read: the stream KV_<bucket>
@@ -374,15 +379,18 @@ func fail(format string, args ...any) {
 GO
 go -C "$root/packages/envoy" build -o "$work/bin/rolerecord" "$work/rolerecord/main.go" ||
   fail "the bucket reader rolerecord did not build from this checkout's packages/envoy"
-note "built the base build's listener from $base_sha, and this checkout's listener, natsd and rolerecord"
+note "built the base build's listener from $base_sha, and this checkout's listener, natsd, fixturebuckets and rolerecord"
 
-step services
+run_step services
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/natsd.log"
-nats_port=$(report_port "$work/logs/natsd.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see its log"
-nats_url=nats://127.0.0.1:$nats_port
+nats_address=$(report_address "$work/logs/natsd.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see its log"
+nats_url=nats://$nats_address
 note "NATS on $nats_url"
+# No listener creates a bucket it copies: the run provisions its own server with them before
+# either listener starts.
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 
 (
   umask 077
@@ -390,58 +398,60 @@ note "NATS on $nats_url"
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/auth-header"
 )
 
-# listener_env MACHINE sets listener_cmd to the environment a listener of this run, and the
-# head's raise-holder-epochs, run with, and nothing else.
-listener_cmd=()
-listener_env() {
-  listener_cmd=(env -i PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work"
-    ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_MACHINE_ID="envoy-role-epoch-two-builds-$$-$1"
-    ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 NATS_URLS="$nats_url"
-    ENVOY_SESSION_LIVE_WINDOW=30m ENVOY_SESSION_GONE_HORIZON=1h ENVOY_ROLE_CLAIM_REAP_INTERVAL=1h)
-}
-
-# listener_up NAME succeeds once NAME's log names the port it bound and the listener answers an
-# authorised read there, and sets <NAME>_url to it.
-listener_up() {
+# build_up NAME succeeds once NAME's log names the port it bound and the listener answers an
+# authorised read there, and sets listener_url to it.
+listener_url=''
+build_up() {
   local port
   port=$(report_port "$work/logs/$1.log" '"msg":"envoy-listener listening".*"addr":"127\.0\.0\.1:') || return 1
   curl -fsS --max-time 3 -H "@$work/auth-header" "http://127.0.0.1:$port/v1/sessions" >/dev/null || return 1
-  printf -v "${1}_url" '%s' "http://127.0.0.1:$port"
+  listener_url=http://127.0.0.1:$port
 }
 
-# start_listener NAME BINARY MACHINE starts the listener NAME and waits for it to serve.
-start_listener() {
-  local pid_var=${1}_pid url_var=${1}_url
-  listener_env "$3"
-  start_process "$1" "${listener_cmd[@]}" "$2"
-  await_start "$1" "${!pid_var}" 120 "the $1 listener to serve" listener_up "$1"
-  note "the $1 listener serves ${!url_var}"
+# start_build NAME BINARY MACHINE starts the listener NAME (base, head or head_restored) with this
+# run's environment and nothing else, and waits for it to serve, leaving its address in
+# listener_url. The settings reach the listener through its environment (start_with_settings), so
+# the bearer token is in no process's arguments, which every user of the machine reads.
+start_build() {
+  local pid=''
+  start_with_settings "$1" PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work" \
+    ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_MACHINE_ID="envoy-role-epoch-two-builds-$$-$3" \
+    ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 NATS_URLS="$nats_url" \
+    ENVOY_SESSION_LIVE_WINDOW=30m ENVOY_SESSION_GONE_HORIZON=1h ENVOY_ROLE_CLAIM_REAP_INTERVAL=1h \
+    -- "$2"
+  case $1 in
+    base) pid=$base_pid ;;
+    head) pid=$head_pid ;;
+    head_restored) pid=$head_restored_pid ;;
+  esac
+  await_start "$1" "$pid" 120 "the $1 listener to serve" build_up "$1"
+  note "the $1 listener serves $listener_url"
 }
 
 # The base build runs first and the head joins it, as in a rolling release.
-base_url=''
-head_url=''
-head_restored_url=''
-start_listener base "$work/bin/envoy-listener-base" base
-start_listener head "$work/bin/envoy-listener-head" head
+start_build base "$work/bin/envoy-listener-base" base
+base_url=$listener_url
+start_build head "$work/bin/envoy-listener-head" head
+head_url=$listener_url
 
 # ---- the reads ----------------------------------------------------------------------------------
 answer_count=0
 api_status=''
 answer=''
 
-# api BUILD METHOD PATH [BODY] calls that build's listener, setting api_status and leaving the
-# body in $answer.
-api() {
-  local url_var=${1}_url body=${4:-}
+# build_api BUILD METHOD PATH [BODY] calls that build's listener (base or head), setting
+# api_status and leaving the body in $answer.
+build_api() {
+  local url=$head_url body=${4:-}
+  [ "$1" != base ] || url=$base_url
   local -a args=(-sS --max-time 20 -o "$work/answers/$((answer_count += 1)).json" -w '%{http_code}' -X "$2" -H "@$work/auth-header")
   answer=$work/answers/$answer_count.json
   [ -z "$body" ] || args+=(-H 'content-type: application/json' --data "$body")
-  api_status=$(curl "${args[@]}" "${!url_var}$3" 2>>"$work/logs/curl.log") || api_status=000
+  api_status=$(curl "${args[@]}" "$url$3" 2>>"$work/logs/curl.log") || api_status=000
 }
 
-# must BUILD WHAT: the call just made answered 200, or the check fails naming what it saw.
-must() {
+# answered_200 BUILD WHAT: the call just made answered 200, or the check fails naming what it saw.
+answered_200() {
   [ "$api_status" = 200 ] ||
     fail "expected 200 from the $1 build's $2, saw $api_status: $(head -c 400 "$answer")"
 }
@@ -475,7 +485,7 @@ read_raw() {
   [ -z "$raw_marker_epoch" ] || [[ $raw_marker_epoch =~ ^[1-9][0-9]*$ ]] || return 1
   raw_epoch=0
   raw_conflict=''
-  if [[ $raw_grant =~ ^([1-9][0-9]*)-[0-9a-f]{32}$ ]]; then raw_epoch=${BASH_REMATCH[1]}; fi
+  if [[ $raw_grant =~ ^[1-9][0-9]*-[0-9a-f]{32}$ ]]; then raw_epoch=${raw_grant%%-*}; fi
   if [ "$raw_bound" != 0 ]; then
     if [ "$raw_epoch" != 0 ]; then
       raw_conflict="grant_id $raw_grant and holder_epoch $raw_bound (holder_epoch_grant_id ${raw_bound_grant:-none})"
@@ -492,13 +502,17 @@ ans_status='' ans_holder='' ans_process='' ans_revision=0 ans_epoch=0 ans_handed
 saw_head='' saw_base=''
 role_answer() {
   local line
-  api "$1" GET "/v1/roles/$2"
+  build_api "$1" GET "/v1/roles/$2"
   ans_status=$api_status
   line=$(jq -r '[(.holder // ""), (.client_instance_id // ""), (.claim_revision // 0 | tostring),
       (.holder_epoch // 0 | tostring), (.handed_back // false | tostring), (.reason // "")] | join("|")' \
     "$answer" 2>/dev/null) || line='||0|0|false|'
   IFS='|' read -r ans_holder ans_process ans_revision ans_epoch ans_handed_back ans_reason <<<"$line"
-  printf -v "saw_$1" 'the %s build answered %s: %s' "$1" "$ans_status" "$(head -c 400 "$answer")"
+  if [ "$1" = base ]; then
+    saw_base="the base build answered $ans_status: $(head -c 400 "$answer")"
+  else
+    saw_head="the head build answered $ans_status: $(head -c 400 "$answer")"
+  fi
   [[ $ans_revision =~ ^[0-9]+$ && $ans_epoch =~ ^[0-9]+$ ]]
 }
 
@@ -644,15 +658,15 @@ register() {
   body=$(jq -cn --arg s "$2" --arg p "$3" --arg d "$work/sessions" --arg t "epoch two builds $2" --args \
     '{session_id:$s,client_instance_id:$p,dir:$d,title:$t,self_subscribed:true,driving:true,
       topics:$ARGS.positional,delivery:{consumer:true}}' "${@:4}")
-  api "$build" POST /v1/interests/subscribe "$body"
-  must "$build" "POST /v1/interests/subscribe of $2 ($3)"
+  build_api "$build" POST /v1/interests/subscribe "$body"
+  answered_200 "$build" "POST /v1/interests/subscribe of $2 ($3)"
 }
 
 # claim BUILD SESSION PROCESS claims the role outright (last claim wins).
 claim() {
-  api "$1" POST /v1/roles/set "$(jq -cn --arg s "$2" --arg r "$role" --arg p "$3" \
+  build_api "$1" POST /v1/roles/set "$(jq -cn --arg s "$2" --arg r "$role" --arg p "$3" \
     '{session_id:$s,role:$r,client_instance_id:$p}')"
-  must "$1" "POST /v1/roles/set of $role by $2 ($3)"
+  answered_200 "$1" "POST /v1/roles/set of $role by $2 ($3)"
   exp_holder=$2
   exp_process=$3
   exp_handed_back=false
@@ -661,18 +675,18 @@ claim() {
 # hand_back BUILD SESSION hands the role's topic back naming no process, which may not free the
 # claim and marks it handed back.
 hand_back() {
-  api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" \
+  build_api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" \
     '{session_id:$s,topics:[$t]}')"
-  must "$1" "POST /v1/interests/unsubscribe of $2's role topic naming no process"
+  answered_200 "$1" "POST /v1/interests/unsubscribe of $2's role topic naming no process"
   exp_handed_back=true
 }
 
-# release BUILD SESSION PROCESS hands the role's topic back naming the holder's process, which
-# frees the claim.
-release() {
-  api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" --arg p "$3" \
+# release_role BUILD SESSION PROCESS hands the role's topic back naming the holder's process,
+# which frees the claim.
+release_role() {
+  build_api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" --arg p "$3" \
     '{session_id:$s,topics:[$t],client_instance_id:$p}')"
-  must "$1" "POST /v1/interests/unsubscribe of $2's role topic naming its process $3"
+  answered_200 "$1" "POST /v1/interests/unsubscribe of $2's role topic naming its process $3"
   exp_holder=''
   exp_process=''
   exp_handed_back=false
@@ -684,8 +698,8 @@ copy_count=0
 take_copy() {
   local said
   said=$("$work/bin/rolerecord" "$nats_url" dump "$work/roles-copy.json") || fail "could not copy the role bucket"
-  [[ $said =~ ^copied\ ([0-9]+)$ ]] || fail "expected rolerecord dump to say 'copied <n>', saw '$said'"
-  copy_count=${BASH_REMATCH[1]}
+  [[ $said =~ ^copied\ [0-9]+$ ]] || fail "expected rolerecord dump to say 'copied <n>', saw '$said'"
+  copy_count=${said#copied }
   note "copied the role bucket's $copy_count standing records, the highest epoch seen so far $max_seen"
 }
 
@@ -699,14 +713,14 @@ run_order() {
   exp_holder='' exp_process='' exp_handed_back=false
   cur_epoch=0 cur_floor=0 cur_grant='' last_revision=0 last_grant='' dropped=0
 
-  step "$order: the claim through the $first build"
+  run_step "$order: the claim through the $first build"
   register "$first" "$s1" "$p1" "notifications.agent.$s1"
   claim "$first" "$s1" "$p1"
   after_step "$first" grant
 
   for i in 1 2 3 4 5; do
     for build in "$first" "$second"; do
-      step "$order: registration $i of the holder through the $build build"
+      run_step "$order: registration $i of the holder through the $build build"
       register "$build" "$s1" "$p1" "notifications.agent.$s1" "notifications.role.$role"
       after_step "$build" renew
     done
@@ -717,24 +731,24 @@ run_order() {
   # steps after it give.
   [ "$n" != 2 ] || take_copy
 
-  step "$order: the hand-back through the $second build"
+  run_step "$order: the hand-back through the $second build"
   hand_back "$second" "$s1"
   after_step "$second" handback
 
-  step "$order: a claim by another process of the session through the $first build"
+  run_step "$order: a claim by another process of the session through the $first build"
   claim "$first" "$s1" "$p2"
   after_step "$first" grant
 
-  step "$order: a claim by another session through the $second build"
+  run_step "$order: a claim by another session through the $second build"
   register "$second" "$s2" "$p3" "notifications.agent.$s2"
   claim "$second" "$s2" "$p3"
   after_step "$second" grant
 
-  step "$order: the release through the $second build"
-  release "$second" "$s2" "$p3"
+  run_step "$order: the release through the $second build"
+  release_role "$second" "$s2" "$p3"
   after_step "$second" release
 
-  step "$order: the claim again through the $first build"
+  run_step "$order: the claim again through the $first build"
   claim "$first" "$s2" "$p3"
   after_step "$first" grant
 }
@@ -743,7 +757,7 @@ run_order 1 head base
 run_order 2 base head
 
 # ---- the restore -----------------------------------------------------------------------------------
-step "restore: both listeners stop and the bucket goes back to the copy"
+run_step "restore: both listeners stop and the bucket goes back to the copy"
 stop_pid "$head_pid"
 head_pid=''
 stop_pid "$base_pid"
@@ -765,10 +779,15 @@ done
 [ "$lowered" -gt 0 ] ||
   fail "expected the restore to bring back an epoch below $max_seen, the highest seen, which the raise must then pass, saw none"
 
-step "restore: the head's raise-holder-epochs"
-listener_env head
+run_step "restore: the head's raise-holder-epochs"
+# The raise runs with the settings start_build gives the head listener, through its environment.
+read_exec_env
 raise_status=0
-"${listener_cmd[@]}" "$work/bin/envoy-listener-head" raise-holder-epochs >"$work/raise.out" 2>"$work/logs/raise.log" ||
+(exec_with_env PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work" \
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_MACHINE_ID="envoy-role-epoch-two-builds-$$-head" \
+  ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 NATS_URLS="$nats_url" \
+  ENVOY_SESSION_LIVE_WINDOW=30m ENVOY_SESSION_GONE_HORIZON=1h ENVOY_ROLE_CLAIM_REAP_INTERVAL=1h \
+  -- "$work/bin/envoy-listener-head" raise-holder-epochs) >"$work/raise.out" 2>"$work/logs/raise.log" ||
   raise_status=$?
 raise_line=$(cat "$work/raise.out")
 want_line="raised ${#restored_roles[@]}; left 0 that a write changed first; left 0 unreadable; failed 0"
@@ -776,9 +795,9 @@ want_line="raised ${#restored_roles[@]}; left 0 that a write changed first; left
   fail "expected raise-holder-epochs to print '$want_line' and exit 0, saw '$raise_line' and exit $raise_status"
 note "$raise_line"
 
-step "restore: the head listener serves the restored store"
-start_listener head_restored "$work/bin/envoy-listener-head" head
-head_url=$head_restored_url
+run_step "restore: the head listener serves the restored store"
+start_build head_restored "$work/bin/envoy-listener-head" head
+head_url=$listener_url
 agree_builds=(head)
 before_restore=$max_seen
 for role in "${restored_roles[@]}"; do

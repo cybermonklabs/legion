@@ -1,0 +1,846 @@
+{
+  "body": {
+    "lens_kinds": [
+      {
+        "id": "alternatives-considered",
+        "ref": "dispatch://lens_kind/alternatives-considered",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000021",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000021",
+            "reference": "https://www.industrialempathy.com/posts/design-docs-at-google/",
+            "standard": "Malte Ubl, \"Design Docs at Google\", Industrial Empathy, 6 July 2020"
+          }
+        ],
+        "words": "alternatives considered: the other designs that would reach the goal, and why this one wins"
+      },
+      {
+        "id": "best-practice",
+        "ref": "dispatch://lens_kind/best-practice",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000003",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000003",
+            "reference": "Milwaukee, WI: ASQC Quality Press; New York: Quality Resources, 1989. ISBN 0-87389-058-2. Ch. 1 \"Introduction\", section \"Benchmarking Defined\", pp. 10–12.",
+            "standard": "Robert C. Camp, Benchmarking: The Search for Industry Best Practices that Lead to Superior Performance, ASQC Quality Press, 1989"
+          }
+        ],
+        "words": "best practice"
+      },
+      {
+        "id": "boring-solution",
+        "ref": "dispatch://lens_kind/boring-solution",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000002",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000002",
+            "reference": "https://mcfunley.com/choose-boring-technology",
+            "standard": "Dan McKinley, \"Choose Boring Technology\", mcfunley.com, 30 March 2015"
+          }
+        ],
+        "words": "the boring or standard solution"
+      },
+      {
+        "id": "botec",
+        "ref": "dispatch://lens_kind/botec",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000010",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000010",
+            "reference": "Communications of the ACM 27(3), March 1984, pp. 180–184; doi:10.1145/357994.381168",
+            "standard": "Jon Bentley, \"Programming Pearls: The Back of the Envelope\", Communications of the ACM, March 1984"
+          }
+        ],
+        "words": "BOTEC, the back-of-the-envelope calculation"
+      },
+      {
+        "id": "chestertons-fence",
+        "ref": "dispatch://lens_kind/chestertons-fence",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000011",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000011",
+            "reference": "The Thing, London: Sheed \u0026 Ward, 1929, ch. 4 \"The Drift from Domesticity\"; p. 29 in the 1946 Sheed \u0026 Ward reprint. The US edition is The Thing: Why I Am a Catholic, New York: Dodd, Mead, 1930.",
+            "standard": "G. K. Chesterton, The Thing, 1929, chapter \"The Drift from Domesticity\""
+          }
+        ],
+        "words": "Chesterton's fence: why the thing is there, before it is removed"
+      },
+      {
+        "id": "conway",
+        "ref": "dispatch://lens_kind/conway",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000009",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000009",
+            "reference": "Datamation vol. 14, no. 4 (April 1968), pp. 28–31, F. D. Thompson Publications. Author's reprint: https://www.melconway.com/research/committees.html",
+            "standard": "Melvin E. Conway, \"How Do Committees Invent?\", Datamation, April 1968"
+          }
+        ],
+        "words": "the Conway check"
+      },
+      {
+        "id": "end-to-end",
+        "ref": "dispatch://lens_kind/end-to-end",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000015",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000015",
+            "reference": "ACM Transactions on Computer Systems 2(4), November 1984, pp. 277–288; doi:10.1145/357401.357402. Author's copy: https://web.mit.edu/Saltzer/www/publications/endtoend/endtoend.pdf",
+            "standard": "J. H. Saltzer, D. P. Reed, D. D. Clark, \"End-to-End Arguments in System Design\", ACM Transactions on Computer Systems, November 1984"
+          }
+        ],
+        "words": "the end-to-end argument: can this function be done completely and correctly only at the end points?"
+      },
+      {
+        "id": "first-principles",
+        "ref": "dispatch://lens_kind/first-principles",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000004",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000004",
+            "reference": "Physics I.1, 184a10–16 (Bekker); trans. R. P. Hardie and R. K. Gaye",
+            "standard": "Aristotle, Physics, book I, chapter 1"
+          }
+        ],
+        "words": "first principles"
+      },
+      {
+        "id": "five-whys",
+        "ref": "dispatch://lens_kind/five-whys",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000022",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000022",
+            "reference": "ch. 2 \"Evolution of the Toyota Production System\", first section \"Repeating Why Five Times\", p. 17; ISBN 0-915299-14-3",
+            "standard": "Taiichi Ohno, Toyota Production System: Beyond Large-Scale Production, Productivity Press, 1988; first published in Japanese as Toyota seisan hoshiki, Diamond, 1978"
+          }
+        ],
+        "words": "the five whys: ask why until the root cause shows"
+      },
+      {
+        "id": "fmea",
+        "ref": "dispatch://lens_kind/fmea",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000013",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000013",
+            "reference": "MIL-STD-1629A, §3.1.15, p. 4; cancelled 4 August 1998 (Notice 3). ASSIST record: https://quicksearch.dla.mil/qsDocDetails.aspx?ident_number=37027. Copy: https://www.dsiintl.com/wp-content/uploads/2017/04/mil_std_1629a.pdf",
+            "standard": "U.S. Department of Defense, MIL-STD-1629A, Procedures for Performing a Failure Mode, Effects and Criticality Analysis, 24 November 1980"
+          }
+        ],
+        "words": "failure mode and effects analysis: how each part can fail, what each failure does, ranked by severity"
+      },
+      {
+        "id": "hyrums-law",
+        "ref": "dispatch://lens_kind/hyrums-law",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000018",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000018",
+            "reference": "https://www.hyrumslaw.com/",
+            "standard": "Hyrum Wright, \"Hyrum's Law: An observation on Software Engineering\", hyrumslaw.com"
+          }
+        ],
+        "words": "Hyrum's law: which observable behaviours users will come to depend on"
+      },
+      {
+        "id": "information-hiding",
+        "ref": "dispatch://lens_kind/information-hiding",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000014",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000014",
+            "reference": "Communications of the ACM 15(12), December 1972, pp. 1053–1058; doi:10.1145/361598.361623",
+            "standard": "D. L. Parnas, \"On the Criteria To Be Used in Decomposing Systems into Modules\", Communications of the ACM, December 1972"
+          }
+        ],
+        "words": "information hiding: which design decisions are likely to change, and which module hides each one"
+      },
+      {
+        "id": "inspection",
+        "ref": "dispatch://lens_kind/inspection",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000016",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000016",
+            "reference": "IBM Systems Journal 15(3), 1976, pp. 182–211; doi:10.1147/sj.153.0182",
+            "standard": "M. E. Fagan, \"Design and Code Inspections to Reduce Errors in Program Development\", IBM Systems Journal, 1976"
+          }
+        ],
+        "words": "the design inspection: read the design against a checklist of error types, to find errors and not to redesign"
+      },
+      {
+        "id": "inversion",
+        "ref": "dispatch://lens_kind/inversion",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000005",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000005",
+            "reference": "Poor Charlie's Almanack, ch. 4, \"Talk One: Harvard School Commencement Speech\", Stripe Press online edition: https://www.stripe.press/poor-charlies-almanack/talk-one",
+            "standard": "Charles T. Munger, Harvard School commencement speech, Harvard School, Los Angeles, 13 June 1986"
+          }
+        ],
+        "words": "inversion"
+      },
+      {
+        "id": "pre-mortem",
+        "ref": "dispatch://lens_kind/pre-mortem",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000001",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000001",
+            "reference": "Harvard Business Review vol. 85, September 2007; HBR reprint F0709A; https://hbr.org/2007/09/performing-a-project-premortem",
+            "standard": "Gary Klein, \"Performing a Project Premortem\", Harvard Business Review, September 2007 (Forethought section)"
+          }
+        ],
+        "words": "the pre-mortem over failure modes"
+      },
+      {
+        "id": "red-team",
+        "ref": "dispatch://lens_kind/red-team",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000019",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000019",
+            "reference": "Office of the Under Secretary of Defense for Acquisition, Technology, and Logistics, Washington, DC, September 2003, ch. II, p. 2; https://www.govinfo.gov/content/pkg/GOVPUB-D-PURL-LPS81083/pdf/GOVPUB-D-PURL-LPS81083.pdf",
+            "standard": "Defense Science Board, Task Force on the Role and Status of DoD Red Teaming Activities, September 2003"
+          }
+        ],
+        "words": "the red team: a deliberate challenge to the plan's assumptions"
+      },
+      {
+        "id": "reversibility",
+        "ref": "dispatch://lens_kind/reversibility",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000007",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000007",
+            "reference": "\"To our shareowners\", section \"Invention Machine\"; Exhibit 99.1 to Amazon.com, Inc.'s Form 8-K filed 5 April 2016 (SEC accession 0001193125-16-530910); https://www.sec.gov/Archives/edgar/data/1018724/000119312516530910/d168744dex991.htm",
+            "standard": "Jeffrey P. Bezos, 2015 Letter to Shareholders, Amazon.com, Inc."
+          }
+        ],
+        "words": "reversibility as one-way against two-way doors"
+      },
+      {
+        "id": "second-order",
+        "ref": "dispatch://lens_kind/second-order",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000008",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000008",
+            "reference": "Selected Essays on Political Economy, trans. Seymour Cain, ed. George B. de Huszar (Irvington-on-Hudson, NY: Foundation for Economic Education, 1995), ch. 1, opening paragraph; https://www.econlib.org/book-chapters/chapter-chapter-1-what-is-seen-and-what-is-not-seen/",
+            "standard": "Frédéric Bastiat, \"What Is Seen and What Is Not Seen\" (\"Ce qu'on voit et ce qu'on ne voit pas\"), 1850"
+          }
+        ],
+        "words": "second-order effects"
+      },
+      {
+        "id": "threat-model",
+        "ref": "dispatch://lens_kind/threat-model",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000012",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000012",
+            "reference": "https://shostack.org/files/microsoft/The-Threats-To-Our-Products.docx",
+            "standard": "Loren Kohnfelder and Praerit Garg, \"The threats to our products\", Microsoft Interface (internal journal), 1 April 1999"
+          }
+        ],
+        "words": "the threat model: spoofing, tampering, repudiation, information disclosure, denial of service and elevation of privilege (STRIDE)"
+      },
+      {
+        "id": "trade-off",
+        "ref": "dispatch://lens_kind/trade-off",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000006",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000006",
+            "reference": "Technical Report CMU/SEI-2000-TR-004 (ESC-TR-2000-004); §7.2 \"Sensitivity and Tradeoff Points\", pp. 22–23; https://www.sei.cmu.edu/documents/629/2000_005_001_13706.pdf",
+            "standard": "Rick Kazman, Mark Klein, Paul Clements, ATAM: Method for Architecture Evaluation, Software Engineering Institute, Carnegie Mellon University, August 2000"
+          }
+        ],
+        "words": "trade-off analysis"
+      },
+      {
+        "id": "working-backwards",
+        "ref": "dispatch://lens_kind/working-backwards",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000017",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000017",
+            "reference": "https://www.allthingsdistributed.com/2006/11/working_backwards.html",
+            "standard": "Werner Vogels, \"Working Backwards\", All Things Distributed, 1 November 2006"
+          }
+        ],
+        "words": "working backwards from the customer: the press release and the FAQ first"
+      },
+      {
+        "id": "yagni",
+        "ref": "dispatch://lens_kind/yagni",
+        "sources": [
+          {
+            "id": "5eed0000-1e45-4000-8000-000000000020",
+            "ref": "dispatch://constraint/5eed0000-1e45-4000-8000-000000000020",
+            "reference": "https://ronjeffries.com/xprog/articles/practices/pracnotneed/",
+            "standard": "Ron Jeffries, \"You're NOT gonna need it!\", XProgramming, 4 April 1998"
+          }
+        ],
+        "words": "YAGNI: is each part needed now, and not only foreseen?"
+      }
+    ],
+    "marks": [
+      {
+        "name": "strong"
+      },
+      {
+        "name": "emphasis"
+      },
+      {
+        "name": "inlineCode"
+      },
+      {
+        "name": "link"
+      },
+      {
+        "name": "strike_through"
+      },
+      {
+        "name": "proofSuggestion"
+      },
+      {
+        "name": "proofComment"
+      },
+      {
+        "name": "proofFlagged"
+      },
+      {
+        "name": "proofApproved"
+      },
+      {
+        "name": "proofAuthored"
+      },
+      {
+        "name": "dispatchAsk"
+      }
+    ],
+    "nodes": [
+      {
+        "name": "doc"
+      },
+      {
+        "name": "paragraph"
+      },
+      {
+        "name": "heading"
+      },
+      {
+        "name": "blockquote"
+      },
+      {
+        "name": "bullet_list"
+      },
+      {
+        "name": "ordered_list"
+      },
+      {
+        "name": "list_item"
+      },
+      {
+        "name": "code_block"
+      },
+      {
+        "name": "hr"
+      },
+      {
+        "name": "hardbreak"
+      },
+      {
+        "name": "image"
+      },
+      {
+        "name": "html"
+      },
+      {
+        "name": "table"
+      },
+      {
+        "name": "table_header_row"
+      },
+      {
+        "name": "table_row"
+      },
+      {
+        "name": "table_cell"
+      },
+      {
+        "name": "table_header"
+      },
+      {
+        "name": "footnote_definition"
+      },
+      {
+        "name": "footnote_reference"
+      },
+      {
+        "name": "frontmatter"
+      },
+      {
+        "name": "text"
+      }
+    ],
+    "store_types": [
+      {
+        "attributes": [],
+        "name": "attribute"
+      },
+      {
+        "attributes": [],
+        "name": "block"
+      },
+      {
+        "attributes": [],
+        "name": "comment"
+      },
+      {
+        "attributes": [],
+        "name": "component"
+      },
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "standard"
+          },
+          {
+            "kind": "string",
+            "name": "reference"
+          },
+          {
+            "kind": "string",
+            "name": "measurement"
+          },
+          {
+            "kind": "string",
+            "name": "value"
+          },
+          {
+            "kind": "string",
+            "name": "taken_where"
+          }
+        ],
+        "name": "constraint"
+      },
+      {
+        "attributes": [],
+        "name": "criterion"
+      },
+      {
+        "attributes": [],
+        "name": "delivery_attempt"
+      },
+      {
+        "attributes": [],
+        "name": "document"
+      },
+      {
+        "attributes": [],
+        "name": "document version"
+      },
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "words"
+          },
+          {
+            "kind": "timestamp",
+            "name": "ends_at"
+          },
+          {
+            "kind": "string",
+            "name": "frame"
+          },
+          {
+            "kind": "string",
+            "name": "source"
+          }
+        ],
+        "name": "interaction"
+      },
+      {
+        "attributes": [],
+        "name": "issue"
+      },
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "verdict"
+          },
+          {
+            "kind": "string",
+            "name": "artifact_id"
+          }
+        ],
+        "name": "lens"
+      },
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "words"
+          }
+        ],
+        "name": "lens_kind"
+      },
+      {
+        "attributes": [],
+        "name": "message"
+      },
+      {
+        "attributes": [],
+        "name": "page"
+      },
+      {
+        "attributes": [],
+        "name": "person"
+      },
+      {
+        "attributes": [],
+        "name": "result"
+      },
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "heading"
+          },
+          {
+            "kind": "string",
+            "name": "early_warning"
+          },
+          {
+            "kind": "string",
+            "name": "prevention"
+          }
+        ],
+        "name": "risk"
+      },
+      {
+        "attributes": [],
+        "name": "role"
+      },
+      {
+        "attributes": [],
+        "name": "session"
+      },
+      {
+        "attributes": [],
+        "name": "supertag"
+      }
+    ],
+    "types": [
+      {
+        "attributes": {
+          "kind": {
+            "choices": [
+              "note",
+              "warning"
+            ],
+            "default": "note",
+            "kind": "enum"
+          },
+          "title": {
+            "default": "",
+            "kind": "string"
+          }
+        },
+        "content": "block+",
+        "name": "callout",
+        "render": "host"
+      },
+      {
+        "attributes": {
+          "answer": {
+            "kind": "string",
+            "server": true
+          },
+          "answered_at": {
+            "kind": "timestamp",
+            "server": true
+          },
+          "answered_by": {
+            "kind": "actor",
+            "server": true
+          },
+          "copied_from": {
+            "kind": "string",
+            "server": true
+          },
+          "copied_from_document": {
+            "kind": "string",
+            "server": true
+          },
+          "invalid": {
+            "kind": "string",
+            "markdown": false,
+            "server": true
+          },
+          "multiple": {
+            "default": false,
+            "kind": "bool"
+          },
+          "selected": {
+            "kind": "string[]",
+            "server": true
+          },
+          "shaped": {
+            "creatable_since": 15,
+            "kind": "block[]",
+            "since": 12
+          },
+          "state": {
+            "choices": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "default": "open",
+            "kind": "enum",
+            "server": true
+          },
+          "urgency": {
+            "choices": [
+              "low",
+              "med",
+              "high",
+              "blocking"
+            ],
+            "default": "med",
+            "kind": "enum"
+          }
+        },
+        "content": "paragraph+ bullet_list?",
+        "name": "ask",
+        "render": "host",
+        "waits_on_person": true
+      },
+      {
+        "attributes": {},
+        "content": "paragraph+",
+        "creatable_since": 3,
+        "name": "requirement",
+        "render": "host",
+        "since": 3
+      },
+      {
+        "attributes": {
+          "issue": {
+            "creatable_since": 18,
+            "kind": "issue",
+            "since": 17
+          },
+          "merges": {
+            "choices": [
+              "true",
+              "false"
+            ],
+            "creatable_since": 12,
+            "kind": "enum",
+            "since": 11
+          },
+          "needs": {
+            "kind": "block[]",
+            "scope": "document",
+            "targets": [
+              "plan_task"
+            ]
+          },
+          "owner": {
+            "creatable_since": 9,
+            "kind": "string",
+            "since": 8
+          },
+          "parent": {
+            "creatable_since": 8,
+            "kind": "block[]",
+            "since": 7
+          },
+          "serves": {
+            "kind": "block[]",
+            "targets": [
+              "requirement"
+            ]
+          },
+          "steps": {
+            "creatable_since": 5,
+            "kind": "string",
+            "since": 5
+          }
+        },
+        "content": "paragraph+",
+        "creatable_since": 3,
+        "name": "plan_task",
+        "render": "host",
+        "since": 3
+      },
+      {
+        "attributes": {
+          "ci_check": {
+            "creatable_since": 4,
+            "kind": "string",
+            "since": 4
+          },
+          "ci_repo": {
+            "creatable_since": 18,
+            "kind": "string",
+            "since": 14
+          },
+          "negative_control": {
+            "kind": "string"
+          },
+          "program": {
+            "creatable_since": 7,
+            "kind": "string",
+            "since": 6
+          },
+          "run": {
+            "kind": "string"
+          },
+          "serves": {
+            "kind": "block[]",
+            "targets": [
+              "requirement"
+            ]
+          },
+          "subject": {
+            "choices": [
+              "code",
+              "production",
+              "graph"
+            ],
+            "creatable_since": 7,
+            "kind": "enum",
+            "since": 6
+          },
+          "surface": {
+            "choices": [
+              "browser",
+              "cli",
+              "api"
+            ],
+            "kind": "enum"
+          },
+          "when": {
+            "choices": [
+              "before_merge",
+              "after_merge",
+              "default_branch"
+            ],
+            "default": "before_merge",
+            "kind": "enum"
+          }
+        },
+        "content": "paragraph+",
+        "creatable_since": 3,
+        "name": "check",
+        "render": "host",
+        "since": 3
+      },
+      {
+        "attributes": {
+          "decided_by": {
+            "creatable_since": 15,
+            "kind": "actor",
+            "markdown": false,
+            "server": true,
+            "since": 12
+          },
+          "from_ask": {
+            "creatable_since": 15,
+            "kind": "ask",
+            "since": 12
+          },
+          "kept_by": {
+            "creatable_since": 15,
+            "kind": "actor",
+            "markdown": false,
+            "server": true,
+            "since": 12
+          },
+          "kept_text_sum": {
+            "creatable_since": 15,
+            "kind": "string",
+            "markdown": false,
+            "server": true,
+            "since": 12
+          },
+          "replaced": {
+            "creatable_since": 15,
+            "default": false,
+            "kind": "bool",
+            "since": 12
+          },
+          "shaped": {
+            "creatable_since": 15,
+            "kind": "block[]",
+            "since": 12
+          },
+          "uncertainty": {
+            "choices": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "creatable_since": 15,
+            "kind": "enum",
+            "since": 12
+          },
+          "uncertainty_reason": {
+            "creatable_since": 15,
+            "kind": "string",
+            "since": 12
+          }
+        },
+        "content": "block+",
+        "creatable_since": 15,
+        "name": "decision",
+        "render": "host",
+        "since": 12
+      },
+      {
+        "attributes": {},
+        "content": "paragraph+",
+        "creatable_since": 15,
+        "name": "reading",
+        "parents": [
+          "decision",
+          "ask"
+        ],
+        "render": "host",
+        "since": 12
+      },
+      {
+        "attributes": {
+          "model": {
+            "default": "",
+            "kind": "string"
+          },
+          "type": {
+            "default": "",
+            "kind": "string"
+          }
+        },
+        "content": "block+",
+        "creatable_since": 18,
+        "name": "plan_role",
+        "render": "host",
+        "since": 13
+      }
+    ],
+    "version": 17
+  },
+  "method": "GET",
+  "path": "/api/v1/schema/blocks",
+  "status": 200
+}

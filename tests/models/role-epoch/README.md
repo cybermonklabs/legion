@@ -39,10 +39,10 @@ Planted faults, each applied alone with `git apply -p1` from the repository root
 - `destination-keeps-stale-epoch.patch`: the destination commits without raising its stored epoch, which breaks `noFormerHolderAfterTheNewHoldersFirstCommit`.
 - `restore-without-raise.patch`: Envoy serves a restored store with no raise, which breaks `epochNeverRepeatsOrFalls`.
 
-[`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go) runs the model with `modelreplay.Quint` at fixed seeds and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect older than the epoch its request read is refused and commits nothing, whatever the destination stored) and that the traces reach each witness.
+`modelHoldsAndEachFaultBreaksIt` is [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go), which runs the model with `modelreplay.Quint` at fixed seeds and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect older than the epoch its request read is refused and commits nothing, whatever the destination stored) and that the traces reach each witness.
 It applies each fault to a copy of this directory and requires a trace that breaks the fault's property.
 `epochCodeAgrees` is [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go), which replays the traces against the store on an in-process NATS server, with a clock the trace sets, and compares each epoch with the model's.
-Both run in envoy-go's leg 5, which installs the pinned Quint.
+Both are Go checks of this model's manifest entry, so the `formal-models (role-epoch)` leg of the `formal-models` job runs them with the pinned Quint.
 Install the pinned Quint tools as described in [Tools](../README.md#tools), then run from `packages/envoy`:
 
 ```sh

@@ -12,6 +12,7 @@ import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -23,6 +24,7 @@ import type {
   EventType,
   GraphReferences,
   IssueReferenceSummary,
+  MessageRead,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -89,10 +91,9 @@ function edgeFrom(kind: string, node: GraphReferences["node"]): GraphEdge {
   } as GraphEdge;
 }
 
-/** CORE-1's spec (artifact-3), its notes (artifact-4), and a draft (artifact-6) made by typing a
- *  title and never written in, each as its own node. Only such a document can be removed: one that
- *  holds text, more than one version, or anything that points at it or links to it, is refused
- *  (`artifactIsUntouched`, `envoy/internal/dispatch/api/artifact_removal.go`). */
+/** CORE-1's spec (artifact-3), its notes (artifact-4), and a draft (artifact-6), each as its own
+ *  node. The draft is the document the delete and the restore name: Dispatch keeps a deleted
+ *  document's node and marks it, so each of the two moves what the draft's own panel reads. */
 const SPEC = graphNode({
   id: "artifact-3",
   issue_key: "CORE-1",
@@ -253,9 +254,30 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
+/** An issue message of `key` by bob, as its read answers it. */
+function messageReadOf(key: string, id: string): MessageRead {
+  return {
+    message: {
+      author: { id: "bob", kind: "user" },
+      body: "Ship on Friday.",
+      broadcast_id: null,
+      created_at: "2026-11-30T00:00:00Z",
+      deliveries: [],
+      id,
+      in_reply_to: null,
+      issue_key: key,
+      reply_block: null,
+      target: null,
+      ...messageCorrectionFields(),
+    },
+    replies: [],
+  };
+}
+
 /** Every request a read of the four families sends, spied, in the order sent: `summary CORE-1`,
- *  `ask ask-1`, `comment comment-1`, `references dispatch://CORE-1`; and a document's text, which
- *  a hover over a link to the document warms (`text artifact-4`). */
+ *  `ask ask-1`, `comment comment-1`, `references <link>`; a document's text, which
+ *  a hover over a link to the document warms (`text artifact-4`); and an issue message, which a
+ *  link to the message reads (`message m-1`). */
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
@@ -277,6 +299,10 @@ function stubReads(): string[] {
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
         : Promise.resolve(answer);
+    }),
+    spyOn(api, "getMessage").mockImplementation((key, id) => {
+      sent.push(`message ${id}`);
+      return Promise.resolve(messageReadOf(key, id));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
@@ -504,10 +530,28 @@ const ROWS: Readonly<Record<string, Row>> = {
       event: event("artifact.renamed", { artifact: NOTES_ARTIFACT }),
       reads: { issuePanel: 1, summary: 1 },
     },
-  "document inventory: a removal reads the summary, the issue's panel, where it was attached, and the removed document's own panel":
+  "document inventory: a delete reads the summary, the issue's panel, where it was attached, and the deleted document's own panel":
     {
       event: event("artifact.removed", { artifact: DRAFT_ARTIFACT }),
       reads: { draftPanel: 1, issuePanel: 1, summary: 1 },
+    },
+  "document inventory: a restore reads the summary and every Referenced by and block read once, since no read can name an edge at the restored document's blocks":
+    {
+      event: event("artifact.restored", { artifact: DRAFT_ARTIFACT }),
+      reads: {
+        citedPanel: 1,
+        commentBlock: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesBlock: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specBlock: 1,
+        specPanel: 1,
+        summary: 1,
+        unrelatedPanel: 1,
+      },
     },
   "document version: a version reads the summary, and the block it changed with its document's panel":
     {
@@ -718,15 +762,19 @@ function renderLink(client: QueryClient, route: DispatchReferenceRoute) {
 
 /** A link of each family events keep fresh: a document of an issue, whose link and hover read
  *  the issue's summary (an issue's own link reads the same summary, and its hover the full
- *  issue), and a block of a document. An ask's or a comment's read keeps the app's defaults
- *  (`askQuery`, `commentQuery`). */
+ *  issue), a block of a document, and an ask, a comment and an issue message, whose link and
+ *  hover read the post alone (`askReferenceQuery`, `commentReferenceQuery`,
+ *  `messageReferenceQuery`). */
 const LINKS = [
   ["an issue's summary", "dispatch://CORE-1/artifact/notes-md", "summary CORE-1"],
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
+  ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
+  ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
+  ["a message's read", "dispatch://CORE-1/message/m-1", "message m-1"],
 ] as const;
 
-// A read events keep fresh (the rules above name its key) is never stale by its age: under the
-// app's defaults (`APP_QUERY_DEFAULTS`, stale after 30 s, fetched again on focus once stale) a
+// A read events keep fresh (an event refresh rule names its key) is never stale by its age: under
+// the app's defaults (`APP_QUERY_DEFAULTS`, stale after 30 s, fetched again on focus once stale) a
 // link that came back to the screen, a window focus or a hover 31 s after the read answered would
 // send it again for nothing.
 test.each(LINKS)(
