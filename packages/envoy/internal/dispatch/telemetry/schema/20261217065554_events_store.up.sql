@@ -41,8 +41,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplicat
 
 -- Dispatch's event log rows, by Dispatch's event id. The outbox publishes one event on its owner's
 -- legacy subject and on its project's form of an issue's subject, with one envelope: both copies
--- are one row. project_key is the event's project, '' for an event of none; owner and parties, a
--- row of no project's reach, are empty until the bus carries them.
+-- are one row. project_key is the event's project, '' for an event of none. A row of no project
+-- carries instead, as Dispatch's own rows of no project do (graph_nodes.parties), its owner and
+-- parties: the writer the event records, a person as person:<login> folded as Dispatch folds it,
+-- a session as session:<id>, a personal token with no session as the person it belongs to
+-- (graphstore.AuthorOf); its parties are that writer. A writer that names nobody (the shared
+-- token, a system actor) leaves both empty, and so does a row of a project.
 CREATE TABLE IF NOT EXISTS events.dispatch_events (
     event_id UInt64,
     type LowCardinality(String),
@@ -77,8 +81,12 @@ SELECT
     JSONExtractRaw(event, 'payload') AS payload,
     subject,
     JSONExtractString(event, 'project') AS project_key,
-    '' AS owner,
-    emptyArrayString() AS parties,
+    if(project_key != '', '', multiIf(
+        actor_kind = 'user' AND actor_id != '', concat('person:', lower(trimBoth(actor_id))),
+        actor_kind = 'session' AND actor_id != '', concat('session:', actor_id),
+        JSONExtractString(event, 'actor', 'owner') != '', concat('person:', lower(trimBoth(JSONExtractString(event, 'actor', 'owner')))),
+        '')) AS owner,
+    if(owner = '', emptyArrayString(), [owner]) AS parties,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -90,6 +98,7 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
 
 -- The Legion records of a run of an issue (step.recorded, plan.recorded): rows of Dispatch's event
 -- log that no issue owns, published on notifications.dispatch.record.<PROJECT>.<KEY>.<type> alone.
+-- A row of no project carries its owner and parties as events.dispatch_events' rows do.
 CREATE TABLE IF NOT EXISTS events.dispatch_records (
     event_id UInt64,
     type LowCardinality(String),
@@ -122,8 +131,12 @@ SELECT
     JSONExtractRaw(event, 'payload') AS payload,
     subject,
     JSONExtractString(event, 'project') AS project_key,
-    '' AS owner,
-    emptyArrayString() AS parties,
+    if(project_key != '', '', multiIf(
+        actor_kind = 'user' AND actor_id != '', concat('person:', lower(trimBoth(actor_id))),
+        actor_kind = 'session' AND actor_id != '', concat('session:', actor_id),
+        JSONExtractString(event, 'actor', 'owner') != '', concat('person:', lower(trimBoth(JSONExtractString(event, 'actor', 'owner')))),
+        '')) AS owner,
+    if(owner = '', emptyArrayString(), [owner]) AS parties,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -492,9 +505,11 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
 -- project.created's row and every project.access_changed, which carry the visibility after the
 -- write; and a snapshot row (is_snapshot 1) for each project at each Dispatch boot, its visibility
 -- read with the id of the newest of those events the read saw (telemetry.Run). A project's
--- visibility is that of its row with the greatest (event_id, is_snapshot). The sort key holds
--- both, so a snapshot row and a stream row of one id are two rows no merge folds, and the same
--- snapshot taken twice is one.
+-- visibility is that of its row with the greatest (event_id, is_snapshot, written_at): two boots'
+-- snapshots at one event id, which a change made with no event gives, are told apart by the later
+-- insert, whose written_at, the store's clock at the insert, is the greater. The sort key holds
+-- event_id and is_snapshot, so a snapshot row and a stream row of one id are two rows no merge
+-- folds, and the newest row of each key is what a merge keeps.
 CREATE TABLE IF NOT EXISTS events.project_visibility (
     project_key String,
     visibility LowCardinality(String),
@@ -517,42 +532,67 @@ WHERE type IN ('project.created', 'project.access_changed')
     AND project_key != ''
     AND visibility IN ('public', 'private');
 
--- The Dispatch-sourced rows legion_reader reads: a row of a project marked public. A project the
--- store holds no visibility of is left out until a row marks it public, so the window before the
--- first boot snapshot shows nothing of a private project; a row of no project is left out too,
--- since nothing in it says who may read it (its owner and parties are empty until the bus carries
--- them).
+-- The projects marked public: each project whose row of events.project_visibility with the
+-- greatest (event_id, is_snapshot, written_at) says public. Every view legion_reader reads keeps a
+-- row that names a project only where the project is one of these: a private project's row is out,
+-- and so is the row of a project the store holds no visibility of until a row marks it public, so
+-- the window before the first boot snapshot shows nothing of a private project. legion_reader does
+-- not read it.
+CREATE VIEW IF NOT EXISTS events.public_projects
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT project_key
+FROM events.project_visibility
+GROUP BY project_key
+HAVING argMax(visibility, (event_id, is_snapshot, written_at)) = 'public';
+
+-- The Dispatch-sourced rows legion_reader reads: a row of a project marked public. A row of no
+-- project is left out too: its owner and parties say who may read it, which this view does not
+-- decide.
 CREATE VIEW IF NOT EXISTS events.dispatch_events_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
 FROM events.dispatch_events
-WHERE project_key IN (
-    SELECT project_key FROM events.project_visibility
-    GROUP BY project_key
-    HAVING argMax(visibility, (event_id, is_snapshot)) = 'public');
+WHERE project_key IN (SELECT project_key FROM events.public_projects);
 
 CREATE VIEW IF NOT EXISTS events.dispatch_records_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
 FROM events.dispatch_records
-WHERE project_key IN (
-    SELECT project_key FROM events.project_visibility
-    GROUP BY project_key
-    HAVING argMax(visibility, (event_id, is_snapshot)) = 'public');
+WHERE project_key IN (SELECT project_key FROM events.public_projects);
+
+-- The rows legion_reader reads of the lanes whose rows can name a project, the daemons', GitHub's
+-- and the listener's: a row that names a project marked public, and a row that names none, which
+-- these lanes' rows of no project are (a GitHub delivery the listener names no project for, a
+-- daemon's message of none). The CI lane's rows name no project, so legion_reader reads its
+-- tables themselves.
+CREATE VIEW IF NOT EXISTS events.legion_state_events_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.legion_state_events
+WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects);
+
+CREATE VIEW IF NOT EXISTS events.legion_worker_events_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.legion_worker_events
+WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects);
+
+CREATE VIEW IF NOT EXISTS events.github_deliveries_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.github_deliveries
+WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects);
+
+CREATE VIEW IF NOT EXISTS events.envoy_delivery_ends_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.envoy_delivery_ends
+WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects);
 
 -- The store's freshness: for each stream, lane (the subject's second part, the one lane each typed
 -- table's view reads) and minute, how many typed rows were written and the newest written_at. It
--- carries no subject and no body, only those counts and times, so it leaves out a Dispatch-sourced
--- row of no project and any row whose project is marked private, and counts the rest, the rows of
--- the GitHub, CI and listener lanes, which name no project, among them: a count of a stream, lane
--- and minute says nothing of a private project.
+-- counts the rows the views above keep: a Dispatch row of a project marked public, and a row of any
+-- other lane that names a project marked public or names none, the CI lane's among them. It carries
+-- no subject and no body, only counts and times, so a lane's rows of no project count: a count of
+-- a stream, lane and minute says nothing of who may read them.
 CREATE VIEW IF NOT EXISTS events.bus_freshness
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-WITH private_projects AS (
-    SELECT project_key FROM events.project_visibility
-    GROUP BY project_key
-    HAVING argMax(visibility, (event_id, is_snapshot)) = 'private'
-)
 SELECT
     stream,
     lane,
@@ -560,23 +600,17 @@ SELECT
     count() AS row_count,
     max(written_at) AS newest_written_at
 FROM (
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_events
-    WHERE project_key != '' AND project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_events_public
     UNION ALL
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_records
-    WHERE project_key != '' AND project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_records_public
     UNION ALL
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_state_events
-    WHERE project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_state_events_public
     UNION ALL
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_worker_events
-    WHERE project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_worker_events_public
     UNION ALL
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'github' AS lane, written_at FROM events.github_deliveries
-    WHERE project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'github' AS lane, written_at FROM events.github_deliveries_public
     UNION ALL
-    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'envoy' AS lane, written_at FROM events.envoy_delivery_ends
-    WHERE project_key NOT IN private_projects
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'envoy' AS lane, written_at FROM events.envoy_delivery_ends_public
     UNION ALL
     SELECT 'ENVOY_CI_EVENTS' AS stream, 'ci' AS lane, written_at FROM events.ci_jobs
     UNION ALL
@@ -602,22 +636,23 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT stream, subject, body
 FROM events.bus_in;
 
--- The roles. legion_reader reads what a tailnet member may read: the store's versions, the typed
--- tables of the daemons', GitHub's, the CI and the listener's lanes, and Dispatch's rows only
--- through the views above, which keep a private project's rows out; it reads neither events.bus
--- nor the tables those views read. legion_dispatch_reader reads every table and view of this file
--- under the limits of Dispatch's reads: a page waits on its read, so a read past them fails rather
--- than slow the page, the importers or the dashboards; Dispatch filters each of its reads by the
--- viewer's projects. legion_bus_writer is the reader's: it may insert into events.bus_in and read
--- that table, which holds no row, and nothing else. The deployment makes the users and grants them
--- these roles.
+-- The roles. legion_reader reads what a tailnet member may read: the store's versions, the CI
+-- lane's tables, whose rows name no project, and the rows of every other lane only through the
+-- views above, which keep out the rows of a project not marked public; it reads neither events.bus
+-- nor the tables those views read, nor events.project_visibility or events.public_projects.
+-- legion_dispatch_reader reads every table and view of this file under the limits of Dispatch's
+-- reads: a page waits on its read, so a read past them fails rather than slow the page, the
+-- importers or the dashboards; Dispatch filters each of its reads by the viewer's projects.
+-- legion_bus_writer is the reader's: it may insert into events.bus_in and read that table, which
+-- holds no row, and nothing else. The deployment makes the users and grants them these roles.
 --
 -- Each limit is written MIN 1 MAX <n>, never MAX alone: ClickHouse reads 0 as no limit, and 0 is
 -- not above the maximum, so a query of the role could lift the limit with `SETTINGS <name> = 0`.
--- With the minimum, a query may lower a limit and no query may raise or remove one. The two modes
--- are CONST: a query that may not raise a limit may not turn its overflow into an empty answer
--- either. max_threads keeps MAX alone, since ClickHouse reads its 0 as the core count, which the
--- maximum refuses.
+-- With the minimum, a query may lower a limit and no query may raise or remove one. The three
+-- overflow modes are CONST: a query that may not raise a limit may not turn its overflow into an
+-- empty answer either. max_threads keeps MAX alone, since ClickHouse reads its 0 as the server's
+-- core count: the maximum refuses it on a server of more than 2 cores, and on one of 2 or fewer it
+-- is no more than the maximum.
 --
 -- A role, a settings profile and a grant are the server's own, not the Replicated database's, so
 -- each statement runs ON CLUSTER events, the cluster of that database, and reaches every replica
@@ -644,25 +679,35 @@ GRANT ON CLUSTER events INSERT, SELECT ON events.bus_in TO legion_bus_writer;
 
 GRANT ON CLUSTER events SELECT ON events.legion_schema_versions TO legion_reader, legion_dispatch_reader;
 
-GRANT ON CLUSTER events SELECT ON events.legion_state_events TO legion_reader, legion_dispatch_reader;
-
-GRANT ON CLUSTER events SELECT ON events.legion_worker_events TO legion_reader, legion_dispatch_reader;
-
-GRANT ON CLUSTER events SELECT ON events.github_deliveries TO legion_reader, legion_dispatch_reader;
-
 GRANT ON CLUSTER events SELECT ON events.ci_jobs TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.ci_runs TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.ci_markers TO legion_reader, legion_dispatch_reader;
 
-GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;
-
 GRANT ON CLUSTER events SELECT ON events.dispatch_events_public TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.dispatch_records_public TO legion_reader, legion_dispatch_reader;
 
+GRANT ON CLUSTER events SELECT ON events.legion_state_events_public TO legion_reader, legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.legion_worker_events_public TO legion_reader, legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.github_deliveries_public TO legion_reader, legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends_public TO legion_reader, legion_dispatch_reader;
+
 GRANT ON CLUSTER events SELECT ON events.bus_freshness TO legion_reader, legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.legion_state_events TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.legion_worker_events TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.github_deliveries TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.public_projects TO legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.bus TO legion_dispatch_reader;
 

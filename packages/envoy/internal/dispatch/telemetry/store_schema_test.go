@@ -977,8 +977,8 @@ func laneRows(t *testing.T, store *telemetrytest.Store, lane, projects string) i
 // private project (PV) or of a project the store holds no visibility of (PU); it is refused the
 // table itself. bus_freshness counts each lane's rows by the same rule. Each table holds one row of
 // each of PB, PV, PU and no project, inserted as the reader inserts. Controls: each lane's view
-// made its table, with no filter, shows legion_reader PV's row; and events.public_projects made
-// every project a visibility row names makes bus_freshness count PV's rows.
+// made its table, with no filter, shows legion_reader PV's row, and bus_freshness, which counts
+// what the views keep, then counts every row of the lane.
 func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -1021,12 +1021,9 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 			t.Errorf("control: events.%s without its filter shows legion_reader rows of %s, none of PV, so the check cannot fail", lane.view, seen)
 		}
 	}
-	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT DISTINCT project_key FROM events.project_visibility"); err != nil {
-		t.Fatalf("control: every project a visibility row names: %v", err)
-	}
 	for _, lane := range []string{"legion", "github", "envoy"} {
-		if fresh, want := freshRows(t, store, lane), laneRows(t, store, lane, "'', 'PB', 'PV'"); fresh != want {
-			t.Errorf("control: with every project public, events.bus_freshness counts %d rows for lane %s, not %d, its rows of PB, PV and no project, so the check cannot fail", fresh, lane, want)
+		if fresh, want := freshRows(t, store, lane), laneRows(t, store, lane, "'', 'PB', 'PU', 'PV'"); fresh != want {
+			t.Errorf("control: with the views unfiltered, events.bus_freshness counts %d rows for lane %s, not %d, every row of it, so the check cannot fail", fresh, lane, want)
 		}
 	}
 }

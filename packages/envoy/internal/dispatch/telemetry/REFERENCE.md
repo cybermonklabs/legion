@@ -38,13 +38,15 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, the typed tables of the daemons', GitHub's, the CI and the listener's lanes, and Dispatch's rows only through `events.dispatch_events_public`, `events.dispatch_records_public` and `events.bus_freshness`. It reads neither `events.bus`, `events.bus_in`, `events.dispatch_events`, `events.dispatch_records` nor `events.project_visibility`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, the CI lane's tables (`events.ci_jobs`, `events.ci_runs`, `events.ci_markers`), whose rows name no project, and every other lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.github_deliveries_public`, `events.envoy_delivery_ends_public`, and `events.bus_freshness`. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.project_visibility` nor `events.public_projects`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
-The private rule: a Dispatch-sourced row reaches `legion_reader` only when `events.project_visibility` marks its project public, by the project's row with the greatest (`event_id`, `is_snapshot`).
-A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project; a row of no project is left out too, since nothing in it says who may read it.
+The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
+A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
+A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A row of no project of the other lanes (a GitHub delivery the listener names no project for, a daemon's message of none) is kept.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
-`events.bus_freshness` leaves out a Dispatch-sourced row of no project and any row whose project is marked private, and counts the rest. It counts the rows of the GitHub, CI and listener lanes, which name no project, because it carries no subject and no body, only counts and times for each stream, lane and minute: such a row's count says nothing of a private project.
+Two boots' snapshot rows of one project can share an `event_id`: a change of visibility made with no event between the boots (the SQL statement `internal/dispatch/access/store.go` supports) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later boot's row decides even before ClickHouse merges the two.
+`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, and a row of any other lane that names a project marked public or names none. It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
 ## What a deployment must provide
 
@@ -70,7 +72,7 @@ Each migration the store has applied, written by Dispatch's migration runner.
 
 ### events.bus
 
-Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows. Every table of the store sets `replicated_deduplication_window = 0`, so no Replicated block dedup drops a delivery; the typed tables count each event once by their keys.
+Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows. Every table the migration makes sets `replicated_deduplication_window = 0`, so no Replicated block dedup drops a delivery; the typed tables count each event once by their keys. `events.legion_schema_versions`, which the runner makes, keeps the block dedup on purpose: its rows are the runner's record, one insert of each version under its key, read with `FINAL`, so no count rests on how many of its inserts were kept.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -107,8 +109,8 @@ Dispatch's event log rows: every event of an issue, a document or a project, fro
 | `payload` | `String` | The event's own payload, JSON. |
 | `subject` | `String` | One subject the event arrived on. |
 | `project_key` | `String` | The event's project, which the private rule reads; empty for an event of no project. |
-| `owner` | `String` | The owner of a row of no project, which the bus does not carry yet: empty. |
-| `parties` | `Array(String)` | The parties of a row of no project, which the bus does not carry yet: empty. |
+| `owner` | `String` | For a row of no project, who wrote the event, as Dispatch's own rows of no project name a party: `person:<login>` (the login trimmed and lowered), `session:<id>`, or for a personal token with no session the person it belongs to; empty for a writer that names nobody (the shared token, a system actor) and for a row of a project. |
+| `parties` | `Array(String)` | For a row of no project, who the row is between: its `owner`, where it names one; empty otherwise. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.dispatch_records
@@ -128,13 +130,14 @@ The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows
 | `payload` | `String` | The step or the plan, JSON. |
 | `subject` | `String` | The subject it arrived on. |
 | `project_key` | `String` | The record's project, which the private rule reads. |
-| `owner` | `String` | The owner of a row of no project, which the bus does not carry yet: empty. |
-| `parties` | `Array(String)` | The parties of a row of no project, which the bus does not carry yet: empty. |
+| `owner` | `String` | As `events.dispatch_events`' `owner`. |
+| `parties` | `Array(String)` | As `events.dispatch_events`' `parties`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.legion_state_events
 
 Each event of a Legion daemon's state messages, one row for each deployment, project, store, run and sequence, read from the subject and the payload: the listener gives a daemon's message a new envelope at each publish.
+`legion_reader` reads them through `events.legion_state_events_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -156,6 +159,7 @@ Each event of a Legion daemon's state messages, one row for each deployment, pro
 ### events.legion_worker_events
 
 Each event of a Legion daemon's worker lane: worker launches, prompts and their outcomes, releases and ends, one row for each deployment, project, run, outbox key and place in the message.
+`legion_reader` reads them through `events.legion_worker_events_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -176,6 +180,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 ### events.github_deliveries
 
 GitHub's lane: one row for each webhook delivery, whatever subjects the listener published it under (a default-branch run's copy, a comment's mention copies), and one for each other message of the lane, such as a checks settlement Envoy makes.
+`legion_reader` reads them through `events.github_deliveries_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -270,6 +275,7 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 
 The listener's `refused_message_end`: the end of a stored message its session refused, or of one that became undeliverable, one row for each session, stream and stream sequence, however many listener pods emitted it.
 Its rows come on `notifications.envoy.refused_message_end.<session>`, which the store reads once the listener's stream captures that lane; until then the table holds no row.
+`legion_reader` reads them through `events.envoy_delivery_ends_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -288,8 +294,8 @@ Its rows come on `notifications.envoy.refused_message_end.<session>`, which the 
 ### events.project_visibility
 
 Each project's visibility: a stream row (`is_snapshot` 0) for each of Dispatch's events that state it, `project.created`'s row and every `project.access_changed`, which carry the visibility after the write; and a snapshot row (`is_snapshot` 1) for each project at each Dispatch boot, at the project's Hp (see "Who reads what").
-A project's visibility is that of its row with the greatest (`event_id`, `is_snapshot`): read it with `argMax(visibility, (event_id, is_snapshot))`.
-It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`), so a snapshot row and a stream row of one id are two rows no merge folds, and the same snapshot stored twice is one.
+A project's visibility is that of its row with the greatest (`event_id`, `is_snapshot`, `written_at`): read it from `events.public_projects`, or with `argMax(visibility, (event_id, is_snapshot, written_at))`.
+It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`), so a snapshot row and a stream row of one id are two rows no merge folds; of two boots' snapshot rows at one id, a merge keeps the later, and `written_at` tells the later before a merge.
 `legion_reader` does not read it; the views below do.
 
 | Column | Type | Meaning |
@@ -298,13 +304,21 @@ It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`)
 | `visibility` | `LowCardinality(String)` | `public` or `private`. |
 | `event_id` | `UInt64` | For a stream row, Dispatch's id of the event that stated it; for a snapshot row, the project's Hp. |
 | `is_snapshot` | `UInt8` | 1 for a row of a boot snapshot, 0 for a row of an event; at one `event_id` the snapshot row decides. |
-| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row, or the snapshot row. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row, or the snapshot row: the store's clock at the insert, so of two boots' snapshot rows at one `event_id` the later decides. |
 
 ## Views
 
+### events.public_projects
+
+The projects marked public: each project whose row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`) says `public`. Each view `legion_reader` reads keeps a row that names a project only where the project is here. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project_key` | `String` | A project marked public. |
+
 ### events.dispatch_events_public
 
-`events.dispatch_events`' rows under the private rule: a row of a project marked public. `legion_reader` reads Dispatch's events here.
+`events.dispatch_events`' rows under the private rule: a row of a project marked public; no row of no project. `legion_reader` reads Dispatch's events here.
 Until ClickHouse merges the table under it, the view can hold an event twice: count an event once with `uniqExact(event_id)`, or keep one row of each with `LIMIT 1 BY event_id`.
 
 | Column | Type | Meaning |
@@ -344,9 +358,87 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `parties` | `Array(String)` | As `events.dispatch_records`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_records`. |
 
+### events.legion_state_events_public
+
+`events.legion_state_events`' rows under the private rule: a row that names a project marked public, and a row that names none. `legion_reader` reads the daemons' state events here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `deployment` | `LowCardinality(String)` | As `events.legion_state_events`. |
+| `project` | `LowCardinality(String)` | As `events.legion_state_events`. |
+| `state_id` | `String` | As `events.legion_state_events`. |
+| `run` | `String` | As `events.legion_state_events`. |
+| `seq` | `UInt64` | As `events.legion_state_events`. |
+| `first_seq` | `UInt64` | As `events.legion_state_events`. |
+| `last_seq` | `UInt64` | As `events.legion_state_events`. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.legion_state_events`. |
+| `more` | `UInt8` | As `events.legion_state_events`. |
+| `kind` | `LowCardinality(String)` | As `events.legion_state_events`. |
+| `issue_key` | `String` | As `events.legion_state_events`. |
+| `event` | `String` | As `events.legion_state_events`. |
+| `project_key` | `String` | As `events.legion_state_events`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.legion_state_events`. |
+
+### events.legion_worker_events_public
+
+`events.legion_worker_events`' rows under the private rule: a row that names a project marked public, and a row that names none. `legion_reader` reads the daemons' worker events here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `deployment` | `LowCardinality(String)` | As `events.legion_worker_events`. |
+| `project` | `LowCardinality(String)` | As `events.legion_worker_events`. |
+| `run` | `String` | As `events.legion_worker_events`. |
+| `outbox_key` | `String` | As `events.legion_worker_events`. |
+| `event_index` | `UInt32` | As `events.legion_worker_events`. |
+| `kind` | `LowCardinality(String)` | As `events.legion_worker_events`. |
+| `issue_key` | `String` | As `events.legion_worker_events`. |
+| `role` | `LowCardinality(String)` | As `events.legion_worker_events`. |
+| `session` | `String` | As `events.legion_worker_events`. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.legion_worker_events`. |
+| `event` | `String` | As `events.legion_worker_events`. |
+| `project_key` | `String` | As `events.legion_worker_events`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.legion_worker_events`. |
+
+### events.github_deliveries_public
+
+`events.github_deliveries`' rows under the private rule: a row that names a project marked public, and a row that names none. `legion_reader` reads GitHub's lane here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `fact_key` | `String` | As `events.github_deliveries`. |
+| `delivery_id` | `String` | As `events.github_deliveries`. |
+| `event_id` | `String` | As `events.github_deliveries`. |
+| `repository` | `String` | As `events.github_deliveries`. |
+| `kind` | `LowCardinality(String)` | As `events.github_deliveries`. |
+| `action` | `LowCardinality(String)` | As `events.github_deliveries`. |
+| `number` | `UInt64` | As `events.github_deliveries`. |
+| `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
+| `payload` | `String` | As `events.github_deliveries`. |
+| `subject` | `String` | As `events.github_deliveries`. |
+| `project_key` | `String` | As `events.github_deliveries`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
+
+### events.envoy_delivery_ends_public
+
+`events.envoy_delivery_ends`' rows under the private rule: a row that names a project marked public, and a row that names none. `legion_reader` reads the listener's `refused_message_end` here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | `String` | As `events.envoy_delivery_ends`. |
+| `stream_id` | `String` | As `events.envoy_delivery_ends`. |
+| `stream_seq` | `UInt64` | As `events.envoy_delivery_ends`. |
+| `outcome` | `LowCardinality(String)` | As `events.envoy_delivery_ends`. |
+| `classes` | `Array(String)` | As `events.envoy_delivery_ends`. |
+| `first_refusal_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.envoy_delivery_ends`. |
+| `last_refusal_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.envoy_delivery_ends`. |
+| `dispatch_delivery` | `String` | As `events.envoy_delivery_ends`. |
+| `event` | `String` | As `events.envoy_delivery_ends`. |
+| `project_key` | `String` | As `events.envoy_delivery_ends`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.envoy_delivery_ends`. |
+
 ### events.bus_freshness
 
-How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It reads the typed tables, each of which keeps its bus row's `written_at`. It leaves out a Dispatch-sourced row of no project and any row whose project is marked private, and counts the rest; a row of the GitHub, CI or listener lanes, which name no project, is counted, since a count of a stream, lane and minute says nothing of a private project. A copy the bus delivered twice counts twice until ClickHouse merges it.
+How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It counts what the views above keep, and the CI lane's rows: a Dispatch row of a project marked public, and a row of any other lane that names a project marked public or names none. A copy the bus delivered twice counts twice until ClickHouse merges it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -368,32 +460,35 @@ ORDER BY event_id
 LIMIT 1 BY event_id
 ```
 
-Each phase an issue moved to, as its daemon committed it:
+Each phase an issue moved to, as its daemon committed it, as `legion_reader` reads them through the view: `LIMIT 1 BY` the table's key keeps one row of each event, as `FINAL` does on the table, which `legion_dispatch_reader` reads.
 
 ```sql
 SELECT at, seq, JSONExtractString(change, 'new') AS phase
-FROM events.legion_state_events FINAL
+FROM events.legion_state_events_public
 ARRAY JOIN JSONExtractArrayRaw(event, 'changes') AS change
 WHERE project = 'ACME' AND issue_key = 'ACME-12' AND JSONExtractString(change, 'field') = 'phase'
 ORDER BY state_id, seq
+LIMIT 1 BY deployment, state_id, run, seq
 ```
 
 Each worker a daemon launched for an issue, with its session:
 
 ```sql
 SELECT at, role, session, JSONExtractString(event, 'start') AS start
-FROM events.legion_worker_events FINAL
+FROM events.legion_worker_events_public
 WHERE project = 'ACME' AND issue_key = 'ACME-12' AND kind = 'launch'
 ORDER BY at
+LIMIT 1 BY deployment, run, outbox_key, event_index
 ```
 
 The GitHub deliveries of one pull request:
 
 ```sql
 SELECT received_at, kind, action, delivery_id
-FROM events.github_deliveries FINAL
+FROM events.github_deliveries_public
 WHERE repository = 'acme/widgets' AND number = 7
 ORDER BY received_at
+LIMIT 1 BY fact_key
 ```
 
 Each job of a repository's last day, with the time it waited for a runner and the time it ran:
@@ -420,9 +515,10 @@ Each message a session refused before it ended, and how long the refusals lasted
 
 ```sql
 SELECT session_id, stream_seq, outcome, classes, dateDiff('second', first_refusal_at, last_refusal_at) AS refused_seconds
-FROM events.envoy_delivery_ends FINAL
+FROM events.envoy_delivery_ends_public
 WHERE session_id = 'ses_example'
 ORDER BY stream_seq
+LIMIT 1 BY session_id, stream_id, stream_seq
 ```
 
 How far behind each lane is, by its newest row:

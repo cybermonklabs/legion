@@ -30,14 +30,14 @@ type Config struct {
 func (c Config) Enabled() bool { return c.URL != "" }
 
 // The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
-// each project's visibility stored; and a run that did not get there, which says Dispatch serves
-// on. DISPATCH_CLICKHOUSE_URL's description quotes FailedLine, which cmd/dispatch's settings test
-// holds it to, and Dispatch's boot test reads SnapshotLine.
+// each project's visibility stored; a run whose migrations did not all apply, and one whose
+// migrations applied and whose snapshot did not, each of which says Dispatch serves on.
+// DISPATCH_CLICKHOUSE_URL's description quotes FailedLine, which cmd/dispatch's settings test holds
+// it to, and Dispatch's boot test reads SnapshotLine.
 const (
-	currentLine  = "dispatch: the ClickHouse event store is at its newest migration"
-	SnapshotLine = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
-	FailedLine   = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
-	// SnapshotFailedLine is a run whose migrations all applied and whose snapshot did not.
+	currentLine        = "dispatch: the ClickHouse event store is at its newest migration"
+	SnapshotLine       = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
+	FailedLine         = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
 	SnapshotFailedLine = "dispatch: the ClickHouse event store holds no snapshot of each project's visibility; Dispatch serves on and tries again"
 )
 
@@ -58,13 +58,16 @@ type Visibility struct {
 // pauses retry on clk and runs again, and Run returns once a run does both or when ctx ends.
 // Dispatch's boot starts it in the background once its Postgres migrations have run, so a
 // ClickHouse that is down, slow or refusing never stops the boot: each failed run is one ERROR
-// line, and everything else serves.
+// line, FailedLine where the migrations did not all apply and SnapshotFailedLine where only the
+// snapshot failed, and everything else serves.
 func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Context) ([]Visibility, error), clk clock.Clock, retry time.Duration) {
 	client := NewClient(cfg.URL, cfg.Schema)
 	for {
 		applied, err := Migrate(ctx, client, lock)
+		failed := FailedLine
 		if err == nil {
 			slog.Info(currentLine, "applied", applied)
+			failed = SnapshotFailedLine
 			var projects []Visibility
 			if projects, err = snapshot(ctx); err != nil {
 				err = fmt.Errorf("read each project's visibility: %w", err)
@@ -76,7 +79,7 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 		if ctx.Err() != nil {
 			return
 		}
-		slog.Error(FailedLine, "applied", applied, "retry", retry.String(), "error", err)
+		slog.Error(failed, "applied", applied, "retry", retry.String(), "error", err)
 		if clk.Sleep(ctx, retry) != nil {
 			return
 		}

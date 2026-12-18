@@ -1,8 +1,9 @@
 // Package telemetry holds Legion's event store in ClickHouse: the migrations that make it, the
 // runner Dispatch's server applies them with at boot, and the configuration of the reader,
 // Redpanda Connect, which inserts each message of the bus into a raw table (ReaderConfig); typed
-// tables keep one row for each event under its owner's id (REFERENCE.md). Dispatch writes no row:
-// its part is the schema.
+// tables keep one row for each event under its owner's id (REFERENCE.md). Dispatch writes two
+// kinds of row: the version row of each migration it applies, and at each boot the snapshot of
+// each project's visibility (Run); every other row is the reader's.
 //
 // The runner is Dispatch's Postgres runner's discipline over ClickHouse: the set is read by
 // pgmigrate's loader and judged by its rule, each migration is applied once, in version order and
@@ -45,6 +46,11 @@ var embeddedSchema = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 // ran a migration reads none applied. applied_at takes the server's clock at the insert, which
 // names no time of its own: the runner makes the table with CREATE TABLE IF NOT EXISTS, so a column
 // it left with no default would read the epoch in every row of a store that already had the table.
+//
+// It keeps ClickHouse's block dedup, which the migration's tables turn off
+// (replicated_deduplication_window = 0) because they keep every delivery of the bus: its rows are
+// the runner's record, one insert of each version under the key, read with FINAL, so no count
+// rests on how many of its inserts were kept.
 const versionTable = "events.legion_schema_versions"
 
 const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_versions (
