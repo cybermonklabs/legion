@@ -2,6 +2,20 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
+# A measurement branch only, never merged: each server logs every statement with its duration and
+# each checkpoint with its cause, under a prefix of the time, the process, the database and the
+# application name. Bind parameters stay out of the log.
+_MEASUREMENT_ARGS = [
+    "-c",
+    "log_min_duration_statement=0",
+    "-c",
+    "log_checkpoints=on",
+    "-c",
+    "log_parameter_max_length=0",
+    "-c",
+    "log_line_prefix=%m|%p|%d|%a| ",
+]
+
 def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
@@ -24,7 +38,7 @@ def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility
     """
     itest_service(
         name = name,
-        args = args,
+        args = _MEASUREMENT_ARGS + args,
         autoassign_port = True,
         data = [
             "//bazel/postgres:bin_pg_isready",
