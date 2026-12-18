@@ -939,5 +939,10 @@
       "headless editor sample 4/4: 328080 [held-no-op/read-back-refusal/outside-block-changed]",
       "headless editor sample 4/4: 329565 [held-no-op/read-back-refusal/empty-item-read-as-words]"
     ]
+  },
+  {
+    "label": "v264p-live-profile",
+    "entry": "e2e/live-composer-profile.e2e.ts",
+    "titles": null
   }
 ]
