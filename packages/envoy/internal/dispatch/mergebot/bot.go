@@ -137,6 +137,7 @@ const GitHubCaller = "merge_bot"
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
+	Stacks        Stacks
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore
@@ -437,7 +438,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders,
-		QueueSettings: queue})
+		QueueSettings: queue, StacksProven: b.Stacks[repo]})
 	outcome := func(number int) (bool, string, bool) {
 		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
 			return true, "", true
