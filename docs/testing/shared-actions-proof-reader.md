@@ -565,7 +565,7 @@ An untagged target is a harness only where its package's BUILD file, or a `.bzl`
 So the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares, is left out, and the untagged public target of a `bun_test` with services, which a literal `bun_test` call declares, is read.
 Each result the reader reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
 Each such label that a `targetCompleted`, `testSummary` or `testResult` id of the run, an event's or one an event announces, names in a configuration must have a result in that configuration, so a result in one configuration never stands for another that holds none.
-A result of a harness needs no report, since the reader leaves it out; a report may still bind it.
+A result of a harness needs no report, since the reader leaves it out.
 Each report's result must be a `PASSED`, `FLAKY` or `FAILED` result of a target named as a `bun_test` target is, with its completed build, configured as one of the kinds a `bun_test`'s public test has (`bazel/bun/defs.bzl`): `sh_test rule`, or for a test with services `service_test rule`, or `timed_service_test rule` where it also has a deadline.
 An aborted, missing or reused result (`cachedLocally`, or `executionInfo.cachedRemotely`) is refused.
 A report's `test.xml` member path must be the producer's `testlogs/<suffix after /testlogs/ in the output's URI>` in the directory of its run's `bep.json`, and where Bazel supplies the output's digest or length, each must match.
