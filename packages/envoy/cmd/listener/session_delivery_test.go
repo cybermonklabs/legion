@@ -1754,7 +1754,9 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 	if again.Delivery == nil || again.Delivery.ConsumerStart != first || again.Delivery.Gap == nil || !*again.Delivery.Gap {
 		t.Fatalf("the next registration answered %s; want consumer_start %d with the gap of the start that aged out", again.raw, first)
 	}
-	if !slices.ContainsFunc(again.Warnings, func(warning string) bool { return strings.Contains(warning, "failed after its last registration was answered") }) {
+	if !slices.ContainsFunc(again.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "failed after its last registration was answered")
+	}) {
 		t.Fatalf("the next registration warned %q; want the failure of the last create", again.Warnings)
 	}
 	if got := rig.startSeq(t, sessionID); got != first {
@@ -1769,11 +1771,14 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 // within its bound (awaitCreate): the create lands, the delete then finds the session gone and
 // removes the consumer, and the landing finds the session gone and starts no relay (land). The
 // clock the create's bound is armed on never reaches that bound here, so the delete ended on the
-// create's end and not on its bound.
+// create's end and not on its bound. Both are read once the landing has returned (afterLand),
+// which it does only after the delete let the session's lock go.
 func TestADeleteDuringAnInFlightCreateLeavesNoConsumerAndNoRelay(t *testing.T) {
 	t.Parallel()
 	rig, clock, relay, start := heldCreateRig(t)
 	const sessionID = "ses_create_deleted"
+	landed := make(chan string, 1)
+	rig.deps.consumers.afterLand = func(landedID string) { landed <- landedID }
 	held := holdCreates(t, rig, sessionID, nil)
 	answers := make(chan *httptest.ResponseRecorder, 1)
 	registerInBackground(rig, sessionID, answers)
@@ -1787,12 +1792,15 @@ func TestADeleteDuringAnInFlightCreateLeavesNoConsumerAndNoRelay(t *testing.T) {
 		return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
 	})
 	held.let()
+	if got := testwait.Receive(t, "the create's landing to return", landed); got != sessionID {
+		t.Fatalf("the landing that returned was %s's; want %s's", got, sessionID)
+	}
 	awaitConsumerDeletes(t, rig.deps.consumers, "the deregistration of "+sessionID+" returns")
-	rig.awaitNoConsumer(t, sessionID)
-	testwait.Until(t, "the create to leave flight", func() (string, bool) {
-		return "", rig.deps.consumers.inFlight(sessionID) == nil
-	})
+	rig.requireNoConsumer(t, sessionID)
 	if calls := relay.snapshot(); len(calls) != 0 {
 		t.Fatalf("the relay heard %v for a session deleted while its create was in flight; want nothing", calls)
+	}
+	if creating := rig.deps.consumers.inFlight(sessionID); creating != nil {
+		t.Fatalf("the create of %s is still in flight after its landing returned", sessionID)
 	}
 }

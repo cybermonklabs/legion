@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -122,24 +124,26 @@ var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_
 // A registration whose create of the session's consumer the hub answers 503 err_code 10008 counts
 // that create as one that may have been made: every server takes a JetStream API request on a plain
 // subscription, so a member that knows no meta leader answers so while the meta leader may apply the
-// same create. The registration sends the call again within its budget, and is answered 200 with the
-// consumer once a later create is answered. When a later call fails instead, its refusal says the
-// filter may be on the consumer (deliveryRefusal.filtered), so the registration settles it against
-// the bucket's row, whatever that later call's own answer was. The relay in front of the session
-// consumers' connection drops the first create, so the server never sees it, and the row answers it
-// 10008 on its reply subject, as such a member would. In the second row the read after it is
-// answered 10008 too (SetInfoFault), and the registration's context ends there.
+// same create. The create is sent again within its own bound (runCreate, createBound), and the
+// registration is answered 200 with the consumer once a later create is answered. When no later
+// create is answered before that bound ends, the create is read once, finds no consumer, and the
+// registration's refusal says the filter may be on the consumer (deliveryRefusal.filtered), so the
+// registration settles it against the bucket's row, whatever the last create's own answer was. The
+// relay in front of the session consumers' connection drops the first create, so the server never
+// sees it, and the row answers it 10008 on its reply subject, as such a member would. In the second
+// row the relay drops every create, and the row moves the delivery's clock to the end of the
+// create's sends once the create sent again after the 10008 has been dropped.
 func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		sessionID string
-		// laterReadFails answers the read after the 10008 create 10008 too, and ends the
-		// registration's context there.
-		laterReadFails bool
+		// boundEnds drops every create, the one sent again after the 10008 included, and ends
+		// the create's sends there.
+		boundEnds bool
 	}{
 		{name: "a later create is answered", sessionID: "ses_leaderless_create_then_answered"},
-		{name: "a later read is answered 10008 as the budget ends", sessionID: "ses_leaderless_create_then_refused", laterReadFails: true},
+		{name: "no later create is answered before the create's bound ends", sessionID: "ses_leaderless_create_then_refused", boundEnds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -182,7 +186,7 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				})
 			}
 
-			if !tc.laterReadFails {
+			if !tc.boundEnds {
 				answered := routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 				var recorder *httptest.ResponseRecorder
 				answerLeaderless("the registration whose create was answered 10008 to answer", func() bool {
@@ -203,45 +207,40 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				return
 			}
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			consumers := rig.deps.consumers.consumers
-			var reads atomic.Int32
-			consumers.SetInfoFault(func(name string) error {
-				if name != consumer || reads.Add(1) < 2 {
-					return nil
-				}
-				cancel()
-				return leaderlessRead(name)
-			})
-			t.Cleanup(func() { consumers.SetInfoFault(nil) })
+			clock := clocktest.New(time.Now())
+			rig.deps.consumers.clock = clock
+			start := clock.Now()
+			relay.stall(create)
 			var registration listenerwire.SubscribeRequest
 			if err := json.Unmarshal([]byte(body), &registration); err != nil {
 				t.Fatalf("decode the registration: %v", err)
 			}
 			refused := make(chan *deliveryRefusal, 1)
 			go func() {
-				outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false)
+				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false)
 				unlock()
 				if outcome.answer != nil {
 					refusal = nil
 				}
 				refused <- refusal
 			}()
-			var refusal *deliveryRefusal
-			answerLeaderless("the registration whose create was answered 10008 to end", func() bool {
-				select {
-				case refusal = <-refused:
-					return true
-				default:
-					return false
-				}
+			const sentAgain = "session consumer call answered that JetStream is temporarily unavailable; the registration sends it again"
+			answerLeaderless("the create answered 10008 to be sent again", func() bool {
+				return len(linesIn(rig.harness.logs.String(), sentAgain, map[string]any{"session_id": tc.sessionID})) > 0
 			})
+			testwait.Next(t, "the relay to drop the create sent again", &relay.dropped, func(request droppedRequest) bool {
+				return request.subject == create
+			})
+			clock.Set(start.Add(rig.deps.consumers.createBound() - consumerCreateInfoShare))
+			refusal := testwait.Receive(t, "the registration whose create's bound ended to answer", refused)
 			if refusal == nil {
-				t.Fatal("the registration whose create was answered 10008 and whose next read was too was given a consumer; want a refusal")
+				t.Fatal("the registration whose create was answered 10008 and never answered after was given a consumer; want a refusal")
 			}
 			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonConsumerError {
 				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, deliveryReasonConsumerError)
+			}
+			if info, err := rig.consumers.Info(testwait.Context(t), tc.sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)
 			}
 		})
 	}

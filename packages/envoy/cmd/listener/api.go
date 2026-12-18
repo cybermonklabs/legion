@@ -3841,6 +3841,10 @@ func (d *listenerDeps) registerSession(
 	// The gap any pass of this registration found, which the answer below carries whichever pass
 	// answers.
 	gap := false
+	// The delivery warnings any pass of this registration was given - the failure of the
+	// session's last create, which the pass that creates the consumer again carries
+	// (keptCreate) - which the answer below carries whichever pass answers, as it carries the gap.
+	var deliveryWarnings []string
 	// Whether a pass of this registration sent a consumer call, which is the call that sets the
 	// filter: what the settle below holds to the bucket's newest row.
 	filtered := false
@@ -3931,12 +3935,14 @@ func (d *listenerDeps) registerSession(
 		if registered.delivery.answer != nil && *registered.delivery.answer.Gap {
 			gap = true
 		}
+		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		// A pass that answers carries no error (listenerDeps.registerPass), so the switch
 		// below is left every error there is, the entry write's among them.
 		if answeredPass {
 			if registered.delivery.answer != nil {
 				registered.delivery.answer.Gap = &gap
 			}
+			registered.delivery.warnings = deliveryWarnings
 			registered.leftOut = leftOut
 			answered = true
 			return registered, nil, nil

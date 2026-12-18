@@ -258,6 +258,12 @@ type sessionDelivery struct {
 	// corrects it (fenceFilterWrite). It runs for every such read, so a test that moves the row
 	// once moves it under the first write alone.
 	afterStoredRowRead func()
+	// afterLand runs on a create's goroutine once the landing of a create whose registration
+	// answered before it ended has returned (runCreate, land), whatever it did; nil unless a test
+	// sets it. Only a test that waits for that return can prove a landing for a session deleted
+	// meanwhile started no relay and left no consumer. A test sets it before its first
+	// registration, so no create's goroutine reads it while it is written.
+	afterLand func(sessionID string)
 	// registrationCallBudget bounds a registration's own consumer call (consumerFor), timed from
 	// before it waits for the session's lock, inside the registration's budget
 	// (listenerDeps.registrationBudget), which alone bounds the repair its confirm makes
@@ -551,6 +557,15 @@ func (m *sessionDelivery) registrationCallBudgetOr() time.Duration {
 		return sendRequestBound(sessionConsumerCallTimeout)
 	}
 	return m.registrationCallBudget
+}
+
+// createBound is the bound of a create of a session's consumer sent on its own goroutine
+// (sendCreate) and of its landing (land): sessionConsumerCallTimeout, or the registration's own
+// consumer call budget when a test or a test build of the listener's binary set that longer
+// (registrationCallBudget), so such a rig gives the create no shorter bound than the synchronous
+// create had.
+func (m *sessionDelivery) createBound() time.Duration {
+	return max(sessionConsumerCallTimeout, m.registrationCallBudgetOr())
 }
 
 // repairAfterRegistration, repairAfterDelete and repairAfterCreate name what a repair of a
@@ -1168,8 +1183,8 @@ type consumerCreate struct {
 	// start is what the create answers once it lands, fixed before it was sent: every
 	// registration of the session answers this start and gap while the create is in flight.
 	start bus.SessionConsumerStart
-	// ends is the end of the create's own bound, which a delete's wait for it keeps to
-	// (awaitCreate).
+	// ends is the end of the create's own bound (createBound), which the create's log line names
+	// to a delete that waits for it (awaitCreate).
 	ends time.Time
 	// done is closed once the create has landed or failed, with landed, err and unconfirmed set,
 	// before its landing takes the session's lock (land): a delete that waits for it holding that
@@ -1252,7 +1267,7 @@ func (m *sessionDelivery) forgetKept(sessionID string) {
 // no third answer. A caller with no stores (d nil), which only a test is, waits for the create to
 // end, since the landing's repair reads them.
 func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessionID, streamID, epoch string, create *bus.SessionConsumerCreate) (sessionDeliveryOutcome, *deliveryRefusal) {
-	createCtx, cancelCreate := clock.WithShownTimeout(m.clk(), context.Background(), sessionConsumerCallTimeout)
+	createCtx, cancelCreate := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	ends, _ := createCtx.Deadline()
 	creating := &consumerCreate{start: create.Start, ends: ends, done: make(chan struct{})}
 	m.createsMu.Lock()
@@ -1310,15 +1325,19 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessionID string, create *bus.SessionConsumerCreate, creating *consumerCreate) {
 	sendCtx, cancelSend := m.clk().WithDeadline(ctx, creating.ends.Add(-consumerCreateInfoShare))
 	var landed bus.SessionConsumerStart
+	// mayHaveWritten records a create the hub answered 10008 on any send: the meta leader may have
+	// made it, so no later answer takes it back, and the read below settles it.
+	mayHaveWritten := false
 	err := m.retryLeaderless(sendCtx, sessionID, func() (err error) {
 		landed, err = create.Send(sendCtx)
 		for bus.Reconnected(sendCtx, err) {
 			landed, err = create.Send(sendCtx)
 		}
+		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	})
 	cancelSend()
-	unconfirmed := err != nil && (errors.Is(err, jetstream.ErrConsumerExists) || !consumerCallAnswered(err))
+	unconfirmed := err != nil && (mayHaveWritten || errors.Is(err, jetstream.ErrConsumerExists) || !consumerCallAnswered(err))
 	if unconfirmed {
 		if info, infoErr := m.consumers.Info(ctx, sessionID); infoErr == nil {
 			landed, err, unconfirmed = create.Start, nil, false
@@ -1348,6 +1367,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	m.createsMu.Unlock()
 	if detached {
 		m.land(d, sessionID, creating)
+		if m.afterLand != nil {
+			m.afterLand(sessionID)
+		}
 	}
 }
 
@@ -1356,7 +1378,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 // answered and the cause; runCreate kept that start, and the session's next registration creates
 // the consumer there and says why (keptCreate). A create that landed is repaired as a
 // registration's confirm repairs its consumer (repairRegistered), under the session's lock and on
-// a bound of its own, sessionConsumerCallTimeout: the registrations made while it was in flight
+// a bound of its own (createBound): the registrations made while it was in flight
 // skipped their confirm (registerPass), since that repair would have sent a second create. The
 // lock serializes it with any registration's confirm, a relay restart and a delete. A repair that
 // finds the session gone - a delete or a stop since the registration - does nothing more: no
@@ -1371,7 +1393,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	}
 	m.granted()
 	unlock := m.locks.lock(sessionID)
-	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
 	for {
@@ -1391,8 +1413,11 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 }
 
 // awaitCreate waits, under the session's lock its caller holds, for a create of sessionID's
-// consumer in flight to end, within that create's own bound and ctx: a delete that read the
-// bucket first would leave the consumer the create lands behind it (tryDelete). The create closes
+// consumer in flight to end, within ctx, the delete's own budget: a delete that read the bucket
+// first would leave the consumer the create lands behind it (tryDelete), and one that read it
+// before a failed create kept its start would leave that start kept for a session that is gone
+// (keptCreate). The create's own sends and its read end within its bound (createBound), which
+// began before this delete took the lock, so the wait ends within that bound. The create closes
 // done before its landing takes the session's lock (runCreate), so the two do not wait on each
 // other.
 func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
@@ -1402,11 +1427,9 @@ func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
 	}
 	m.logger.Info("session consumer delete waits for the create of the session's consumer in flight",
 		slog.String("session_id", sessionID), slog.Time("create_ends", creating.ends))
-	wait, cancel := m.clk().WithDeadline(ctx, creating.ends)
-	defer cancel()
 	select {
 	case <-creating.done:
-	case <-wait.Done():
+	case <-ctx.Done():
 	}
 }
 
