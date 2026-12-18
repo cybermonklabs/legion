@@ -15,6 +15,12 @@ which=all
 live_rows=''
 pgvector_version=''
 cycle_limit=''
+# control_cycle_limit is the limit each cycle-copy control's cycle is judged within, and so how long
+# each waits for a first rebuild that must never come (the driver waits the limit and 30 minutes
+# more). A control needs no head's limit: the head's whole cycle at the copy's size takes minutes,
+# so a limit well past that still lets a correct server pass, which is what keeps the control
+# meaningful, while a wrong build fails it within the hour instead of within the head's hours.
+control_cycle_limit=30m
 mix=today
 scale=1.0
 build_workers=''
@@ -28,6 +34,7 @@ while [ "$#" -gt 0 ]; do
     --live-rows) live_rows=${2:?--live-rows needs a count}; shift 2 ;;
     --pgvector-version) pgvector_version=${2:?--pgvector-version needs a version}; shift 2 ;;
     --cycle-limit) cycle_limit=${2:?--cycle-limit needs a duration}; shift 2 ;;
+    --control-cycle-limit) control_cycle_limit=${2:?--control-cycle-limit needs a duration}; shift 2 ;;
     --mix) mix=${2:?--mix needs today or post6816}; shift 2 ;;
     --scale) scale=${2:?--scale needs a number}; shift 2 ;;
     --build-workers) build_workers=${2:?--build-workers needs a count}; shift 2 ;;
@@ -281,10 +288,11 @@ case "$mode" in
        cases: [$verdicts[] | .case], wrong_build_controls_failed_as_named: $rejected} else error("a case did not pass") end' > "$output/verdict.json"
     ;;
   cycle-copy)
-    # copy_run <binary> <output> runs the copy's cycle against one server build.
+    # copy_run <binary> <output> <limit> runs the copy's cycle against one server build, judged
+    # within limit.
     copy_run() {
       "$output/bin/upkeep-test" --mode cycle-copy --binary "$1" --root "$root" --output "$2" \
-        --live-rows "$live_rows" --mix "$mix" --scale "$scale" --cycle-limit "$cycle_limit" \
+        --live-rows "$live_rows" --mix "$mix" --scale "$scale" --cycle-limit "$3" \
         --pgvector-version "$pgvector_version" --build-workers "$build_workers" --build-memory "$build_memory" --timeout 30h
     }
     # copy_run_unstored is copy_run with RT_STORE empty, so the driver stores nothing itself.
@@ -296,7 +304,7 @@ case "$mode" in
     # evidence is checkpointed here, as control's is.
     copy_control() {
       local label=$1 binary=$2 dir="$output/controls/$1" evidence stored=0 store_rc
-      run_stage "control-$label" "$output/controls-$label.log" copy_run_unstored "$binary" "$dir" || :
+      run_stage "control-$label" "$output/controls-$label.log" copy_run_unstored "$binary" "$dir" "$control_cycle_limit" || :
       for evidence in "$dir/server.json" "$dir/cycle-copy/"*.json; do
         if [ -f "$evidence" ]; then
           store_rc=0
@@ -312,7 +320,7 @@ case "$mode" in
       return "$stored"
     }
     head_rc=0
-    run_stage cycle-copy "$output/cycle-copy.log" copy_run "$output/bin/dispatch-head" "$output/run" || head_rc=$?
+    run_stage cycle-copy "$output/cycle-copy.log" copy_run "$output/bin/dispatch-head" "$output/run" "$cycle_limit" || head_rc=$?
     run_stage mutant-overlays "$output/mutants.log" \
       "$output/bin/upkeep-test" --mode mutants --root "$root" --output "$output/mutants"
     checkpoint "$output/mutants/identities.json" mutants/identities.json
@@ -339,8 +347,9 @@ case "$mode" in
     jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
       "$output/run/cycle-copy/verdict.json" > /dev/null
     jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" --arg mix "$mix" --arg scale "$scale" --arg limit "$cycle_limit" \
-      --arg base "$base" \
+      --arg base "$base" --arg control_limit "$control_cycle_limit" \
       '{check: "cf-cycle-copy", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, cycle_limit: $limit,
+        control_cycle_limit: $control_limit,
         controls: {"cleanup-first": "cycle_within_limit", main: {commit: $base, failed: "cycle_within_limit"}}}' \
       > "$output/verdict.json"
     ;;
