@@ -23,8 +23,9 @@ import (
 // (model.Suggestions' related and other_projects), wherever a check's result rides in the answer
 // - a create's advice, a document edit's decision-block checks, the whole answer of the related
 // routes - and the near copies the near-copy gate named, in a create's title_matches and
-// likely_duplicate and in a 409 POSSIBLE_DUPLICATE's candidates. A replay answers its caller as a
-// read does now, so it leaves out each such item the caller may not read now
+// likely_duplicate, in the near_copy_check note of a create it let in unchecked
+// (nearCopyCheckUnrecorded) and in a 409 POSSIBLE_DUPLICATE's candidates. A replay answers its
+// caller as a read does now, so it leaves out each such item the caller may not read now
 // (heldLessUnreadableNames), and answers every other byte as the key kept it.
 
 // keptReader is whose reading of an item a kept answer's name of it is held to: the reading of the
@@ -55,10 +56,13 @@ type keptSpan struct{ start, end int }
 // and is that name's bytes, or an object member whose value names one, whose name's bytes are the
 // whole member with the comma that parts it from a neighbour, so that cutting out a name of either
 // leaves the answer whole. text, set on a refusal's candidates alone, is the bytes of the
-// refusal's error text, which names its first candidate (possibleDuplicateText).
+// refusal's error text, which names its first candidate (possibleDuplicateText). unreadable, set
+// on a note that names its one near copy in its text alone, is the bytes that stand in for the
+// note's own where its caller may not read that near copy, since the note says more than the name.
 type keptPlace struct {
-	names []keptName
-	text  keptSpan
+	names      []keptName
+	text       keptSpan
+	unreadable []byte
 }
 
 // keptPlacesOf is every place of stored, a kept answer's bytes, that names items. A check's result
@@ -79,6 +83,7 @@ func keptPlacesOf(stored []byte) []keptPlace {
 var keptMembers = map[string]bool{
 	"outcome": true, "code": true, "error": true,
 	"related": true, "other_projects": true, "title_matches": true, "likely_duplicate": true, "candidates": true,
+	"near_copy_check": true,
 }
 
 // holdKeptPlaces reads the next value of decoder, a part of stored, and adds to places each place
@@ -149,6 +154,19 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 						named.end = afterComma(stored, end)
 					}
 					nearCopies = append(nearCopies, keptPlace{names: []keptName{named}})
+				}
+			case "near_copy_check":
+				var note string
+				if json.Unmarshal(member, &note) != nil {
+					break
+				}
+				if key, ok := nearCopyCheckUnrecordedKey(note); ok {
+					// A string marshals with no error.
+					stand, _ := json.Marshal(nearCopyCheckUnrecordedUnreadable)
+					nearCopies = append(nearCopies, keptPlace{
+						names:      []keptName{{kind: "issue", id: key, reader: nearCopyReader, start: start, end: end}},
+						unreadable: stand,
+					})
 				}
 			}
 		}
@@ -242,8 +260,9 @@ var possibleDuplicateUnreadableText = fmt.Sprintf(
 // false left out; readable holds one mark a name, in the places' order. A place whose every name is
 // readable keeps its bytes. A list that loses any is written again from its first name to its last
 // as the names it keeps, each its own kept bytes, with a comma between two, so a list that keeps
-// none is the empty list; a member that loses its one name is cut out whole; and a refusal that
-// loses its first candidate names its first kept one in its error text instead
+// none is the empty list; a member that loses its one name is cut out whole; a note that names its
+// near copy in its text alone is answered as its stand-in (keptPlace.unreadable); and a refusal
+// that loses its first candidate names its first kept one in its error text instead
 // (possibleDuplicateText), or none (possibleDuplicateUnreadableText). Everything else is copied as
 // it stands.
 func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte {
@@ -257,6 +276,10 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 		marks := readable[at : at+len(place.names)]
 		at += len(place.names)
 		if !slices.Contains(marks, false) {
+			continue
+		}
+		if place.unreadable != nil {
+			edits = append(edits, edit{keptSpan{place.names[0].start, place.names[0].end}, place.unreadable})
 			continue
 		}
 		var kept [][]byte

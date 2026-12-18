@@ -459,9 +459,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * the check's result rides (a create's `advice`, a document edit's decision-block checks, the
  * answer of a `POST` related route), and a near copy that a create's `title_matches` or
  * `likely_duplicate` or a `409 POSSIBLE_DUPLICATE`'s candidates name, whose message then names the
- * first near copy it keeps, or none. Every other byte, a stored refusal's included, is replayed as
- * it was kept. A write without the header is run as it always was, with no replay (the IETF
- * `Idempotency-Key` draft; Google AIP-155).
+ * first near copy it keeps, or none, or that the `near_copy_check` note of a create let in
+ * unchecked names, which then names no issue. Every other byte, a stored refusal's included, is
+ * replayed as it was kept. A write without the header is run as it always was, with no replay (the
+ * IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 

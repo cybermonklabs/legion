@@ -755,7 +755,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(),
 			func(ctx context.Context) (model.Viewer, error) {
 				calls.Add(1)
 				close(entered)
@@ -826,7 +826,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
 			return srv.viewerOf(ctx, model.BrowserActor("alice"))
 		})
 	}()

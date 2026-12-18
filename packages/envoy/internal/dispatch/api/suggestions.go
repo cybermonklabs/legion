@@ -40,6 +40,14 @@ const (
 	// the embedding alone at the same three seconds, so a slow model service costs a check no
 	// more than it costs a search.
 	relatedMeaningAllowance = 3 * time.Second
+	// relatedWriteSearchBudget is how long a write's two search steps, the near-copy gate's and
+	// the related-item check's, may take together before the check stops waiting on its meaning
+	// half (writeMeaningDeadline). The budget of the two is 250 ms at p95; the 50 ms past this one
+	// are for the check's work once it has chosen its answer (fillRelatedItems). Past it a write's
+	// check still takes the meaning half's answer where that comes before its keyword half's, and
+	// answers by keywords alone otherwise (meaning_timeout). The no-write related routes keep
+	// relatedMeaningAllowance.
+	relatedWriteSearchBudget = 200 * time.Millisecond
 	// relatedRecordTimeout bounds the check's records (write_suggestions and related_checks). It
 	// runs on a context of its own, not the check's, so a check that ran out of time is still
 	// recorded; write_suggestions rows that cannot be written in a second are only logged, and a
@@ -179,27 +187,31 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 }
 
 // decisionBlockChecks runs the related-item check for each ask block a document edit added,
-// once the edit has committed, so a block whose question restates a decision already made or work
-// already filed is answered with it while the writer is still at the document. The checks of the
-// first decisionBlockCheckLimit blocks start at once, all under one allowance (relatedBounds), so
-// the edit waits on them no longer than an issue create can wait on its one; each block past
-// them answers as not made, and all of those are recorded in one round trip. A block's source is
-// the document's issue, or the project document itself when it has no issue, left out of its
-// results as an ask's owner is. Nil when the edit added no block.
+// once the edit has committed (at committed), so a block whose question restates a decision
+// already made or work already filed is answered with it while the writer is still at the
+// document. The checks of the first decisionBlockCheckLimit blocks start at once, all under one
+// allowance (relatedBounds), so the edit waits on them no longer than an issue create can wait on
+// its one; each block past them answers as not made, and all of those are recorded in one round
+// trip. A block's source is the document's issue, or the project document itself when it has no
+// issue, left out of its results as an ask's owner is. Nil when the edit added no block.
+//
+// An edit runs no near-copy gate, so each check waits on its meaning half until the
+// write's search budget from the commit has passed (writeMeaningDeadline), or until its keyword
+// half answers where that is later. Its text is embedded only as its check starts: the request
+// holds no ask block, which only the documents the edit was applied to say.
 //
 // Starting at once is not searching at once. Each check's meaning stage, and each question's
 // cross-project leg, holds one of the process's meaningSearchLimit-1 internal places while it
 // embeds or runs its statement (meaningSlots), and they get those places in the order they ask,
 // after any other check of the process that asked first. So an edit of five questions asks for up
 // to ten places and has three. The fourth and fifth stages start only as earlier ones end, and a
-// stage whose embedding and statement have not both answered when its meaning allowance ends
-// (relatedMeaningAllowance from its check's start, the edit's) searches by keywords alone
-// (meaning_timeout), whether it waited for a place or its search ran long. A leg asks for its
-// place only once its stage's embedding has answered, behind the stages of the edit's later
-// questions, and the check takes nothing from a leg that has not answered within its grace of
-// the stage's answer (crossProjectGrace): that question offers no answered question of another
-// project, and the leg's warning says whether it waited for a slot or its read did not answer
-// (relatedMeaningStage).
+// stage whose embedding and statement have not both answered by its check's deadline searches by
+// keywords alone (meaning_timeout), whether it waited for a place or its search ran long. A leg
+// asks for its place only once its stage's embedding has answered, behind the stages of the
+// edit's later questions, and the check takes nothing from a leg that has not answered within its
+// grace of the stage's answer (crossProjectGrace), which its check's deadline also ends: that
+// question offers no answered question of another project, and the leg's warning says whether it
+// waited for a slot or its read did not answer (relatedMeaningStage).
 //
 // Each check reads and records under a connection mark of its own (poolguard.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
@@ -208,7 +220,7 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // viewer resolves the edit's live caller, credential and all: every check offers only items of
 // the projects it may read now, and where that cannot be read the check answers it was not made.
 func (s *server) decisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
@@ -239,7 +251,8 @@ func (s *server) decisionBlockChecks(
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
 			source: source, question: true, record: true,
-			viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
+			meaningBy: s.writeMeaningDeadline(committed, 0),
+			viewer:    func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -313,6 +326,15 @@ type relatedInput struct {
 	// record writes the check's records: write_suggestions rows for an issue or ask source and one
 	// related_checks row. The no-write route leaves it false.
 	record bool
+	// meaningBy is a write's deadline on its meaning half (writeMeaningDeadline): the check waits
+	// on that half until then, or until its keyword half answers where that is later. Zero for the
+	// no-write related routes, whose meaning half has relatedMeaningAllowance from the check's
+	// start.
+	meaningBy time.Time
+	// embedding is the write's embedding of its text, started when its request was read
+	// (startRelatedEmbedding), which the meaning half reads instead of embedding text itself; nil
+	// where the check embeds its text as it starts.
+	embedding *relatedEmbedding
 	// viewer resolves what the check's caller may read under the check's allowance. Every
 	// statement holds its rows to those projects; a failed or timed-out read makes no check.
 	viewer func(context.Context) (model.Viewer, error)
@@ -321,6 +343,93 @@ type relatedInput struct {
 // fixedRelatedViewer adapts a viewer already resolved by the route to a check's callback.
 func fixedRelatedViewer(viewer model.Viewer) func(context.Context) (model.Viewer, error) {
 	return func(context.Context) (model.Viewer, error) { return viewer, nil }
+}
+
+// relatedWriteBudget is the write's search budget: relatedWriteSearchBudget on every server the
+// deployment builds, and whatever a test set otherwise (writeSearchBudget).
+func (s *server) relatedWriteBudget() time.Duration {
+	return cmp.Or(s.writeSearchBudget, relatedWriteSearchBudget)
+}
+
+// writeMeaningDeadline is the moment a write's related-item check stops waiting on its meaning
+// half: once the write's earlier search step (spent, the near-copy gate's time, for an issue
+// create) and the check's own time, which runs from committed, the write's commit, have together
+// taken the write's search budget. The embedding's own time is not part of it: the call runs
+// beside both steps.
+func (s *server) writeMeaningDeadline(committed time.Time, spent time.Duration) time.Time {
+	return committed.Add(s.relatedWriteBudget() - spent)
+}
+
+// relatedEmbedding is a write's embedding of its text for its related-item check, started as soon
+// as the request is read (startRelatedEmbedding), so that the call overlaps the near-copy gate and
+// the write. done closes once vector and err are set.
+type relatedEmbedding struct {
+	done   chan struct{}
+	vector []float32
+	err    error
+	stop   context.CancelFunc
+	// mu guards called and answered, when the embedding call started and returned, which the
+	// create's access-log line reads while the call may still run (took).
+	mu       sync.Mutex
+	called   time.Time
+	answered time.Time
+}
+
+// startRelatedEmbedding starts the embedding of text for a write's related-item check, on a
+// context of its own under ctx, which end stops: the check ends it once it has chosen its answer,
+// and the write's handler once it answers. The call holds a meaning place while it runs, as a
+// check's own embedding does (relatedMeaningStage). Nil where the server has no embedder or text
+// is blank, which leaves the check nothing to embed.
+func (s *server) startRelatedEmbedding(ctx context.Context, text string) *relatedEmbedding {
+	if s.deps.Embedder == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	clk := s.clock()
+	embedCtx, stop := context.WithCancel(ctx)
+	embedding := &relatedEmbedding{done: make(chan struct{}), stop: stop}
+	s.goReadWorker(func() {
+		defer close(embedding.done)
+		slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+		defer slot.release()
+		if embedding.err = slot.take(embedCtx); embedding.err != nil {
+			return
+		}
+		embedding.mark(&embedding.called, clk.Now())
+		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
+		embedding.mark(&embedding.answered, clk.Now())
+	})
+	return embedding
+}
+
+func (e *relatedEmbedding) mark(at *time.Time, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	*at = now
+}
+
+// end stops the embedding where it still runs. It is nil-safe and may be called more than once.
+func (e *relatedEmbedding) end() {
+	if e != nil {
+		e.stop()
+	}
+}
+
+// took is how long the embedding call has run by now, or ran where it has returned; nil where no
+// call started (no embedding, or one stopped while it waited for its meaning place).
+func (e *relatedEmbedding) took(now time.Time) *int {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.called.IsZero():
+		return nil
+	case e.answered.IsZero():
+		return milliseconds(now.Sub(e.called))
+	default:
+		return milliseconds(e.answered.Sub(e.called))
+	}
 }
 
 // relatedCheckOf is relatedCheck for the caller of r, a write whose check rides its answer: the
@@ -377,12 +486,15 @@ type relatedPick struct {
 //
 // It resolves the project when the input does not name it, then starts two things at once: stage
 // 1, which picks the text's rarest words (pickRelatedTerms) and runs search's keyword query over
-// them, and, when an embedder is configured and keywords alone were not asked for, the text's
-// embedding followed by stage 2, search's meaning query, which fuses the same keyword arms with
-// the nearest vectors. Stage 2's answer within relatedMeaningAllowance is the result, searched by
-// meaning and keywords; otherwise stage 1's is, searched by keywords only, with the reason. If
-// stage 1 has not answered when the allowance ends, the check was not made, for time; if the
-// request that ran it goes away first, it was not made, cancelled.
+// them, and, when an embedder is configured and keywords alone were not asked for, stage 2, which
+// takes the text's embedding (the write's own, started with its request, where it has one) and
+// runs search's meaning query, which fuses the same keyword arms with the nearest vectors. Stage
+// 2's answer is the result, searched by meaning and keywords, where it comes within
+// relatedMeaningAllowance, or, for a write's check, by the write's deadline (input.meaningBy) or
+// before stage 1 answers where that is later; otherwise stage 1's is, searched by keywords only,
+// with the reason, and stage 2 stops. If stage 1 has not answered when the allowance ends, the
+// check was not made, for time; if the request that ran it goes away first, it was not made,
+// cancelled.
 //
 // The source's own items are left out, each owner keeps its best-ranked item, open owners come
 // before done issues, and the best three are Related. A check whose write is a question
@@ -526,10 +638,13 @@ func (s *server) runRelatedCheck(
 	// Stage 2 runs on a context of its own ending at relatedMeaningAllowance from the check's
 	// start (server.meaningBound in a test), so the embedding and the meaning query both stop
 	// there and leave the rest of the allowance to stage 1. A question's cross-project leg runs
-	// on that context too, so the wait for it below never outlives it either.
+	// on that context too, so the wait for it below never outlives it either. The check's wait on
+	// the stage ends earlier for a write's check, at meaningWait's end (input.meaningBy), and once
+	// the check has chosen its answer it ends the stage and the write's own embedding.
 	meaningAllowance := min(cmp.Or(s.meaningBound, relatedMeaningAllowance), allowance)
+	defer input.embedding.end()
 	var meaning chan relatedStage
-	var meaningCtx context.Context
+	var meaningCtx, meaningWait context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
 	switch {
@@ -540,6 +655,12 @@ func (s *server) runRelatedCheck(
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
+		meaningWait = meaningCtx
+		if !input.meaningBy.IsZero() {
+			var endWait context.CancelFunc
+			meaningWait, endWait = clk.WithDeadline(meaningCtx, input.meaningBy)
+			defer endWait()
+		}
 		meaningRead, err := poolguard.ForConcurrentRead(meaningCtx)
 		if err != nil {
 			reason = relatedReasonMeaningFailed
@@ -577,7 +698,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, input.embedding, viewer, pick, excluded)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -601,27 +722,12 @@ func (s *server) runRelatedCheck(
 
 	var answer relatedStage
 	answered := false
+	// early is stage 1's answer where the wait on stage 2 took it.
+	var early *relatedStage
 	if meaning != nil {
 		var stage relatedStage
-		got := false
-		select {
-		case stage = <-meaning:
-			got = true
-		case <-meaningCtx.Done():
-			// Both channels can be ready at once, and Go then picks between them at random,
-			// which would have one check answer meaning_and_keywords and the next fall back to
-			// keywords. So read the stage's channel once without blocking first and use an
-			// answer that is already there. The stage answers as soon as its own query has,
-			// and the wait for the cross-project leg is the check's own (below), so the leg
-			// never holds the stage's answer back from this deadline.
-			select {
-			case stage = <-meaning:
-				got = true
-			default:
-				record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
-				reason = relatedReasonMeaningTimeout
-			}
-		}
+		var got bool
+		stage, got, early = awaitRelatedMeaning(meaningCtx, meaningWait, !input.meaningBy.IsZero(), meaning, keyword)
 		if got {
 			record.meaningMS = milliseconds(stage.took)
 			if stage.reason == "" {
@@ -629,19 +735,25 @@ func (s *server) runRelatedCheck(
 			} else {
 				reason = stage.reason
 			}
+		} else {
+			record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
+			reason = relatedReasonMeaningTimeout
 		}
 	}
 	// The check holds the stage's answer while it waits for the leg, so a grace that runs to
 	// the meaning deadline costs it nothing (INFRA-2337 D1, R3). meaning_ms holds the whole
-	// meaning stage, that wait with it (D7).
+	// meaning stage, that wait with it (D7). A write's check waits for the leg no later than its
+	// deadline, which meaningWait carries.
 	if answered && answer.cross != nil {
-		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
+		answer.otherProjects = s.awaitCrossProject(meaningWait, answer.cross)
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
 	// cross-project leg the grace left behind, or the leg of a stage that did not answer, which
-	// gives its pool connection back now rather than at the meaning deadline (D6).
+	// gives its pool connection back now rather than at the meaning deadline (D6). A write's own
+	// embedding stops with it.
 	endMeaning()
+	input.embedding.end()
 	// A meaning stage cut short by the request going away did not time out, and nobody waits on
 	// the keyword stage's answer.
 	if callerGone(bounded) {
@@ -653,24 +765,36 @@ func (s *server) runRelatedCheck(
 		// that fell back to keywords offers none.
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
 		// Stage 1's time is recorded when it has answered by now; it is not waited for.
-		select {
-		case stage := <-keyword:
-			record.keywordMS = milliseconds(stage.took)
-		default:
+		if early == nil {
+			select {
+			case stage := <-keyword:
+				early = &stage
+			default:
+			}
+		}
+		if early != nil {
+			record.keywordMS = milliseconds(early.took)
 		}
 	} else {
-		select {
-		case stage := <-keyword:
-			record.keywordMS = milliseconds(stage.took)
-			if stage.err != nil {
-				return searchFailed(stage.err)
+		if early == nil {
+			select {
+			case stage := <-keyword:
+				early = &stage
+			case <-bounded.Done():
+				return ended(timedOut)
 			}
-			answer = stage
-		case <-bounded.Done():
-			return ended(timedOut)
 		}
+		record.keywordMS = milliseconds(early.took)
+		if early.err != nil {
+			return searchFailed(early.err)
+		}
+		answer = *early
 		suggestions.Search = relatedKeywordsOnly
-		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, meaningAllowance)
+		waited := meaningAllowance.String()
+		if !input.meaningBy.IsZero() {
+			waited = "the write's " + s.relatedWriteBudget().String() + " search budget"
+		}
+		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, waited)
 		record.reason = reason
 	}
 
@@ -682,10 +806,11 @@ func (s *server) runRelatedCheck(
 	return suggestions, record
 }
 
-// relatedMeaningStage is stage 2: the text's embedding, started at once, then, once stage 1 has
-// picked the terms, the meaning query over them, which leaves out the owners excluded names. Its
-// reason is empty when it answered and names why it did not otherwise; ctx ends at the meaning
-// allowance.
+// relatedMeaningStage is stage 2: the text's embedding, started at once (or the write's own
+// embedding, started with its request, where it has one), then, once stage 1 has picked the terms,
+// the meaning query over them, which leaves out the owners excluded names. Its reason is empty
+// when it answered and names why it did not otherwise; ctx ends at the meaning allowance, or
+// earlier where the check stops waiting on the stage.
 //
 // crossRead is the second connection mark runRelatedCheck took for the cross-project leg, which
 // it takes only where the check's own write is a question (relatedInput.question), and nil
@@ -711,9 +836,11 @@ func (s *server) runRelatedCheck(
 // The stage holds a relatedMeaningSlot during embedding and the meaning statement,
 // not while it waits for keyword terms. If admission or the statement outlasts the
 // allowance, the check returns keyword results. decisionBlockChecks describes the
-// queue when one edit contains several questions.
+// queue when one edit contains several questions. A write's own embedding holds a slot of its
+// own while it runs (startRelatedEmbedding), so the stage takes one only for its statement.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, project, text string, embedding *relatedEmbedding, viewer model.Viewer,
+	pick *relatedPick, excluded []string,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -726,12 +853,28 @@ func (s *server) relatedMeaningStage(
 	}
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
-	if err := slot.take(ctx); err != nil {
-		return failed(relatedReasonMeaningTimeout, err)
-	}
-	vector, err := s.embedQuery(ctx, text)
-	if err != nil {
-		return failed(relatedReasonEmbedFailed, err)
+	var vector []float32
+	if embedding != nil {
+		select {
+		case <-embedding.done:
+		case <-ctx.Done():
+			return failed(relatedReasonMeaningTimeout, nil)
+		}
+		if err := embedding.err; err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return failed(relatedReasonMeaningTimeout, err)
+			}
+			return failed(relatedReasonEmbedFailed, err)
+		}
+		vector = embedding.vector
+	} else {
+		if err := slot.take(ctx); err != nil {
+			return failed(relatedReasonMeaningTimeout, err)
+		}
+		var err error
+		if vector, err = s.embedQuery(ctx, text); err != nil {
+			return failed(relatedReasonEmbedFailed, err)
+		}
 	}
 	var cross chan []displaymodel.SearchResult
 	if crossRead != nil {
@@ -788,10 +931,10 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 
 // awaitCrossProject is the check's wait for its cross-project leg once the meaning stage has
 // answered: what the leg found when it answers within the grace, nothing otherwise. The grace
-// ends at the earlier of crossProjectGrace from now and the meaning deadline (meaningCtx's), so
-// it never holds the check past the meaning allowance (INFRA-2337 D1). The leg runs on the
-// meaning context too, so it ends by that deadline itself, but the wait does not depend on the
-// leg seeing that.
+// ends at the earlier of crossProjectGrace from now and meaningCtx's end, the meaning deadline or,
+// for a write's check, the write's own (relatedInput.meaningBy), so it never holds the check past
+// either (INFRA-2337 D1). The leg runs on the meaning context too, so it ends by the meaning
+// deadline itself, but the wait does not depend on the leg seeing that.
 //
 // The leg's answer and the end of the grace can be ready together, and Go then picks between
 // them at random; an answer that is already there when the grace ends is taken, as
@@ -809,6 +952,48 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 		return results
 	default:
 		return nil
+	}
+}
+
+// awaitRelatedMeaning is the check's wait on its meaning stage, which runs on meaningCtx: the
+// stage's answer (got) where it comes before wait ends. For a write's check (untilKeyword), wait
+// ends at the write's deadline, and the stage's answer is still taken where it comes after that
+// but before stage 1 answers; early is stage 1's answer where this wait read it.
+//
+// The stage's answer and the end of a wait can be ready together, and Go then picks between them
+// at random, which would have one check answer meaning_and_keywords and the next fall back to
+// keywords. So once a wait ends, the stage's channel is read once without blocking and an answer
+// already there is used. The stage answers as soon as its own query has, and the wait for the
+// cross-project leg is the check's own (awaitCrossProject), so the leg never holds the stage's
+// answer back from this wait.
+func awaitRelatedMeaning(
+	meaningCtx, wait context.Context, untilKeyword bool, meaning, keyword <-chan relatedStage,
+) (stage relatedStage, got bool, early *relatedStage) {
+	ready := func() (relatedStage, bool) {
+		select {
+		case stage := <-meaning:
+			return stage, true
+		default:
+			return relatedStage{}, false
+		}
+	}
+	select {
+	case stage := <-meaning:
+		return stage, true, nil
+	case <-wait.Done():
+	}
+	if stage, got := ready(); got || !untilKeyword {
+		return stage, got, nil
+	}
+	select {
+	case answer := <-keyword:
+		stage, got := ready()
+		return stage, got, &answer
+	case stage := <-meaning:
+		return stage, true, nil
+	case <-meaningCtx.Done():
+		stage, got := ready()
+		return stage, got, nil
 	}
 }
 
@@ -941,12 +1126,14 @@ func relatedSearchQuery(terms []relatedTerm) string {
 }
 
 // relatedKeywordsOnlyNote is Suggestions.SearchNote: why the check searched by keywords alone.
-func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) string {
+// waited names what the meaning search had to answer within: the meaning allowance, or a write's
+// search budget.
+func relatedKeywordsOnlyNote(reason, waited string) string {
 	switch reason {
 	case relatedReasonNoEmbedder:
 		return "meaning search is off on this server"
 	case relatedReasonMeaningTimeout:
-		return "meaning search did not answer within " + meaningAllowance.String()
+		return "meaning search did not answer within " + waited
 	case relatedReasonEmbedFailed:
 		return "the text could not be embedded for meaning search"
 	case relatedReasonMeaningFailed:

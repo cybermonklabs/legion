@@ -7294,9 +7294,10 @@ one bound, because with two, a read that ends between the two deadlines would re
 A create whose check does not answer is written either way, forced or not, and the `201` says so in `advice.suggestions.near_copy_check`:
 the create went in without the near-copy check an unforced create otherwise meets.
 A forced one also records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
-The create's request line names how long it waited on each of its two searches, `near_copy_step` and `near_copy_ms` for the gate and `related_check_step` and `related_check_ms` for the related-item check, its `related_checks` row's write included:
+The create's request line names how long it waited on each of its two searches, `near_copy_step` and `near_copy_ms` for the gate and `related_check_step` and `related_check_ms` for the related-item check, the check's time running from the create's commit to its answer, its `related_checks` row's write included:
 a step is `ran`, the gate `bound` or `failed` where its read did not answer, `near_copy_step=external` for an import, which no gate reads, and `related_check_step=refused` for a create answered before its commit, the gate's `409` among them;
 a step that did not run names no time.
+`related_embed_ms` is how long the check's embedding call to the model provider ran (`embedQuery`), up to its answer or to the moment the check stopped it; it starts with the create's request and runs beside both steps, and a create whose check made no call (no embedder, or a create answered before the check) names none.
 
 Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
 `refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.
@@ -7320,13 +7321,20 @@ It searches the write's own project in two stages started together:
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank (`relatedFusedSQL`).
 
 - Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the same keyword arms with the nearest vectors.
-  If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);
+  An issue create and an ask create start that embedding as soon as their request is read, of the request's own title and spec or question, so the call to the model provider overlaps the near-copy gate and the write; a create refused after that point still costs the call.
+  A new ask block's check embeds the block's question as it starts, since only the documents the edit was applied to hold the block.
+  For a write's check the stage's result is the check's (searched by meaning and keywords) where it answers before the write's two search steps have together taken 200 ms (`relatedWriteSearchBudget`: the gate's time plus the check's time from the commit, for an issue create; the check's time from the commit alone, for an ask create and an edit's ask block), or after that but before stage 1 answers;
+  otherwise stage 1's is (searched by keywords only, reason `meaning_timeout`, "meaning search did not answer within the write's 200ms search budget"), and stage 2 and the embedding stop.
+  That leaves 50 ms of the two steps' 250 ms for the check's work after it chooses its answer.
+  For the no-write related routes the stage's result is the check's where it answers within 3 s of the check's start (`relatedMeaningAllowance`);
   otherwise stage 1's is (searched by keywords only, with the reason).
   If stage 1 has not answered when the 5 s end, the check was not made, for time (reason `timeout`);
   if the request that ran it ends first (its client leaving, for a write sent without an `Idempotency-Key`;
   for a keyed write, which no client's leaving ends, the keyed run's own 10-minute bound), it was not made, cancelled (reason `cancelled`), which says nothing of the search's time.
 
 `search_term_stats` and `search_term_totals` (`0139`) are the release before's df and N, which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; this build's check and gate read neither.
+The refresh outlives the contract step's drops of what it reads: where `issues.search`, `document_search`, `comments.search`, `asks.search`, `messages.search`, `search_term_queue`, `search_term_stats` or `search_term_totals` is gone, a pass reads and writes nothing, and the process logs that once, naming what is gone.
+A document's removal leaves the document's rows of `search_term_queue` to the refresh, whose sweep drops each row whose document is gone.
 Each pass applies what changed: the triggers of `20261101182522` queue every item whose search text a write changed, with the vector it held before, and a pass subtracts that vector, adds what the item holds now, and moves the item count by the items that appeared less those that were there
 — the counts a rebuild from every item would write, for a fraction of its work.
 A pass counts a project from its items again where no pass of this build has counted it:

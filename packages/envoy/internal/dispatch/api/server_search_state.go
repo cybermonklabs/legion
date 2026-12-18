@@ -78,6 +78,12 @@ type serverSearchState struct {
 	// so a meaning deadline no load reaches is the test's choice, and what ends a wait before it
 	// can be told from that deadline without a clock (INFRA-3904).
 	meaningBound time.Duration
+	// writeSearchBudget overrides how long a write's two search steps may take together before
+	// its related-item check stops waiting on its meaning half (relatedWriteSearchBudget); zero,
+	// which every server the deployment builds leaves it, means relatedWriteSearchBudget. Only a
+	// test sets it, so a case about something else of a write's meaning half (the slots it shares)
+	// is not decided by its machine's speed against 200 ms.
+	writeSearchBudget time.Duration
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
 	// Only a test sets it: it is the control of the test that reads the cancelled read's backend

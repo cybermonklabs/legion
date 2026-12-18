@@ -806,38 +806,116 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	}
 }
 
-// TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped: the gate reads
-// every issue committed before the create, also one the search items worker has not taken. The
-// server runs as one whose process runs that worker (searchItemsWorkerRuns), so nothing drains
-// search_items_queue before a read, and nothing here runs the worker: between the two creates the
-// first issue and its spec are in the queue and not in search_items. The second create still gets
-// 409 naming the first. A gate that read only what search_items holds lets it in.
-func TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
-	t.Parallel()
-	options := nearCopyVerdictOptions(t)
-	options.searchItemsWorkerRuns = true
-	handler, database, _ := newTestServer(t, options)
-	createDuplicateTestProject(t, handler, "TEST")
-	body := map[string]any{
-		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
-	}
-	first := requireCreatedIssue(t, createIssueRequest(t, handler, body))
-	var queued, indexed bool
+// searchItemsWorkerState is whether a row of search_items_queue names the issue key or one of its
+// documents, and whether search_items holds a row of either.
+func searchItemsWorkerState(t *testing.T, database *store.Store, key string) (queued, indexed bool) {
+	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (select 1 from search_items_queue q where q.kind = 'issue' and q.item_id = $1),
+		select exists (select 1 from search_items_queue q
+		                where (q.kind = 'issue' and q.item_id = $1)
+		                   or (q.kind = 'document' and q.item_id in (select a.id::text from artifacts a where a.issue_key = $1))),
 		       exists (select 1 from search_items s
 		                where (s.kind = 'issue' and s.id = $1)
 		                   or (s.kind = 'document' and s.id in (select a.id::text from artifacts a where a.issue_key = $1)))
-	`, first.Key).Scan(&queued, &indexed); err != nil {
-		t.Fatalf("read whether the worker took %s: %v", first.Key, err)
+	`, key).Scan(&queued, &indexed); err != nil {
+		t.Fatalf("read whether the worker took %s: %v", key, err)
 	}
-	if !queued || indexed {
+	return queued, indexed
+}
+
+// workStoppedOptions is the server of a case whose search items worker is stopped: it runs as a
+// server whose process runs that worker (searchItemsWorkerRuns), so nothing drains
+// search_items_queue before a read, and nothing in the case runs the worker between its steps.
+func workStoppedOptions(t *testing.T) testServerOptions {
+	t.Helper()
+	options := nearCopyVerdictOptions(t)
+	options.searchItemsWorkerRuns = true
+	return options
+}
+
+// TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped: the gate reads
+// every issue committed before the create, also one the search items worker has not taken.
+// Between the two creates the first issue and its spec are in the queue and not in search_items.
+// The second create still gets 409 naming the first. A gate that read only what search_items
+// holds lets it in.
+func TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "TEST")
+	first := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("TEST")))
+	if queued, indexed := searchItemsWorkerState(t, database, first.Key); !queued || indexed {
 		t.Fatalf("%s queued=%t, in search_items=%t: want it queued and not taken, the work after the commit stopped", first.Key, queued, indexed)
 	}
 
-	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, body))
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("TEST")))
 	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != first.Key {
 		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, first.Key)
+	}
+}
+
+// TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped:
+// an issue the worker took is then retitled and its spec rewritten into a near copy of the create,
+// and the worker takes neither edit, so search_items still holds the issue's old words. The create
+// gets 409 naming it: the gate reads an issue that a queue row names from the issue's own rows.
+// A gate that read any search_items row it found, queued or not, lets the create in.
+func TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "EDIT")
+	edited := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+		"project": "EDIT", "title": "Orchard pickers cannot log a crate offline", "spec": duplicateSpecHarvest,
+	}))
+	drainSearchItems(t, context.Background(), database)
+	if queued, indexed := searchItemsWorkerState(t, database, edited.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the edit", edited.Key, queued, indexed)
+	}
+
+	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+edited.Key,
+		map[string]any{"title": duplicateCopyBody("EDIT")["title"]}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", edited.Key, retitled.Code, retitled.Body.String())
+	}
+	editSpec(t, handler, edited.Key, []map[string]any{{"op": "replace", "find": duplicateSpecHarvest, "with": duplicateSpecAstrolabe}})
+	if queued, indexed := searchItemsWorkerState(t, database, edited.Key); !queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want the edits queued and its old row still in search_items", edited.Key, queued, indexed)
+	}
+
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("EDIT")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != edited.Key {
+		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, edited.Key)
+	}
+}
+
+// TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped: an
+// issue the worker took as a near copy of the create is then closed as done. A close writes no
+// search text, so no queue row names the issue and the gate reads its words from search_items;
+// its status it reads from issues, so the create is let in and names nothing. A gate that dropped
+// its exclusion of a done issue refuses it.
+func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "CLOSE")
+	closed := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("CLOSE")))
+	drainSearchItems(t, context.Background(), database)
+	if queued, indexed := searchItemsWorkerState(t, database, closed.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the close", closed.Key, queued, indexed)
+	}
+
+	if done := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed.Key,
+		map[string]any{"status": "done"}, "alice"); done.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", closed.Key, done.Code, done.Body.String())
+	}
+	if queued, indexed := searchItemsWorkerState(t, database, closed.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t after its close: want no queue row, so the gate reads it from search_items",
+			closed.Key, queued, indexed)
+	}
+
+	response := createIssueRequest(t, handler, duplicateCopyBody("CLOSE"))
+	requireAnsweredCreate(t, response)
+	suggestions := createdSuggestions(t, response)
+	if slices.ContainsFunc(suggestions.TitleMatches, func(candidate model.DuplicateCandidate) bool { return candidate.Key == closed.Key }) ||
+		(suggestions.LikelyDuplicate != nil && suggestions.LikelyDuplicate.Key == closed.Key) {
+		t.Fatalf("title_matches = %#v, likely_duplicate = %#v, want neither to name the done %s",
+			suggestions.TitleMatches, suggestions.LikelyDuplicate, closed.Key)
 	}
 }
 

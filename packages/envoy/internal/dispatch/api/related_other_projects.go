@@ -17,8 +17,9 @@ import (
 // relatedOtherProjectsSQL reads the answered questions of the other projects for a related-item
 // check whose own write is a question (relatedInput.question). It is one statement of its own,
 // not an arm of the check's fused statement, and it searches by meaning alone. The keyword leg
-// weighs each word against the document counts of one project, which search_term_stats holds per
-// project, so a word weighed against no corpus ranks nothing; a cosine needs no such counts.
+// weighs each word against the document counts of one project (pickRelatedTerms counts them over
+// that project's rows), so a word weighed against no corpus ranks nothing; a cosine needs no such
+// counts.
 //
 // It reads the windows of embeddings of kind ask_part and joins asks as the same-project ask arm
 // joins them (meaning_ask_candidates in search.go), then issues and artifacts for the owner. A

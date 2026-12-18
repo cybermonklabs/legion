@@ -32,8 +32,8 @@
 // keeps the same cut of the text it shares with it where a database column can store that text;
 // where it cannot, the record replaces first and then cuts (searchorigin). An issue create's line
 // says how long the create waited on the two searches it makes of its project, the near-copy gate
-// before its write and the related-item check after its commit, and marks a step that did not run
-// (NoteCreateSteps).
+// before its write and the related-item check after its commit, marks a step that did not run, and
+// says how long the check's embedding call ran where one did (NoteCreateSteps).
 package accesslog
 
 import (
@@ -615,35 +615,47 @@ const (
 
 // CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
 // the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
-// step that did not run (CreateStepExternal, CreateStepRefused).
+// step that did not run (CreateStepExternal, CreateStepRefused). EmbedMS is the related-item
+// check's alone: how long its embedding call to the model provider ran, which starts with the
+// create's request and runs beside both steps, nil where no call ran.
 type CreateStep struct {
-	Step string
-	MS   *int
+	Step    string
+	MS      *int
+	EmbedMS *int
 }
 
 // notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
 type notedStep struct {
-	step  string
-	ms    int
-	timed bool
+	step     string
+	ms       int
+	timed    bool
+	embedMS  int
+	embedded bool
 }
 
 func noted(step CreateStep) notedStep {
-	if step.MS == nil {
-		return notedStep{step: step.Step}
+	kept := notedStep{step: step.Step}
+	if step.MS != nil {
+		kept.ms, kept.timed = *step.MS, true
 	}
-	return notedStep{step: step.Step, ms: *step.MS, timed: true}
+	if step.EmbedMS != nil {
+		kept.embedMS, kept.embedded = *step.EmbedMS, true
+	}
+	return kept
 }
 
-// attrs appends the step to a line's attributes under name: name_step, and name_ms where the step
-// ran. A step nothing noted appends nothing.
-func (s notedStep) attrs(attrs []any, name string) []any {
+// attrs appends the step to a line's attributes under name: name_step, name_ms where the step
+// ran, and embedName where an embedding call ran. A step nothing noted appends nothing.
+func (s notedStep) attrs(attrs []any, name, embedName string) []any {
 	if s.step == "" {
 		return attrs
 	}
 	attrs = append(attrs, name+"_step", s.step)
 	if s.timed {
 		attrs = append(attrs, name+"_ms", s.ms)
+	}
+	if s.embedded {
+		attrs = append(attrs, embedName, s.embedMS)
 	}
 	return attrs
 }
@@ -652,10 +664,11 @@ func (s notedStep) attrs(attrs []any, name string) []any {
 // the two searches the create makes of its project: nearCopy, the near-copy gate before its
 // write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
 // commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
-// run. The create calls it once its gate has answered, naming the check CreateStepRefused, so any
-// answer it makes before its commit names both, and again once the check has run, before it
-// writes its answer; a later call replaces the earlier, as NoteSearch's does. A create answered
-// before its gate's turn (a body it refuses, an import Dispatch already holds) names neither.
+// run, with the check's embedding call as related_embed_ms where one ran. The create calls it once
+// its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
+// commit names both, and again once the check has run, before it writes its answer; a later call
+// replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
+// refuses, an import Dispatch already holds) names neither.
 func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1037,8 +1050,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
-	attrs = nearCopy.attrs(attrs, "near_copy")
-	attrs = relatedCheck.attrs(attrs, "related_check")
+	attrs = nearCopy.attrs(attrs, "near_copy", "")
+	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}

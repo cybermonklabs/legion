@@ -294,6 +294,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	spec := ""
+	if input.Spec != nil {
+		spec = *input.Spec
+	}
+	// The related-item check's embedding of the request's own title and spec starts here, once the
+	// request is read and before the near-copy gate, so the call to the model provider overlaps
+	// the gate and the write: the spec as the create renders it (SeedText) exists only inside the
+	// transaction. A create refused from here on still costs the call, which ends as the create
+	// answers.
+	embedding := s.startRelatedEmbedding(r.Context(), input.Title+"\n"+spec)
+	defer embedding.end()
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -336,10 +347,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			ancestors = append([]string{parentKey}, chain...)
-		}
-		spec := ""
-		if input.Spec != nil {
-			spec = *input.Spec
 		}
 		// The projects the creator may read, which the gate scores its candidates in.
 		viewer, err := s.callerViewer(r)
@@ -707,6 +714,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committed := s.clock().Now()
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
@@ -719,18 +727,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
-	// result rides the advice even if the advice read fails. The access-log line names how long
-	// the create waited on it, its related_checks row's write included.
-	checkStarted := s.clock().Now()
+	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
+	// access-log line's related_check_ms holds the work above since then and the check's
+	// related_checks row write; its wait on its meaning half ends once the gate's time and that
+	// time have together taken the write's search budget (writeMeaningDeadline).
+	var gateTook time.Duration
+	if nearCopyStep.MS != nil {
+		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
+	}
 	suggestions := s.relatedCheckOf(r, relatedInput{
-		project: input.Project,
-		text:    input.Title + "\n" + markdown,
-		title:   input.Title,
-		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
-		record:  true,
+		project:   input.Project,
+		text:      input.Title + "\n" + markdown,
+		title:     input.Title,
+		source:    suggestionSource{kind: "issue", issueKey: key, actor: actor},
+		record:    true,
+		meaningBy: s.writeMeaningDeadline(committed, gateTook),
+		embedding: embedding,
 	})
-	accesslog.NoteCreateSteps(r.Context(), nearCopyStep,
-		accesslog.CreateStep{Step: accesslog.CreateStepRan, MS: milliseconds(s.clock().Now().Sub(checkStarted))})
+	answeredAt := s.clock().Now()
+	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
+		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), EmbedMS: embedding.took(answeredAt),
+	})
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck

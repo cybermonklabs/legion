@@ -235,6 +235,11 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	// The related-item check's embedding of the question starts once the request is read, so the
+	// call to the model provider overlaps the write; an ask refused from here on still costs it,
+	// and it ends as the ask answers.
+	embedding := s.startRelatedEmbedding(r.Context(), input.Question)
+	defer embedding.end()
 	multiple := false
 	if input.Multiple != nil {
 		multiple = *input.Multiple
@@ -447,6 +452,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	committed := s.clock().Now()
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
@@ -455,7 +461,9 @@ func (s *server) openAsk(
 	// document's and has no issue state to report, so its advice carries the result alone, as does
 	// an issue ask whose write-advice read failed. The check resolves the project itself under its
 	// own deadline, so that lookup cannot hold this response past relatedAllowance, and offers only
-	// items of the projects the caller may read (relatedCheckOf).
+	// items of the projects the caller may read (relatedCheckOf). An ask runs no near-copy gate, so
+	// the check waits on its meaning half until the write's search budget from the commit has
+	// passed (writeMeaningDeadline).
 	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
 	if owner.IssueKey != nil {
 		source.issueKey = *owner.IssueKey
@@ -464,6 +472,7 @@ func (s *server) openAsk(
 	}
 	suggestions := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+		meaningBy: s.writeMeaningDeadline(committed, 0), embedding: embedding,
 	})
 	return ask, advice, suggestions, true
 }

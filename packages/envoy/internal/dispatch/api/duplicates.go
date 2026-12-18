@@ -835,7 +835,27 @@ const nearCopyCheckFailed = "the near-copy check before this create failed, so t
 // have named, so the filer can still read it. Every released client prints the note after "No
 // near-copy check was made: ", so it reads true after those words.
 func nearCopyCheckUnrecorded(candidate model.DuplicateCandidate) string {
-	return fmt.Sprintf("this create's refusal could not be recorded, so it went in unchecked; the "+
-		"refusal named %s (%q) as a near copy of it: read %s, and if it is the same work, fold this "+
-		"issue into it", candidate.Key, candidate.Title, candidate.Key)
+	return fmt.Sprintf(nearCopyCheckUnrecordedLead+"%s (%q) as a near copy of it: read %s, and if it is "+
+		"the same work, fold this issue into it", candidate.Key, candidate.Title, candidate.Key)
 }
+
+// nearCopyCheckUnrecordedLead is the words of nearCopyCheckUnrecorded before the key it names,
+// which a keyed replay reads the key after (nearCopyCheckUnrecordedKey).
+const nearCopyCheckUnrecordedLead = "this create's refusal could not be recorded, so it went in " +
+	"unchecked; the refusal named "
+
+// nearCopyCheckUnrecordedKey is the key of the near copy note names, where note is a
+// nearCopyCheckUnrecorded note; ok is false for any other note. A key holds no space.
+func nearCopyCheckUnrecordedKey(note string) (key string, ok bool) {
+	rest, ok := strings.CutPrefix(note, nearCopyCheckUnrecordedLead)
+	if !ok {
+		return "", false
+	}
+	key, _, ok = strings.Cut(rest, " (")
+	return key, ok && key != "" && !strings.ContainsAny(key, " \t\n")
+}
+
+// nearCopyCheckUnrecordedUnreadable is a nearCopyCheckUnrecorded note as a keyed replay answers it
+// to a caller who may no longer read the near copy it named: the create still went in unchecked,
+// and the note names no issue.
+const nearCopyCheckUnrecordedUnreadable = nearCopyCheckUnrecordedLead + "an issue the caller may no longer read"

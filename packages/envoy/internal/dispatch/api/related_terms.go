@@ -134,8 +134,10 @@ from search_term_totals where project_key = $1 for update`
 // project that holds a snapshot is counted by step passes alone (searchTermTotalsMode), and
 // nothing in this build clears a snapshot, so no full build comes to repair them. Clearing the
 // project's snapshot is what asks for one - `update search_term_totals set snapshot = null where
-// project_key = $1`, after which the next pass counts every item of that project again. No
-// production code path deletes an issue or an artifact, so no row reaches this sweep today.
+// project_key = $1`, after which the next pass counts every item of that project again. A
+// document's removal (removeArtifact) deletes its artifact and leaves the document's queued rows to
+// this sweep (artifactRemovalClears); no other production code path deletes an issue or an
+// artifact.
 const searchTermQueueProjectSQL = `coalesce(
            (select i.project_key from issues i where i.key = q.issue_key),
            (select a.project_key from artifacts a where a.id = q.artifact_id and (q.kind <> 'document' or a.kind = 'doc')))`
@@ -346,6 +348,48 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 	return searchTermRefresh{Items: items, Mode: searchTermModeFull, Changes: items}, tx.Commit(ctx)
 }
 
+// searchTermStatsInputsGone names, comma-separated, each input a refresh pass reads that the
+// database no longer holds, or answers empty. Each input is one table with a column the pass
+// reads: the search columns the keyword triggers keep, document_search, the queue and the two
+// tables of counts. The contract step drops them while a build that runs this refresh may still
+// serve the database (a roll, a rollback), and a pass then reads and writes nothing
+// (searchTermStatsSkip). The names resolve through the search path, as the pass's own statements
+// do.
+const searchTermStatsInputsGone = `
+select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.rel), '')
+  from (values ('issues', 'search'), ('document_search', 'search'), ('comments', 'search'),
+               ('asks', 'search'), ('messages', 'search'), ('search_term_queue', 'old_search'),
+               ('search_term_stats', 'ndoc'), ('search_term_totals', 'snapshot')) as input(rel, col)
+ where not exists (select 1 from pg_attribute a
+                    where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`
+
+// searchTermStatsSkip is what one process's refresh has said about inputs that are gone, so it
+// says it once rather than once a pass.
+type searchTermStatsSkip struct {
+	logged bool
+}
+
+// gone reports whether a pass must skip: an input of it is gone, or the read of the catalogue
+// failed, which no pass would get past either. The first pass that finds an input gone logs which.
+func (skip *searchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) bool {
+	var gone string
+	if err := pool.QueryRow(ctx, searchTermStatsInputsGone).Scan(&gone); err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: read whether the inputs of the search term statistics are there", "error", err)
+		}
+		return true
+	}
+	if gone == "" {
+		return false
+	}
+	if !skip.logged {
+		skip.logged = true
+		slog.Info("dispatch: the search term statistics refresh reads and writes nothing, since an input it reads is gone",
+			"gone", gone)
+	}
+	return true
+}
+
 // RefreshEverySearchTermStats is one pass of RunSearchTermStatsRefresh: every project, each in its
 // own transaction, so one project's failure leaves the others' rows fresh, and then one sweep of
 // the queued changes no project can apply. It is exported for cmd/dispatch-seed, which runs it
@@ -354,8 +398,16 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 //
 // Every project it changes is logged on a line of its own, with the mode it ran in and how many
 // items it applied, which is what says on a running server that the pass read a queue rather than
-// every item of every project.
+// every item of every project. Where an input of the pass is gone it reads and writes nothing
+// (searchTermStatsSkip).
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
+	refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
+}
+
+func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) {
+	if skip.gone(ctx, pool) {
+		return
+	}
 	started := time.Now()
 	projects, err := searchTermStatsProjects(ctx, pool)
 	if err != nil {
@@ -416,10 +468,12 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 // Each pass runs under searchTermStatsLease for one interval, so one process refreshes per
 // interval however many serve the database; leases is required, as it is of every leased loop.
 // The ticks are duty.RunLeased's, a ticker's: the first at the moment the call starts, then one
-// each interval.
+// each interval. The loop outlives the contract step's drops of what it reads: a pass then reads
+// and writes nothing, and the process says so once.
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+	skip := &searchTermStatsSkip{}
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
-		RefreshEverySearchTermStats(ctx, pool)
+		refreshEverySearchTermStats(ctx, pool, skip)
 	})
 }
 

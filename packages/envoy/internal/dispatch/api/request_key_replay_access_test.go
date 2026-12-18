@@ -495,10 +495,15 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 // member and is cut out with the comma after it, whose related list loses its middle offer and
 // whose title_matches loses its only entry; a refusal that loses its first candidate and so names
 // its second in its text; an object that carries lists of the same names and no outcome or code,
-// which names nothing and is never cut; and a refusal that loses every candidate.
+// which names nothing and is never cut; a refusal that loses every candidate; an unchecked create
+// whose note names its near copy, which stands in a note naming none, and one whose note names
+// none, which is never cut.
 func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	t.Parallel()
 	unreadableText, _ := json.Marshal(possibleDuplicateUnreadableText)
+	namingNote, _ := json.Marshal(nearCopyCheckUnrecorded(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
+	unreadableNote, _ := json.Marshal(nearCopyCheckUnrecordedUnreadable)
+	failedNote, _ := json.Marshal(nearCopyCheckFailed)
 	for _, row := range []struct {
 		name       string
 		stored     string
@@ -532,6 +537,18 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 			names:      []string{"issue T-1"},
 			unreadable: []string{"issue T-1"},
 			want:       `{"candidates":[],"code":"POSSIBLE_DUPLICATE","error":` + string(unreadableText) + `}`,
+		},
+		{
+			name:       "an unchecked create whose note names its near copy",
+			stored:     `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(namingNote) + `,"search":"keywords_only"}}` + "\n",
+			names:      []string{"issue T-9"},
+			unreadable: []string{"issue T-9"},
+			want:       `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(unreadableNote) + `,"search":"keywords_only"}}` + "\n",
+		},
+		{
+			name:   "an unchecked create whose note names none",
+			stored: `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(failedNote) + `}}`,
+			want:   `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(failedNote) + `}}`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
