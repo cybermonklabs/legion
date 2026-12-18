@@ -112,6 +112,13 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *test
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	// The relay drops whichever stream message get comes next. The registry's own first read sends
+	// one when a record is stored while it reads (kvwatch's completeRead reads the newest record of
+	// its keys from the leader), so the row lets that read complete before it writes: a copy that
+	// follows its bucket reads no record from the leader.
+	if err := sessions.WaitForCompleteRead(t.Context()); err != nil {
+		t.Fatalf("the session registry's first read: %v", err)
+	}
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
 	if _, err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
