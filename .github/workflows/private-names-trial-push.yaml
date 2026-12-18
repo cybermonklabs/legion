@@ -1,0 +1,89 @@
+name: Private names
+
+# why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
+# why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
+# Step 9 of c-pr-title-edits (INFRA-8778 tester scratch copy, not for merge): GitHub starts no
+# pull_request run for a pull request that conflicts with its base, and takes a pull_request_target
+# workflow file from the default branch alone, so this copy of the trial copy runs on a push of a
+# branch scratch/i8778-t-tec-j-s9go-<number>, and its first step writes the edited event of that
+# pull request (GitHub's own answer for it, with changes naming the body) for the steps below.
+on:
+  push:
+    branches: ['scratch/i8778-t-tec-j-s9go-*']
+
+# why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
+concurrency:
+  group: private-names-s9-${{ github.ref_name }}
+  cancel-in-progress: false
+
+# The job declares what it needs; nothing runs under this default.
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  private-names:
+    name: private-names
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # why: .github/ci-notes/private-names.md#where-the-list-comes-from
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
+    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
+    # mergeable state; nothing is written.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    # why: .github/ci-notes/private-names.md#the-five-steps-and-why-the-heads-files-are-only-read
+    steps:
+      - name: Write the edited event of the pull request that the branch names
+        id: event
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=${GITHUB_REF_NAME##*-}
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > "$RUNNER_TEMP/pull.json"
+          jq '{action: "edited", number: .number, changes: {body: {from: "(not kept)"}}, pull_request: ., repository: .base.repo}' "$RUNNER_TEMP/pull.json" > "$RUNNER_TEMP/event.json"
+          jq -c '{number, action, changes: (.changes | keys), head_sha: .pull_request.head.sha, base_ref: .pull_request.base.ref, head_repo_id: .pull_request.head.repo.id, base_repo_id: .pull_request.base.repo.id, updated_at: .pull_request.updated_at, mergeable_state: .pull_request.mergeable_state}' "$RUNNER_TEMP/event.json"
+          echo "head_sha=$(jq -r .pull_request.head.sha "$RUNNER_TEMP/event.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Check out main's commit, whose scripts run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: scratch/i8778-t-tec-j-base
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the pull request's head, which is read and never run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.event.outputs.head_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Check no file of the head names the private deployment repository, company, internal host, or a term of the deployment's own list
+        env:
+          PRIVATE_NAME_TERMS: ${{ format('{0}{1}{2}{3}{4}', 'vexquor', 'limb', fromJSON('"\n"'), 'plindar', 'voss') }}
+          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
+        run: |
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Choose the rules the text step applies to this edit
+        id: text-rules
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          GITHUB_EVENT_PATH=$RUNNER_TEMP/event.json GITHUB_SHA=$(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD) "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Check the title, body, branch name, commits, comments and reviews
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_TERMS: ${{ format('{0}{1}{2}{3}{4}', 'vexquor', 'limb', fromJSON('"\n"'), 'plindar', 'voss') }}
+          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
+        run: |
+          GITHUB_EVENT_PATH=$RUNNER_TEMP/event.json "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"
