@@ -139,7 +139,8 @@ func emptyMemoryFile(t *testing.T) string {
 // BROKER_MACHINE_LOGIN_URL — the setting is no longer required — and both halves of refusing the
 // device grant hold. The device authorization route is not mounted, so its path is a plain 404,
 // and the metadata names neither the device code nor a device authorization endpoint, while
-// everything else the provider serves is named as ever.
+// everything else the provider serves is named as ever, a box's enrollment assertion among the
+// subject token types, which the broker's wiring hands the exchange its enrollments for.
 func TestTheBinaryWithNoMachineLoginURLServesNoDeviceGrant(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: []string{
@@ -171,8 +172,10 @@ func TestTheBinaryWithNoMachineLoginURLServesNoDeviceGrant(t *testing.T) {
 		document.IntrospectionEndpoint != base+"/v1/oauth/introspect" || document.RevocationEndpoint != base+"/v1/oauth/revoke" {
 		t.Errorf("the document reads %+v, want every endpoint built from %s: only the device grant goes", document, base)
 	}
-	if !slices.Contains(document.SubjectTokenTypesSupported, oauthwire.SubjectTokenTypeAccessToken) {
-		t.Errorf("subject_token_types_supported = %v, want at least the access token the exchange always takes", document.SubjectTokenTypesSupported)
+	for _, tokenType := range []string{oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeEnrollment} {
+		if !slices.Contains(document.SubjectTokenTypesSupported, tokenType) {
+			t.Errorf("subject_token_types_supported = %v, want %s, which the exchange always takes", document.SubjectTokenTypesSupported, tokenType)
+		}
 	}
 }
 

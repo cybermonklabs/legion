@@ -1931,6 +1931,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		"person-sign-in":                {owner: &ada, scopes: personOnly, readOnly: true},
 		"machine-login":                 {owner: &ada, scopes: personOnly, readOnly: true},
 		"machine-login-with-a-cut":      {owner: &ada, scopes: personOnly, readOnly: true, cut: cut},
+		"box-enrollment":                {owner: &ada, scopes: personOnly, readOnly: true},
 	}
 	if kinds := slices.Sorted(maps.Keys(answers)); !slices.Equal(kinds, slices.Sorted(maps.Keys(want))) {
 		t.Fatalf("the golden file answers for %v, and this test names the actor of %v", kinds, slices.Sorted(maps.Keys(want)))

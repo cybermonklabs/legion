@@ -9,7 +9,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The exchange: presents a subject token, proves a key of its own, and renews the token in hand.
 
-- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
+- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, a device login for a machine with no platform identity, and a box's enrollment for a session in an enrolled container.
 
 - Sign-ins: where a person's sign-in on this machine lives, and which person a session acts for.
 
@@ -35,8 +35,9 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 ## Decisions
 
-- The device login is the one identity source the Go client has no counterpart of.
-  It makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one.
+- The device login and a box's enrollment are the identity sources the Go client has no counterpart of.
+  The device login makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one.
+  A box's enrollment is the one identity a box's session can trade under its own name, which the broker holds for the person whose launcher credential enrolled the box; no Go tool runs as a box's session.
 
 - The metadata source never uses `fetch` or a global agent: those can follow proxy variables, and a proxy would be handed the machine's identity token.
 

@@ -18,8 +18,9 @@ export interface SubjectToken {
  * (`projected-token.ts`), a Compute Engine machine's own Google identity token
  * (`metadata-identity.ts`), a Google identity token minted through a workload identity pool
  * (`pool-identity.ts`) and a GitHub Actions run's OIDC token (`github-actions-identity.ts`) — a
- * person's sign-in on the machine (`person-identity.ts`), and a machine's device login
- * (`device-login.ts`), which the Go client has no counterpart of.
+ * person's sign-in on the machine (`person-identity.ts`), a machine's device login
+ * (`device-login.ts`) and a box's enrollment (`enrollment-identity.ts`), which the Go client has
+ * no counterpart of.
  */
 export interface TokenSource {
   /**

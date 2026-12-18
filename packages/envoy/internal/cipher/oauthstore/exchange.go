@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -111,6 +112,18 @@ type ExchangeSession struct {
 	// its token expires at once (SetExpiresAt). Like Principal it is not stored.
 	AccessDeadline time.Time `json:"-"`
 
+	// AccessNotAfter is the latest the access token may expire whatever its lifetime: the end of
+	// the lease of the enrollment an enrollment trade's assertion names, so the token never
+	// outlives the enrollment it was traded for. The zero time is no such bound. Like Principal it
+	// is not stored.
+	AccessNotAfter time.Time `json:"-"`
+
+	// Enrollment is the id of the enrollment an enrollment trade's token is held to, empty for
+	// every other token. CreateAccessTokenSession writes it into the token's row, and the token is
+	// live only while that enrollment is not revoked (GetAccessTokenSession). It is not stored in
+	// the session's JSON.
+	Enrollment string `json:"-"`
+
 	// SubjectSignature is the signature of the machine login's access token a narrowed token is
 	// traded from (the access-token subject type), and empty for every other trade, whose subject
 	// is a JWT the broker keeps no row of. CreateAccessTokenSession stores it beside a narrowed
@@ -141,12 +154,13 @@ func (s *ExchangeSession) StartAccessLifetime(checked time.Time) {
 }
 
 // SetExpiresAt sets the expiry of the token of kind key, as the embedded session does, except that
-// an access token's is held to AccessDeadline when the expiry asked for is later: the library asks
-// for its own lifetime, and a shorter one the exchange decided wins. It never lengthens an expiry,
-// so a token's lifetime is the lesser of the two. An exchange that decided a lifetime and never
-// started it (StartAccessLifetime) has no moment to count it from, so its token expires at once:
-// a trade that skipped the start mints a token that lives no time, which every caller and row
-// reading its expires_in sees, rather than one living the lifetime from its mint, past the bound.
+// an access token's is held to AccessDeadline and to AccessNotAfter when the expiry asked for is
+// later: the library asks for its own lifetime, and a shorter one the exchange decided wins. It
+// never lengthens an expiry, so a token's lifetime is the least of the three. An exchange that
+// decided a lifetime and never started it (StartAccessLifetime) has no moment to count it from, so
+// its token expires at once: a trade that skipped the start mints a token that lives no time,
+// which every caller and row reading its expires_in sees, rather than one living the lifetime from
+// its mint, past the bound.
 func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
@@ -159,6 +173,9 @@ func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 		if exp.After(latest) {
 			exp = latest
 		}
+	}
+	if key == oauth2.AccessToken && !s.AccessNotAfter.IsZero() && exp.After(s.AccessNotAfter) {
+		exp = s.AccessNotAfter
 	}
 	s.DefaultSession.SetExpiresAt(key, exp)
 }
@@ -215,6 +232,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		Fleet:            s.Fleet,
 		AccessLifetime:   s.AccessLifetime,
 		AccessDeadline:   s.AccessDeadline,
+		AccessNotAfter:   s.AccessNotAfter,
+		Enrollment:       s.Enrollment,
 		SubjectSignature: s.SubjectSignature,
 		SubjectExpiresAt: s.SubjectExpiresAt,
 	}
@@ -686,11 +705,43 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 	return released, nil
 }
 
+// ErrSubjectTokenReplayed is SetTokenExchangeCustomJWT's refusal of a jti it already remembers:
+// the subject token is being presented a second time. Any other error from it is a failure to
+// remember the jti at all.
+var ErrSubjectTokenReplayed = errors.New("oauthstore: this subject token has been presented before")
+
+// replayRecordKey is the context key of a request's *ReplayRecord (WithReplayRecord).
+type replayRecordKey struct{}
+
+// ReplayRecord holds the failure of a request's SetTokenExchangeCustomJWT to remember a jti, if it
+// failed for any other reason than a replay. The library answers every error of that call as a
+// replay, invalid_request, so the exchange reads the failure back from here to answer it as the
+// storage failure it is.
+type ReplayRecord struct {
+	mu     sync.Mutex
+	failed error
+}
+
+// WithReplayRecord is ctx carrying a fresh ReplayRecord, which SetTokenExchangeCustomJWT on that
+// context fills.
+func WithReplayRecord(ctx context.Context) (context.Context, *ReplayRecord) {
+	record := &ReplayRecord{}
+	return context.WithValue(ctx, replayRecordKey{}, record), record
+}
+
+// Failed is the storage failure a SetTokenExchangeCustomJWT on the record's context met, nil for
+// none: no call, a jti remembered, or a replay.
+func (r *ReplayRecord) Failed() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.failed
+}
+
 // SetTokenExchangeCustomJWT remembers a subject token's jti until exp plus jtiRetentionMargin and
-// fails when it is already remembered, which is how the library is told a token is being
-// presented a second time: it reads any error from here as a replay. The insert, or the takeover
-// of a record whose token has expired, is one statement, so two exchanges presenting one token
-// cannot both see it unused.
+// fails with ErrSubjectTokenReplayed when it is already remembered. The insert, or the takeover of
+// a record whose token has expired, is one statement, so two exchanges presenting one token cannot
+// both see it unused. Any other failure is also written to the ReplayRecord ctx carries
+// (WithReplayRecord), since the library answers every error from here as a replay.
 func (s *Store) SetTokenExchangeCustomJWT(ctx context.Context, jti string, exp time.Time) error {
 	var recorded bool
 	err := s.db(ctx).QueryRow(ctx, `insert into oauth_exchange_jtis (jti, expires_at) values ($1, $2)
@@ -698,10 +749,16 @@ func (s *Store) SetTokenExchangeCustomJWT(ctx context.Context, jti string, exp t
 		where oauth_exchange_jtis.expires_at <= now()
 		returning true`, jti, exp.Add(jtiRetentionMargin)).Scan(&recorded)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errors.New("oauthstore: this subject token has been presented before")
+		return ErrSubjectTokenReplayed
 	}
 	if err != nil {
-		return fmt.Errorf("record exchanged subject token: %w", err)
+		err = fmt.Errorf("record exchanged subject token: %w", err)
+		if record, ok := ctx.Value(replayRecordKey{}).(*ReplayRecord); ok {
+			record.mu.Lock()
+			record.failed = err
+			record.mu.Unlock()
+		}
+		return err
 	}
 	return nil
 }

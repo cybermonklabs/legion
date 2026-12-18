@@ -526,7 +526,8 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		"google-identity-with-a-person": named,
 		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
-		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"machine-login":  {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"box-enrollment": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
 	}
 	if len(today) != len(narrowingRows) {
 		t.Fatalf("today's literals name %d kinds and narrowingRows %d: each kind's literal is written here", len(today), len(narrowingRows))
@@ -538,7 +539,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
-			withRecordedAccount(t, f, kind, answer, &want)
+			withRecordedAccount(t, f, kind, tr, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
 			}

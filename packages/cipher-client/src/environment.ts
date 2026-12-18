@@ -11,6 +11,7 @@ import { isHttpUrl } from "@legion/contracts/log-text";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
+import { EnrollmentIdentity } from "./enrollment-identity";
 import { readErrorCode } from "./error-text";
 import {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
@@ -90,6 +91,13 @@ export const IDENTITY_GITHUB_ACTIONS = "github-actions";
  *  client trades one; the Go client's `MachineIdentity` knows no such kind. */
 export const IDENTITY_DEVICE_LOGIN = "device-login";
 
+/** A session in a box the broker enrolled, proved with the key the box was enrolled with and the
+ *  enrollment id beside it in {@link KEY_DIR_VAR}'s directory (`enrollment-identity.ts`): the one
+ *  identity a box's session trades under its own name, which the broker holds for the person whose
+ *  launcher credential enrolled the box. Only this client trades one; the Go client's
+ *  `MachineIdentity` refuses it by name. */
+export const IDENTITY_ENROLLMENT = "enrollment";
+
 /**
  * The variables this package reads, by name: this module's, `github-actions-identity.ts`'s
  * `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `device-login.ts`'s
@@ -152,7 +160,9 @@ function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: str
  * naming them, since a deployment that asked for one and gave it nothing has a mistake in it.
  * Each kind reads the variables Go's `MachineIdentity` reads for it
  * (`packages/envoy/internal/cipherclient/environment.go`), in the same order; a device login,
- * which Go has no kind for, reads the broker it was made at and the file that keeps it. Go's also
+ * which Go has no kind for, reads the broker it was made at and the file that keeps it, and a box's
+ * enrollment, which Go has no kind for either, the broker it was made at and the key directory that
+ * holds it, whose files it reads at each trade. Go's also
  * takes `github-actions`, a CI job's own identity, which this client never trades: a job's
  * `dispatch result` holds the proxy placeholder of its run, and the broker holds the run's
  * token.
@@ -188,10 +198,20 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       const brokerUrl = required(env, BROKER_URL_VAR, kind);
       return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
     }
+    case IDENTITY_ENROLLMENT: {
+      const brokerUrl = required(env, BROKER_URL_VAR, kind);
+      const keyDir = required(env, KEY_DIR_VAR, kind);
+      return new EnrollmentIdentity({
+        keyDir,
+        brokerUrl,
+        brokerUrlVar: BROKER_URL_VAR,
+        keyDirVar: KEY_DIR_VAR,
+      });
+    }
     default:
       // Its value is not quoted: a secret pasted into the wrong variable would be printed.
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_ENROLLMENT}`
       );
   }
 }
@@ -354,16 +374,25 @@ export interface ReadTrade {
  * login's person, so a controller would act on Dispatch and Envoy in its operator's name, and
  * there is no machine identity to trade in its place.
  *
- * Where `read` is given, each of the three clients asks for the scope read ({@link SCOPE_READ})
+ * A box's enrollment ({@link IDENTITY_ENROLLMENT}) is a person's too: the broker answers it as the
+ * person whose launcher credential enrolled the box, so no sign-in is chosen beside it, there is no
+ * actor, and a process that turns the person trade off is refused one, as a device login's is. The
+ * subject is a new assertion signed with the enrolled key at each trade (`enrollment-identity.ts`),
+ * the proof key is that same key, the one the broker binds the token to, and the session is
+ * {@link tradeSession}'s, which the broker holds to the session the enrollment names. It names the
+ * projects {@link PROJECTS_VAR} lists, and declines the launcher credential as the machine's own
+ * client does, since the enrolled key is a session key and the trade mints none.
+ *
+ * Where `read` is given, each of the four clients asks for the scope read ({@link SCOPE_READ})
  * and the cut `read` names: the token keeps the identity the same trade would have had, and only
  * reads. The person's client and the device login's prove a key that signs launcher proofs, the
  * box key or the login's key, and the broker binds no read token to such a key, so each makes a
  * key of its own for the client and sends it as the holder key (`holderKey`): the token is bound
  * to that key, which signs every proof presented beside it, and the proof key signs the trade
  * alone. Neither sends `launcher_credential`, which the broker reads as declined for a read
- * trade. The machine's own client proves a key that holds no launcher credential, one this
- * process made or a pod role's agent-secrets key, which the broker enrolls as a session key and
- * mints no launcher credential on, and needs no holder key.
+ * trade. The machine's own client and the enrollment's prove a key that holds no launcher
+ * credential, one this process made, a pod role's agent-secrets key or a box's enrolled key, which
+ * the broker enrolls as a session key and mints no launcher credential on, and need no holder key.
  */
 export async function brokerTokenClient(
   env: BrokerEnvironment,
@@ -394,6 +423,23 @@ export async function brokerTokenClient(
       session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
       projects: tradeProjects(env),
       ...(await heldApart()),
+    });
+    return { client, signIn: undefined };
+  }
+  if (machine instanceof EnrollmentIdentity) {
+    if (personTradeOff(env)) {
+      throw new Error(
+        `${PERSON_TRADE_VAR}=off turns off every trade made as a person, and ${IDENTITY_VAR}=${IDENTITY_ENROLLMENT} trades this box's enrollment as the person whose launcher credential enrolled it; unset one of them`
+      );
+    }
+    const client = new BrokerTokenClient({
+      brokerUrl,
+      key: await machine.key(),
+      subject: machine,
+      session: tradeSession(env, own),
+      projects: tradeProjects(env),
+      launcherCredential: false,
+      ...narrowed,
     });
     return { client, signIn: undefined };
   }

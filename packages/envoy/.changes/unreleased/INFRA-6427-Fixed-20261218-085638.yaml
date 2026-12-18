@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The secrets broker's token exchange answers a single-use subject token whose jti it could not
+  record, a workflow run's token among them, with 500 server_error. It answered 400
+  invalid_request saying the token had been used, which sent the caller to mint a new token for
+  a fault of the broker's database. A token presented a second time is still refused
+  invalid_request.
+time: 2026-12-18T08:56:38Z
+custom:
+  Issue: INFRA-6427

@@ -93,6 +93,28 @@ var corpusRefusals = []corpusRefusal{
 	// entry's trade that asked for no scope.
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
+	// A box's enrollment trade (enrollment.go): its assertion's shape, times and jti, the key it
+	// embeds, the enrollment it names, its DPoP proof and audience, and the session it asks for.
+	{oauth2.ErrInvalidRequest, "An enrollment assertion is a compact JWS signed with ES256 by the enrolled P-256 key.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion carries the header typ '%s'.", []any{oauthwire.EnrollmentAssertionType}, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's signature does not verify with the key its jwk header carries.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion names its enrollment's id, spelled as the broker issued it, as both iss and sub.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion carries iat and exp, and lives at most %d seconds from one to the other.", []any{300}, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's iat is later than the broker's clock by more than BROKER_PROOF_SKEW_SECONDS: check the box's clock.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion has expired by the broker's clock. A box signs a new one for each trade: check the box's clock.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's nbf, where it carries one, is a time in seconds since the epoch.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's nbf is later than the broker's clock by more than BROKER_PROOF_SKEW_SECONDS: check the box's clock.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion carries a jti, which the broker takes once.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's jti has been presented before. A box signs a new assertion for each trade.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion carries the enrolled key's public P-256 JWK in its jwk header.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidGrant, "The subject token is signed with a key other than the one its enrollment was made with. A box signs its assertion with the key in its key directory, the one its launcher enrolled.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidGrant, "The enrollment the subject token names is unknown, revoked or past its lease, so its key trades nothing. The box's launcher enrols it again, which writes the new enrollment id beside its key.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "The DPoP proof is signed with a key other than the enrolled key the subject token proves: an enrollment trade signs both with the enrolled key, and its token is bound to it.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "An enrollment assertion's aud is the token endpoint's URL exactly as the request's DPoP proof spells it in htu, and nothing beside it.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidRequest, "The enrollment the subject token names holds its session's name for no person, and this trade is a person's box's: a machine trades its own Google identity token, and a pod its service-account token.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidGrant, "The enrollment the subject token names names no session, so its token would write under none. The box's launcher enrols it under the session's name.", nil, "enrollment.go"},
+	{oauth2.ErrInvalidGrant, "The trade names the session '%s', and the enrollment its subject token names was made for another session. Trade under the enrollment's session, or name none.", []any{corpusSession}, "enrollment.go"},
+	{oauth2.ErrInvalidGrant, "The trade names a session of %d bytes, which is no session name. Trade under the enrollment's session, or name none.", []any{230}, "enrollment.go"},
 }
 
 // The exchange policy's refusals of a subject token, which the broker hands on as "The subject
@@ -176,7 +198,8 @@ var policyRefusals = []policyRefusal{
 // The OAuth error codes cipher-client shows (refusal-text.ts, KNOWN_OAUTH_ERROR_CODES), as this
 // broker's library writes them: each is the library's own error value's code, so the client's
 // list and the codes the broker can answer are read from one place. Every library error the
-// broker's token endpoint returns (exchange.go, provider.go, clientauth.go) must be one of these.
+// broker's token endpoint returns (exchange.go, enrollment.go, provider.go, clientauth.go) must be
+// one of these.
 var corpusCodes = map[string]*oauth2.RFC6749Error{
 	"ErrInvalidRequest":         oauth2.ErrInvalidRequest,
 	"ErrInvalidClient":          oauth2.ErrInvalidClient,
@@ -226,7 +249,7 @@ func TestEveryLibraryErrorTheTokenEndpointReturnsIsInTheCodeCorpus(t *testing.T)
 	t.Parallel()
 	used := regexp.MustCompile(`oauth2\.(Err[A-Z][A-Za-z]*)`)
 	found := 0
-	for _, source := range []string{"exchange.go", "provider.go", "clientauth.go"} {
+	for _, source := range []string{"exchange.go", "enrollment.go", "provider.go", "clientauth.go"} {
 		raw, err := os.ReadFile(source)
 		if err != nil {
 			t.Fatalf("read %s: %v", source, err)

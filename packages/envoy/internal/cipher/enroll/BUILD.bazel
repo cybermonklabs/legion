@@ -10,6 +10,7 @@ go_library(
         "operator.go",
         "person_subject.go",
         "serving.go",
+        "traded_enrollment.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/enroll",
     visibility = ["//packages/envoy:__subpackages__"],

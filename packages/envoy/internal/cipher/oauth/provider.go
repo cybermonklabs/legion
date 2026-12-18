@@ -345,8 +345,13 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
-		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
-		compose.RFC8693ActorTokenValidationFactory)
+		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory)
+	if c.Exchange.Enrollments != nil {
+		// Before the actor-token check, which refuses a request whose subject token no handler
+		// recorded.
+		factories = append(factories, c.Exchange.enrollmentTypeFactory(c.ProofSkew))
+	}
+	factories = append(factories, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
@@ -371,8 +376,13 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	if store != nil {
 		store.ExchangeSubject = p.decide
 		// The exchange client may present every type a provider registers, configured or not,
-		// as the client always listed every kind the broker knows.
-		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
+		// as the client always listed every kind the broker knows, and an enrollment's assertion
+		// where the broker reads enrollments.
+		subjects, actors := c.Exchange.Registry.TokenTypeNames()
+		if c.Exchange.Enrollments != nil {
+			subjects = append(subjects, oauthwire.SubjectTokenTypeEnrollment)
+		}
+		store.ExchangeTypes(subjects, actors)
 		// The one derivation of the names the configuration fixes: the provider's fixed claim and
 		// ReserveSessions read reservations, and the store's BindSession reads the same map to
 		// refuse a pair any of those names, by an exchange's claim or an enrollment's.

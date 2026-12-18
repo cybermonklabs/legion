@@ -53,6 +53,20 @@ makes there, so one person signed in on two machines holds a login on each, and 
 in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine login with it:
 every session it enrolled ends, and the box signs in again to work on.
 
+A session in a box holds no credential of the person whose machine login enrolled it, only its own key.
+It trades that key at the same exchange for its Dispatch access token (`urn:envoy:params:oauth:token-type:enrollment`).
+The subject token is an assertion the box signs with the key: a JSON Web Signature, ES256, with the key's public JWK in its header (`typ: enrollment+jwt`), naming the enrollment's id as `iss` and `sub`, addressed (`aud`) to the token endpoint exactly as the trade's DPoP proof names it in `htu`, living at most five minutes and used once (`jti`).
+Its `iat` and `exp` may be off the broker's clock by `BROKER_PROOF_SKEW_SECONDS`, as every other broker proof may.
+The DPoP proof is signed with the same key, so the token is bound to it.
+The broker holds the key to the live enrollment the assertion names: its thumbprint must be the one the enrollment pins, and a revoked enrollment, or one past its lease, trades nothing.
+The token is the one the trade of that machine login's own token would answer for its person: it acts as the person, and its session is the one the enrollment names, whose name the enrollment already holds for the person, so a machine's own Google identity is refused that name.
+A trade that names another session is refused `invalid_grant`.
+It mints no machine login.
+The token lives no longer than the enrollment's lease, and ends when the enrollment does: from a revoke of the enrollment, or of the machine login that made it, the broker answers the token inactive.
+A database trigger on the enrollment's revocation deactivates the token's row in the revoking transaction, so every broker release sharing the database refuses the token, a release that predates the trade included.
+A machine login that only passes its expiry ends neither its enrollments nor their tokens.
+Only the enrollment of a person's session takes this trade: a machine's own session's or a pod's is refused `invalid_request`, and one that names no session `invalid_grant` (`packages/envoy/internal/cipher/oauth/enrollment.go`).
+
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the
 pod's account decides what the token is. An entry of `BROKER_EXCHANGE_ACCOUNTS` gives it a person
@@ -86,7 +100,7 @@ No setting holds a read entry to some projects.
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
-machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
+machine's Google identity, a person's sign-in, a machine login and a box's enrollment key. A job entry's trade that asks
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It

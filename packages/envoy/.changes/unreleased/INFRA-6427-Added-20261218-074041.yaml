@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The secrets broker's RFC 8693 token exchange takes a box's enrollment key as a subject token
+  (`urn:envoy:params:oauth:token-type:enrollment`): an ES256 assertion signed with the key the
+  box was enrolled with, naming its enrollment and addressed to the token endpoint, with a DPoP
+  proof of the same key. It answers the Dispatch access token of the session the enrollment
+  names, acting as the person whose machine login enrolled the box, bound to that key, living no
+  longer than the enrollment's lease, and minting no machine login, so a session in a box trades
+  under the session name its enrollment holds for that person. The token ends when its
+  enrollment is revoked, or the machine login that made it is: migration 0064 records each
+  token's enrollment, and its trigger on enrollments.revoked_at deactivates the token in the
+  revoking transaction, whichever broker release writes it. The assertion's iat and exp may be
+  off the broker's clock by BROKER_PROOF_SKEW_SECONDS. A machine's or a pod's enrollment, one that
+  names no session, and a trade naming another session are refused.
+  `subject_token_types_supported` names the type.
+time: 2026-12-18T07:40:41Z
+custom:
+  Issue: INFRA-6427

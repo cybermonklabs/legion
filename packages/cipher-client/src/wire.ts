@@ -74,6 +74,12 @@ export const SUBJECT_TOKEN_TYPE_GITHUB = "urn:envoy:params:oauth:token-type:gith
  *  sign-in carries. */
 export const SUBJECT_TOKEN_TYPE_PERSON = "urn:envoy:params:oauth:token-type:person-google-identity";
 
+/** The `subject_token_type` a session in a box presents its enrollment under
+ *  (`oauthwire.SubjectTokenTypeEnrollment`): a short-lived assertion signed with the key the box
+ *  is enrolled with (`enrollment-identity.ts`), which the broker answers as the person the
+ *  enrollment's launcher credential acts for, under the session the enrollment names. */
+export const SUBJECT_TOKEN_TYPE_ENROLLMENT = "urn:envoy:params:oauth:token-type:enrollment";
+
 /** The `actor_token_type` a machine's Google identity token takes beside a person's, under a type
  *  of its own because what it proves there is not who is asking but which box they ask from. */
 export const ACTOR_TOKEN_TYPE_MACHINE = "urn:envoy:params:oauth:token-type:machine-google-identity";

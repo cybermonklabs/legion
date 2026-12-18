@@ -1800,6 +1800,10 @@ type endedEnrollment struct {
 // and requests.Machine's own grant read all answer on exactly that. What it holds is reachable
 // only through the next enrollment of its session name, and is revoked by EndCarried once
 // BROKER_SESSION_CARRY_SECONDS has passed with no such enrollment.
+//
+// Every end, dormant, handed over or terminal, marks the row revoked, and that write deactivates
+// the access tokens the enrollment's key traded for, by migration 0064's trigger on
+// enrollments.revoked_at, whatever release writes it.
 func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason string, mode endMode) (endedEnrollment, error) {
 	var dormant bool
 	var owner *string
@@ -3090,7 +3094,10 @@ func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string)
 // endCredential revokes launcher credential id in tx, whose row the caller holds: it sets
 // revoked_at, ends its OAuth tokens, ends every enrollment it made that has not ended
 // (endEnrollment, reason), and writes one launcher_credential.revoked audit row, each as actor.
-// It answers how many live access tokens it ended.
+// It answers how many live access tokens it ended: the credential's own
+// (oauthstore.EndCredential), and the tokens its enrollments' keys traded for, in either table,
+// counted while it holds those enrollments' rows and before it ends them, which deactivates them
+// (migration 0064's trigger).
 //
 // A person revoking a machine login, or their sign-in on a box, means every secret that login
 // reached, so each of its enrollments ends terminally: the grants are revoked and the pending
@@ -3116,6 +3123,11 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 	if err != nil {
 		return 0, err
 	}
+	var traded int
+	if err := tx.QueryRow(ctx, `select (select count(*) from oauth_access_tokens where enrollment_id = any($1::uuid[]) and active)
+		+ (select count(*) from oauth_narrowed_access_tokens where enrollment_id = any($1::uuid[]) and active)`, ended).Scan(&traded); err != nil {
+		return 0, err
+	}
 	for _, enrollment := range ended {
 		if _, err := endEnrollment(ctx, tx, enrollment, actor, "enrollment.revoked", reason, endTerminal); err != nil {
 			return 0, err
@@ -3126,7 +3138,7 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 		actor, id, host, service, ended); err != nil {
 		return 0, err
 	}
-	return tokens, nil
+	return tokens + traded, nil
 }
 
 // Lookup answers proof.Verifier's Lookup callback. id comes from an untrusted proof's eid claim,

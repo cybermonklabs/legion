@@ -611,11 +611,12 @@ func main() {
 	fatal(err)
 	// The exchange's identity providers, which hold the issuers whose tokens it accepts as a
 	// subject token and the listed identities read above. The grant is composed either way: a
-	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
-	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
+	// broker told about no issuer takes no identity provider's token, which boot.Open said once at
+	// boot, and still takes its own machine logins' access tokens and a box's enrollment
+	// assertion, held to the enrollments of this broker's own database. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), Enrollments: enr.TradedEnrollments()}
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
