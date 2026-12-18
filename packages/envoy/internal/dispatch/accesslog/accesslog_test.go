@@ -919,9 +919,9 @@ func keysOf(fields []accesslogtest.Field) []string {
 }
 
 // requireFieldsAfterTimings fails t unless line holds status, elapsed_ms and bytes next to each
-// other, as a production look reads them (accesslogtest.Timings), and, after roster_wait_ms, the
-// four timings' last, exactly the fields want names, in want's order, each with the value want
-// gives it; a want with no value takes any value.
+// other, as a production look reads them (accesslogtest.Timings), and, after github_calls, which
+// every line writes right after the four timings, exactly the fields want names, in want's order,
+// each with the value want gives it; a want with no value takes any value.
 func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 	t.Helper()
 	fields := accesslogtest.Fields(t, line)
@@ -930,9 +930,9 @@ func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 	if status < 0 || !slices.Equal(keys[status:min(status+3, len(keys))], []string{"status", "elapsed_ms", "bytes"}) {
 		t.Errorf("access-log line %q holds its fields %v, want status, elapsed_ms and bytes next to each other", line, keys)
 	}
-	timings := slices.Index(keys, "roster_wait_ms")
+	timings := slices.Index(keys, "github_calls")
 	if timings < 0 {
-		t.Fatalf("access-log line %q holds no roster_wait_ms", line)
+		t.Fatalf("access-log line %q holds no github_calls", line)
 	}
 	after := fields[timings+1:]
 	wanted := make([]string, len(want))
@@ -940,7 +940,7 @@ func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 		wanted[index] = field.key
 	}
 	if got := keysOf(after); !slices.Equal(got, wanted) {
-		t.Errorf("access-log line %q holds %v after roster_wait_ms, want %v", line, got, wanted)
+		t.Errorf("access-log line %q holds %v after github_calls, want %v", line, got, wanted)
 		return
 	}
 	for index, wanted := range want {
@@ -954,7 +954,7 @@ func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 // Dispatch-Web-Tab and Dispatch-Web-Read) beside its build, and its two sockets' upgrades name the
 // browser and the tab in the query (web_browser and web_tab), since a browser sets no header on a
 // websocket. The line writes them as web_browser, web_tab and web_read, in that order, after
-// web_build and before started_at, which every line writes: nothing comes between the four timings
+// web_build and before started_at, which every line writes: nothing comes between github_calls
 // and web_build, and status, elapsed_ms and bytes stay next to each other. The header wins over the
 // parameter, on the live socket's route and on a document socket's alike; the parameters are read on
 // those two routes alone, so another route's query is never parsed for them, and the read is a
@@ -967,7 +967,7 @@ func TestTheLineNamesTheBrowserTheTabAndTheRead(t *testing.T) {
 	for _, row := range []struct {
 		name, route, target string
 		header              map[string]string
-		// want is every field the line holds after roster_wait_ms, in its order.
+		// want is every field the line holds after github_calls, in its order.
 		want   []field
 		absent []string
 	}{
@@ -1059,7 +1059,7 @@ func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
 		name, target string
 		// serve is the server the row's request reaches, its line's clock a fake standing at start.
 		serve func(fake *clocktest.Fake) http.Handler
-		// want is every field the line holds after roster_wait_ms, in its order.
+		// want is every field the line holds after github_calls, in its order.
 		want []field
 	}{
 		{name: "the answering process's commit", target: "/api/v1/issues",
