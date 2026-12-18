@@ -2956,6 +2956,12 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// StatusRights is true only on the issue event of a write that moved the status of a child the
+	// status rights hold for: a child Legion runs, in a project the parent-status rule holds in
+	// (api's statusRightsHold). Dispatch judged the write's writer by those rights, so the writer
+	// had the right to the status it wrote. A Legion daemon takes such a write as written, and
+	// judges by its own copy of the rights a status write whose event does not carry it.
+	StatusRights bool `json:"status_rights,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went

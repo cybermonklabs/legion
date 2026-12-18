@@ -156,9 +156,10 @@ Dispatch's own parent-status fix writes as its system actor, which is no agent s
 A child's status has its own writers on a child Legion runs, one that carries `legion` or has an issue of its own project above it that does, in a project the parent-status rule holds in.
 A person, a credential that holds `person`, the project's registered controller on its own broker credential and the project's Legion daemon write any status there.
 The daemon's session named on a credential that proves no session, such as the shared token, is the daemon only while the project's proven-sessions setting is off, as for a role-holder publication.
-Any other agent session, the child's architect and implementer among them, writes no status there but todo, and that only as the architect of an issue above the child, on a broker credential that proves its session, while the child is in triage.
+Any other agent session, the child's architect and implementer among them, writes no status there but todo, and that only as the architect of an issue above the child in its Legion tree (the child's ancestors of its own project, up to the highest that carries `legion`), on a broker credential that proves its session, while the child is in triage.
 So a status of work (`in_progress`, `testing`, `needs_review`, `retro`), a held status, done, todo from any other status and any reopen of a closed child are `403 STATUS_WRITE_NOT_PERMITTED` from such a session, under the same challenge for `person`, on every route that writes a status, a status change's dry run included, and write nothing.
 A release before these rights lets the owning architect end its child with its own status write, so they hold only in a project the rule lists.
+The `issue.updated` or `issue.closed` of a write that moved the status of a child the rights hold for carries `status_rights: true`: the Legion daemon takes such a write as written, and judges a status write whose event carries none by its own copy of these rights.
 A labels write that leaves out the `legion` label an issue holds takes the issue out of Legion, so an agent session makes one only as the project's controller: any other, the issue's architect and the project's daemon among them, is refused with `403 LEGION_LABEL_NOT_PERMITTED` under that challenge.
 `labels_add` removes no label and needs neither.
 

@@ -898,6 +898,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err := s.refuseWriteWithoutRight(ctx, tx, call.writer, key, before, statusWritten, parentProvided, parent, labelsWritten, true); err != nil {
 		return issueWriteResult{}, err
 	}
+	statusRights := false
+	if statusWritten != nil {
+		if statusRights, err = s.childStatusRights(ctx, tx, issueWriteStepOfPatch(before, statusWritten, parentProvided, parent)); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
@@ -1036,6 +1042,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
+	payload.StatusRights = statusRights
 	// The marked status write's UUID goes on this payload alone, which only the write's own issue
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
