@@ -255,7 +255,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				continue
 			}
 			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
-			if read.snapshot && result != nil {
+			if snapshot != nil && result != nil {
 				result.ID, answer.Result = ciSnapshotResultID, ciSnapshotResultID
 			}
 			atHead[key] = answer
@@ -466,13 +466,12 @@ func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []deliver
 // error that made the read fail (readCIHeads), or the window snapshot's (ciSnapshotReads). A
 // skipped head is one the snapshot answers nothing at, since it is not at the named commit and
 // the gate never reads it; unread holds, by run name, each run the snapshot cannot answer, with
-// the detail that says why; snapshot marks runs made from the snapshot's lists.
+// the detail that says why.
 type ciHeadRead struct {
-	runs     map[string]*ciRun
-	err      error
-	skipped  bool
-	unread   map[string]string
-	snapshot bool
+	runs    map[string]*ciRun
+	err     error
+	skipped bool
+	unread  map[string]string
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
@@ -523,9 +522,10 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 		case head.HeadSHA != at:
 			reads[index] = ciHeadRead{skipped: true}
 		case !strings.EqualFold(head.Repo, evidence.repo), evidence.checks.Head != at:
+			detail := fmt.Sprintf("Dispatch's merge window judged no view of %s at %s.", head.Repo, head.HeadSHA)
 			unread := make(map[string]string, len(names))
 			for name := range names {
-				unread[name] = fmt.Sprintf("Dispatch's merge window judged no view of %s at %s.", head.Repo, head.HeadSHA)
+				unread[name] = detail
 			}
 			reads[index] = ciHeadRead{unread: unread}
 		default:
@@ -543,7 +543,7 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 // neutral or skipped run, or no run at all, is unread: the view holds no conclusion that decides
 // it, so the gate fails it, as it fails a run that proves nothing.
 func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
-	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}, snapshot: true}
+	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
 	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
 	for name := range names {
 		switch {
