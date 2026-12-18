@@ -17,6 +17,9 @@ body: |-
     session. A database with no id table is read by name, as before, with the same header check.
     `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob
     references Oh My Pi's store writes for the content, where the database holds those tables.
+    `ompsessions.Titles` is removed: its one caller outside its tests, the agent-history backfill,
+    now lists the session table by path and title alone (`ompsessions.List`) and reads a session's
+    head or content only where neither its path nor its title rules it out.
 time: 2026-12-05T10:03:08Z
 custom:
     Issue: INFRA-7923

@@ -190,8 +190,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 
 	// A table of the name in a schema the search_path reaches first stands in for the one in
 	// public, so a bare CREATE TABLE IF NOT EXISTS makes nothing and every later statement finds
-	// no table of Oh My Pi's. Before CreateTables, Read, which reads both tables, must find no table
-	// in public, whatever the planted schema holds.
+	// no table of Oh My Pi's. Before CreateTables, Read, which reads both tables, List and
+	// DescribeHead must each find no table in public, whatever the planted schema holds.
 	t.Run("CreateTables makes the tables in public whatever a planted schema holds", func(t *testing.T) {
 		db := plantDatabase(t, "legion_ompsessions_plant_create", false, func(login string) []string {
 			return []string{
@@ -203,6 +203,12 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		})
 		if content, found, err := Read(ctx, db.conn, podSessionFile); content != nil || found || err != nil {
 			t.Errorf("Read before CreateTables = %q, %t, %v; want nil, false, nil: public holds no table, whatever the planted schema holds", content, found, err)
+		}
+		if listed, err := List(ctx, db.conn); listed != nil || err != nil {
+			t.Errorf("List before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", listed, err)
+		}
+		if d, found, err := DescribeHead(ctx, db.conn, podSessionFile); d != (Description{}) || found || err != nil {
+			t.Errorf("DescribeHead before CreateTables = %+v, %t, %v; want none, false, nil: public holds no table, whatever the planted schema holds", d, found, err)
 		}
 		if err := CreateTables(ctx, db.conn); err != nil {
 			t.Fatal(err)
@@ -322,6 +328,16 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, reading, podSessionFile)
 			refused(t, "Read", err)
 		})
+		t.Run("List", func(t *testing.T) {
+			trace.take()
+			_, err := List(ctx, reading)
+			refused(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			trace.take()
+			_, _, err := DescribeHead(ctx, reading, podSessionFile)
+			refused(t, "DescribeHead", err)
+		})
 	})
 
 	// A login with CREATE on public can make a view at each of the tables' own names in a
@@ -386,6 +402,14 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		t.Run("Read", func(t *testing.T) {
 			_, _, err := Read(ctx, db.conn, podSessionFile)
 			restricted(t, "Read", err)
+		})
+		t.Run("List", func(t *testing.T) {
+			_, err := List(ctx, db.conn)
+			restricted(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			_, _, err := DescribeHead(ctx, db.conn, podSessionFile)
+			restricted(t, "DescribeHead", err)
 		})
 		t.Run("Replace", func(t *testing.T) {
 			restricted(t, "Replace", Replace(ctx, db.conn, claudeTranscript, Absent, []byte("{}\n"), time.Now()))
@@ -480,6 +504,21 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			content, found, err := Read(ctx, db.conn, podSessionFile)
 			if err == nil && (!found || string(content) != podSession) {
 				t.Errorf("Read = %q, %t; want the row's content", content, found)
+			}
+			return err
+		}},
+		{"List", func(t *testing.T) error {
+			listed, err := List(ctx, db.conn)
+			if want := []Listed{{Path: podSessionFile}}; err == nil && !slices.Equal(listed, want) {
+				t.Errorf("List = %+v; want %+v, the row's session with no title", listed, want)
+			}
+			return err
+		}},
+		{"DescribeHead", func(t *testing.T) error {
+			d, found, err := DescribeHead(ctx, db.conn, podSessionFile)
+			want := Description{ID: podSessionID, Cwd: "/legion/workspaces/cybermonklabs/legion/infra-4108"}
+			if err == nil && (!found || d != want) {
+				t.Errorf("DescribeHead = %+v, %t; want %+v, the row's header", d, found, want)
 			}
 			return err
 		}},
