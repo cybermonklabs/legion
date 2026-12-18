@@ -165,6 +165,12 @@ episode. So a row that read `live` when the episode began still reads `live` to 
 the episode began can also keep reading `live` to them until a completed read restores following
 or the episode passes the stale bound. After either, they measure age at the current time again.
 
+A role resolution (`roles.ResolveHolder`) judges its holder's record at the current time, not at
+the moment the episode began. So the role paths take a cached holder record only when it reads
+`live` at the current time, and read the session bucket otherwise (`holderRecord`): a holder that
+read `live` only when the episode began is read from the bucket, and a read lost with the connection
+is the resolution's read error, not a lapsed holder.
+
 Every list row, every one-session lookup, every send or publish refusal that names a session and
 every role answer carries that session's `state` and `last_seen`. A role answer names the holder's
 state as `holder_state` and says, with `claim_released`, whether that answer released the claim;

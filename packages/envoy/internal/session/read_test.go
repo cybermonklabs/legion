@@ -591,7 +591,7 @@ func (c *clock) advance(d time.Duration) {
 }
 
 // While a read of the bucket is under way the copy drops no row for age: a row that read live when
-// the read began still reads live, however long the read takes, in the default listing, in the
+// the read began still reads live, inside the stale bound, in the default listing, in the
 // listing by ids, in the one-session reads (Lookup, Get, LastSeen) and in the live count, since the
 // copy cannot see the heartbeats that renewed its session meanwhile. A row that already read
 // unresponsive then still reads unresponsive: the read moves no row's state either way. Once the
