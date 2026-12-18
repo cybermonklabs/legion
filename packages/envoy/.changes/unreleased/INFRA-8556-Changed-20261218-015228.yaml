@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch search puts an issue first when a longer query writes its key, as it already did for a
+  query that is the key alone. `BET-977 census grades` lists BET-977 first, above an issue or
+  document that writes `BET-977` and the other words more often. A key is read in the hyphen form,
+  in any case, inside punctuation or inside a link (`infra-012`, `INFRA-12's`,
+  `dispatch://INFRA-12/spec`), and several keys lead in the order the query writes them. An
+  excluded word (`-INFRA-12`) names no issue, and beside other words neither `INFRA 12` nor a bare
+  number does. A word of a key's shape that no issue holds, or an issue the reader may not see or
+  the search's filters leave out, changes nothing.
+time: 2026-12-18T01:52:28Z
+custom:
+    Issue: INFRA-8556

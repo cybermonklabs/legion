@@ -69,11 +69,12 @@ const (
 	// found by its spec alone, and a hit at the floor (0.10) beside the weakest keyword hit
 	// there is, so meaning fills what the words miss without displacing an exact match.
 	searchMeaningWeight = 0.4
-	// searchOwnKeyLead is what q.own_key is worth: an issue whose key is the whole query leads
-	// the page, since ts_rank_cd scores its own key no higher than the title of another issue
-	// citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every score the legs can
-	// reach together, (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
-	// 0.023, so the lead is absolute rather than one more term to be outweighed.
+	// searchOwnKeyLead is what q.own_key is worth: an issue the query names by key
+	// (searchOwnIssueKeys) leads the page, since ts_rank_cd scores its own key no higher than the
+	// title of another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every
+	// score the legs can reach together, (searchKeywordWeight + searchMeaningWeight) /
+	// (searchFusionK + 1), about 0.023, so the lead is absolute rather than one more term to be
+	// outweighed.
 	searchOwnKeyLead = 1.0
 	// searchAuthorMax bounds the author filter's value, in UTF-16 units as every other cap on
 	// this route counts: 320 is the longest address RFC 5321 allows, and an author is a person's
@@ -2746,7 +2747,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

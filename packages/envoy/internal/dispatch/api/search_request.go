@@ -244,13 +244,25 @@ var (
 	// searchIssueNumberPattern is an issue number alone (1042), which names the issue of that
 	// number in the project the request reads it in (numberScope), or in every project at once.
 	searchIssueNumberPattern = regexp.MustCompile(`^([0-9]{1,9})$`)
+	// searchIssueKeyInWordPattern is an issue key wherever it stands in a plain word of a longer
+	// query (searchKeysIn): alone (INFRA-1042), in any case (infra-1042), inside punctuation
+	// (INFRA-1042's, "(INFRA-1042)") or inside a link (dispatch://INFRA-1042/spec). Only the
+	// hyphen form is a key there. Beside other words, a word and a number with a space between
+	// them, or a number alone, is far more often a version, a count or a date than an issue -
+	// `linux 5 kernel`, `deploy 3 now` - and reading it as one would put an issue of that number
+	// above every row the words match. The project part has a project key's shape
+	// (contracts.ProjectKeyPattern) in any case, and the word boundaries keep a key from starting
+	// or ending inside a longer run of letters, digits and underscores, so `infra-12abc` names
+	// nothing.
+	searchIssueKeyInWordPattern = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})\b`)
 	// searchAuthorPattern is the shape of the author filter's value: one actor id, which holds no
 	// whitespace and is never blank.
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
 // searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
-// number. The keyword issue arm resolves the candidates by primary key.
+// number. The keyword issue arm resolves the candidates by primary key, and the keys a longer
+// query holds are searchKeysIn's to read.
 func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
@@ -275,24 +287,60 @@ func searchKeyForms(q string) (keys []string, number int) {
 	return keys, 0
 }
 
-// searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit
-// and compact key candidates directly, so neither form needs a separate database read.
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
-	keys, number := searchKeyForms(q)
-	if len(keys) != 0 {
+// searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
+// (searchIssueKeyInWordPattern) and spelled as searchKeyForms spells a key - the project upper
+// case, the number without its leading zeros, so infra-012 is INFRA-12 - in the order the words
+// name them, each once: that order is the order a search of the present lists them in
+// (searchBM25FusedSQL), and a key written twice is still one issue. It reads no table, for the
+// reason searchKeyForms reads none: the issue arm matches the keys against issues' primary key,
+// so a word that only looks like a key, such as gpt-4 or utf-8, matches no issue and leads
+// nothing.
+//
+// Atoi cannot fail, as in searchKeyForms: the pattern matches at most nine digits.
+func searchKeysIn(words []string) []string {
+	keys := []string{}
+	for _, word := range words {
+		for _, match := range searchIssueKeyInWordPattern.FindAllStringSubmatch(word, -1) {
+			number, _ := strconv.Atoi(match[2])
+			if key := fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), number); !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
+// searchOwnIssueKeys is the issues the query names by key, each of which leads the page
+// (searchOwnKeyLead), in the order a search of the present lists them (searchBM25FusedSQL). A
+// query that is wholly one key, one word that may be a key without its hyphen, or one number is
+// read as that first (searchKeyForms). A key form names its candidate keys and needs no read of
+// its own: the issue arm matches the keys it is given, and matches nothing when no issue holds
+// one. A number alone names the issue of that number in each project, which only this one read
+// can answer, and only a query that is a bare number ever pays for it; numberScope is the project
+// it is read in, which names that project's issue alone, and without one every matching issue, in
+// project order.
+//
+// Any other query names each key its plain words hold (searchKeysIn), wherever it stands among
+// them, so `SRCH-12 follow-up`, or a link a person pasted, answers the issue it names first and
+// the rows its words match after it, however much more often another item writes the key and
+// those words. The words are the query's reading (searchReading.words) and not its text, so a key
+// inside an excluded term, `-SRCH-12 retry`, names nothing: the person asked to leave it out.
+func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
+	keys, number := searchKeyForms(parameters.text)
+	switch {
+	case len(keys) != 0:
 		return keys, nil
+	case number != 0:
+		rows, err := s.deps.Store.Pool.Query(ctx,
+			`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, parameters.numberScope())
+		if err != nil {
+			return nil, err
+		}
+		// CollectRows answers a non-nil slice when there are no rows, which is what the
+		// statement's $11::text[] needs: '{}' rather than NULL.
+		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	if number == 0 {
-		return []string{}, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
-		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
-	if err != nil {
-		return nil, err
-	}
-	// CollectRows answers a non-nil slice when there are no rows, which is what the statement's
-	// $11::text[] needs: '{}' rather than NULL.
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return searchKeysIn(parameters.queryReading().words), nil
 }
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
