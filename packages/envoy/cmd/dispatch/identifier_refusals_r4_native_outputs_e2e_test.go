@@ -231,10 +231,10 @@ func r4OutputsRequestLogOf(t *testing.T, role string, req identifierBuiltRequest
 	return out
 }
 
-// r4OutputsSendLogged sends req as r4NativeSendObserved does, with the request's log.
-func r4OutputsSendLogged(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string, r4OutputsRequestLog) {
+// r4OutputsSendLogged sends req as r4NativeSendRouted does, with the request's log.
+func r4OutputsSendLogged(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest, pattern string) (httpAnswer, identifierObservedAnswer, []string, r4OutputsRequestLog) {
 	t.Helper()
-	ans, observed, lines := r4NativeSendObserved(t, s, req)
+	ans, observed, lines := r4NativeSendRouted(t, s, req, pattern)
 	return ans, observed, lines, r4OutputsRequestLogOf(t, s.Role, req, ans, observed.Window, lines)
 }
 
@@ -851,11 +851,11 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 			for _, rt := range []struct {
 				name, hPath, lPath string
 				keyed              bool
-				// pattern is the route the keyed write's request_digest covers.
+				// pattern is the route each side's removal is sent on.
 				pattern string
 			}{
-				{"v1-issue", "/api/v1/issues/" + hIssue + "/subscribers/" + sid, "/api/v1/issues/" + lIssue + "/subscribers/" + sid, false, ""},
-				{"v1-doc", "/api/v1/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v1/artifacts/" + lDoc + "/subscribers/" + sid, false, ""},
+				{"v1-issue", "/api/v1/issues/" + hIssue + "/subscribers/" + sid, "/api/v1/issues/" + lIssue + "/subscribers/" + sid, false, "/api/v1/issues/{key}/subscribers/{session_id}"},
+				{"v1-doc", "/api/v1/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v1/artifacts/" + lDoc + "/subscribers/" + sid, false, "/api/v1/artifacts/{id}/subscribers/{session_id}"},
 				{"v2-issue", "/api/v2/issues/" + hIssue + "/subscribers/" + sid, "/api/v2/issues/" + lIssue + "/subscribers/" + sid, true, "/api/v2/issues/{key}/subscribers/{session_id}"},
 				{"v2-doc", "/api/v2/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v2/artifacts/" + lDoc + "/subscribers/" + sid, true, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
 			} {
@@ -867,7 +867,7 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 					Method: http.MethodDelete, Path: rt.hPath, Credential: credPersonalPerson,
 					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-h-" + tc.name + "-" + rt.name),
 				}
-				hAns, hObs, hLogs, hLog := r4OutputsSendLogged(t, head, hReq)
+				hAns, hObs, hLogs, hLog := r4OutputsSendLogged(t, head, hReq, rt.pattern)
 				hReqLogs[rt.name] = hLog
 				if hAns.status != http.StatusConflict {
 					t.Errorf("H %s/%s status=%d, want 409", tc.name, rt.name, hAns.status)
@@ -877,13 +877,12 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 					Method: http.MethodDelete, Path: rt.lPath, Credential: credPersonalPerson,
 					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-" + strings.ToLower(leftRole) + "-" + tc.name + "-" + rt.name),
 				}
-				lAns, lObs, _, lLog := r4OutputsSendLogged(t, left, lReq)
+				lAns, lObs, _, lLog := r4OutputsSendLogged(t, left, lReq, rt.pattern)
 				lReqLogs[rt.name] = lLog
 				if lAns.status != http.StatusConflict {
 					t.Fatalf("%s %s/%s status=%d, want 409", leftRole, tc.name, rt.name, lAns.status)
 				}
 				if rt.keyed {
-					hObs.Sent, lObs.Sent = head.sentRequest(hReq, rt.pattern), left.sentRequest(lReq, rt.pattern)
 					l := r4Observation{Role: leftRole, Answers: map[string]identifierObservedAnswer{"ans": lObs}}
 					hd := r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"ans": hObs}}
 					// Each side removes the subscriber from a document of its own.
@@ -1430,7 +1429,8 @@ func r4NativeCaseOutputsNoRoute(t *testing.T, h *identifierRefusalsHarness) {
 				Credential: credPersonalPerson, UserAgent: "r4-d13-no-route-" + form.name,
 			}
 			observe := func(s *identifierRoleStack) (httpAnswer, r4Observation, []string, map[string]r4OutputsRequestLog) {
-				ans, obs, logs, log := r4OutputsSendLogged(t, s, req)
+				// The path is on no route, so its request names no pattern.
+				ans, obs, logs, log := r4OutputsSendLogged(t, s, req, "")
 				if ans.status != http.StatusNotFound {
 					t.Fatalf("%s no-route status=%d, want 404", s.Role, ans.status)
 				}
@@ -1518,9 +1518,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			Method: http.MethodPut, Path: "/api/v1/asks/" + ask + "/followers/" + url.PathEscape(sess),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-" + label + "-" + strings.ToLower(s.Role)),
 		}
-		ans, observed, lines, log := r4OutputsSendLogged(t, s, req)
-		// The compatibility list chooses its entries by the route the follow was sent on.
-		observed.Sent = s.sentRequest(req, "/api/v1/asks/{id}/followers/{session_id}")
+		ans, observed, lines, log := r4OutputsSendLogged(t, s, req, "/api/v1/asks/{id}/followers/{session_id}")
 		out := sent{req: req, ans: ans, obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"foll": observed}}, log: map[string]r4OutputsRequestLog{"foll": log}}
 		r4OutputsObserveRequestLogs(&out.obs, out.log)
 		return out, lines
@@ -1948,7 +1946,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/clean-d11-other",
 			Credential: credPersonalPerson, IdempotencyKey: reusedK,
 			UserAgent: h.nextUserAgent("d11-reused-" + role),
-		})
+		}, "/api/v2/asks/{id}/followers/{session_id}")
 		if reusedAfter := r4NativeRequestKeyDigest(t, eph.Stack, reusedK); reusedAfter != reusedBefore {
 			t.Errorf("%s KEY_REUSED mutated stored request_keys row", role)
 		}
@@ -1963,7 +1961,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Credential: credPersonalPerson, IdempotencyKey: commitK,
 			UserAgent: h.nextUserAgent("d11-commit2-" + role),
 		}
-		commAns, commObs, commLogs, commLog := r4OutputsSendLogged(t, eph.Stack, commReq)
+		commAns, commObs, commLogs, commLog := r4OutputsSendLogged(t, eph.Stack, commReq, "/api/v1/issues/{key}/artifacts/{slug}/versions")
 		if commitAfter := r4NativeRequestKeyDigest(t, eph.Stack, commitK); commitAfter != commitBefore {
 			t.Errorf("%s KEY_COMMITTED mutated stored request_keys row", role)
 		}
@@ -2103,7 +2101,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		reusedAns, reusedObs, _, reusedLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/clean-d11-other",
 			Credential: credPersonalPerson, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-reused-" + name,
-		})
+		}, "/api/v2/asks/{id}/followers/{session_id}")
 		if r4NativeRequestKeyDigest(t, s, reusedK) != reusedBefore {
 			t.Errorf("%s D11 %s KEY_REUSED mutated stored request_keys row", role, name)
 		}
@@ -2114,7 +2112,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		commitBefore := r4NativeRequestKeyDigest(t, s, commitK)
 		edit.UserAgent = "r4-d11-control-commit-repeat-" + name
-		commitAns, commitObs, _, commitLog := r4OutputsSendLogged(t, s, edit)
+		commitAns, commitObs, _, commitLog := r4OutputsSendLogged(t, s, edit, "/api/v1/issues/{key}/artifacts/{slug}/versions")
 		if r4NativeRequestKeyDigest(t, s, commitK) != commitBefore {
 			t.Errorf("%s D11 %s KEY_COMMITTED mutated stored request_keys row", role, name)
 		}
@@ -2252,11 +2250,10 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		t.Helper()
 		req := cleanReq
 		req.UserAgent = h.nextUserAgent("d12-fresh-clean-" + strings.ToLower(role))
-		ans, observed, _, log := r4OutputsSendLogged(t, s, req)
+		ans, observed, _, log := r4OutputsSendLogged(t, s, req, "/api/v1/issues")
 		if ans.status != http.StatusCreated {
 			t.Errorf("%s D12 clean request under unheld key status=%d, want 201 (not 422 KEY_REUSED)", role, ans.status)
 		}
-		observed.Sent = s.sentRequest(req, "/api/v1/issues")
 		out := cleanObs{
 			stack: s, ans: ans, logs: map[string]r4OutputsRequestLog{"clean": log},
 			obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"clean": observed}},
@@ -3770,7 +3767,7 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		ans, obs, logs, reqLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/comments/" + prefix,
 			Credential: credPersonalPerson, UserAgent: "r4-d38-ambiguous-prefix-" + s.Role,
-		})
+		}, "/api/v1/comments/{id}")
 		var refusal struct {
 			Code       string `json:"code"`
 			Candidates []struct {

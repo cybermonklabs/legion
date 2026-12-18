@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"net/http"
 	"net/url"
@@ -79,7 +80,10 @@ type identifierTableFingerprint struct {
 // fingerprint of every other table of schema public, which identifierTableGuard holds unchanged
 // between two snapshots, the rows a document compaction writes (readIdentifierDocRows), by which it
 // names one, and, after those, each project's meaning vector partition (readProjectPartitions).
-func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
+// Each table of readTables outside the compared set it reads alike into ReadRows, for the W-to-B
+// list's builders, with no digest or render stamp, and fingerprints as every other table; a table
+// the schema does not have is in neither.
+func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, readTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
 		tableSet[tbl] = struct{}{}
@@ -89,8 +93,17 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 			tableSet[tbl] = struct{}{}
 		}
 	}
-	tables := make([]string, 0, len(tableSet))
+	readOnly := map[string]bool{}
+	for _, tbl := range readTables {
+		if _, compared := tableSet[tbl]; !compared && tbl != "" && isSafeSQLIdent(tbl) {
+			readOnly[tbl] = true
+		}
+	}
+	tables := make([]string, 0, len(tableSet)+len(readOnly))
 	for tbl := range tableSet {
+		tables = append(tables, tbl)
+	}
+	for tbl := range readOnly {
 		tables = append(tables, tbl)
 	}
 	slices.Sort(tables)
@@ -101,6 +114,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		Probes: map[string]int64{},
 		Rows:   map[string]identifierSnapshotTable{},
 		At:     time.Now(),
+	}
+	if len(readOnly) > 0 {
+		snap.ReadRows = make(map[string]identifierSnapshotTable, len(readOnly))
 	}
 	xactStart, err := identifierReadXact(ctx, pool)
 	if err != nil {
@@ -146,9 +162,10 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 
 		// Each row's xmin, the transaction that last wrote it, is read in the row's own statement and
 		// kept apart from its JSON (identifierSnapshotTable.XMin): the row's bytes and the table's
-		// digest hold its columns alone.
+		// digest hold its columns alone. A read-only table has no digest and no render stamps, which
+		// only a comparison reads.
 		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text, r.xmin::text FROM %s r ORDER BY 1`, tbl)
-		if tbl == "artifact_versions" {
+		if tbl == "artifact_versions" && !readOnly[tbl] {
 			// A version's doc_update_row is the xmin of the doc_updates row standing at its
 			// head_version (docs' RenderStampValues), a system column no row the snapshot reads
 			// carries, so the snapshot reads it beside each version row. A build that stamps no
@@ -168,7 +185,10 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		if err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
 		}
-		h := sha256.New()
+		var h hash.Hash
+		if !readOnly[tbl] {
+			h = sha256.New()
+		}
 		count := 0
 		rowMap := map[string]map[string]json.RawMessage{}
 		xmins := map[string]string{}
@@ -179,8 +199,10 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 				rows.Close()
 				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
 			}
-			_, _ = h.Write([]byte(line))
-			_, _ = h.Write([]byte{'\n'})
+			if h != nil {
+				_, _ = h.Write([]byte(line))
+				_, _ = h.Write([]byte{'\n'})
+			}
 			count++
 			var cols map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(line), &cols); err != nil {
@@ -205,9 +227,14 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		if err := rows.Err(); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("iterate snapshot rows of %s: %w", tbl, err)
 		}
+		table := identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap, XMin: xmins}
+		if readOnly[tbl] {
+			snap.ReadRows[tbl] = table
+			continue
+		}
 		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
 		snap.Counts[tbl] = count
-		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap, XMin: xmins}
+		snap.Rows[tbl] = table
 	}
 	if _, read := snap.Rows["search_text_versions_spec"]; read {
 		if snap.FillToken, err = identifierReadFillToken(ctx, pool); err != nil {
@@ -2911,12 +2938,15 @@ func (inv *identifierDifferenceInventory) recordTableGuard(c *identifierInventor
 
 // TestIdentifierTableGuardNamesEachUnlistedTableThatChanged holds the table guard to a real
 // database, through the snapshot and the diff every case's assertion runs (captureEffectTables,
-// identifierSnapshotTableDiffs). With a compared set naming one table, a write to that table alone
-// leaves the guard silent and is the compared tables' diff to report; an insert into, an update of
-// and a delete from a table outside the set each fail it naming that table and no other, the
-// update one that writes every value as it was, and so does a table created in the window;
-// VACUUM FREEZE in the window leaves it silent. With the difference inventory on, a finding is
-// recorded as an unexplained difference of its case.
+// identifierSnapshotTableDiffs). With a compared set naming one table, and a read list naming that
+// table, a table outside the set and a table the database does not have, the snapshot compares the
+// first, reads the second's rows apart from the set while still fingerprinting it, and reads
+// nothing of the third. A write to the compared table alone leaves the guard silent and is the
+// compared tables' diff to report; an insert into, an update of and a delete from the read table
+// outside the set each fail it naming that table and no other, the update one that writes every
+// value as it was, and so does a table created in the window; VACUUM FREEZE in the window leaves
+// it silent. With the difference inventory on, a finding is recorded as an unexplained difference
+// of its case.
 func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2941,17 +2971,17 @@ func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 	} {
 		exec(t, statement)
 	}
-	compared := []string{"guard_listed"}
+	compared, read := []string{"guard_listed"}, []string{"guard_listed", "guard_unlisted", "guard_absent"}
 	window := func(t *testing.T, writes ...string) (identifierEffectSnapshot, identifierEffectSnapshot) {
 		t.Helper()
-		before, err := captureEffectTables(ctx, pool, compared)
+		before, err := captureEffectTables(ctx, pool, compared, read)
 		if err != nil {
 			t.Fatalf("before snapshot: %v", err)
 		}
 		for _, write := range writes {
 			exec(t, write)
 		}
-		after, err := captureEffectTables(ctx, pool, compared)
+		after, err := captureEffectTables(ctx, pool, compared, read)
 		if err != nil {
 			t.Fatalf("after snapshot: %v", err)
 		}
@@ -2974,6 +3004,20 @@ func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 		}
 		if len(before.Unlisted) != 2 {
 			t.Fatalf("fingerprinted %d tables outside the set, want guard_unlisted and guard_quiet", len(before.Unlisted))
+		}
+		if _, readOnly := before.ReadRows["guard_listed"]; readOnly {
+			t.Fatal("a read table the compared set names must be read as compared, not apart")
+		}
+		if rows, readOnly := before.ReadRows["guard_unlisted"]; !readOnly || len(rows.Rows) != 2 || len(rows.XMin) != 2 {
+			t.Fatalf("a read table outside the compared set must hold each row with its xmin: %+v", rows)
+		}
+		_, rowsCompared := before.Rows["guard_unlisted"]
+		_, digested := before.Tables["guard_unlisted"]
+		if rowsCompared || digested {
+			t.Fatal("a read table outside the compared set must stay out of it")
+		}
+		if _, readOnly := before.ReadRows["guard_absent"]; readOnly || len(before.ReadRows) != 1 {
+			t.Fatalf("a read table the database does not have must be absent: %v", slices.Sorted(maps.Keys(before.ReadRows)))
 		}
 		if diffs := identifierSnapshotTableDiffs(before, after, nil); len(diffs) != 0 {
 			t.Fatalf("an unchanged database must diff empty: %v", diffs)
@@ -3276,7 +3320,7 @@ func TestIdentifierSnapshotWitnessesEachVersionsRenderStamp(t *testing.T) {
 	}
 	snapshot := func(t *testing.T) identifierEffectSnapshot {
 		t.Helper()
-		snap, err := captureEffectTables(ctx, pool, []string{"artifact_versions"})
+		snap, err := captureEffectTables(ctx, pool, []string{"artifact_versions"}, nil)
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
 		}
@@ -3336,7 +3380,7 @@ func TestIdentifierSnapshotKeysLegionReadsByTheirColumns(t *testing.T) {
 			t.Fatalf("fill %s: %v", table, err)
 		}
 	}
-	snap, err := captureEffectTables(ctx, pool, []string{"legion_reads", "post_body_history"})
+	snap, err := captureEffectTables(ctx, pool, []string{"legion_reads", "post_body_history"}, nil)
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}

@@ -1191,15 +1191,12 @@ func (r *wtobFxRefusedWrite) resolveActor() error {
 		r.setActor(map[string]any{"kind": "user", "id": model.CanonicalLogin(token.Owner), "proven": true, "act": act})
 		return nil
 	}
-	session := req.ProvedSession
-	switch {
-	case r.kind == wtobFxRemoval:
-		session, _ = wtobFxParam(req, "session_id")
-		if req.ProvedSession != "" && req.ProvedSession != session {
-			return fmt.Errorf("the removal names a session other than the one its credential proved")
+	session := identifierWToBActingSession(req)
+	if r.kind == wtobFxRemoval {
+		path, _ := wtobFxParam(req, "session_id")
+		if session != "" && strings.TrimSpace(path) != session {
+			return fmt.Errorf("the removal names a session other than the one B acts as")
 		}
-	case session == "":
-		session = wtobFxBodySession(req.Body)
 	}
 	if session == "" {
 		return fmt.Errorf("the write names no acting session")
@@ -1759,7 +1756,7 @@ func wtobFxStoredHeaders(headers map[string]any, c *identifierWToBCase) error {
 		if err != nil {
 			return fmt.Errorf("B's private recipients header holds no JSON: %w", err)
 		}
-		want, _, err := wtobContractWant(c, true)
+		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
 		if err == nil {
 			err = validateWriteRecipients(snapshot, want, nil)
 		}
@@ -3081,7 +3078,8 @@ func wtobFxStampedRows(rows []r4TableRow, column string, value int64) bool {
 
 // wtobWB19Answer permits renderer_version W 9 / B 10 on paired artifact_versions rows
 // (pmdoc/render.go:53 at W, :60 at B) and the text_trees version W 8 / B 10 the pairing resolves
-// their keys across (pmdoc/display_tree_version.go:30).
+// their keys across (pmdoc/display_tree_version.go:30), and binds such a text_trees row's
+// created_at to its side's own window (wtobFxOwnTime).
 func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -3092,8 +3090,41 @@ func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	if wtobFxStampedRows(b.Tables["text_trees"], "version", 10) && wtobFxStampedRows(w.Tables["text_trees"], "version", -1) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].after.version", wtobFxVersionRule(8, 10)))
+		if wtobFxImagesHold(w.Tables["text_trees"], "created_at") && wtobFxImagesHold(b.Tables["text_trees"], "created_at") &&
+			!w.Window.Start.IsZero() && !w.Window.End.IsZero() && !b.Window.Start.IsZero() && !b.Window.End.IsZero() {
+			out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].after.created_at", wtobFxOwnTime(w.Window, b.Window)))
+		}
 	}
 	return nil
+}
+
+// wtobFxImagesHold reports whether a written image of rows holds column.
+func wtobFxImagesHold(rows []r4TableRow, column string) bool {
+	return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+		_, held := wtobFxRowImage(row)[column]
+		return wtobFxOperation(row) != "deleted" && held
+	})
+}
+
+// wtobFxOwnTime binds two differing times as the comparator binds the own time of a row a window
+// added (compareTimestampValue): each side's value inside its own side's capture window, where
+// text_trees.created_at is the inserting transaction's now()
+// (store/migrations/20261105121325_text_trees.up.sql:49). Text trees alike but for their generated
+// values, which nothing orders (identifierSortAlike), pair only by their key across the version
+// (identifierListedKeyRow), after the row bindings that give every other pair this binding, so
+// the entry binds it. A value outside its side's window is left to the comparison.
+func wtobFxOwnTime(lWin, rWin identifierTimeWindow) func(left, right any) (any, any, bool, error) {
+	inside := func(v any, win identifierTimeWindow) bool {
+		text, ok := v.(string)
+		at, err := time.Parse(time.RFC3339Nano, text)
+		return ok && err == nil && win.contains(at)
+	}
+	return func(left, right any) (any, any, bool, error) {
+		if jsonEqualExact(left, right) || !inside(left, lWin) || !inside(right, rWin) {
+			return left, right, false, nil
+		}
+		return nil, nil, true, nil
+	}
 }
 
 func wtobWB19Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
@@ -3201,23 +3232,33 @@ func wtobWB21Answer(*identifierWToBCase, *identifierWToBRules) error { return ni
 
 // wtobWB21Observation takes out the one INFO line each process's webhook redelivery sweep logs for
 // an answer that names no App budget (redeliver/listing.go:152-160 at B), and permits the reworded
-// expiry notice (outbox/role_expiry_notices.go:209 at W, :257 at B).
+// expiry notice (outbox/role_expiry_notices.go:209 at W, :257 at B). The sweep line is found where
+// B's other lines of the stream are W's lines in order by level and text; their attributes are left
+// to the comparison, so any other change of theirs stays a difference of its own.
 func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
 		w, b := c.W.Logs[stream], c.B.Logs[stream]
 		if slices.ContainsFunc(w, func(e r4LogEntry) bool { return e.Attrs["msg"] == wtobFxSweepText }) || len(b) <= len(w) {
 			continue
 		}
-		lines, err := wtobFxExtraLines(w, b, func(e r4LogEntry) bool {
+		var lines []int
+		var rest []r4LogEntry
+		for j, e := range b {
 			_, status := e.Attrs["status"]
 			_, path := e.Attrs["path"]
-			return wtobFxLine(e, "INFO", wtobFxSweepText) && status && path
-		})
-		if err != nil {
-			return fmt.Errorf("log:%s: %w", stream, err)
+			if wtobFxLine(e, "INFO", wtobFxSweepText) && status && path {
+				lines = append(lines, j)
+				continue
+			}
+			rest = append(rest, e)
 		}
 		if len(lines) != 1 {
 			return fmt.Errorf("log:%s holds %d sweep lines, where a process logs one", stream, len(lines))
+		}
+		if !slices.EqualFunc(rest, w, func(r, l r4LogEntry) bool {
+			return wtobFxLine(r, wtobFxText(l.Attrs["level"]), wtobFxText(l.Attrs["msg"]))
+		}) {
+			return fmt.Errorf("log:%s: B's lines but the sweep line are not W's lines in order", stream)
 		}
 		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-21", Source: "the redelivery sweep's no-budget line", Side: 1, Stream: stream, Lines: lines})
 	}

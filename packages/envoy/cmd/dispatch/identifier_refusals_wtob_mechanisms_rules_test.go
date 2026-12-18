@@ -273,6 +273,24 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 				t.Errorf("%s must be no witness of the scope gate", name)
 			}
 		}
+		stateRefusal := func(state, text string) identifierObservedAnswer {
+			a := answer(lWin, http.MethodPut, http.StatusForbidden, `{"code":"OAUTH_SCOPE_REQUIRED","error":"`+text+`"}`+"\n",
+				http.Header{"Www-Authenticate": {`Bearer error="insufficient_scope", scope="person"`}})
+			a.Sent = &identifierSentRequest{Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state", Body: []byte(`{"actor":{"kind":"session","id":"ses-a"},"state":"` + state + `"}`)}
+			return a
+		}
+		const stateText = "this request's credential does not hold the person scope, which state "
+		if !identifierWToBScopeRefusal(stateRefusal("accepted", stateText+"accepted requires")) {
+			t.Error("the v2 comment state route's refusal naming the body's state must be the scope gate's witness")
+		}
+		for name, a := range map[string]identifierObservedAnswer{
+			"route-wide-text-on-the-state-route": stateRefusal("accepted", identifierWToBScopeRefusalText),
+			"another-state-than-the-body-names":  stateRefusal("accepted", stateText+"open requires"),
+		} {
+			if identifierWToBScopeRefusal(a) {
+				t.Errorf("%s must be no witness of the scope gate", name)
+			}
+		}
 	})
 
 	t.Run("keyed-answer-table", func(t *testing.T) {
@@ -288,7 +306,7 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			return answer(win, http.MethodPost, status, `{"code":"`+code+`","error":"refused"}`+"\n", nil)
 		}
 		ownRemoval := identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/issues/{key}/subscribers/{session_id}",
-			Path: "/api/v1/issues/K-1/subscribers/ses-a", Credential: credSharedAgent, ProvedSession: "ses-a"}
+			Path: "/api/v1/issues/K-1/subscribers/ses-a", Credential: credSharedAgent, ProvedSession: "ses-minted", Body: []byte(actorBody)}
 		withRequest := func(r identifierWToBRequest, edit func(*identifierWToBRequest)) identifierWToBRequest {
 			edit(&r)
 			return r
@@ -322,6 +340,8 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			{name: "a-fresh-answer-past-the-kept-limit", request: identifierWToBRequest{Method: http.MethodPost, IdempotencyKey: "k"}, w: object(lWin), b: answer(rWin, http.MethodPost, http.StatusOK, big, nil), shape: wtobShapeGap, origin: wtobReplayFresh},
 
 			{name: "row-1/an-agent's-own-removal", request: ownRemoval, w: scopeRefusal(lWin, http.MethodDelete), b: noContent(rWin), shape: wtobShapeRefusedWrite},
+			{name: "row-1/an-own-removal-without-a-session-actor-is-another's", request: withRequest(ownRemoval, func(r *identifierWToBRequest) { r.Body = nil }),
+				w: scopeRefusal(lWin, http.MethodDelete), b: noContent(rWin), shape: wtobShapeGap},
 			{name: "row-1/its-cr-form-b-refuses-under-the-preference", request: withRequest(ownRemoval, func(r *identifierWToBRequest) {
 				r.Path, r.Prefer = "/api/v1/issues/K-1/subscribers/ses-a%0D", true
 			}), w: scopeRefusal(lWin, http.MethodDelete), b: refusal(rWin, http.StatusNotFound, "SUBSCRIBER_NOT_FOUND"), shape: wtobShapeRefusedWrite},

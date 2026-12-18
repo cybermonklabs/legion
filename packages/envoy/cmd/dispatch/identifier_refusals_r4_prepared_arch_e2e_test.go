@@ -250,6 +250,9 @@ const (
 	r4PreparedArchTitleProject = "R4AT"
 	r4PreparedArchTitleRepo    = "acme/arch-title"
 	r4PreparedArchTitleProse   = "Component summary."
+	// The case's syncs of its source: the path each is sent on and the route the path is on.
+	r4PreparedArchTitleSyncPath    = "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/" + r4PreparedArchTitleRepo + "/sync"
+	r4PreparedArchTitleSyncPattern = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
 )
 
 // r4PreparedArchSeedTime is the made_at and changed_at a case seeds on existing facts rows, which
@@ -314,7 +317,9 @@ func r4PreparedSeedDeliveryIssue(t *testing.T, s *r4PreparedStack, mergedAt time
 	}
 }
 
-func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, method, path string) httpAnswer {
+// r4PreparedObserveCall sends method on path as the personal person and adds the answer
+// (r4PreparedObserveCallAnswer) and its window to obs as name.
+func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, method, path, pattern string) httpAnswer {
 	t.Helper()
 	if method == http.MethodGet {
 		path = r4PreparedDeliveryReadPath(t, path)
@@ -322,14 +327,22 @@ func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4P
 	win := identifierTimeWindow{Start: time.Now()}
 	ans, exchange, clocks, effects := s.windowedCallExchanged(t, credPersonalPerson, method, path, "", nil)
 	win.End = time.Now()
+	r4PreparedObserveCallAnswer(obs, name, s, method, path, pattern, ans, win, clocks, exchange)
+	r4ObserveWindow(obs, name, effects)
+	r4PreparedObserveSources(t, obs, s)
+	return ans
+}
+
+// r4PreparedObserveCallAnswer adds ans, the answer to the personal person's method on path on the
+// route pattern names, to obs as name with that request, its clocks and its exchange: the
+// compatibility list chooses an answer's entries by its request.
+func r4PreparedObserveCallAnswer(obs *r4Observation, name string, s *r4PreparedStack, method, path, pattern string, ans httpAnswer, win identifierTimeWindow, clocks map[string]identifierClockValue, exchange *identifierWitnessedExchange) {
 	r4PreparedObserveAnswer(obs, name, method, ans, win)
+	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: method, Path: path, Credential: credPersonalPerson}, pattern)
 	answer := obs.Answers[name]
 	answer.Clocks = clocks
 	answer.Exchange = exchange
 	obs.Answers[name] = answer
-	r4ObserveWindow(obs, name, effects)
-	r4PreparedObserveSources(t, obs, s)
-	return ans
 }
 
 func r4PreparedFactsState(at, firstSync, secondStep time.Time) string {
@@ -505,7 +518,7 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 		select row_to_json(r)::text from (select issue_key, id::text as id from comments where issue_key = $1) r`, issueKey)
 	var head string
 	r4PreparedPoll(t, s.Role+" mention edge from the comment to the component", r4PreparedWait, func() (string, bool) {
-		refs := r4PreparedObserveCall(t, obs, "references", s, http.MethodGet, "/api/v1/references?from="+url.QueryEscape(from))
+		refs := r4PreparedObserveCall(t, obs, "references", s, http.MethodGet, "/api/v1/references?from="+url.QueryEscape(from), "/api/v1/references")
 		if refs.status != http.StatusOK {
 			return fmt.Sprintf("status=%d code=%s", refs.status, refs.code()), false
 		}
@@ -1014,7 +1027,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewArchGitHub(t)
 	mergedAt := r4PreparedDeliveryTo.Add(-time.Hour)
-	syncPath := "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/acme/arch-title/sync"
 	engine := r4PreparedArchTitleComponents()[0]
 
 	// run answers each write's own appended event ids beside the observation, which the
@@ -1063,7 +1075,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 		factsFound["sync-1"] = factsBefore
 		firstSync := time.Now()
-		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
+		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, r4PreparedArchTitleSyncPath, r4PreparedArchTitleSyncPattern); ans.status != http.StatusOK {
 			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
 		}
 		r4PreparedArchRememberWrites(t, obs, s, "sync-1", obs.Answers["sync-1"].Window, factsBefore, facts)
@@ -1078,7 +1090,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			before := r4PreparedLastEventID(t, s)
 			factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 			factsFound["sync-2"] = factsBefore
-			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
+			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, r4PreparedArchTitleSyncPath, r4PreparedArchTitleSyncPattern); ans.status != http.StatusOK {
 				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
 			}
 			r4PreparedArchRememberWrites(t, obs, s, "sync-2", obs.Answers["sync-2"].Window, factsBefore, facts)
@@ -1100,11 +1112,11 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		var head string
 		switch name {
 		case "api-tree":
-			r4PreparedObserveCall(t, obs, "tree v1", s, http.MethodGet, "/api/v1/projects/"+r4PreparedArchTitleProject+"/architecture")
-			r4PreparedObserveCall(t, obs, "tree v2", s, http.MethodGet, "/api/v2/projects/"+r4PreparedArchTitleProject+"/architecture")
+			r4PreparedObserveCall(t, obs, "tree v1", s, http.MethodGet, "/api/v1/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v1/projects/{key}/architecture")
+			r4PreparedObserveCall(t, obs, "tree v2", s, http.MethodGet, "/api/v2/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v2/projects/{key}/architecture")
 		case "delivery-live":
 			r4PreparedSeedDeliveryIssue(t, s, mergedAt)
-			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline")
+			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline", "/api/v2/delivery/timeline")
 			r4PreparedObserveLiveTimeline(t, obs, s)
 		case "reference-head":
 			head = r4PreparedObserveReferenceHead(t, obs, s)
@@ -1376,5 +1388,67 @@ func TestIdentifierR4ArchitectureTitleComparesEachFetch(t *testing.T) {
 	res := compareR4BToH(b, window(2), r4ComparisonConfig{})
 	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "effect:github-calls-right[1]") }) {
 		t.Fatalf("one tree fetch more on H: equal=%t differences=%s", res.Equal, strings.Join(res.Differences, "; "))
+	}
+}
+
+// TestPreparedArchTitleSyncsReachTheListWithTheirRequest holds the architecture-title case's syncs
+// to reach the compatibility list with the request each was sent as (r4PreparedObserveCallAnswer):
+// the personal person's POST on the source's sync route. The list then places a sync whose B answer
+// appends write_recipients in the keyed-answer table's object row and gives it WB-1; a sync kept
+// without its request has no method, so no shape and no WB-1.
+func TestPreparedArchTitleSyncsReachTheListWithTheirRequest(t *testing.T) {
+	t.Parallel()
+	stack := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{Process: &dispatchProcess{port: 1}}}
+	syncs := []string{"sync-1", "sync-2"}
+	const synced = `"project":"R4AT","repo":"acme/arch-title","status":"synced"`
+	observe := func(role, body string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		for _, name := range syncs {
+			ans := httpAnswer{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+			r4PreparedObserveCallAnswer(obs, name, stack, http.MethodPost, r4PreparedArchTitleSyncPath, r4PreparedArchTitleSyncPattern, ans, identifierTimeWindow{}, nil, nil)
+		}
+		return obs
+	}
+	w := observe("W", "{"+synced+"}\n")
+	b := observe("B", "{"+synced+`,"write_recipients":{"known":true,"items":[],"event_ids":[1]}}`+"\n")
+	listCase := func(w, b *r4Observation) identifierWToBObservationCase {
+		cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+			c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{}
+			for _, name := range syncs {
+				c.Fixture.AnswerRecipients[name] = expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{1}}
+			}
+		})
+		cfg = r4WToBForCase("architecture-title/api-tree", cfg)
+		cfg.Mode = compareWToB
+		return identifierWToBObservationCaseOf(cfg, *w, *b)
+	}
+	// listed reports the answer's keyed-answer table row and whether the list gives it WB-1.
+	listed := func(t *testing.T, c identifierWToBObservationCase, name string) (identifierWToBCase, bool) {
+		t.Helper()
+		answer, ok := identifierWToBObservationAnswer(c, name)
+		if !ok {
+			t.Fatalf("%s: the list finds the answer on only one side", name)
+		}
+		if err := identifierWToBClassify(&answer); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		rules, errs := identifierWToBObservationRulesFor(c)
+		for _, err := range errs {
+			t.Errorf("%s: %s", name, err)
+		}
+		return answer, slices.ContainsFunc(rules.Answers[name].Answer, func(rule identifierCompatibilityRule) bool { return rule.ID == "WB-1" })
+	}
+	c, bare := listCase(w, b), listCase(r4PreparedWithoutSent(w), r4PreparedWithoutSent(b))
+	for _, name := range syncs {
+		answer, wb1 := listed(t, c, name)
+		if r := answer.Request; r.Method != http.MethodPost || r.Pattern != r4PreparedArchTitleSyncPattern || r.Path != r4PreparedArchTitleSyncPath || r.Credential != credPersonalPerson {
+			t.Errorf("%s reaches the list as %+v, not as the personal person's sync it was sent as", name, r)
+		}
+		if answer.Shape != wtobShapeObject || !wb1 {
+			t.Errorf("%s: shape %v, WB-1 %t; want the object row and WB-1", name, answer.Shape, wb1)
+		}
+		if answer, wb1 := listed(t, bare, name); answer.Shape != wtobShapeNone || wb1 {
+			t.Errorf("%s kept without its request: shape %v, WB-1 %t; want no shape and no WB-1", name, answer.Shape, wb1)
+		}
 	}
 }

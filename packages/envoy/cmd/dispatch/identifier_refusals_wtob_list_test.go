@@ -584,12 +584,18 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 			c.Shape = wtobShapeGap
 			return errors.Join(err, fmt.Errorf("case %s: the request records no credential, so its caller state in the keyed-answer table is unknown", identifierWToBCaseName(c)))
 		}
-		// An agent's own removal names its proved session, also in the path's CR, LF and space forms,
-		// which B answers 404 SUBSCRIBER_NOT_FOUND; another session's removal is in no such state.
+		// An agent's own removal names, as the path's session, the session B acts as
+		// (identifierWToBActingSession). The path's CR, LF and space forms of that session are in the
+		// same state, which B answers 404 SUBSCRIBER_NOT_FOUND. Another session's removal is in no
+		// such state.
 		ownRemoval := false
-		if on(identifierWB12bRoutes) && c.Request.Credential == credSharedAgent {
+		if on(identifierWB12bRoutes) && (c.Request.Credential == credSharedAgent || c.Request.Credential == credBrokerPerson) {
+			acting := identifierWToBActingSession(c.Request)
 			values, pathErr := identifierPathValues(c.Request.Pattern, c.Request.Path)
-			ownRemoval = pathErr == nil && len(values) > 0 && c.Request.ProvedSession != "" && strings.TrimSpace(values[len(values)-1]) == c.Request.ProvedSession
+			// The only form, a session actor whose id is empty once trimmed, is the same caller with
+			// no session B can act as, which B answers 400 ACTOR_KIND.
+			onlyForm := c.Request.Credential == credSharedAgent && acting == "" && identifierWToBBodyActorKind(c.Request.Body) == "session"
+			ownRemoval = pathErr == nil && len(values) > 0 && (onlyForm || acting != "" && strings.TrimSpace(values[len(values)-1]) == acting)
 		}
 		gated := identifierWToBScopeRefusal(c.W) && (on(identifierWB11aRoutes) || ownRemoval || on(identifierWB14bRoutes))
 		sessionActor := (c.Request.Credential == credSharedAgent || c.Request.Credential == credPersonalRead) && identifierWToBBodyActorKind(c.Request.Body) == "session"
@@ -648,6 +654,34 @@ func identifierWToBBodyActorKind(body []byte) string {
 	return request.Actor.Kind
 }
 
+// identifierWToBBodyActorID is the id of the actor a request's JSON body names, "" where it names
+// none.
+func identifierWToBBodyActorID(body []byte) string {
+	var request struct {
+		Actor struct {
+			ID string `json:"id"`
+		} `json:"actor"`
+	}
+	if json.Unmarshal(body, &request) != nil {
+		return ""
+	}
+	return request.Actor.ID
+}
+
+// identifierWToBActingSession is the session B acts as for request (bearerSessionActor,
+// api/subscribers.go:442-446 at B): the session a broker-issued token proved, else the session the
+// body's actor names, trimmed; "" where neither names one. An agent token proves no session of
+// its own to B, whatever session the harness minted it for.
+func identifierWToBActingSession(request identifierWToBRequest) string {
+	if request.Credential == credBrokerPerson {
+		return request.ProvedSession
+	}
+	if identifierWToBBodyActorKind(request.Body) != "session" {
+		return ""
+	}
+	return strings.TrimSpace(identifierWToBBodyActorID(request.Body))
+}
+
 // identifierWToBKeyOrigin is the key origin of request: KeyOrigin where it names one, else Replay
 // where it is a key origin, else fresh for a keyed request.
 func identifierWToBKeyOrigin(request identifierWToBRequest) (identifierWToBReplay, error) {
@@ -693,15 +727,32 @@ func identifierWToBRoute(c *identifierWToBCase, method string, patterns ...strin
 // (api/server.go:1960-1962,1981-1998 at W).
 const identifierWToBScopeRefusalText = "this request's credential does not hold the person scope, which this route requires"
 
+// identifierWToBScopeRefusalError is the error W's scope gate gives a's request. On PUT
+// /api/v2/comments/{id}/state W's authority gate names the rule the body's state holds for
+// (api/authorities_v2.go:126-131 at W), "state <state>"; every other route takes the route-wide
+// gate's text.
+func identifierWToBScopeRefusalError(a identifierObservedAnswer) string {
+	if a.Sent == nil || !strings.EqualFold(a.Sent.Method, http.MethodPut) || a.Sent.Pattern != "/api/v2/comments/{id}/state" {
+		return identifierWToBScopeRefusalText
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(a.Sent.Body, &body) != nil || body.State == "" {
+		return identifierWToBScopeRefusalText
+	}
+	return "this request's credential does not hold the person scope, which state " + body.State + " requires"
+}
+
 // identifierWToBScopeRefusal reports whether a is the scope gate's refusal: 403
-// OAUTH_SCOPE_REQUIRED with the gate's error and its person-scope challenge.
+// OAUTH_SCOPE_REQUIRED with the error the gate gives a's request and its person-scope challenge.
 func identifierWToBScopeRefusal(a identifierObservedAnswer) bool {
 	if a.Status != http.StatusForbidden {
 		return false
 	}
 	obj, _ := identifierDecodedBody(a).(map[string]any)
 	challenge, _ := headerValuesCanonical(a.Header, "Www-Authenticate")
-	return obj["code"] == "OAUTH_SCOPE_REQUIRED" && obj["error"] == identifierWToBScopeRefusalText &&
+	return obj["code"] == "OAUTH_SCOPE_REQUIRED" && obj["error"] == identifierWToBScopeRefusalError(a) &&
 		slices.Equal(challenge, []string{`Bearer error="insufficient_scope", scope="person"`})
 }
 

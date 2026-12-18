@@ -233,7 +233,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("d04-unreach-" + role),
 		}
-		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, req)
+		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, req, "/api/v1/issues/{key}/subscribers/{session_id}")
 		if ans.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s unreachable status=%d, want 503", role, ans.status)
 		}
@@ -400,7 +400,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				UserAgent:  h.nextUserAgent("d04-int-" + role + "-" + tc.name),
 			}
 			out.intReqByStatus[tc.name] = intReq
-			intAns, intObs, intLogs, intLog := r4OutputsSendLogged(t, eph.Stack, intReq)
+			intAns, intObs, intLogs, intLog := r4OutputsSendLogged(t, eph.Stack, intReq, "/api/v1/issues/{key}/subscribers/{session_id}")
 			side.logs["interest"] = intLog
 
 			claimBody, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": "r4-d04-contender"}})
@@ -410,7 +410,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				Body:       string(claimBody),
 				Credential: credSharedAgent,
 				UserAgent:  h.nextUserAgent("d04-reg-" + role + "-" + tc.name),
-			})
+			}, "/api/v1/issues/{key}/claim")
 			side.logs["registry"] = regLog
 
 			repBody, _ := json.Marshal(map[string]any{
@@ -424,7 +424,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				Body:       string(repBody),
 				Credential: credSharedAgent,
 				UserAgent:  h.nextUserAgent("d04-succ-" + role + "-" + tc.name),
-			})
+			}, "/api/v2/messages/{id}/replies")
 			side.logs["successors"] = succLog
 
 			calls := eph.ListenerProxy.Calls()[beforeCalls:]
@@ -444,7 +444,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 					Body:       string(retryBody),
 					Credential: credPersonCookie,
 					UserAgent:  h.nextUserAgent("d04-send-" + role + "-" + tc.name),
-				})
+				}, "/api/v1/messages/{id}/deliveries")
 				roleObs = rObs
 				roleLogs = rLogs
 				side.logs["send_retry"] = rLog
@@ -887,7 +887,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			weAns, weObs, weLogs, weLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
 				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-we-" + role + "-" + tc.name),
-			})
+			}, "/api/v1/issues/{key}/subscribers/{session_id}")
 			weSide := newR4OutputsSideLogs()
 			weSide.logs["we"] = weLog
 			weSide.id("issues.key", issueKey)
@@ -1088,9 +1088,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					Method: http.MethodPost, Path: "/api/v2/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
 					Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-settle-" + role),
 				}
-				rAns, rObs, _, rLog := r4OutputsSendLogged(t, eph.Stack, retryReq)
-				// The compatibility list chooses WB-1 by the route the Retry was sent on.
-				rObs.Sent = eph.Stack.sentRequest(retryReq, "/api/v2/messages/{id}/deliveries")
+				rAns, rObs, _, rLog := r4OutputsSendLogged(t, eph.Stack, retryReq, "/api/v2/messages/{id}/deliveries")
 				aged.retryLog = rLog
 				if rAns.status != http.StatusCreated {
 					t.Fatalf("%s %s aged retry status=%d", role, tag, rAns.status)
@@ -1693,8 +1691,8 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		start := time.Now().UTC()
 		var allLogs []string
 		reqLogs := map[string]r4OutputsRequestLog{}
-		send := func(name string, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
-			ans, observed, lines, log := r4OutputsSendLogged(t, eph.Stack, req)
+		send := func(name string, req identifierBuiltRequest, pattern string) (httpAnswer, identifierObservedAnswer, []string) {
+			ans, observed, lines, log := r4OutputsSendLogged(t, eph.Stack, req, pattern)
 			reqLogs[name] = log
 			return ans, observed, lines
 		}
@@ -1711,7 +1709,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		subAns, subObs, subLogs := send("subscribers", identifierBuiltRequest{
 			Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-d31-sub",
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d31-sub-" + role),
-		})
+		}, "/api/v1/issues/{key}/subscribers/{session_id}")
 		if subAns.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s subscribers ENVOY_UNAVAILABLE status=%d, want 503", role, subAns.status)
 		}
@@ -1725,7 +1723,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		bcastAns, bcastObs, bcastLogs := send("broadcasts", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/broadcasts", Body: string(bcastBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-bcast-" + role),
-		})
+		}, "/api/v1/broadcasts")
 		if bcastAns.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s broadcast registry outage status=%d, want 503", role, bcastAns.status)
 		}
@@ -1806,7 +1804,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		repUnavail, repUnavailObs, repUnavailLogs := send("reply_unavail", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + msgOut.ID + "/reply", Body: string(repBody),
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-rep-unavail-" + role),
-		})
+		}, "/api/v1/messages/{id}/reply")
 		if repUnavail.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s reply unavailable status=%d, want 503", role, repUnavail.status)
 		}
@@ -1829,7 +1827,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		dmUnavail, dmUnavailObs, dmUnavailLogs := send("dm_unavail", identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-unavail-" + role),
-		})
+		}, "/api/v1/messages/{id}")
 		expectUnavailable("dm_unavail", dmUnavail)
 		allLogs = append(allLogs, dmUnavailLogs...)
 
@@ -1838,7 +1836,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			Path:       "/api/v1/comments/" + cOut.ID + "?delivery_session=" + idRefBrokerSession + "&delivery_target=role:r4-d31-handover-role&delivery_attempt=1",
 			Credential: credBrokerPerson,
 			UserAgent:  h.nextUserAgent("d31-cmth-" + role),
-		})
+		}, "/api/v1/comments/{id}")
 		expectUnavailable("cmt_handover", cmtHandover)
 		allLogs = append(allLogs, cmtHandoverLogs...)
 
@@ -1854,14 +1852,14 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		repPend, repPendObs, repPendLogs := send("reply_pending", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + msgOut.ID + "/reply", Body: string(repBody),
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-rep-pending-" + role),
-		})
+		}, "/api/v1/messages/{id}/reply")
 		expectUnavailable("reply_pending", repPend)
 		allLogs = append(allLogs, repPendLogs...)
 
 		dmPend, dmPendObs, dmPendLogs := send("dm_pending", identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-pending-" + role),
-		})
+		}, "/api/v1/messages/{id}")
 		expectUnavailable("dm_pending", dmPend)
 		allLogs = append(allLogs, dmPendLogs...)
 
@@ -2070,7 +2068,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		cAns, cObs, _, cLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmt-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/comments")
 		if cAns.status != http.StatusCreated {
 			t.Fatalf("%s %s create comment status=%d", s.Role, tc.name, cAns.status)
 		}
@@ -2089,7 +2087,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		cReadAns, cReadObs, _, cReadLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/comments/" + cOut.ID,
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmtrd-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/comments/{id}")
 		var cRead struct {
 			Comment struct {
 				Deliveries []struct {
@@ -2110,7 +2108,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		mAns, mObs, _, mLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-msg-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/messages")
 		if mAns.status != http.StatusCreated {
 			t.Fatalf("%s %s create message status=%d", s.Role, tc.name, mAns.status)
 		}
@@ -2143,7 +2141,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		mReadAns, mReadObs, _, mReadLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/messages/" + mOut.ID,
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-msgrd-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/messages/{id}")
 		var mRead struct {
 			Message struct {
 				Deliveries []struct {
@@ -2325,7 +2323,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			ra, raObs, _, raLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/messages/" + mOut.ID + "/deliveries", Body: string(rb),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d28-sid-retry-" + role),
-			})
+			}, "/api/v1/messages/{id}/deliveries")
 			if ra.status != http.StatusCreated {
 				t.Fatalf("%s retry lone-CR sid message status=%d", role, ra.status)
 			}
@@ -2486,7 +2484,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		okAns, okObs, _, okLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(okBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-ok-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/messages")
 		if okAns.status != http.StatusCreated {
 			t.Fatalf("%s %s create normal message status=%d", s.Role, tc.name, okAns.status)
 		}
@@ -2506,7 +2504,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		failAns, failObs, _, failLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(failBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-fail-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/messages")
 		if failAns.status != http.StatusCreated {
 			t.Fatalf("%s %s create immediate-failure message status=%d", s.Role, tc.name, failAns.status)
 		}
@@ -2525,7 +2523,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		strandAns, strandObs, _, strandLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(strandBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/messages")
 		if strandAns.status != http.StatusCreated {
 			t.Fatalf("%s %s create stranded message status=%d", s.Role, tc.name, strandAns.status)
 		}
@@ -2551,7 +2549,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		retryAns, retryObs, _, retryLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + strandOut.ID + "/deliveries", Body: string(retryBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/messages/{id}/deliveries")
 		if retryAns.status != http.StatusCreated {
 			t.Fatalf("%s %s retry stranded message status=%d", s.Role, tc.name, retryAns.status)
 		}
@@ -2650,7 +2648,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		repAns, repObs, _, repLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + msgID + "/reply", Body: string(repBody),
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("p05-ans-rep-" + role + "-" + tc.name),
-		})
+		}, "/api/v1/messages/{id}/reply")
 		if repAns.status < 200 || repAns.status >= 300 {
 			close(release)
 			t.Fatalf("%s answered-settlement reply status=%d", role, repAns.status)

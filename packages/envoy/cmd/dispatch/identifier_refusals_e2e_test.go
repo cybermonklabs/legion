@@ -211,6 +211,11 @@ type identifierBuiltRequest struct {
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
 	// case, at that request (identifierExchangeHook).
 	ExchangeHook identifierExchangeHook
+	// ReadTables are tables whose rows the request's capture reads for the W-to-B list's builders
+	// (identifierRequestEffectDelta.AfterRows) without adding them to its compared set: one the set
+	// names anyway is compared as the set's, and no comparison sees any other, which the table guard
+	// holds unchanged across the window by its fingerprint, as every table outside the set.
+	ReadTables []string
 	// WindowBound is the span bound the case names for the window of the request's capture, where
 	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
 	WindowBound      time.Duration
@@ -1174,12 +1179,12 @@ var identifierWToBEventTables = map[string][]string{
 }
 
 // identifierWToBCaptureTables is the tables of identifierWToBAfterTables a request of entry adds to
-// its ExtraTables, since an effect snapshot holds a table's rows only where it reads that table
-// and the compatibility list's builders bind the answer to rows the write read but did not change.
-// On a route of WB-11a or WB-14a that is every one of them (a comment's mentions and deliveries, a
-// document's reviews, versions and retirement). Elsewhere it is the tables of each event type the
-// entry's effects name (identifierWToBEventTables), and all of them for an events effect that
-// names no type, which may be any of them.
+// its read list (ReadTables), since an effect snapshot holds a table's rows only where it reads
+// that table and the compatibility list's builders bind the answer to rows the write read but did
+// not change. On a route of WB-11a or WB-14a that is every one of them (a comment's mentions and
+// deliveries, a document's reviews, versions and retirement). Elsewhere it is the tables of each
+// event type the entry's effects name (identifierWToBEventTables), and all of them for an events
+// effect that names no type, which may be any of them.
 func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	route := identifierWToBRouteKey{entry.Method, entry.Pattern}
 	if slices.Contains(identifierWB11aRoutes, route) || slices.Contains(identifierWB14aRoutes, route) {
@@ -1198,7 +1203,9 @@ func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 }
 
 // identifierWToBCapturingBuilders is a copy of builders in which each builder adds the tables
-// identifierWToBCaptureTables names for its entry to each request's ExtraTables.
+// identifierWToBCaptureTables names for its entry to each request's read list (ReadTables), so the
+// capture reads them for the compatibility list's builders and compares only those the request's
+// compared set names anyway.
 func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder) map[string]registeredEntryBuilder {
 	out := make(map[string]registeredEntryBuilder, len(builders))
 	for id, reg := range builders {
@@ -1206,7 +1213,7 @@ func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder)
 		reg.Builder = func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
 			req := build(t, env, entry, form)
 			if tables := identifierWToBCaptureTables(entry); len(tables) > 0 {
-				req.ExtraTables = identifierWithTables(req.ExtraTables, tables)
+				req.ReadTables = identifierWithTables(req.ReadTables, tables)
 			}
 			return req
 		}
@@ -1215,17 +1222,18 @@ func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder)
 	return out
 }
 
-// TestIdentifierWToBCapturingBuildersReadTheAfterTables holds the tables a request adds for the
-// compatibility list's builders: one on a route of WB-11a or WB-14a adds every table of
-// identifierWToBAfterTables, one whose events effect names an event of person-inbox read (1) adds
-// user_threads, and messages for a message event, one whose events effect names no type adds both,
-// each after the builder's own tables and none twice; any other request builds as it did, and the
-// registry's own builders stay as they were.
+// TestIdentifierWToBCapturingBuildersReadTheAfterTables holds the tables a request reads for the
+// compatibility list's builders, in its read list and never in its compared set: one on a route of
+// WB-11a or WB-14a reads every table of identifierWToBAfterTables, one whose events effect names an
+// event of person-inbox read (1) reads user_threads, and messages for a message event, one whose
+// events effect names no type reads both, each after the builder's own read tables and none twice;
+// every request compares only the tables its builder names, any other request builds as it did,
+// and the registry's own builders stay as they were.
 func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 	t.Parallel()
-	building := func(tables ...string) identifierEntryBuilder {
+	building := func(req identifierBuiltRequest) identifierEntryBuilder {
 		return func(*testing.T, *identifierCaseEnv, identifierInventoryEntry, string) identifierBuiltRequest {
-			return identifierBuiltRequest{ExtraTables: tables}
+			return req
 		}
 	}
 	entries := map[string]identifierInventoryEntry{
@@ -1239,12 +1247,17 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"settings": {Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/settings", Field: "actor.id", Effects: []string{"issues", "events:issue.updated"}},
 	}
 	registered := map[string]registeredEntryBuilder{}
-	own := map[string][]string{"accept": {"comments", "doc_updates"}, "comment": {"comments"}, "review": {"user_threads"}, "settings": {"issues"}}
-	for id, entry := range entries {
-		registered[id] = registeredEntryBuilder{ID: id, Key: entry.key(), Builder: building(own[id]...)}
+	own := map[string]identifierBuiltRequest{
+		"accept":   {ExtraTables: []string{"comments", "doc_updates"}},
+		"comment":  {ExtraTables: []string{"comments"}},
+		"review":   {ExtraTables: []string{"artifact_reviews"}, ReadTables: []string{"user_threads"}},
+		"settings": {ExtraTables: []string{"issues"}},
 	}
-	tablesOf := func(builders map[string]registeredEntryBuilder, id string) []string {
-		return builders[id].Builder(t, nil, entries[id], "ordinary").ExtraTables
+	for id, entry := range entries {
+		registered[id] = registeredEntryBuilder{ID: id, Key: entry.key(), Builder: building(own[id])}
+	}
+	requestOf := func(builders map[string]registeredEntryBuilder, id string) identifierBuiltRequest {
+		return builders[id].Builder(t, nil, entries[id], "ordinary")
 	}
 	capturing := identifierWToBCapturingBuilders(registered)
 	if got, want := slices.Sorted(maps.Keys(capturing)), slices.Sorted(maps.Keys(registered)); !slices.Equal(got, want) {
@@ -1255,28 +1268,26 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 			t.Errorf("%s: registration became %s %+v, want %s %+v", id, reg.ID, reg.Key, registered[id].ID, registered[id].Key)
 		}
 	}
-	wantAccept := []string{"comments", "doc_updates"}
-	for _, table := range identifierWToBAfterTables {
-		if table != "comments" {
-			wantAccept = append(wantAccept, table)
-		}
-	}
 	for id, want := range map[string][]string{
-		"accept":   wantAccept,
+		"accept":   identifierWToBAfterTables,
 		"restore":  identifierWToBAfterTables,
-		"comment":  {"comments", "user_threads", "ask_followers"},
+		"comment":  {"user_threads", "ask_followers"},
 		"answer":   {"user_threads", "ask_followers"},
 		"message":  {"messages", "user_threads"},
 		"resolve":  {"ask_followers"},
 		"review":   {"user_threads", "messages", "ask_followers"},
-		"settings": {"issues"},
+		"settings": nil,
 	} {
-		if got := tablesOf(capturing, id); !slices.Equal(got, want) {
-			t.Errorf("%s (%s %s, effects %v): the request reads %v, want %v", id, entries[id].Method, entries[id].Pattern, entries[id].Effects, got, want)
+		req := requestOf(capturing, id)
+		if !slices.Equal(req.ReadTables, want) {
+			t.Errorf("%s (%s %s, effects %v): the request reads %v, want %v", id, entries[id].Method, entries[id].Pattern, entries[id].Effects, req.ReadTables, want)
+		}
+		if !slices.Equal(req.ExtraTables, own[id].ExtraTables) {
+			t.Errorf("%s: the request compares %v, want its builder's own %v", id, req.ExtraTables, own[id].ExtraTables)
 		}
 	}
-	if got := tablesOf(registered, "accept"); !slices.Equal(got, []string{"comments", "doc_updates"}) {
-		t.Errorf("the registered builder itself now reads %v, want [comments doc_updates]", got)
+	if got := requestOf(registered, "accept"); got.ReadTables != nil || !slices.Equal(got.ExtraTables, []string{"comments", "doc_updates"}) {
+		t.Errorf("the registered builder itself now reads %v and compares %v, want no read list and [comments doc_updates]", got.ReadTables, got.ExtraTables)
 	}
 }
 
@@ -1507,11 +1518,12 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	return snap
 }
 
-// captureEffectSnapshotResult is captureEffectTables with the probes' counters and, where calls,
-// their call logs and the notification stream's messages. Inventory collection returns errors
-// instead of changing the caller's test verdict.
-func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool) (identifierEffectSnapshot, error) {
-	snap, err := captureEffectTables(ctx, pool, extraTables)
+// captureEffectSnapshotResult is captureEffectTables, with readTables read beside extraTables and
+// not compared, and the probes' counters and, where calls, their call logs and the notification
+// stream's messages. Inventory collection returns errors instead of changing the caller's test
+// verdict.
+func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool, readTables ...string) (identifierEffectSnapshot, error) {
+	snap, err := captureEffectTables(ctx, pool, extraTables, readTables)
 	if err != nil {
 		return identifierEffectSnapshot{}, err
 	}
@@ -5664,11 +5676,12 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
 	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
 	// proof's window, so that proof is signed again here. What the request's own credential writes
-	// (identifierOwnRequestTablesOf) joins the compared set of its capture.
+	// (identifierOwnRequestTablesOf) joins the compared set of its capture; its read list
+	// (ReadTables) is read beside that set and stays outside it.
 	var windowOpen time.Time
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
-		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
+		capture := s.beginInventoryEffectCapture(t, tables, req.ReadTables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
 		phases.note("capture-settle", capture.waits.String())
 		if capture.readied {
@@ -5678,7 +5691,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		windowOpen = capture.before.At
 		defer func() {
 			finishAt := time.Now()
-			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
+			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables, req.ReadTables)
 			phases.since("capture-finish", finishAt)
 			if !closedAt.IsZero() && !capture.readyAt.IsZero() {
 				s.logWindowSpan(t, identifierWindowSpan{label: "inventory capture", span: closedAt.Sub(capture.readyAt), bound: capture.bound})
@@ -8502,8 +8515,8 @@ const identifierWakeSettle = 300 * time.Millisecond
 // only where no Dispatch process holds the broker's answer (ciphertoken.AffirmativeCacheTTL), and
 // reads the broker's metadata only where none holds its last read of it, so the snapshot waits
 // until every earlier answer has left each cache (identifierBrokerCacheWait): each stack then asks
-// the broker itself.
-func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
+// the broker itself. The snapshot compares tables and reads readTables beside them uncompared.
+func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables, readTables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
 	caseCtx := identifierAgentRelayCaseContext(context.Background(), t)
 	partitions, err := s.settlePartitions(caseCtx)
 	if err != nil {
@@ -8554,7 +8567,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
 	}
 	ready := s.listenerReadyReports()
-	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	if err != nil {
 		capture.failure = identifierFailedEffects("before-snapshot", err)
 		return capture
@@ -8582,8 +8595,8 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // (identifierIdleDuties), and the day's interval every maintenance pass
 // (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
 // began, zero where none was read. It releases the hold the capture took right after that snapshot,
-// or as it gives up before it.
-func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
+// or as it gives up before it. The after snapshot reads tables and readTables as the before one did.
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables, readTables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return c.failure, nil, time.Time{}
@@ -8599,7 +8612,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("wake-settle", err), nil, time.Time{}
 	}
-	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	identifierReleaseSweepHold(c.t, c.hold)
 	if err != nil {
 		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}

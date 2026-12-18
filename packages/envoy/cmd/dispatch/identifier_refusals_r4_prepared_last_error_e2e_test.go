@@ -1525,7 +1525,8 @@ func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix 
 		"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
 		"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 	} {
-		r4PreparedObserveCall(t, obs, prefix+path, stack, http.MethodGet, path)
+		// Each read's route takes no parameter, so its path is its pattern.
+		r4PreparedObserveCall(t, obs, prefix+path, stack, http.MethodGet, path, path)
 	}
 	r4PreparedObserveLiveTimelineNamed(t, obs, stack, prefix+"live timeline")
 	r4PreparedObserveSources(t, obs, stack)

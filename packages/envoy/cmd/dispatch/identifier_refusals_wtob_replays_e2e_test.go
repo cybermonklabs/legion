@@ -143,8 +143,10 @@ func famWCreatedStates() []*famWCreatedState {
 			return sameTwice("/api/v2/issues/" + issue + "/subscribers/" + session)
 		},
 	}, {
+		// A bearer caller's issue patch names its session actor; W refuses one that names none
+		// (400 ACTOR_KIND).
 		name: "legacy-object-kept", method: http.MethodPatch, pattern: "/api/v1/issues/{key}",
-		body: `{"priority":1}`, status: http.StatusOK, opens: '{',
+		body: `{"actor":{"kind":"session","id":"` + idRefSharedAgentSess + `"},"priority":1}`, status: http.StatusOK, opens: '{',
 		seed: func(t *testing.T, w *identifierRoleStack) (paths [2]string) {
 			for side, project := range [2]string{famWCreatedObjectProjectW, famWCreatedObjectProjectB} {
 				famKeyedCreateProject(t, w, project)

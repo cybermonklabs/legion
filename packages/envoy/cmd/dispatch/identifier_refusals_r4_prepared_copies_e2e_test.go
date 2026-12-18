@@ -186,6 +186,8 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
 				}
 				r4PreparedObserveAnswer(out.obs, path, http.MethodGet, answer, win)
+				// Each read's route takes no parameter, so its path is its pattern.
+				r4PreparedObserveSent(out.obs, path, stack, identifierBuiltRequest{Method: http.MethodGet, Path: path, Credential: credPersonalPerson}, path)
 				witnessed := out.obs.Answers[path]
 				witnessed.Clocks = clocks
 				witnessed.Exchange = exchange
