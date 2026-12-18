@@ -187,7 +187,7 @@ func TestReadBundleRefusesEachInvalidBinding(t *testing.T) {
 		{"configured digest absent", "before-legion.yaml", "      config_digest: " + threeVector + "\n", "", ErrDigestMismatch},
 		{"first after mismatch", "after-operator-route-configmaps.json", `m2`, `m3`, ErrDigestMismatch},
 		{"last after omission", "after-kubeconfigs-inputs.json", `,` + modelsReference, ``, ErrOmittedInput},
-		{"duplicate consumed identity", "before-legion.yaml", `{key: models.json, path: models.json}`, `{key: models.json, path: models.json}, {key: models.json, path: models.json}`, ErrDuplicateRecord},
+		{"duplicate consumed identity", "before-legion.yaml", `        - {volume: kubeconfigs, mount_path: /etc/legion/kubeconfigs}`, `        - {volume: route, mount_path: /etc/legion/route}` + "\n" + `        - {volume: kubeconfigs, mount_path: /etc/legion/kubeconfigs}`, ErrDuplicateRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

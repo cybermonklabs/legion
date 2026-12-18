@@ -321,15 +321,16 @@ func TestRecordsRefuseWhatTheyCannotResolve(t *testing.T) {
 	}
 }
 
-// Two items that show one key at one path are two records of one identity, which Digest refuses
-// rather than hashing one of them.
+// Two mounts that show one key of one ConfigMap at one destination are two records of one
+// identity, which Digest refuses rather than hashing one of them.
 func TestRecordsOfOneIdentityReachDigestAsADuplicate(t *testing.T) {
 	t.Parallel()
 	block := loadPod(t, `      volumes:
         - name: route
-          config_map: {name: operator-route, items: [{key: models.yml, path: models.yml}, {key: models.yml, path: models.yml}]}
+          config_map: {name: operator-route, items: [{key: models.yml, path: models.yml}]}
       volume_mounts:
         - {volume: route, mount_path: /etc/route}
+        - {volume: route, mount_path: /etc/route/models.yml, sub_path: models.yml}
 `)
 	records, err := Records(block.Namespace, block.Pod.Volumes, block.Pod.VolumeMounts,
 		[]corev1.ConfigMap{configMap("operator-route", map[string]string{"models.yml": "m"}, nil)})
@@ -339,4 +340,80 @@ func TestRecordsOfOneIdentityReachDigestAsADuplicate(t *testing.T) {
 	if _, err := Digest(records); !errors.Is(err, ErrDuplicateRecord) {
 		t.Fatalf("Digest = %v, want %v", err, ErrDuplicateRecord)
 	}
+}
+
+// A volume shows one file at each path, the one its last source to name the path writes, as the
+// kubelet writes a projected volume. The API server refuses two explicit paths that collide, but not
+// a whole-map source's key that another source also writes, since it cannot know the keys. So two
+// whole-map sources holding one key give the records the later source's file alone, and swapping
+// the two sources, which changes the file the pod reads, changes the digest. A later item, or a
+// later source of another kind (a service-account token here), at a whole-map key's path replaces
+// that file, which then contributes nothing.
+func TestALaterSourceReplacesAFileAtItsPath(t *testing.T) {
+	t.Parallel()
+	objects := []corev1.ConfigMap{
+		configMap("route-a", map[string]string{"models.yml": "from a", "only-a": "a"}, nil),
+		configMap("route-b", map[string]string{"models.yml": "from b"}, nil),
+	}
+	projected := func(first, second string) string {
+		return `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: ` + first + `}
+              - config_map: {name: ` + second + `}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`
+	}
+	digestOf := func(pod string, want []Record) string {
+		t.Helper()
+		block := loadPod(t, pod)
+		got, err := Records(block.Namespace, block.Pod.Volumes, block.Pod.VolumeMounts, objects)
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		want = slices.Clone(want)
+		sortRecords(want)
+		if !sameRecords(got, want) {
+			t.Errorf("Records =\n%+v\nwant, sorted,\n%+v", got, want)
+		}
+		digest, err := Digest(got)
+		if err != nil {
+			t.Fatalf("Digest: %v", err)
+		}
+		return digest
+	}
+	bLast := digestOf(projected("route-a", "route-b"), []Record{
+		file("route-b", "models.yml", "/etc/route/models.yml", "from b"),
+		file("route-a", "only-a", "/etc/route/only-a", "a"),
+	})
+	aLast := digestOf(projected("route-b", "route-a"), []Record{
+		file("route-a", "models.yml", "/etc/route/models.yml", "from a"),
+		file("route-a", "only-a", "/etc/route/only-a", "a"),
+	})
+	if aLast == bLast {
+		t.Errorf("swapping the two sources of models.yml left the digest at %s, though the pod reads another file", aLast)
+	}
+	digestOf(`      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a}
+              - config_map: {name: route-b, items: [{key: models.yml, path: only-a}]}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`, []Record{
+		file("route-a", "models.yml", "/etc/route/models.yml", "from a"),
+		file("route-b", "models.yml", "/etc/route/only-a", "from b"),
+	})
+	digestOf(`      volumes:
+        - name: kube-api
+          projected:
+            sources:
+              - config_map: {name: route-a}
+              - service_account_token: {path: only-a}
+      volume_mounts:
+        - {volume: kube-api, mount_path: /var/run/kube-api}
+`, []Record{file("route-a", "models.yml", "/var/run/kube-api/models.yml", "from a")})
 }

@@ -40,12 +40,14 @@ type objectName struct{ namespace, name string }
 // Records is the inputs consumed by pods in namespace that carry volumes and mounts, as the daemon
 // loads runtime.kubernetes.pod, resolved against objects, and sorted. A mount of a ConfigMap
 // volume, or of a projected volume's ConfigMap sources, contributes each file it shows: each of a
-// source's items, or every key of its ConfigMap under the key's own name where it lists none. With
-// no sub_path, a file's destination is mount_path joined with its path; with a sub_path that is the
-// file's path, it is mount_path itself, and the mount shows no other file. Secrets,
-// service-account tokens, kube-root-ca.crt, the legion.yaml key and every file no mount shows
-// contribute nothing, and a volume no mount mounts needs no ConfigMap. The daemon's pod
-// configuration sets environment variables only to plain values, so no record has KindEnv.
+// source's items, or every key of its ConfigMap under the key's own name where it lists none. A
+// volume shows one file at each path, the one its last source to name that path writes
+// (volumeFiles), so a file a later source replaces contributes nothing. With no sub_path, a file's
+// destination is mount_path joined with its path; with a sub_path that is the file's path, it is
+// mount_path itself, and the mount shows no other file. Secrets, service-account tokens,
+// kube-root-ca.crt, the legion.yaml key and every file no mount shows contribute nothing, and a
+// volume no mount mounts needs no ConfigMap. The daemon's pod configuration sets environment
+// variables only to plain values, so no record has KindEnv.
 func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMount, objects []corev1.ConfigMap) ([]Record, error) {
 	byName, err := indexConfigMaps(objects)
 	if err != nil {
@@ -70,64 +72,131 @@ func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMo
 		if !wholeVolume(mount.SubPath) && !cleanRelative(mount.SubPath) {
 			return nil, fmt.Errorf("%w: the mount at %s has sub_path %q, which is no clean relative path", ErrUncoveredRoute, mount.MountPath, mount.SubPath)
 		}
-		add := func(name string, items []corev1.KeyToPath) error {
-			if name == kubeRootCA {
-				return nil
-			}
-			cm, ok := byName[objectName{namespace, name}]
-			if !ok {
-				return fmt.Errorf("%w: the mount at %s reads ConfigMap %s/%s", ErrMissingConfigMap, mount.MountPath, namespace, name)
-			}
-			if len(items) == 0 {
-				items = make([]corev1.KeyToPath, 0, len(cm.Data)+len(cm.BinaryData))
-				for key := range cm.Data {
-					items = append(items, corev1.KeyToPath{Key: key, Path: key})
-				}
-				for key := range cm.BinaryData {
-					items = append(items, corev1.KeyToPath{Key: key, Path: key})
-				}
-			}
-			for _, item := range items {
-				if item.Key == legionYAMLKey {
-					continue
-				}
-				destination, shown, err := mountedFile(mount, item.Path)
-				if err != nil {
-					return err
-				}
-				if !shown {
-					continue
-				}
-				var value []byte
-				if text, ok := cm.Data[item.Key]; ok {
-					value = []byte(text)
-				} else if data, ok := cm.BinaryData[item.Key]; ok {
-					value = data
-				} else {
-					return fmt.Errorf("%w: ConfigMap %s/%s has no key %q for %s", ErrMissingKey, namespace, name, item.Key, destination)
-				}
-				records = append(records, Record{Input{namespace, name, item.Key, KindFile, destination}, value})
-			}
-			return nil
+		files, err := volumeFiles(namespace, volume, byName)
+		if err != nil {
+			return nil, fmt.Errorf("the mount at %s: %w", mount.MountPath, err)
 		}
-		if source := volume.ConfigMap; source != nil {
-			if err := add(source.Name, source.Items); err != nil {
+		for filePath, shown := range files {
+			if shown.configMap == "" {
+				continue
+			}
+			destination, visible, err := mountedFile(mount, filePath)
+			if err != nil {
 				return nil, err
 			}
-		}
-		if volume.Projected != nil {
-			for _, source := range volume.Projected.Sources {
-				if source.ConfigMap == nil {
-					continue
-				}
-				if err := add(source.ConfigMap.Name, source.ConfigMap.Items); err != nil {
-					return nil, err
-				}
+			if !visible {
+				continue
 			}
+			if shown.missing {
+				return nil, fmt.Errorf("%w: ConfigMap %s/%s has no key %q for %s", ErrMissingKey, namespace, shown.configMap, shown.key, destination)
+			}
+			records = append(records, Record{Input{namespace, shown.configMap, shown.key, KindFile, destination}, shown.value})
 		}
 	}
 	sortRecords(records)
 	return records, nil
+}
+
+// shownFile is the file a volume shows at one path. configMap is empty where that file is no
+// ConfigMap data the records cover: a Secret's, a service-account token, the downward API's, a
+// ClusterTrustBundle's, kube-root-ca.crt's or the legion.yaml key's. missing is a key its
+// ConfigMap does not hold, refused only where a mount shows the file.
+type shownFile struct {
+	configMap, key string
+	value          []byte
+	missing        bool
+}
+
+// volumeFiles is the file volume shows at each path, as the kubelet writes a ConfigMap or projected
+// volume: each source in order writes its files, and a later source's file, or a later item of one
+// source, replaces an earlier one at the same path. So the records follow the bytes the pod reads
+// when two sources name one path, and a change of their order that changes those bytes changes the
+// digest. A source of another kind replaces a ConfigMap file at each path it names: a Secret's
+// items, a service-account token's path, the downward API's items, a ClusterTrustBundle's path and
+// kube-root-ca.crt's items, or its one key ca.crt where it lists none. A whole-map Secret's keys
+// are not known here, so a ConfigMap file it would replace is still hashed: the digest then moves
+// with data the pod does not read, which replaces a pod it need not, and never misses one. A
+// ConfigMap source whose ConfigMap is missing is refused, as is a projected path that is no clean
+// relative path.
+func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]*corev1.ConfigMap) (map[string]shownFile, error) {
+	files := map[string]shownFile{}
+	other := func(paths ...string) {
+		for _, p := range paths {
+			files[p] = shownFile{}
+		}
+	}
+	fromConfigMap := func(name string, items []corev1.KeyToPath) error {
+		if name == kubeRootCA {
+			if len(items) == 0 {
+				other("ca.crt")
+			}
+			for _, item := range items {
+				other(item.Path)
+			}
+			return nil
+		}
+		cm, ok := byName[objectName{namespace, name}]
+		if !ok {
+			return fmt.Errorf("%w: it reads ConfigMap %s/%s", ErrMissingConfigMap, namespace, name)
+		}
+		if len(items) == 0 {
+			items = make([]corev1.KeyToPath, 0, len(cm.Data)+len(cm.BinaryData))
+			for key := range cm.Data {
+				items = append(items, corev1.KeyToPath{Key: key, Path: key})
+			}
+			for key := range cm.BinaryData {
+				items = append(items, corev1.KeyToPath{Key: key, Path: key})
+			}
+		}
+		for _, item := range items {
+			if !cleanRelative(item.Path) {
+				return fmt.Errorf("%w: ConfigMap %s/%s is projected at %q, which is no clean relative path", ErrUncoveredRoute, namespace, name, item.Path)
+			}
+			if item.Key == legionYAMLKey {
+				other(item.Path)
+				continue
+			}
+			shown := shownFile{configMap: name, key: item.Key}
+			if text, ok := cm.Data[item.Key]; ok {
+				shown.value = []byte(text)
+			} else if data, ok := cm.BinaryData[item.Key]; ok {
+				shown.value = data
+			} else {
+				shown.missing = true
+			}
+			files[item.Path] = shown
+		}
+		return nil
+	}
+	if source := volume.ConfigMap; source != nil {
+		if err := fromConfigMap(source.Name, source.Items); err != nil {
+			return nil, err
+		}
+	}
+	if volume.Projected == nil {
+		return files, nil
+	}
+	for _, source := range volume.Projected.Sources {
+		switch {
+		case source.ConfigMap != nil:
+			if err := fromConfigMap(source.ConfigMap.Name, source.ConfigMap.Items); err != nil {
+				return nil, err
+			}
+		case source.Secret != nil:
+			for _, item := range source.Secret.Items {
+				other(item.Path)
+			}
+		case source.ServiceAccountToken != nil:
+			other(source.ServiceAccountToken.Path)
+		case source.DownwardAPI != nil:
+			for _, item := range source.DownwardAPI.Items {
+				other(item.Path)
+			}
+		case source.ClusterTrustBundle != nil:
+			other(source.ClusterTrustBundle.Path)
+		}
+	}
+	return files, nil
 }
 
 // indexConfigMaps is objects by namespace and name, each checked: a v1 ConfigMap with an explicit
