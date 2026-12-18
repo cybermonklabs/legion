@@ -3651,13 +3651,13 @@ FAKE_IDENTITY_ANSWER=$'{"error":"this identity token could not be checked; try a
 ((RC == 1)) || fail "up whose listener answered Dispatch's role-marked send 503 past the check's bound exited $RC, not 1"
 grep -qF "the listener does not take a send's role mark from Dispatch's token" "$tmp/out" &&
   grep -qF 'was answered 503 {"error":"this identity token could not be checked; try again in a minute"}' "$tmp/out" &&
-  grep -qF 'and a 503 for all of 120 s a listener that cannot read its issuer or a listener from before #2404 still starting' "$tmp/out" ||
-  fail "up's refusal of a listener that answered 503 past the check's bound does not name the 503 as a listener that cannot read its issuer or a listener from before #2404 still starting: $(cat "$tmp/out")"
+  grep -qF 'and a 503 for all of 120 s a listener that cannot read its issuer or a listener build without the delivery lease still starting' "$tmp/out" ||
+  fail "up's refusal of a listener that answered 503 past the check's bound does not name the 503 as a listener that cannot read its issuer or a listener build without the delivery lease still starting: $(cat "$tmp/out")"
 ! grep -q 'the copy is up' "$tmp/out" || fail "up said the copy is up after the listener answered 503 past the check's bound"
 identity_sends_span_the_bound 'a listener that kept answering 503'
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the up whose listener kept answering 503 exited $RC"
-pass "up sends Dispatch's role-marked send again every 3 s while the listener answers 503, 41 sends over its 120 s bound and none after it, then stops, naming the 503 as a listener that cannot read its issuer or a listener from before #2404 still starting"
+pass "up sends Dispatch's role-marked send again every 3 s while the listener answers 503, 41 sends over its 120 s bound and none after it, then stops, naming the 503 as a listener that cannot read its issuer or a listener build without the delivery lease still starting"
 
 # A send that did not run (kubectl's or curl's error) wrote nothing: up makes it again 3 s later
 # and goes on once it is answered, and stops once sends that do not run outlast the check's bound,

@@ -595,12 +595,12 @@ own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.liste
 project's sessions and messages, a private project's among them, to every caller the tailnet hosts
 forward.
 
-The component writes the pod count, one, and no input changes it. A second copy of a listener that
-carries cybermonklabs/legion#2404's delivery lease, which this release's does, stands by,
-delivering nothing, and takes the one durable `listener-<l.machineId>` over within seconds of the
-first copy's stop. A listener from before that change instead waits its bind deadline
-(`durableBindDeadline`, 135 seconds) for the durable the first copy holds, then exits, and is
-restarted over and over. The rolling update's surge is the one window where two copies exist:
+The component writes the pod count, one, and no input changes it. A second copy of a listener
+stands by, delivering nothing, and takes the one durable `listener-<l.machineId>` over within
+seconds of the first copy's stop (the delivery lease, `cmd/listener/README.md`). A listener build
+without the delivery lease, whose `/healthz` carries no `role`, instead waits 135 seconds to bind
+the durable the first copy holds, then exits, and is restarted over and over. The rolling update's
+surge is the one window where two copies exist:
 with `maxUnavailable: 0` and `maxSurge: 1` the old pod is sent SIGTERM only once the new pod is
 Ready (below), so the new pod stands by through the old pod's stop and takes the durable over
 once it ends.
@@ -692,8 +692,8 @@ Three probes read the pod's own loopback, two routes between them:
   `refilling`. `/v1` opens without waiting for the delivery lease, which the old pod holds until
   it stops, and the new pod then answers 200 as a standby (`"role": "standby"`) while it waits
   for the lease, so a standby is ready and the rolling update never waits for the lease. A
-  listener from before cybermonklabs/legion#2404 answers 200 (`"starting"`) from its first
-  answer, before its `/v1` opens, so its pod is Ready before it serves.
+  listener build without the delivery lease answers 200 (`"starting"`, with no `role`) from its
+  first answer, before its `/v1` opens, so its pod is Ready before it serves.
 
 The pod's preStop waits 5 seconds, the time its removal from the Service's endpoints takes to
 reach every node's proxy, so a connection a node still forwards is still answered. That wait and
@@ -5858,17 +5858,17 @@ its acknowledgement floor. While a session is away, a `connected_only` send is r
 
 Three clients ping the server every 1 s: the Legion daemon, on every connection its `Connect` opens
 (`packages/daemon/internal/natsauth/natsauth.go`, `detectSilentCuts`), and Dispatch's server and the
-session listener's stream connection, through `bus.WithSilentCutDetection`
+session listener's stream and delivery-lease connections, through `bus.WithSilentCutDetection`
 (`packages/envoy/internal/bus/nats.go`), which Dispatch sets in `serverBus`
 (`packages/envoy/cmd/dispatch/startup_message_bus.go`) and the listener in `listenerStreamOptions`
-(`packages/envoy/cmd/listener/main.go`). The TypeScript plugins ping every 10 s
-(`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
-the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
-ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, opened in the
-listener's `main.go`), session-consumer connection (`bus.ConnectSessionConsumers`, opened in
-`connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and delivery-lease
-connection (`bus.Dial`, opened in `openDeliveryLease`, the listener's `main.go`) and other Go
-clients keep nats.go's 2-minute default, so the server pings each of them when it is idle for a
+(`packages/envoy/cmd/listener/main.go`) and `dialLease` (`packages/envoy/cmd/listener/start_rule.go`).
+The TypeScript plugins ping every 10 s (`packages/envoy-client/src/nats-connection.ts`,
+`NATS_PING_INTERVAL_MS`). Each client PING sets the server's `lastIn`, so while these connections
+are up the server skips the 20 s PING. The 1 s ping is opt-in: the listener's role-lane connection
+(`bus.ConnectRoleLane`, opened in the listener's `role_lane.go`), session-consumer connection
+(`bus.ConnectSessionConsumers`, opened in `connectSessionDelivery`,
+`packages/envoy/cmd/listener/session_delivery.go`) and other Go clients keep nats.go's 2-minute
+default, so the server pings each of them when it is idle for a
 whole interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
 `packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
 `packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
@@ -6025,9 +6025,8 @@ It publishes to:
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
   of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
-  The listener of this release opens the bucket for its delivery lease alone; the hand-back marks
-  and the ledger are for the listener of dispatch://INFRA-6344, and the grant is shaped to the
-  calls of both:
+  The listener opens the bucket for its delivery lease alone, and the hand-back mark and ledger
+  keys are reserved; the grant holds these calls:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
@@ -6062,24 +6061,23 @@ It publishes to:
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
-  No listener of this release opens this bucket yet, unlike `envoy_listener`, which this
-  release's listener opens for its delivery lease; the listener of dispatch://INFRA-6344 will:
+  No listener opens this bucket yet, unlike `envoy_listener`; the grant reserves its calls for
+  every session's last-seen record:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
   - `$JS.API.STREAM.UPDATE.KV_envoy_last_seen`: the copy raise, the age raise, the keeper's raise
     and nats.go's update of a bucket another pod created first;
   - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
-    `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
-    write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after
-    the prefix, the session token.
+    `$KV.envoy_last_seen.seen.*`: every session's last-seen record, to be written when a session
+    registers (`Put`) and read for a lapsed session (`Get`), one token after the prefix, the
+    session token.
 
-  The keys are not scoped to the reading or writing machine because that listener will read them
-  across machines: a role claim names its holder session and no machine, so that listener will
-  answer a lapsed holder's `last_seen` out of that session's record on whichever machine is asked
-  about the role, not only on the one the holder registered through. So the grant gives no
-  machine keys of its own there: every listener user of the fleet may write and read all of it,
-  and can purge it or change its configuration as it can `envoy_listener`'s.
+  The keys are not scoped to the reading or writing machine: a role claim names its holder session
+  and no machine, so a lapsed holder's `last_seen` is to be read out of that session's record on
+  whichever machine is asked about the role, not only on the one the holder registered through.
+  So the grant gives no machine keys of its own there: every listener user of the fleet may write
+  and read all of it, and can purge it or change its configuration as it can `envoy_listener`'s.
   A hub's users gain these subjects only when envoy-infra renders their grant again.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection

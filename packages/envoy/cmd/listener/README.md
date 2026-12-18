@@ -434,26 +434,26 @@ During a roll two builds run for one machine id, and each must deliver what the 
 - **Fields a build does not know are kept.**
   Session registrations, interests, role claims and the lease record keep every JSON field they carry across every read-modify-write, and a known-session record (`session.KnownSession`) across every rewrite this listener makes of its copy of it.
 
-A build from before INFRA-557 binds the durable with `nats.Bind` and knows no lease.
+A listener build without the delivery lease, whose `/healthz` carries no `role`, binds the durable with `nats.Bind`.
 Run one beside this build only during a roll from the old build to this one:
 this build's lease holder, finding the durable push-bound when it took an absent record it need not settle (it had known no record and seen no bucket lost) or a released one carrying neither `stale_binding` nor `unsettled`, waits (`/healthz` 200 standby, `receive` `waiting for another
 subscriber's push binding to end`) and subscribes within a second of that binding's end.
 Past 135 s it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
 
-An unreleased record stays in the bucket for the bucket's `MaxAge`, 20 minutes, where an earlier build of this release kept it 10:
-after every pod of this build died hard, a pod starting within 20 minutes finds that record, takes it as an expired one and counts a push binding it finds as the dead holder's rather than a pre-lease build's - the window in which that reading holds is now twice as long.
+An unreleased record stays in the bucket for the bucket's `MaxAge`, 20 minutes:
+after every pod of this build died hard, a pod starting within 20 minutes finds that record, takes it as an expired one and counts a push binding it finds as the dead holder's rather than a pre-lease build's.
 A pod starting later finds no record and waits such a binding out as a pre-lease build's, as it always has.
 
-Rolling back to a build before this release works: that build corrects the durable's filter to its own list and binds once this build's pods have stopped.
-But a hard stop of this build's lease holder while a build from before the release is up and polling to bind can deliver messages twice:
+Rolling back to a build without the lease works: that build corrects the durable's filter to its own list and binds once this build's pods have stopped.
+But a hard stop of this build's lease holder while a build without the lease is up and polling to bind can deliver messages twice:
 the old build binds as soon as the dead holder's connection is gone, and the standby that takes the expired lease counts that binding as the dead holder's and receives beside it.
 A rollback that stops every pod of this build before starting the old one carries no such risk.
 
 ## Without the grant: no-lease mode
 
-The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it from this release).
+The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
 That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*` and `delivery.listener-<machine id>.*.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-It names the hand-back and ledger keys for the clean-hand-back marks and the delivery ledger of dispatch://INFRA-6344:
+The hand-back and ledger keys are reserved:
 this build writes and reads the lease key alone.
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach, and what every listener user of the fleet can still do to the whole bucket is in `packages/envoy/infra/README.md` ("Permission sets").
@@ -473,7 +473,7 @@ An edge listener (`ENVOY_EDGE_PROJECTS` set) always runs in this mode.
 Its grant (`natsgrant.Edge`) holds no call of `envoy_listener`, so it opens no lease connection, logs one INFO, `delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease`, and never tries the bucket again (`main.go`).
 `/healthz` says `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"` as above.
 Run one edge pod per machine id, since a second one has no lease to stand by under:
-a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice, as an edge listener of a build before this release can.
+a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice.
 So an edge Deployment runs one replica under the `Recreate` strategy.
 The relays of an edge listener acknowledge a frame they withhold (a GitHub event while no fresh repository answer stands, or a frame of no project the session's token lists, `edge_frames.go`), or give it back (`acknowledgeWithheld`, `giveBackWithheld`, `session_relay.go`).
 An edge listener holds no lease and runs one pod, so nothing fences that withhold:

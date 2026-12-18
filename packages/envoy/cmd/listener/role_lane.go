@@ -286,9 +286,9 @@ type roleLane struct {
 // whose grant predates it, whose messages handler takes. Every pod of this machine id, the lease
 // holder and each standby, is a member, and during a rolling deploy the task being replaced is one
 // too; NATS hands each role message to one member of a group, so no message is forwarded twice
-// whichever pods run, and opening the lane before the durable binds forwards none twice either.
-// Its connection opens by the start rule (openStartConnection), so the start waits here until it
-// does. It counts the lane's slow-consumer errors on met and watches them
+// whichever pods run, and opening the lane before the receive loop starts forwards none twice
+// either. Its connection opens by the start rule (openStartConnection), so the start waits here
+// until it does. It counts the lane's slow-consumer errors on met and watches them
 // (watchRoleLaneSlowConsumers) until the lane's drain.
 //
 // It is a connect of the listener's start (natsStart): behind a hub whose servers reload a new

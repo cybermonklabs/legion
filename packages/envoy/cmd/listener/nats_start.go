@@ -32,11 +32,11 @@ const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
 // client's (Phase 5, connectListener's tries of connectListenerBus), an owning client's or, on an
-// edge listener, the client bus.Connect returns, then the session-consumer connection's
-// (startSessionDelivery), an edge listener's relay sockets' and the role lane's (startRoleLane),
-// each on a connection of its own and each tried again by the start rule (cmd/listener/README.md,
-// "Start") but for a refusal of the credential that outlasts wait, which ends the start
-// (connectListener, openStartConnection). wait is the credential wait of the whole start, counted
+// edge listener, the client bus.Connect returns, then the delivery lease's own connection
+// (openDeliveryLease), the session-consumer connection's (startSessionDelivery), an edge
+// listener's relay sockets' and the role lane's (startRoleLane), each on a connection of its own
+// and each tried again by the start rule (start_rule.go) but for a refusal of the credential that
+// outlasts wait, which ends the start. wait is the credential wait of the whole start, counted
 // from began, the first connect's first try (options), and refusal the last refusal of the
 // credential a connect is waiting out: nil before the first refusal and from the moment that
 // connect gets in (admitted), whatever the step it belongs to does after. clock is the clock the
@@ -118,11 +118,11 @@ func (s *natsStart) refusedCredential(environment func(string) (string, bool)) [
 }
 
 // stepFailed writes the line that ends the start when a connect after the main client's met a
-// refusal of its credential that outlasted the start's wait (openStartConnection): the
-// session-consumer connection's (startSessionDelivery), an edge listener's relay sockets' or the
-// role lane's (startRoleLane). It is an ERROR of message on logger naming err and, when the start
-// met a refusal of its credential that no connect has got past since, the credential
-// (refusedCredential). The process then exits 1.
+// refusal of its credential that outlasted the start's wait: the delivery lease's connection
+// (openDeliveryLease), the session-consumer connection's (startSessionDelivery), an edge
+// listener's relay sockets' or the role lane's (startRoleLane, openStartConnection). It is an
+// ERROR of message on logger naming err and, when the start met a refusal of its credential that
+// no connect has got past since, the credential (refusedCredential). Its caller exits after it.
 func (s *natsStart) stepFailed(logger *logging.Logger, message string, err error, environment func(string) (string, bool)) {
 	logger.Error(message, append([]slog.Attr{slog.String("error", err.Error())}, s.refusedCredential(environment)...)...)
 }

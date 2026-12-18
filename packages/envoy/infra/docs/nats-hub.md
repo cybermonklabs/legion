@@ -520,7 +520,7 @@ The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermi
 which is for a machine's delivery lease, the hand-back marks of its stopping pods
 and its delivery ledger.
 The listener opens the bucket for its delivery lease alone;
-the hand-back marks and the ledger are for the listener of dispatch://INFRA-6344.
+the hand-back mark and ledger keys are reserved.
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks)
@@ -535,10 +535,10 @@ A listener elsewhere started with `ENVOY_MACHINE_ID=<h>` would share the hub lis
 
 The listener's user also holds a grant on the `envoy_last_seen` bucket,
 which is for every session's last-seen record, `seen.*`.
-No listener opens this bucket yet; the listener of dispatch://INFRA-6344 will, as it will the hand-back marks and the ledger.
+No listener opens this bucket yet: its grant is reserved, as the hand-back mark and ledger keys are.
 Each user may write and read every session's record there (`natsgrant.LastSeen`),
 because a role claim names its holder session and no machine,
-so that listener will read a record across machines.
+so a record is to be read across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
 and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
@@ -1902,11 +1902,11 @@ seconds of it.
 
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
 pod. One pod runs it, as its `machineId`, and no input changes that count.
-Two copies would contend for the one durable `listener-<machine id>`: with a listener from
-before cybermonklabs/legion#2404 the second waits 135 seconds for it (`cmd/listener/durable.go`,
-`durableBindDeadline`), then exits, and is restarted again and again. With one that carries that
-change's delivery lease, which this release's listener does, the second stands by and takes the
-durable over within seconds of the first pod's stop.
+Two copies share the one durable `listener-<machine id>`: the second stands by and
+takes the durable over within seconds of the first pod's stop (the delivery lease,
+`cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
+carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
+restarted again and again.
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
 
@@ -1995,8 +1995,8 @@ It answers 200 to the active pod and to a standby; and 503 while its NATS is dow
 pod out of the Service without restarting it.
 Only the first read gates: a later read of the copy, after a reconnect, keeps a pod that has been
 ready in the Service while `GET /v1/interests/` answers its own 503 `refilling`.
-A listener from before cybermonklabs/legion#2404 answers `/healthz` 200 `starting` from its first
-answer, before its `/v1` opens, so its pod is Ready before it serves.
+A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
+its first answer, before its `/v1` opens, so its pod is Ready before it serves.
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
 Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
 pod and its container.
