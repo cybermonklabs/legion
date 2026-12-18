@@ -4158,29 +4158,54 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   try {
     const page = await openWritable(context, document);
     await expectEarlierPage(page, named);
-    let listsReadAt = Date.now();
+    // When the page sent each read of its documents: a read is fresh for 30 s (`staleTime`), and
+    // the events make the page read again only a list that is stale by then.
+    const listReadsAt: number[] = [Date.now()];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
+        listReadsAt.push(Date.now());
+      }
+    });
+    const listsStale = () =>
+      page.waitForTimeout(Math.max(0, (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()));
+    // The close codes the server sent the page's document sockets, as the proxy relayed them.
+    const documentCloses = async () =>
+      (await socketsProxied())
+        .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
+        .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
     typist = typeSteadily(page, 10);
     const readsAfter: string[][] = [];
-    // Runs `change` once the page's lists are stale, then the events, and answers when `change`
-    // was answered. UNKNOWN where the page read no document list after the events.
+    // Runs `change` once the page's lists are stale, then, once a read the change itself made the
+    // page send is stale too, the events, and answers when `change` was answered. UNKNOWN where
+    // the page read no document list after the events.
     const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
-      await page.waitForTimeout(Math.max(0, listsReadAt + 31_000 - Date.now()));
+      await listsStale();
       await change();
       const changedAt = Date.now();
+      await page.waitForTimeout(2_000);
+      expect(
+        (await documentCloses()).filter((code) => code === 4409 || code === 4410),
+        "no 4409 and no 4410 close"
+      ).toEqual([]);
+      await listsStale();
       const mark = (await proxiedRequests()).length;
+      const eventsAt = Date.now();
       await onlineAndFocused(page);
-      let reads: ProxiedRequest[] = [];
-      for (const end = Date.now() + 20_000; Date.now() < end; await sleep(250)) {
-        reads = (await proxiedRequests()).slice(mark).filter((r) => r.method === "GET");
-        if (reads.some((read) => listRead.test(read.path))) break;
+      for (const end = Date.now() + 45_000; Date.now() < end; await sleep(250)) {
+        if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
       }
-      readsAfter.push(reads.map((read) => read.path));
+      readsAfter.push(
+        (await proxiedRequests())
+          .slice(mark)
+          .filter((read) => read.method === "GET")
+          .map((read) => read.path)
+      );
       skipFor(
-        reads.some((read) => listRead.test(read.path))
+        (listReadsAt.at(-1) ?? 0) >= eventsAt
           ? undefined
           : `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`
       );
-      listsReadAt = Date.now();
       return changedAt;
     };
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
@@ -4190,9 +4215,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     typist = undefined;
     await expectEarlierPage(page, named);
 
-    const closes = (await socketsProxied())
-      .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
-      .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
+    const closes = await documentCloses();
     const rows = await storedRows(page, document.id);
     const { doc: stored } = await readStored(document.id);
     const kept = new Y.Doc();
