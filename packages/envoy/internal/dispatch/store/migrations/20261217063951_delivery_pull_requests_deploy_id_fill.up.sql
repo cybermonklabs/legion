@@ -11,6 +11,16 @@
 -- writes one row for each attributed pull request of the delivery population, thousands of rows,
 -- not millions (20261215043907's header), and each write's change trigger logs nothing, since it
 -- ignores deploy_id. Rollback is an image rollback; the release before never reads the column.
+--
+-- The update locks the rows it writes in heap order, and the delivery pass's stored-attribution
+-- write locks them in key order (delivery.lockWrittenDeliveryRows), so the two can wait on
+-- each other. Postgres checks a session for a deadlock deadlock_timeout (1 s by default) after it
+-- starts to wait, inside the runner's five-second bound, and a migration that fails with a deadlock
+-- (40P01) is not run again. Half a second, shorter than deadlock_timeout, makes this update give up
+-- first with a lock timeout (55P03), applying nothing, which the runner runs again after a pause
+-- (pgmigrate.Locking.RetryLockTimeouts), as 0066 does.
+set local lock_timeout = '500ms';
+
 update delivery_pull_requests p set deploy_id = a.deploy_id
 from pull_request_deploys a
 where a.repo = lower(p.repo) and a.number = p.number and p.deploy_id is distinct from a.deploy_id;

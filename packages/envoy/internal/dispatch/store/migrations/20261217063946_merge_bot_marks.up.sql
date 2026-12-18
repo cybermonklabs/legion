@@ -19,11 +19,14 @@
 --
 -- The rows the four tables hold are copied here. This release still writes each of them beside
 -- its row here, in the same statement, so the release before, which reads them, reads current
--- rows while this one rolls; the release after this one stops, and a later one drops them. A write
--- the release before makes to one of them while this release rolls is not copied: a claim only
--- paces a step, and a judgement is allocated and recorded inside the window's lease, so no later
--- judgement is lower than one the bot accepted. The four tables hold a row only for a repository
--- whose bot mode is not off.
+-- rows while this one rolls; the release after this one stops, and a later one drops them. A claim
+-- the release before writes to one of them while this release rolls is not copied: a claim only
+-- paces a step. A judgement is allocated under the window's lease but recorded in the bot's own
+-- loop, which a bot of each release keeps running for an hour after its last pass, so the release
+-- before can accept one there while this release rolls. It is not copied either, but this
+-- release's RecordGroup and LatestJudgement take the greater of it and the mark, so no judgement is
+-- lowered. The four tables hold a row only for a repository whose bot mode is not off, and every
+-- production repository's mode is off.
 --
 -- A new table, and reads of four tables of a row a repository; the release before neither reads
 -- nor writes this one. Rollback is an image rollback.

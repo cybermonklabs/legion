@@ -117,8 +117,10 @@ func dayBounds(day time.Time) (start, end time.Time) {
 // without inserting a row. Rechecks of the current judgement remain eligible.
 // The marker is the repository's judgement row of merge_bot_marks; every write
 // of it is copied to merge_bot_judgements in the same transaction, which the
-// release before this one locks and reads, and that copy is locked after the
-// mark, so two writers of either release never wait on each other in a cycle.
+// release before this one locks, reads and writes alone, and that copy is
+// locked after the mark, so two writers of either release never wait on each
+// other in a cycle. A judgement the release before accepted there while this
+// one rolls counts as accepted, so none is lowered.
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
@@ -140,6 +142,11 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		on conflict (repo) do nothing`, g.Repo, latest); err != nil {
 		return false, err
 	}
+	var kept int64
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&kept); err != nil {
+		return false, err
+	}
+	latest = max(latest, kept)
 	if latest > g.Judgement {
 		return false, nil
 	}
