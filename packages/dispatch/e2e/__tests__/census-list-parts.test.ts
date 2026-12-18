@@ -5518,14 +5518,14 @@ const fieldWordsCases: {
         "a status member outside the views drawing an exported const object's words field in the status mark passes",
         "export const probeH = { w: statusText };",
         "",
-        "<StatusPill>{probeH.w(issue.status)}</StatusPill>",
+        "<StatusPill status={issue.status}>{probeH.w(issue.status)}</StatusPill>",
         undefined,
       ],
     ] as const
   ).map(([name, module, destructure, drawing, hit]) => ({
     name,
     file: "features/refs/RefPreview.tsx",
-    head: "<StatusPill>{statusText(issue.status)}</StatusPill>",
+    head: "<StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>",
     drawing,
     binding: `import { probeH } from "./probe-words";${destructure}`,
     modules: {
