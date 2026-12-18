@@ -794,45 +794,47 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 				"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4",
 			}},
 	} {
-		f := newBunFixture(t)
-		f.m.BaseSHA, f.m.HeadSHA = base, head
-		results := []bepResult{executed(contractsLabel, contractsConfig, contractsXML)}
-		for _, label := range c.unbound {
-			name := strings.SplitN(label, ":", 2)[1]
-			results = append(results, executed(label, contractsConfig, "testlogs/.github/scripts/"+name+"/test.xml"))
-		}
-		f.current("base-leg", "base", base, 1, contractsJUnit, []string{"ordinary"}, results...)
-		s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, results...)
-		if c.fresh != "" {
-			f.rewrite(s, "fresh/"+contractsXML, c.fresh)
-		}
-		if c.late {
-			for attempt, jobs := range f.files.jobs {
-				for i := range jobs {
-					jobs[i].StartedAt, jobs[i].CompletedAt = legStart.Add(time.Minute), legStart.Add(time.Hour)
+		t.Run(c.name, func(t *testing.T) {
+			f := newBunFixture(t)
+			f.m.BaseSHA, f.m.HeadSHA = base, head
+			results := []bepResult{executed(contractsLabel, contractsConfig, contractsXML)}
+			for _, label := range c.unbound {
+				name := strings.SplitN(label, ":", 2)[1]
+				results = append(results, executed(label, contractsConfig, "testlogs/.github/scripts/"+name+"/test.xml"))
+			}
+			f.current("base-leg", "base", base, 1, contractsJUnit, []string{"ordinary"}, results...)
+			s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, results...)
+			if c.fresh != "" {
+				f.rewrite(s, "fresh/"+contractsXML, c.fresh)
+			}
+			if c.late {
+				for attempt, jobs := range f.files.jobs {
+					for i := range jobs {
+						jobs[i].StartedAt, jobs[i].CompletedAt = legStart.Add(time.Minute), legStart.Add(time.Hour)
+					}
+					f.files.jobs[attempt] = jobs
 				}
-				f.files.jobs[attempt] = jobs
 			}
-		}
-		src, err := newSourceRepo(context.Background(), f.dir, repo, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		output := filepath.Join(f.dir, "output")
-		if err := os.MkdirAll(output, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		status, err := runKeptBun(context.Background(), f.m, f.files, src, filepath.Join(f.dir, "work"), output, &invocation{output: output})
-		report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
-		var got []string
-		for _, line := range strings.Split(strings.TrimSpace(string(report)), "\n") {
-			if !strings.HasPrefix(line, "REPORT ") && !strings.HasPrefix(line, "UNSUPPORTED ") {
-				got = append(got, line)
+			src, err := newSourceRepo(context.Background(), f.dir, repo, false)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err != nil || status != c.status || !slices.Equal(got, c.want) {
-			t.Errorf("%s: status %d, err %v, report.txt:\n%s\nwant exit %d and the rows\n%s", c.name, status, err, report, c.status, strings.Join(c.want, "\n"))
-		}
+			output := filepath.Join(f.dir, "output")
+			if err := os.MkdirAll(output, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			status, err := runKeptBun(context.Background(), f.m, f.files, src, filepath.Join(f.dir, "work"), output, &invocation{output: output})
+			report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
+			var got []string
+			for _, line := range strings.Split(strings.TrimSpace(string(report)), "\n") {
+				if !strings.HasPrefix(line, "REPORT ") && !strings.HasPrefix(line, "UNSUPPORTED ") {
+					got = append(got, line)
+				}
+			}
+			if err != nil || status != c.status || !slices.Equal(got, c.want) {
+				t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit %d and the rows\n%s", status, err, report, c.status, strings.Join(c.want, "\n"))
+			}
+		})
 	}
 }
 
