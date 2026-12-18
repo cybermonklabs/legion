@@ -446,24 +446,48 @@ func TestBiomeTreeHoldsOnlyTheSelectedFiles(t *testing.T) {
 // version the root bun.lock pins.
 type biomeReal struct{ script, typescript, pin string }
 
-// biomeInstalled is biomeReal. A test of the real tools skips where node_modules holds no Biome or
-// no TypeScript, as in Bazel's sandbox, whose data holds the policy and the lockfile but no
-// node_modules.
+// biomeRealPrefix begins the name of every test of the real Biome and TypeScript, which Bazel's
+// tools_biome_test runs and tools_test skips (tools/quality/internal/tools/BUILD.bazel).
+const biomeRealPrefix = "TestBiomeReal"
+
+// biomeInstalled is biomeReal, read from the node_modules and bun.lock of LEGION_TEST_CHECKOUT,
+// the tree into which tools_biome_test's bun_checkout publishes the workspace's install, else of
+// the repository this package is in. Only a test named biomeRealPrefix... may call it, so no test
+// of the real tools falls outside that target. Where bun, Biome or TypeScript is missing, the test
+// fails under QUALITY_REQUIRE_TOOLS=1, which tools_biome_test sets, and skips elsewhere.
 func biomeInstalled(t *testing.T) biomeReal {
 	t.Helper()
-	modules, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "node_modules"))
+	if !strings.HasPrefix(t.Name(), biomeRealPrefix) {
+		t.Fatalf("%s runs the real Biome and TypeScript: name it %s..., which tools_biome_test runs", t.Name(), biomeRealPrefix)
+	}
+	missing := func(what string) {
+		t.Helper()
+		if os.Getenv("QUALITY_REQUIRE_TOOLS") == "1" {
+			t.Fatalf("QUALITY_REQUIRE_TOOLS=1 and %s", what)
+		}
+		t.Skipf("%s: `bun install` at the repository's root installs Biome and TypeScript", what)
+	}
+	root := os.Getenv("LEGION_TEST_CHECKOUT")
+	if root == "" {
+		root = filepath.Join("..", "..", "..", "..")
+	}
+	root, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !onPath("bun") {
+		missing("bun is not on PATH")
+	}
+	modules := filepath.Join(root, "node_modules")
 	r := biomeReal{script: filepath.Join(modules, "@biomejs", "biome", "bin", "biome"), typescript: filepath.Join(modules, "typescript")}
 	for _, p := range []string{r.script, filepath.Join(r.typescript, "package.json")} {
 		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-			t.Skipf("node_modules holds no %s: `bun install` at the repository's root installs it", p)
+			missing("node_modules holds no " + p)
 		} else if err != nil {
 			t.Fatal(err)
 		}
 	}
-	lock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
+	lock, err := os.ReadFile(filepath.Join(root, "bun.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,11 +597,11 @@ const (
 	biomeParametersAdded = "(items: number[], flag: boolean, unused = false)"
 )
 
-// TestBiomeRepositoryPolicyFindsEachRule runs the real tools with the repository's policy over
+// TestBiomeRealRepositoryPolicyFindsEachRule runs the real tools with the repository's policy over
 // biomeFixture: each rule fires where findings.stdout says, each function's finding is anchored by
 // its qualified identity, and the test files' functions are allowed, so the override's globs match
 // them.
-func TestBiomeRepositoryPolicyFindsEachRule(t *testing.T) {
+func TestBiomeRealRepositoryPolicyFindsEachRule(t *testing.T) {
 	r := biomeInstalled(t)
 	files := biomeFixture()
 	res := biomeRun(t, r, "head", files)
@@ -589,13 +613,13 @@ func TestBiomeRepositoryPolicyFindsEachRule(t *testing.T) {
 	}
 }
 
-// TestBiomeTestFileOverrideCoversEveryExtension runs the real tools with the repository's policy
+// TestBiomeRealTestFileOverrideCoversEveryExtension runs the real tools with the repository's policy
 // over a too-complex, too-long function in a file of each TypeScript and JavaScript extension of
 // the census, as a test file named .test.<ext>, .spec.<ext> and .e2e.<ext>, as a file under a
 // test/, tests/, __tests__/ or e2e/ directory, and as a file that is neither: each test file has no
 // finding of the two rules, and each other file has both, the control that shows the source draws
 // them. A directory whose name only holds "test" (src/contest) is no test directory.
-func TestBiomeTestFileOverrideCoversEveryExtension(t *testing.T) {
+func TestBiomeRealTestFileOverrideCoversEveryExtension(t *testing.T) {
 	r := biomeInstalled(t)
 	// Plain JavaScript with no export statement, which every extension parses: CommonJS reads no
 	// export, and JavaScript no type annotation.
@@ -627,11 +651,11 @@ func TestBiomeTestFileOverrideCoversEveryExtension(t *testing.T) {
 	}
 }
 
-// TestBiomeFunctionKeepsItsIdentityAcrossASignatureChange: adding a parameter to each of five kinds
+// TestBiomeRealFunctionKeepsItsIdentityAcrossASignatureChange: adding a parameter to each of five kinds
 // of function, all too complex and too long, keeps each finding of both rules. The control keys
 // the same findings by each function's first line, as the report keys a finding with no anchor:
 // every one of them is then new and fixed.
-func TestBiomeFunctionKeepsItsIdentityAcrossASignatureChange(t *testing.T) {
+func TestBiomeRealFunctionKeepsItsIdentityAcrossASignatureChange(t *testing.T) {
 	r := biomeInstalled(t)
 	base, head := biomeShapes(biomeParameters, false), biomeShapes(biomeParametersAdded, false)
 	delta, before, after := biomeCompare(t, r, base, head)
@@ -650,10 +674,10 @@ func TestBiomeFunctionKeepsItsIdentityAcrossASignatureChange(t *testing.T) {
 	}
 }
 
-// TestBiomeGrowingFunctionKeepsItsIdentity: a function that grows longer and more complex keeps its
+// TestBiomeRealGrowingFunctionKeepsItsIdentity: a function that grows longer and more complex keeps its
 // findings, whose messages state the measures. The control is the same findings not Measured, whose
 // changed numbers make each new and fixed.
-func TestBiomeGrowingFunctionKeepsItsIdentity(t *testing.T) {
+func TestBiomeRealGrowingFunctionKeepsItsIdentity(t *testing.T) {
 	r := biomeInstalled(t)
 	delta, before, after := biomeCompare(t, r, biomeShapes(biomeParameters, false), biomeShapes(biomeParameters, true))
 	if got := biomeCounts(delta); got != [3]int{0, 0, 10} {
@@ -671,10 +695,10 @@ func TestBiomeGrowingFunctionKeepsItsIdentity(t *testing.T) {
 	}
 }
 
-// TestBiomeMethodsOfOneNameInTwoClassesDoNotMerge: fixing A.run while B.run grows too complex and
+// TestBiomeRealMethodsOfOneNameInTwoClassesDoNotMerge: fixing A.run while B.run grows too complex and
 // too long is one new and one fixed finding of each rule. The control keys them by the method's
 // name alone, under which the change hides.
-func TestBiomeMethodsOfOneNameInTwoClassesDoNotMerge(t *testing.T) {
+func TestBiomeRealMethodsOfOneNameInTwoClassesDoNotMerge(t *testing.T) {
 	r := biomeInstalled(t)
 	classes := func(aHeavy bool) map[string]string {
 		method := func(heavy bool) string {
@@ -695,11 +719,11 @@ func TestBiomeMethodsOfOneNameInTwoClassesDoNotMerge(t *testing.T) {
 	}
 }
 
-// TestBiomeFunctionsWhoseNamesDifferInADigitDoNotMerge: fixing serve1 while serve2 grows too
+// TestBiomeRealFunctionsWhoseNamesDifferInADigitDoNotMerge: fixing serve1 while serve2 grows too
 // complex and too long is one new and one fixed finding of each rule, though the digits of their
 // messages do not count. The control reads the anchors' digits as the messages' are read, which
 // hides the change.
-func TestBiomeFunctionsWhoseNamesDifferInADigitDoNotMerge(t *testing.T) {
+func TestBiomeRealFunctionsWhoseNamesDifferInADigitDoNotMerge(t *testing.T) {
 	r := biomeInstalled(t)
 	serves := func(firstHeavy bool) map[string]string {
 		serve := func(name string, heavy bool) string {
@@ -720,40 +744,102 @@ func TestBiomeFunctionsWhoseNamesDifferInADigitDoNotMerge(t *testing.T) {
 	}
 }
 
-// TestBiomeFunctionsOfOneIdentityAreNumbered: three callbacks of items.map in one function share
-// an identity, so each takes its place among all three, flagged or not: the two flagged ones are #2
-// and #3, after the one-line callback. The control drops the numbers, which leaves the two flagged
-// callbacks' findings of each rule one key.
-func TestBiomeFunctionsOfOneIdentityAreNumbered(t *testing.T) {
+// TestBiomeRealCallbacksOfOneIdentityCountAsAMultiset: callbacks of items.map in one function share
+// an identity. Adding a clean callback of that identity before or after the flagged one keeps the
+// base's findings, and adding a second flagged one is new, once for each rule. The control keys
+// the same findings by the callback's place among its siblings, as an ordinal would, under which
+// the clean callback added before it makes the base's findings new and fixed.
+func TestBiomeRealCallbacksOfOneIdentityCountAsAMultiset(t *testing.T) {
 	r := biomeInstalled(t)
-	source := "export function process(items: number[], flag: boolean): void {\n  items.map(() => 1);\n" +
-		biomeHeavy("  ", "items.map((): number =>", ");", false) + biomeHeavy("  ", "items.map((): number =>", ");", false) + "}\n"
-	var callbacks []diag.Finding
-	for _, f := range biomeRun(t, r, "head", map[string]string{"src/a.ts": source}).Findings {
-		if strings.HasPrefix(f.Anchor, "process.items.map") {
-			callbacks = append(callbacks, f)
+	heavy := biomeHeavy("  ", "items.map((): number =>", ");", false)
+	process := func(body string) map[string]string {
+		return map[string]string{"src/a.ts": "export function process(items: number[], flag: boolean): void {\n" + body + "}\n"}
+	}
+	const clean = "  items.map(() => 1);\n"
+	base := process(heavy)
+	for _, c := range []struct {
+		name string
+		head map[string]string
+		new  int
+	}{
+		{"a clean callback before", process(clean + heavy), 0},
+		{"a clean callback after", process(heavy + clean), 0},
+		{"a second flagged callback", process(heavy + heavy), 2},
+	} {
+		delta, _, after := biomeCompare(t, r, base, c.head)
+		callbacks := 0
+		for _, f := range after {
+			if f.Anchor == "process.items.map" {
+				callbacks++
+			}
+		}
+		if want := 2 + c.new; callbacks != want {
+			t.Errorf("%s: %d findings anchored process.items.map, want %d: %+v", c.name, callbacks, want, after)
+		}
+		if got := biomeCounts(delta); got[0] != c.new || got[1] != 0 {
+			t.Errorf("%s: new, fixed, unchanged = %v, want %d new and none fixed: %+v", c.name, got, c.new, delta)
 		}
 	}
-	if got, want := biomeAnchors(callbacks), []string{"process.items.map#2", "process.items.map#2", "process.items.map#3", "process.items.map#3"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("callback anchors %q, want %q", got, want)
-	}
-	keys := func(findings []diag.Finding) int {
-		distinct := map[string]bool{}
-		for _, f := range findings {
-			distinct[f.Key()] = true
-		}
-		return len(distinct)
-	}
-	unnumbered := func(f diag.Finding) string { a, _, _ := strings.Cut(f.Anchor, "#"); return a }
-	if got, control := keys(callbacks), keys(biomeRekeyed(callbacks, unnumbered)); got != 4 || control != 2 {
-		t.Fatalf("distinct keys %d, %d with the numbers dropped; want 4 and 2", got, control)
+	// The control: an anchor that holds the callback's place among its siblings (its line, which a
+	// callback added before it moves) makes the clean callback added before it change every key.
+	_, before, after := biomeCompare(t, r, base, process(clean+heavy))
+	placed := func(f diag.Finding) string { return fmt.Sprintf("%s@%d", f.Anchor, f.Line) }
+	if got := biomeCounts(diag.Compare(biomeRekeyed(before, placed), biomeRekeyed(after, placed), nil)); got[0] == 0 || got[1] == 0 {
+		t.Fatalf("new, fixed, unchanged = %v keyed by place; want the callback's findings new and fixed", got)
 	}
 }
 
-// TestBiomeIdentityCountsCharactersAsBiomeDoes: Biome counts a column in characters, and TypeScript
+// TestBiomeRealCallbackOfABoundCallTakesTheBinding: a function passed to a call whose result is
+// bound, as React's useCallback is, takes the binding's name, not the callee's, which every such
+// callback of the function would share; another bound callback added before it keeps its findings.
+func TestBiomeRealCallbackOfABoundCallTakesTheBinding(t *testing.T) {
+	r := biomeInstalled(t)
+	panel := func(body string) map[string]string {
+		return map[string]string{"src/a.ts": "declare function useCallback<T>(f: T, deps: unknown[]): T;\n" +
+			"export function Panel(items: number[], flag: boolean): void {\n" + body + "}\n"}
+	}
+	save := biomeHeavy("  ", "const onSave = useCallback((): number =>", ", []);", false)
+	delta, _, after := biomeCompare(t, r, panel(save), panel("  const onLoad = useCallback(() => 1, []);\n"+save))
+	var anchors []string
+	for _, f := range after {
+		if f.Rule == biomeCognitiveComplexity || f.Rule == biomeLinesPerFunction {
+			anchors = append(anchors, f.Anchor)
+		}
+	}
+	if !slices.Contains(anchors, "Panel.onSave") || slices.Contains(anchors, "Panel.useCallback") {
+		t.Fatalf("function anchors %q, want Panel.onSave and no Panel.useCallback", anchors)
+	}
+	if got := biomeCounts(delta); got[0] != 0 || got[1] != 0 {
+		t.Fatalf("new, fixed, unchanged = %v, want no new and no fixed: %+v", got, delta)
+	}
+}
+
+// TestBiomeRealOneLineHookAddedAboveALongOneIsNoNewFinding: a component whose useEffect callback is
+// too long and too complex gains a one-line useEffect above it. Both callbacks are
+// Panel.useEffect, which no ordinal splits, so the long one's findings stay unchanged; with the
+// file-order ordinal of the earlier anchors (Panel.useEffect#2 at the head), they were new.
+func TestBiomeRealOneLineHookAddedAboveALongOneIsNoNewFinding(t *testing.T) {
+	r := biomeInstalled(t)
+	panel := func(body string) map[string]string {
+		return map[string]string{"src/panel.ts": "declare function useEffect(f: () => unknown): void;\n" +
+			"export function Panel(items: number[], flag: boolean): void {\n" + body + "}\n"}
+	}
+	long := biomeHeavy("  ", "useEffect((): number =>", ");", false)
+	delta, _, after := biomeCompare(t, r, panel(long), panel("  useEffect(() => 0);\n"+long))
+	if got := biomeCounts(delta); got[0] != 0 || got[1] != 0 || got[2] == 0 {
+		t.Fatalf("new, fixed, unchanged = %v, want only unchanged findings: %+v", got, delta)
+	}
+	for _, f := range after {
+		if (f.Rule == biomeCognitiveComplexity || f.Rule == biomeLinesPerFunction) && strings.Contains(f.Anchor, "useEffect") && f.Anchor != "Panel.useEffect" {
+			t.Fatalf("anchor %q, want Panel.useEffect", f.Anchor)
+		}
+	}
+}
+
+// TestBiomeRealIdentityCountsCharactersAsBiomeDoes: Biome counts a column in characters, and TypeScript
 // an offset in UTF-16 units, which differ after a character outside the Basic Multilingual Plane.
 // A function after two such characters on its line is still found, for both rules.
-func TestBiomeIdentityCountsCharactersAsBiomeDoes(t *testing.T) {
+func TestBiomeRealIdentityCountsCharactersAsBiomeDoes(t *testing.T) {
 	r := biomeInstalled(t)
 	source := biomeHeavy("", `const wide = "😀😀"; function after`+biomeParameters+": number", "", false)
 	if got, want := biomeAnchors(biomeRun(t, r, "head", map[string]string{"src/a.ts": source}).Findings), []string{"after", "after"}; !reflect.DeepEqual(got, want) {
@@ -761,9 +847,9 @@ func TestBiomeIdentityCountsCharactersAsBiomeDoes(t *testing.T) {
 	}
 }
 
-// TestBiomeIdentityWithNoFunctionIsUnreadable: a finding of a function rule placed where no
+// TestBiomeRealIdentityWithNoFunctionIsUnreadable: a finding of a function rule placed where no
 // function is, or a script that cannot run, names the finding's path and line.
-func TestBiomeIdentityWithNoFunctionIsUnreadable(t *testing.T) {
+func TestBiomeRealIdentityWithNoFunctionIsUnreadable(t *testing.T) {
 	r := biomeInstalled(t)
 	root := biomeWrite(t, map[string]string{"src/a.ts": "export const a = 1;\nexport function f() {\n  return a;\n}\n"})
 	findings := []diag.Finding{{Tool: census.Biome, Rule: biomeLinesPerFunction, Path: "src/a.ts", Line: 1, Message: "m", Measured: true}}

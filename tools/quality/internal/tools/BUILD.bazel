@@ -55,9 +55,10 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
+    # tools_docker_test and tools_biome_test below run the tests skipped here.
     args = [
         "-test.skip",
-        anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
+        anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]) + "|^TestBiomeReal",
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//:.biome-quality.json",  # keep
@@ -104,6 +105,29 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The tests of the real Biome and TypeScript (TestBiomeReal..., biome_test.go's biomeInstalled):
+# in the sandbox, with no network, over the workspace's install that bun_checkout publishes into the
+# source tree (LEGION_TEST_CHECKOUT), with the declared bun on PATH. QUALITY_REQUIRE_TOOLS=1 fails a
+# test that finds bun, Biome or TypeScript missing, where tools_test above skips it. A change to the
+# adapter, the policy or the install's Biome or TypeScript reruns them. -test.v names each test
+# that ran in the target's log.
+# keep
+go_test_part(
+    name = "tools_biome_test",
+    of = "tools_test",
+    args = [
+        "-test.run",
+        "^TestBiomeReal",
+        "-test.v",
+    ],
+    env = {"QUALITY_REQUIRE_TOOLS": "1"},
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
     ],
 )
 

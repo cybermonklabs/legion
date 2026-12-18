@@ -35,9 +35,14 @@ type biomeSpot struct {
 // is bound to, else "(class)"), a namespace, an enclosing function, an object literal named by
 // what it is bound to. Its own name is its name ("constructor", "get x" and "set x" for those),
 // else the name of what it is bound to: a variable, a property, a class field, an assignment's
-// target, a default export; else, as a call's argument, the callee with the call's first argument
-// where that is a string literal (register("/a")); else "(anonymous)". Two functions of a file
-// with one identity take "#1", "#2"... in file order among all functions of that identity.
+// target, a default export; else, as a call's argument, the name of what the call is bound to
+// (const onSave = useCallback(...) is onSave), else the callee with the call's first argument where
+// that is a string literal (register("/a")); else "(anonymous)". Two functions of a file with
+// one identity, such as two callbacks of items.map in one function, share it: no ordinal tells them
+// apart, since an ordinal moves when a function of that identity is added before them, which would
+// turn a finding the base has into a new one. The comparison counts findings of one key as a
+// multiset, so a further flagged function of that identity is still new; a change that fixes one
+// such function and makes another of the same identity too long or too complex reads as unchanged.
 const biomeIdentityScript = `"use strict";
 const fs = require("fs");
 const path = require("path");
@@ -128,6 +133,10 @@ function bound(node) {
     return parent.parent.name.getText();
   }
   if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments && parent.arguments.includes(child)) {
+    // A call that is itself bound names the function passed to it: const onSave =
+    // useCallback(...) is onSave. Else the callee does, with a string first argument.
+    const owner = bound(parent);
+    if (owner) return owner;
     const callee = accessName(parent.expression);
     const first = parent.arguments[0];
     return first !== child && ts.isStringLiteralLike(first) ? callee + "(" + JSON.stringify(first.text) + ")" : callee;
@@ -199,15 +208,6 @@ for (const file of Object.keys(places)) {
   };
   visit(source);
   const names = functions.map(identity);
-  const total = new Map();
-  for (const name of names) total.set(name, (total.get(name) || 0) + 1);
-  const seen = new Map();
-  const numbered = names.map((name) => {
-    if (total.get(name) === 1) return name;
-    const n = (seen.get(name) || 0) + 1;
-    seen.set(name, n);
-    return name + "#" + n;
-  });
   const answer = {};
   for (const [line, column] of places[file]) {
     const offset = offsetOf(text, line, column);
@@ -215,7 +215,7 @@ for (const file of Object.keys(places)) {
     if (offset >= 0) {
       // Functions are in file order, so the last that holds the offset is the innermost.
       functions.forEach((fn, i) => {
-        if (fn.getStart(source) <= offset && offset < fn.end) found = numbered[i];
+        if (fn.getStart(source) <= offset && offset < fn.end) found = names[i];
       });
     }
     answer[line + ":" + column] = found;
