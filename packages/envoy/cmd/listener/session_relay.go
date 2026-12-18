@@ -55,6 +55,13 @@ const (
 	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
 	// edge withheld because no fresh repository answer could say they were the session's.
 	relayGapRepositoryWithheld = "repository_withheld"
+	// relayHeaderWithheld is "true" on an edge relay socket's done answer for a frame it withheld
+	// from its session (relaySocket.withhold): the relay acknowledges the frame and sends it no
+	// receipt, since the session never received it (settleOwedReceipt). The answer stays the word
+	// done, which a relay of an earlier release acknowledges as it always has; a relay socket of an
+	// earlier release sets no header, so during a roll a frame such a socket withholds still sends
+	// its receipt.
+	relayHeaderWithheld = "Envoy-Relay-Withheld"
 )
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word, beside the
@@ -3004,7 +3011,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		if owesReceipt = frame.receipt.ID != ""; owesReceipt {
+		// A done for a frame an edge's relay socket withheld from its session acknowledges the
+		// frame with no receipt: the session never received it (relayHeaderWithheld).
+		if owesReceipt = frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"; owesReceipt {
 			// Counted here for the same reason: a stop waits for the receipt's send.
 			m.lines.Add()
 		}

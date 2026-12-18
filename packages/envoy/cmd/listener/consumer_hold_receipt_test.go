@@ -108,7 +108,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		rig.take(t)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, 2)
-		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
+		if sent := append(sentTo(t, rig.harness.client, receiptDaemon), reportsOn(t, rig.harness.client, receiptReports)...); len(sent) != 0 {
 			t.Fatalf("the hold sent the daemon %+v, want nothing: the relay sends the receipt at the session's done", sent)
 		}
 		rig.requireNoWake(t)
@@ -139,7 +139,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		awaitAcked(t, rig.consumers, holder, rig.seq)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, 2)
-		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
+		if sent := append(sentTo(t, rig.harness.client, receiptDaemon), reportsOn(t, rig.harness.client, receiptReports)...); len(sent) != 0 {
 			t.Fatalf("the daemon holds %+v for a frame the holder's session never received, want nothing", sent)
 		}
 		if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 1 {

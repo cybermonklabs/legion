@@ -28,6 +28,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -2466,12 +2467,13 @@ const (
 // it, and when Envoy kept it and dropped it, in UTC. It ends with the message's key
 // (keptCopyKey) and tells the sender to send the message again as a new message under a new key:
 // a send under the same key is the same request, which Envoy can answer as it answered the first
-// one without sending the message to any session. source_dedupe_key carries that key too, so the
-// sender maps the letter to the message it published without reading the text, for a copy whose
-// sender asked for receipts (bus.Keep.Receipts, a Legion daemon's role publish under its own
-// session, daemonSendsAsItself) alone: a Legion daemon's notice core maps the letter onto its notice
-// by that key, and a sender that only named a daemon's session and an outbox key, which any
-// caller of the publish route can name, must not have its letter read as the daemon's.
+// one without sending the message to any session. A copy whose sender asked for receipts
+// (bus.Keep.Receipts, a Legion daemon's role publish under its own session, daemonSendsAsItself)
+// has its letter stored on the daemon's report subject (daemonReports, bus.LegionReportSubject) in
+// place of the sender's agent subject, with source_dedupe_key carrying that key, so the daemon's
+// notice core maps the letter onto its notice by a field, on a subject no edge or session
+// credential publishes. Every other sender's letter stays on its agent subject and carries no key,
+// so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
 	senderKey := keptCopyKey(item, stored.MsgID, role)
@@ -2495,10 +2497,23 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		Payload:        text,
 		TraceID:        id.New(),
 	}
-	if stored.Keep.Receipts {
-		letter.SourceDedupeKey = senderKey
+	if topic, ok := daemonReports(item, stored.Keep); ok {
+		letter.Topic, letter.SourceDedupeKey = topic, senderKey
 	}
 	return letter, key
+}
+
+// daemonReports is the report subject of the Legion daemon that sent item, a message whose keep
+// asks for receipts (keep.Receipts): bus.LegionReportSubject of the project its session names,
+// legion-daemon:<project> (ciphertoken.LegionDaemonSessionPrefix). It answers false for a message
+// whose keep asks for none, and for one whose sender is no daemon's session, which the publish route
+// never marks (daemonSendsAsItself): its reports, where it has any, stay on its agent subject.
+func daemonReports(item contracts.Envelope, keep bus.Keep) (string, bool) {
+	project, daemon := strings.CutPrefix(item.SourceSession, ciphertoken.LegionDaemonSessionPrefix)
+	if !keep.Receipts || !daemon || project == "" {
+		return "", false
+	}
+	return bus.LegionReportSubject(project), true
 }
 
 const deadLetterNewKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
@@ -2514,14 +2529,14 @@ func keptCopyReceipt(role, msgID string, stored bus.StoredMessage, item contract
 // owedReceipt is the receipt a frame of item forwarded to role's holder under the Nats-Msg-Id
 // msgID owes item's sender once the holder's session answers the frame done to the relay that
 // sent it (sessionRelays.settleOwedReceipt), for a message whose sender asked for receipts
-// (keep.Receipts: a Legion daemon's publish under its own session, daemonSendsAsItself) and that
-// Envoy tells its sender of the end of where it keeps it (bus.KeptCopySession). It is the zero
-// KeptReceipt, no receipt, for every other message. Its ID is envoy.receipt.<role>.<msgID>: the
-// forward's own id names the message and the holder, so the stream holds one receipt for each
-// message and holder however many relays send it. key is the key the sender gave the message,
-// which the receipt carries in source_dedupe_key.
+// (keep.Receipts: a Legion daemon's publish under its own session, daemonSendsAsItself, whose
+// report subject daemonReports names) and that Envoy tells its sender of the end of where it keeps
+// it (bus.KeptCopySession). It is the zero KeptReceipt, no receipt, for every other message. Its ID
+// is envoy.receipt.<role>.<msgID>: the forward's own id names the message and the holder, so the
+// stream holds one receipt for each message and holder however many relays send it. key is the
+// key the sender gave the message, which the receipt carries in source_dedupe_key.
 func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep) bus.KeptReceipt {
-	if !keep.Receipts || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
+	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
 		return bus.KeptReceipt{}
 	}
 	return bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role}
@@ -2532,16 +2547,22 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 // walk forwarded (keptCopyReceipt). item is the frame's envelope, which the stream stored on the
 // holder's agent subject at storedAt and which holder's session answered done to its relay by
 // took; it returns the receipt and the message id it is published under. It is a stored envelope
-// from source envoy on the sender's agent subject, with no source_session of its own, as a dead
-// letter is (keptRoleDeadLetter), and source_event_id names the message, so the sender reads it as
-// the end of the message it published. Its dedupe key and its message id are both owed.ID, so the
+// from source envoy on the report subject of the daemon that sent the message (daemonReports),
+// with no source_session of its own, as the daemon's dead letter is (keptRoleDeadLetter), and
+// source_event_id names the message, so the daemon reads it as the end of the message it published.
+// A frame whose sender is no daemon's session sends none: the bool is false, and no receipt is
+// stored on any agent subject. Its dedupe key and its message id are both owed.ID, so the
 // stream holds one receipt for each message and holder however many relays send it, and its event
 // id is that key's (keyedEventID). Its text names the session that took the message, the role, the
 // message's event id, the message (keptCopyNamed), and the message's key, which source_dedupe_key
 // carries too; and, in UTC, when Envoy kept the message (the frame's kept_at) for a frame from a
 // kept lane, or when the stream stored it for the holder for a frame the publish route forwarded
 // at once, and when the session took it.
-func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string) {
+func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {
+	topic, daemon := daemonReports(item, bus.Keep{Receipts: true})
+	if !daemon {
+		return contracts.Envelope{}, "", false
+	}
 	took = took.UTC()
 	stored := "Envoy stored the message for session " + holder + " at " + storedAt.UTC().Format(time.RFC3339) + "."
 	if item.KeptAt != nil {
@@ -2559,13 +2580,13 @@ func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder strin
 		Source:          "envoy",
 		SourceEventID:   item.EventID,
 		SourceDedupeKey: owed.Key,
-		Topic:           contracts.LegacyAgentSubject(item.SourceSession),
+		Topic:           topic,
 		DedupeKey:       owed.ID,
 		IssuedAt:        took.UnixMilli(),
 		PayloadSummary:  "Session " + holder + " took your message to role " + owed.Role + ".",
 		Payload:         text,
 		TraceID:         id.New(),
-	}, owed.ID
+	}, owed.ID, true
 }
 
 // keptCopyKey is the key the sender gave the message item is a kept copy of, stored on role's kept

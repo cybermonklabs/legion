@@ -1099,6 +1099,21 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	}
 }
 
+// A Legion daemon's notice core reads Envoy's receipts and dead letters of its notices on its
+// project's report subject (bus.LegionReportSubject), so no session's grant and no edge's grant
+// publishes it - an edge's not even for a project it serves - and only a listener's does. The
+// listener's grant admits each, which shows the matcher can find one.
+func TestOnlyAListenerGrantPublishesALegionReportSubject(t *testing.T) {
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
+		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
+		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
+		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
+	}
+}
+
 // Every session's last-seen record is in a bucket of its own, and every set built on
 // listenerGrant holds the same rights on it: its stream's info, create and update, and a direct
 // get and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It

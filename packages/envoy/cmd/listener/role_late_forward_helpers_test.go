@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -120,23 +119,33 @@ func keyedRoleMessage(t *testing.T, role, sender, message string) string {
 }
 
 // lateWithdrawal is a row's withdrawn late forward: the publish's body, which the row's retry
-// sends again under the same key, the forward's event id, and its stream sequence on the previous
-// holder's own subject.
+// sends again under the same key, the forward's event id, its stream sequence on the previous
+// holder's own subject, and the stand-in of the session the role moved to (nil where it moved to
+// no one), which has received the message once, past the withdrawal.
 type lateWithdrawal struct {
 	body    string
 	eventID string
 	seq     uint64
+	toB     *sessionStandIn
 }
 
-// withdrawLateForwardTo is each row's start. a holds role through the listener that is gone, so no
-// relay reads its subject. The publish of message resolves a, and its forward waits inside the
-// listener (holdForward) while the role moves - to b, or, where b is empty, to no one, a handing it
-// back - and the route's clock moves 56 minutes, past the fence. Released, the stream stores the
-// forward on a's own subject, the route withdraws it, since the claim no longer names a, and
-// answers 504 delivery_failed naming a and roles.ErrForwardStoredTooLate; the kept lane holds the
-// forward's one withdrawal mark.
+// withdrawLateForwardTo is each row's start. b, unless it is empty, registers through the rig's
+// own listener with a stand-in that answers each frame done. a holds role through the listener
+// that is gone, so no relay reads its subject. The publish of message resolves a, and its forward
+// waits inside the listener (holdForward) while the role moves - to b, or, where b is empty, to no
+// one, a handing it back - and the route's clock moves 56 minutes, past the fence. Released, the
+// stream stores the forward on a's own subject, and the route withdraws it, since the claim no
+// longer names a; the kept lane holds the forward's one withdrawal mark. The send then goes on past
+// the withdrawal (answeredLateForward): it forwards the frame to b, which receives it once under
+// the frame's event id, and answers 200 naming b; or, with no holder, keeps it for the role's next
+// holder and answers 202. It never answers 504. A row's retry is the sender's send again after it
+// lost that answer.
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
+	var toB *sessionStandIn
+	if b != "" {
+		toB = rig.relayed(b, answerDone)
+	}
 	rig.gone(a)
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
@@ -157,16 +166,22 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	rig.clock.advance(56 * time.Minute)
 	release()
 	first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
-	var failure listenerwire.RoleSendFailure
-	if err := json.Unmarshal(first.Body.Bytes(), &failure); err != nil || first.Code != http.StatusGatewayTimeout ||
-		failure.Reason != string(sendDeliveryFailed) || failure.Holder != a || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
-		t.Fatalf("the held publish answered %d %s, want 504 delivery_failed naming %s and %q: the row withdraws nothing", first.Code, first.Body.String(), a, roles.ErrForwardStoredTooLate)
+	var eventID string
+	if b == "" {
+		var kept listenerwire.PublishResponse
+		if err := json.Unmarshal(first.Body.Bytes(), &kept); err != nil || first.Code != http.StatusAccepted || !kept.Kept {
+			t.Fatalf("the held publish answered %d %s, want 202 kept: no session holds the role past the withdrawal", first.Code, first.Body.String())
+		}
+		eventID = kept.EventID
+	} else {
+		eventID = requireAnswered(t, "the held publish past its withdrawal", first, b).EventID
+		heardOnce(t, toB, b+", past the withdrawal", message, eventID)
 	}
-	forward := rig.awaitStored(contracts.LegacyAgentSubject(a), failure.EventID, "the withdrawn forward on "+a+"'s own subject")
-	if marks := withdrawalMarks(t, rig, role, failure.EventID); marks != 1 {
-		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1: the row withdraws nothing", marks, failure.EventID)
+	forward := rig.awaitStored(contracts.LegacyAgentSubject(a), eventID, "the withdrawn forward on "+a+"'s own subject")
+	if marks := withdrawalMarks(t, rig, role, eventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1: the row withdraws nothing", marks, eventID)
 	}
-	return lateWithdrawal{body: body, eventID: failure.EventID, seq: forward.seq}
+	return lateWithdrawal{body: body, eventID: eventID, seq: forward.seq, toB: toB}
 }
 
 // withdrawalMarks is how many withdrawal marks of eventID role's kept lane holds (isWithdrawnFrame),
@@ -240,6 +255,18 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 			events[i] = frame.item.EventID
 		}
 		t.Fatalf("%s received the message under %v, want exactly once, under %s", who, events, eventID)
+	}
+}
+
+// heardAtMostOnceMore reads standIn's frames until quiet and fails t unless it received message
+// at most once more, under eventID: the takeover copy a duplicate of a late frame stores, which
+// stands, and which the lane's handover hands the role's holder (lateFrameWithdrawn), under the
+// frame's event id, which the holder's host shows once (createDeliveryDedupe).
+func heardAtMostOnceMore(t *testing.T, standIn *sessionStandIn, who, message, eventID string) {
+	t.Helper()
+	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
+	if len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != eventID) {
+		t.Fatalf("%s received the message under %v more, want at most once more, under %s", who, frameEvents(extra), eventID)
 	}
 }
 

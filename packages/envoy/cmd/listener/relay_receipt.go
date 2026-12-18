@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -32,31 +33,43 @@ const (
 // (relayFrame.receipt, owedReceipt): the relay sends the receipt where it reads the session's
 // answer, and only there, since an acknowledgement of the session's consumer does not mean the
 // session received the frame. A frame the relay copies away to the role's next holder
-// (takeOverFrame), one NATS refused as too large to relay (passTooLarge) and one an edge withholds
-// from its socket are acknowledged with no done from the session, and send no receipt; the copy a
-// takeover makes owes one of its own at its next holder.
+// (takeOverFrame) and one NATS refused as too large to relay (passTooLarge) are acknowledged with
+// no done from the session, and send no receipt; the copy a takeover makes owes one of its own at
+// its next holder. An edge listener's relay socket answers a frame it withholds from its session
+// done with the Envoy-Relay-Withheld header (relayHeaderWithheld), which sends no receipt either.
+// A session of an edge listener that answers a frame done sends its receipt as any other does. A
+// done means the session's client wrote the frame or gave it up (relayReplyDone): a client that
+// could not show a message after its host's retries shows the session a failure notice naming it,
+// and answers done, so its receipt says the session holds the message, readable in its inbox.
 //
 // The receipt (keptRoleReceipt) names the session, so a sender learns which session took its
-// message. The stream storing it is counted stored on envoy_role_receipts_total, logged at INFO, and
-// the frame acknowledged. A receipt the stream would refuse for good is not published, as a dead
-// letter is not (deadLetterRefusal: a sender that is not one subject token names another session's
-// subject, or none), and one the stream refused for good (forwardRefused) is not sent again: each
-// is counted refused, logged at ERROR, and the frame acknowledged. A receipt that failed for a
-// reason that can pass has the frame sent again after its delay (relayNakDelayFor), so the
-// session answers it done again, as Envoy's at-least-once delivery allows (R4), and the receipt is
-// sent again under the same id, which the stream keeps once; at the frame's relayReceiptDeliveries
-// th delivery it is counted not_stored, logged at WARN, and the frame acknowledged.
+// message, and goes on the report subject of the daemon that sent it (daemonReports). A frame whose
+// sender is no daemon's session has no such subject and sends none, refused for good. The stream
+// storing it is counted stored on envoy_role_receipts_total, logged at INFO, and the frame
+// acknowledged; a relay that restarts with that publish in flight sends it again, and counts and
+// logs it again, under the same id, which the stream keeps once. A receipt the stream would refuse
+// for good is not published, as a dead letter is not (deadLetterRefusal: a sender that is not one
+// subject token), and one the stream refused for good (forwardRefused) is not sent again: each is
+// counted refused, logged at ERROR, and the frame acknowledged. A receipt that failed for a reason
+// that can pass has the frame sent again after its delay (relayNakDelayFor), so the session
+// answers it done again, as Envoy's at-least-once delivery allows (R4), and the receipt is sent
+// again under the same id, which the stream keeps once; once the frame has been delivered
+// relayReceiptDeliveries times in all, however many of those were the receipt's tries, the next
+// failure is counted not_stored, logged at WARN, and the frame acknowledged.
 //
 // It runs off the reply callback (onReply), counted in lines, so a publish that waits holds up no
 // other session's reply, and a stop waits for it.
 func (m *sessionRelays) settleOwedReceipt(frame *relayFrame) {
 	sessionID := frame.run.sessionID
-	receipt, msgID := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
+	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
 	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
 		slog.String("source_session", frame.item.SourceSession), slog.String("holder", sessionID),
 		slog.String("receipt", frame.receipt.ID), slog.Uint64("delivered", frame.delivered)}
-	err := deadLetterRefusal(frame.item.SourceSession, receipt)
-	if err == nil {
+	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
+	if daemon {
+		err = deadLetterRefusal(frame.item.SourceSession, receipt)
+	}
+	if daemon && err == nil {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayReceiptPublishBound)
 		err = m.cfg.publishDeadLetter(ctx, receipt.Topic, receipt, msgID)
 		cancel()

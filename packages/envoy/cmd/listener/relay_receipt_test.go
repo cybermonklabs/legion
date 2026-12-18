@@ -41,17 +41,22 @@ func storeOwed(t *testing.T, rig *relayRig, sessionID string, item contracts.Env
 	return ack.Sequence
 }
 
-// requireReceipt fails t unless the daemon's agent subject holds exactly one message, Envoy's
-// receipt id of item, which names holder and role and carries the sender's key.
+// requireReceipt fails t unless the daemon's report subject (receiptReports) holds exactly one
+// message, Envoy's receipt id of item, which names holder and role and carries the sender's key,
+// and the daemon's agent subject holds none: a receipt goes where no edge or session credential
+// publishes (bus.LegionReportSubject).
 func requireReceipt(t *testing.T, rig *relayRig, item contracts.Envelope, id, key, holder, role string) {
 	t.Helper()
-	sent := sentTo(t, rig.harness.client, receiptDaemon)
+	if onAgent := sentTo(t, rig.harness.client, receiptDaemon); len(onAgent) != 0 {
+		t.Fatalf("the daemon's agent subject holds %+v, want nothing: its receipts go on its report subject", onAgent)
+	}
+	sent := reportsOn(t, rig.harness.client, receiptReports)
 	if len(sent) != 1 {
-		t.Fatalf("the daemon's agent subject holds %+v, want the one receipt", sent)
+		t.Fatalf("the daemon's report subject %s holds %+v, want the one receipt", receiptReports, sent)
 	}
 	receipt := sent[0]
-	if receipt.Source != "envoy" || receipt.DedupeKey != id || receipt.SourceEventID != item.EventID || receipt.SourceDedupeKey != key || receipt.SourceSession != "" {
-		t.Fatalf("the receipt is %+v, want one from envoy under %s naming event %s and the sender's key %s, with no source session", receipt, id, item.EventID, key)
+	if receipt.Source != "envoy" || receipt.DedupeKey != id || receipt.SourceEventID != item.EventID || receipt.SourceDedupeKey != key || receipt.SourceSession != "" || receipt.Topic != receiptReports {
+		t.Fatalf("the receipt is %+v, want one from envoy on %s under %s naming event %s and the sender's key %s, with no source session", receipt, receiptReports, id, item.EventID, key)
 	}
 	if !strings.Contains(receipt.Payload, "Session "+holder+", which holds role "+role) || !strings.Contains(receipt.Payload, "Envoy stored the message for session "+holder+" at ") {
 		t.Fatalf("the receipt's text %q names neither the session that took the message and its role, nor when the stream stored it for that session", receipt.Payload)
@@ -96,7 +101,7 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
 		standIn.reply(frame, relayReplyReceived)
-		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
+		if sent := reportsOn(t, rig.harness.client, receiptReports); len(sent) != 0 {
 			t.Fatalf("the daemon holds %+v before the session answered done, want nothing", sent)
 		}
 		standIn.reply(frame, relayReplyDone)
@@ -194,4 +199,49 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 			t.Fatalf("the receipt was published %d times for a frame the session never received, want none", got)
 		}
 	})
+}
+
+// TestADoneAnswerForAWithheldFrameSendsNoReceipt: an edge listener's relay socket answers a frame
+// it withholds from its session done with the Envoy-Relay-Withheld header (relaySocket.withhold),
+// so the relay acknowledges it, as a relay of every release does, and sends it no receipt: the
+// session never received the message. The control is the same frame answered done with no
+// header, as the session's client answers a frame it wrote, which sends one receipt. Each row sends
+// the answer the socket sends, on the frame's reply subject.
+func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		withheld bool
+	}{
+		{"case: a done for a frame the socket withheld", true},
+		{"control: a done for a frame the session took", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			rig := newReceiptRelayRig(t, countingPublish(&calls, 0))
+			holder := "ses_relay_receipt_withheld_" + map[bool]string{true: "case", false: "control"}[row.withheld]
+			standIn := startSessionStandIn(t, rig.url, holder, nil)
+			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+			item, header, id := owedFrame("relay-receipt-withheld", receiptDaemon, holder, "legion-outbox:26", true)
+			seq := storeOwed(t, rig, holder, item, header)
+			frame := standIn.receive(t, 1)[0]
+			done := natsgo.NewMsg(frame.msg.Reply)
+			done.Data = []byte(relayReplyDone)
+			if row.withheld {
+				done.Header.Set("Envoy-Relay-Withheld", "true")
+			}
+			if err := standIn.conn.PublishMsg(done); err != nil {
+				t.Fatalf("answer the frame done: %v", err)
+			}
+			awaitAcked(t, rig.consumers, holder, seq)
+			if row.withheld {
+				if got := calls.Load(); got != 0 {
+					t.Fatalf("the relay published %d receipts for a frame the socket withheld, want none", got)
+				}
+				return
+			}
+			requireReceipt(t, rig, item, id, "legion-outbox:26", holder, "relay-receipt-withheld")
+		})
+	}
 }

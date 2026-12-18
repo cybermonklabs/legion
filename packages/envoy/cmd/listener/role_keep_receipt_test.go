@@ -144,7 +144,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
 		owed := keptCopyReceipt(role, bus.ForwardMsgID(tc.item.DedupeKey, contracts.LegacyAgentSubject(holder)), held, tc.item)
-		receipt, _ := keptRoleReceipt(owed, tc.item, holder, stored.Time, at)
+		receipt, _, _ := keptRoleReceipt(owed, tc.item, holder, stored.Time, at)
 		if got := field(t, "receipt", receipt); got != idempotencyKey {
 			t.Errorf("%s: the receipt's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}

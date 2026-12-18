@@ -26,7 +26,7 @@ func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contr
 func (rig *copiesRig) receiptsOf(t *testing.T, eventID string) []contracts.Envelope {
 	t.Helper()
 	var found []contracts.Envelope
-	for _, item := range sentTo(t, rig.harness.client, receiptDaemon) {
+	for _, item := range reportsOn(t, rig.harness.client, receiptReports) {
 		if item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
