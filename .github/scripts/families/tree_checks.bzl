@@ -83,7 +83,8 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list.
+    # Job test-arm64: the private-name check's term list, and private-names.yaml's choice of the
+    # rules its text step applies (private-names-text-rules.sh).
     harness_test(
         name = "check_private_names_terms_test",
         src = "check-private-names-terms.test.sh",
@@ -92,6 +93,7 @@ def tree_checks_targets():
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
+            "private-names-text-rules.sh",
             "test-lib.sh",
         ],
     )

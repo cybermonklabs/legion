@@ -595,19 +595,16 @@ by() {
 }
 
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
-# receipt_hash <title> <body>: the hash check-pr-text.sh's receipt gives that text: the sha256 of
-# the title, a NUL byte and the body.
-receipt_hash() { printf '%s\0%s' "$1" "$2" | sha256sum | cut -d ' ' -f 1; }
 # receipt <output>: the JSON object of a run's PR_TEXT_RECEIPT line.
 receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
-# receipt_is <output> <mode> <updated_at> <title> <body>: true when the run printed one receipt,
-# and it is exactly that mode's, for #7 at the event's head, with that updated_at and that text's
-# hash; false otherwise.
+# receipt_is <output> <mode> <rules> <updated_at>: true when the run printed one receipt, and it is
+# exactly that mode's, with those rules (a JSON list), for #7 at the event's head, with that
+# updated_at; false otherwise.
 receipt_is() {
   if [ "$(grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true)" = 1 ] &&
-    jq -e --arg mode "$2" --arg at "$3" --arg hash "$(receipt_hash "$4" "$5")" \
-      '. == {mode: $mode, pull_request: 7, head_sha: "event-head-sha", updated_at: $at,
-        title_body_sha256: $hash}' <<< "$(receipt "$1")" > /dev/null 2>&1; then
+    jq -e --arg mode "$2" --argjson rules "$3" --arg at "$4" \
+      '. == {mode: $mode, rules: $rules, pull_request: 7, head_sha: "event-head-sha", updated_at: $at}' \
+      <<< "$(receipt "$1")" > /dev/null 2>&1; then
     echo true
   else
     echo false

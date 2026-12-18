@@ -69,9 +69,10 @@
 # files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
 # pull request's events, under the check name private-names, and list-only on an edit of the
-# title or the body where the head keeps main's copies of pr-title.yaml and of this check's
-# scripts; without the list there, a pull_request_target run, the script exits 2, and so does a
-# list-only run on any event.
+# title or the body where private-names-text-rules.sh finds that the pull request changes neither
+# pr-title.yaml nor this check's scripts against its merge base with main and that GitHub runs
+# pr-title.yaml for the edit; without the list there, a pull_request_target run, the script exits
+# 2, and so does a list-only run on any event.
 #
 # THE MODES. With the list, a run applies the title rule and check-private-names.sh's four rules;
 # public-only (PRIVATE_NAME_PUBLIC_ONLY=yes), the title rule and the first three, which that script
@@ -81,19 +82,20 @@
 # before anything is read.
 #
 # THE RECEIPT. Once it has read the pull request, each run prints one line, `PR_TEXT_RECEIPT`
-# and a JSON object: `mode` (with-list, public-only or list-only), `pull_request` (its number),
-# `head_sha` (the event's head), `updated_at` (the pull request's updatedAt) and
-# `title_body_sha256`, the SHA-256 of the title, a NUL byte and the body, as the run read and scans
-# them from the same answer (an empty body for none). It holds no text, no term and no key, and a
-# reading of the runs tells which edits a run covered from that line alone.
+# and a JSON object: `mode` (with-list, public-only or list-only); `rules`, the rules the mode
+# applies, `title` for the title rule and check-private-names.sh's numbers for its rules
+# (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]); `pull_request` (its number);
+# `head_sha` (the event's head); and `updated_at`, the pull request's updatedAt from the answer the
+# run read its text from. It holds no text, no hash, no term and no key; a reading of the runs
+# tells which edits a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
 list_only=${PR_TEXT_LIST_ONLY:-no}
 case $list_only in
-  yes) mode=list-only name_rules=terms ;;
-  no) mode=with-list name_rules=all ;;
+  yes) mode=list-only name_rules=terms rules='["4"]' ;;
+  no) mode=with-list name_rules=all rules='["title","1","2","3","4"]' ;;
   *)
     echo "::error::check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
     exit 2
@@ -106,7 +108,7 @@ if [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
       "two together apply no rule" >&2
     exit 2
   fi
-  mode=public-only
+  mode=public-only rules='["title","1","2","3"]'
 fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
@@ -321,10 +323,9 @@ jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
-text_hash=$({ head -c -1 "$text/title"; printf '\0'; head -c -1 "$text/body"; } | sha256sum)
-echo "PR_TEXT_RECEIPT $(jq -c --arg mode "$mode" --argjson number "$number" --arg head "$head" \
-  --arg hash "${text_hash%% *}" '{mode: $mode, pull_request: $number, head_sha: $head,
-    updated_at: (.updatedAt // null), title_body_sha256: $hash}' "$live")"
+echo "PR_TEXT_RECEIPT $(jq -c --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
+  --arg head "$head" '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head,
+    updated_at: (.updatedAt // null)}' "$live")"
 title_status=0
 if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."

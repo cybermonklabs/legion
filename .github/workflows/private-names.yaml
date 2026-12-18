@@ -28,7 +28,9 @@ jobs:
       deployment: false
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # check-pr-text.sh reads the pull request's commits, reviews and issue comments; nothing is written.
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
+    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
+    # mergeable state; nothing is written.
     permissions:
       contents: read
       issues: read
@@ -59,17 +61,10 @@ jobs:
       - name: Choose the rules the text step applies to this edit
         id: text-rules
         if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for file in .github/workflows/pr-title.yaml .github/scripts/check-pr-text.sh .github/scripts/check-private-names.sh .github/scripts/gh-read.sh; do
-            want=$(git -C trusted rev-parse "HEAD:$file")
-            if [ "$(git -C candidate rev-parse "HEAD:$file" 2> /dev/null)" != "$want" ]; then
-              echo "The head's $file is not main's, so the text step applies every rule, from main's copy"
-              echo "list_only=no" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "The head's pr-title.yaml, check-pr-text.sh, check-private-names.sh and gh-read.sh are main's, so the text step applies the list alone"
-          echo "list_only=yes" >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
 
       # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Check the title, body, branch name, commits, comments and reviews

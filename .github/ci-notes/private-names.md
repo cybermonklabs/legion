@@ -84,11 +84,15 @@ The pull request's title, body, branch name, commit messages, issue comments, re
 GitHub's `edited` payload names each field the edit changed under `changes`: the title, the body and the base, several at once.
 An edit that changes the title or the body, the base with them or not, runs check-pr-text.sh list-only (PR_TEXT_LIST_ONLY=yes, which runs check-private-names.sh with PRIVATE_NAME_RULES=terms): the fourth rule over the same text, and neither the title rule nor the first three rules.
 pr-title.yaml's job runs on that edit too, for every base, applies those rules public-only and posts `pr-title`, so each rule of the text check runs once for the edit.
-That job runs the copies of pr-title.yaml, check-pr-text.sh, check-private-names.sh and gh-read.sh in the pull request's merge commit, which hold the head's changes, so the edit is list-only only where the head's copy of each is main's: the step "Choose the rules the text step applies to this edit" compares git's blob of each path at the head with main's, so a symlink in the head, or a directory that is one, is a difference and is never followed.
-Where one differs, the step names the first that does, and the text step applies the title rule and the four rules from main's copy, so a pull request that weakens the check still meets main's public rules on its edits.
+That job runs the copies of pr-title.yaml, check-pr-text.sh, check-private-names.sh and gh-read.sh in the pull request's merge commit, and only when GitHub starts a `pull_request` run for the edit.
+So the step "Choose the rules the text step applies to this edit" (.github/scripts/private-names-text-rules.sh, from trusted/) makes the edit list-only only where both hold.
+First, the pull request changes none of the four against its merge base with main: each path's git tree entry, its mode and its blob, is the same at the head as at the merge base, which GitHub's compare of main's commit with the head names; a symlink, a changed mode and a deleted file each count as a change, and a symlink is never followed.
+A head behind main that changes none of the four keeps the list-only mode, since its merge commit takes main's copy of each.
+Second, GitHub runs its `pull_request` workflows for the edit: the pull request's mergeable state, read then, is MERGEABLE (GitHub makes no merge commit for a conflict, and runs no `pull_request` workflow without one), and the head commit's message holds no skip annotation.
+Otherwise, a read or a fetch that fails included, the step names why (the first changed path, the mergeable state or the annotation), and the text step applies the title rule and the four rules from main's copy: so a pull request that weakens the check still meets main's public rules on its edits, and an edit GitHub gives no `pull_request` run gets its one run of them here.
 An edit that changes only the base runs the text step whole, the title rule and the four rules, as the other types do: `branches: [main]` starts a run only where the base is now main, so that edit retargets the pull request to main, where a stacked pull request's text first meets the list, and it can merge with no push after that, while the merge group's text check is public-only.
 A list-only run with no list fails with exit 2, whatever its event, so it never passes over a list it did not read.
-Each text step prints one `PR_TEXT_RECEIPT` line, which check-pr-text.sh's header spells: its mode, the pull request, the event's head, the pull request's `updated_at` and the SHA-256 of the title and the body from the same answer, with no text, so a reading of the runs can tell which edits each covered.
+Each text step prints one `PR_TEXT_RECEIPT` line, which check-pr-text.sh's header spells: its mode, the rules it applied, the pull request, the event's head and the pull request's `updated_at` from the answer it read the text from, with no text and no hash, so a reading of the runs can tell which edits each covered.
 
 An issue comment, review or review comment posted after the last of those events is not checked against the list before the merge:
 `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group pr-title is public-only.
@@ -110,8 +114,10 @@ So the Environments, their policies and their secrets come first, and the reposi
 3. trusted/'s check-private-names.sh over candidate/ (PRIVATE_NAME_SCAN_ROOT), which lists the
    head's files with git and reads them with grep;
 
-4. on an edit of the title or the body, git's blobs of the text check's four files at
-   candidate/'s head and at trusted/'s, compared (What is checked when);
+4. on an edit of the title or the body, trusted/'s private-names-text-rules.sh, which reads the
+   tree entries of the text check's four files at candidate/'s head and at the merge base, which
+   it fetches with no blobs into a repository of its own, and two answers of GitHub's API
+   (What is checked when);
 
 5. trusted/'s check-pr-text.sh over the pull request's text, which it reads through GitHub's API
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over, with the rules
