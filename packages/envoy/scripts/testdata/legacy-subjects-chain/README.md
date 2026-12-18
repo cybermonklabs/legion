@@ -21,16 +21,16 @@ $0 == "  output=$(PATH=\"$root/bin:$PATH\" bash \"$gate\" \"$@\" 2>&1)" { keep =
 bash "$s/legacy-subjects-gate.test.sh" readings   # prints the kept directory last: kept <root>
 ```
 
-Each fixture is `<root>/case-<n>-<random>/{output,status,record.json}` of the case named below, `<n>` counting the group's cases from 0, the old-form rule's first:
+Each fixture is `<root>/case-<n>-<random>/{output,status,record.json}` of the case named below. Find a case by its name, never by a number from an earlier capture, since cases added to the group move the numbers: the run prints one `ok: <name>` line for each case, in order, and a case's `<n>` is the count of those lines before its own.
 
-| Fixture | `<n>` | Case of `legacy-subjects-gate.test.sh readings` | Last line, exit |
-| --- | --- | --- | --- |
-| `first-reading` | 11 | a clean fleet's first reading is a first reading, never GATE OPEN | `FIRST READING: …`, 4 |
-| `open` | 16 | a clean fleet read twice, 200 s apart, with the five facts true, opens | `GATE OPEN`, 0 |
-| `shut` | 20 | a listener whose count rose between the readings shuts the gate | `GATE SHUT`, 1 |
-| `unknown-apart` | 55 | readings further apart than a listener's durable outlives its listener are UNKNOWN | `UNKNOWN`, 3 |
-| `unknown-stream` | 59 | a stream made anew between the readings is UNKNOWN | `UNKNOWN`, 3 |
-| `refused` | 7 | a first reading of an earlier version of the gate is refused | the usage, 2 |
+| Fixture | Case of `legacy-subjects-gate.test.sh readings` | Last line, exit |
+| --- | --- | --- |
+| `first-reading` | a clean fleet's first reading is a first reading, never GATE OPEN | `FIRST READING: …`, 4 |
+| `open` | a clean fleet read twice, 200 s apart, with the five facts true, opens | `GATE OPEN`, 0 |
+| `shut` | a listener whose count rose between the readings shuts the gate | `GATE SHUT`, 1 |
+| `unknown-apart` | readings further apart than a listener's durable outlives its listener are UNKNOWN | `UNKNOWN`, 3 |
+| `unknown-stream` | a stream made anew between the readings is UNKNOWN | `UNKNOWN`, 3 |
+| `refused` | a first reading of an earlier version of the gate is refused | the usage, 2 |
 
 The outputs name the capture's own scratch paths, its fake cluster `example-cluster` and its fake listener `envoy-hub.example-tailnet.ts.net`; they hold no private name.
 
