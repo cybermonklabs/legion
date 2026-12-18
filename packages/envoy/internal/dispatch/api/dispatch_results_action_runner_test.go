@@ -235,7 +235,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 	goLog, bunLog := filepath.Join(t.TempDir(), "go.log"), filepath.Join(t.TempDir(), "bun.log")
 	payload := filepath.Join(t.TempDir(), "event.json")
 	eventPayload := map[string]any{"repository": map[string]any{"full_name": actionsRepository, "default_branch": resultsActionDefaultBranch}}
-	pullRequestEvent := event == "pull_request" || event == "pull_request_review"
+	pullRequestEvent := event == "pull_request"
 	if pullRequestEvent {
 		eventPayload["pull_request"] = map[string]any{"base": map[string]any{"ref": pullBase}}
 	}
@@ -381,7 +381,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		}
 	}
 	masked := run.leadingMasks()
-	if slices.Contains([]string{"pull_request", "merge_group", "schedule", "pull_request_review"}, event) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
+	if slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
 		for _, value := range configStrings(inputs["config"]) {
 			if value != "" && !slices.Contains(masked, value) {
 				t.Errorf("step plan does not mask the config's value %q before it prints anything:\n%s", value, run.stdout["plan"])
@@ -423,7 +423,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 }
 
 // runAction is runActionInto of a pull request into the base the token's base_ref names, or
-// into the default branch where it names none, as on pull_request_review.
+// into the default branch where it names none.
 func (s *resultsActionSuite) runAction(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool, variants ...resultsActionVariant) resultsActionRun {
 	t.Helper()
 	pullBase, _ := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)["base_ref"].(string)

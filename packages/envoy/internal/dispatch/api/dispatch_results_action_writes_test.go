@@ -128,21 +128,6 @@ func (s *resultsActionSuite) writesAPullRequestsLegAtItsHead(t *testing.T) {
 	}
 }
 
-// A pull request review's run of large-pr-lanes.yaml runs ci.yaml's slow jobs under
-// approval: its leg's check run is `approval / envoy-go / envoy-go (leg 3)`, and the action
-// reads large-pr-lanes.yaml at the token's workflow_sha as spec-check's and ci-report's
-// --caller-workflow, so the leg maps to envoy-go / envoy-go, picks the tailnet entry of its
-// event, and writes at its check run's head_sha; the route takes its token, which names no
-// base_ref, by its merge commit's first parent, a commit of the default branch.
-func (s *resultsActionSuite) writesAReviewsLeg(t *testing.T) {
-	rig, served := s.newRig(t)
-	run := s.runAction(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", s.reviewRun(), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wrote(t, rig, run, "pull_request_review", s.repo.head, s.legs("leg 3"))
-	if read := rig.readAt(t, s.repo.merged); len(read) != 0 {
-		t.Errorf("Dispatch holds %d results at the merge commit, want none", len(read))
-	}
-}
-
 // A Go test job writes several go test -json files, and the step gives report a pattern of
 // them: each file it matches is a report of its own, so the probe's report cut in two files
 // writes what the whole report writes.

@@ -56,15 +56,25 @@ func (s *resultsActionSuite) stopsAPullRequestIntoAnotherBranch(t *testing.T) {
 	}
 }
 
-// The payload names the base of a pull request review's pull request, where GitHub sets no
-// GITHUB_BASE_REF: a review of a pull request into another branch stops as a pull request's
-// run into it does.
-func (s *resultsActionSuite) stopsAReviewIntoAnotherBranch(t *testing.T) {
+// R5 takes no result of a pull request review's run: the action stops on that event before it
+// asks GitHub for a token or reads config.
+func (s *resultsActionSuite) stopsAPullRequestReviewRun(t *testing.T) {
 	rig, served := s.newRig(t)
-	run := s.runActionInto(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", "feature", s.reviewRun(), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+	run := s.runAction(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", s.pullRunInto(resultsActionDefaultBranch), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+	s.wroteNothing(t, rig, run, "this run's event is pull_request_review, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
 	if len(run.built) != 0 || run.tokens != 0 {
 		t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
+	}
+}
+
+// A commit with no .dispatch/spec holds no check, so the action stops with the notice that no
+// check names the job before it builds spec-check.
+func (s *resultsActionSuite) stopsACommitWithNoSpecFiles(t *testing.T) {
+	rig, served := s.newRig(t)
+	run := s.runAction(t, rig, s.repo.checkout(t, "bare"), "merge_group", s.bareRun(), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+	s.wroteNothing(t, rig, run, "no check of .dispatch/spec at "+s.repo.bare+" names the job of the check run envoy-go / envoy-go (leg 3), so nothing is written")
+	if len(run.built) != 0 {
+		t.Errorf("the run built %q, want nothing", run.built)
 	}
 }
 
@@ -121,7 +131,7 @@ func (s *resultsActionSuite) stopsACheckRunTwoJobsCanMake(t *testing.T) {
 func (s *resultsActionSuite) stopsAPushRun(t *testing.T) {
 	rig, served := s.newRig(t)
 	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "push", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written")
+	s.wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
 	if len(run.built) != 0 {
 		t.Errorf("the run built %q, want nothing", run.built)
 	}

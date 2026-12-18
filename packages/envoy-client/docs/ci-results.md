@@ -146,9 +146,8 @@ token, for the audience Dispatch's results route takes
 `DISPATCH_FORMER_ORIGINS` entry), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
-`merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
-`large-pr-lanes.yaml`, a caller of `ci.yaml` at a pull request's approval, which no workflow of
-this repository starts: it holds the result to the token's check run, its `head_sha` the result's
+`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
+`head_sha` the result's
 commit, and to the checks whose job that check run's name maps to.
 In this repository the legs of `ci.yaml`'s Bazel test jobs (`test-arm64`, `test-x86_64` and
 `test-browser`) run it as their last step, on the spec reports their evidence step writes

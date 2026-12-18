@@ -53,13 +53,11 @@ type resultsActionSuite struct {
 // Dispatch's real results route, with a token of the config's audience, one
 // result for each check whose job is envoy-go / envoy-go, with the verdict R4 gives, from a go
 // test -json report, from the files a pattern matches and from outcomes;
-// from envoy-go (alone) it writes that job's check and none of envoy-go / envoy-go; on a
-// pull_request_review run of large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go
-// (leg 3), it writes each check of
-// envoy-go / envoy-go, through checkrunjob.JobOfCalled; a check of another job gets no result;
-// with no check of the job, whatever its config holds, with no file the report names, or on a run
-// R5 does not admit, a pull request review's into another base and a run of another workflow file
-// among them, it never reaches Bun's install or the join and writes nothing; a check run that two
+// from envoy-go (alone) it writes that job's check and none of envoy-go / envoy-go; a check of
+// another job gets no result; with no check of the job, whatever its config holds, with no spec
+// files at the check run's commit, where it builds nothing, with no file the report names, or on
+// a run R5 does not admit, a pull request review's run and a run of another workflow file among
+// them, it never reaches Bun's install or the join and writes nothing; a check run that two
 // jobs of its file can make maps to no job, and its notice names that refusal; once a check names
 // the job, a config that is empty, is no JSON object or lacks a field the run needs fails naming
 // it and no value; a write token near its exp is renewed for the config's audience before each
@@ -158,8 +156,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("the job envoy-go (alone) writes its own check and none of envoy-go / envoy-go", s.writesTheAloneJobsCheck)
 	t.Run("a pull request's leg writes at its check run's head_sha, from the spec files there", s.writesAPullRequestsLegAtItsHead)
 	t.Run("a pull request into another branch asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPullRequestIntoAnotherBranch)
-	t.Run("a pull request review's leg approval / envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go", s.writesAReviewsLeg)
-	t.Run("a pull request review into another branch asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAReviewIntoAnotherBranch)
+	t.Run("a pull request review's run asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPullRequestReviewRun)
+	t.Run("a commit with no spec files builds nothing, writes nothing and never reaches the join", s.stopsACommitWithNoSpecFiles)
 	t.Run("a job no check names writes nothing and never reaches the join", s.stopsAJobNoCheckNames)
 	t.Run("a job no check names writes nothing and never reaches the join, whatever its config holds", s.stopsAJobNoCheckNamesWhateverItsConfig)
 	t.Run("a check run two jobs of its file can make writes nothing, never reaches the join, and its notice names the refusal", s.stopsACheckRunTwoJobsCanMake)
