@@ -422,8 +422,9 @@ async function listedSetAside(page: Page, artifactId: string, setAside: readonly
   return { panel, tab };
 }
 
-/** `routedPage` with the page's clock installed before its first navigation, so a check that the
- *  page sends nothing more runs the page's timers on (`runPageTimers`) instead of waiting for them. */
+/** `routedPage` with its context's clock installed before the page's first navigation, so a check
+ *  that the page sends nothing more runs the page's timers on (`runPageTimers`) instead of waiting
+ *  for them. A later page of the same context takes the same clock: open it with `routedPage`. */
 async function clockedPage(
   context: BrowserContext
 ): Promise<{ readonly page: Page; readonly transport: DocumentTransport }> {
@@ -432,13 +433,15 @@ async function clockedPage(
   return routed;
 }
 
-/** Runs the clock of each of `pages` `QUIET_MS` on, so that every timer the page holds due by
- *  then fires: the provider's reconnect, the re-admission after a refusal, a deadline. A send a
- *  timer makes is written before this returns, so the page's sends counted after it are what a
- *  wait of `QUIET_MS` would have counted. Each page's clock was installed before it loaded
- *  (`clockedPage`). */
+/** Runs the clock of the context of each of `pages` `QUIET_MS` on, so that every timer the page
+ *  holds due by then fires: the provider's reconnect, the re-admission after a refusal, a deadline.
+ *  A send a timer makes is written before this returns, so the page's sends counted after it are
+ *  what a wait of `QUIET_MS` would have counted. Playwright keeps one clock for each browser
+ *  context (`page.clock` is its context's), so two pages of one context run on once, together.
+ *  Each context's clock was installed before its first page loaded (`clockedPage`). */
 async function runPageTimers(...pages: Page[]): Promise<void> {
-  await Promise.all(pages.map((page) => page.clock.runFor(QUIET_MS)));
+  const contexts = new Set(pages.map((page) => page.context()));
+  await Promise.all([...contexts].map((context) => context.clock.runFor(QUIET_MS)));
 }
 
 /** Checks that what the page holds in memory, in its document's text and in its pending store, and
@@ -1014,7 +1017,8 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       "the first tab's frame is held"
     ).toBe(true);
 
-    const second = await clockedPage(context);
+    // The context's clock, installed with the first tab, is this tab's too.
+    const second = await routedPage(context);
     await second.page.goto(`/issues/${document.key}/spec`);
     await expect
       .poll(() => refusalCloses(second.transport).length, {
