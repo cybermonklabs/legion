@@ -4437,6 +4437,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 				return nil
 			}
+			if payload.ExitWake && !held.ExitSuspended() {
+				r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
+				return nil
+			}
 		}
 		// An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage —
 		// has had its Sandbox given back by the departure that took it out, so a start that

@@ -493,6 +493,9 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	if wake.parked {
 		return true, wake.turn, nil
 	}
+	if wake.exited {
+		return r.exitWake(ctx, token, wake, detail)
+	}
 	if !wake.resume {
 		return false, time.Time{}, nil
 	}
