@@ -90,9 +90,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 ## In ci.yaml: a failure the group did not cause
 
-Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging run. Only a
+Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging push. Only a
 merge group lands on their pass: the bot still splits a staging group whose run concluded failure
-(`dispatchFailed` in `internal/dispatch/mergebot/staging.go`).
+(`internal/dispatch/mergebot/staging.go`).
 
 `failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,

@@ -124,9 +124,11 @@ check "and says what rules 12 to 14 and 18 held" \
 
 # router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
 # merge group, the merge bot's staging push and the scheduled run get the check from, as the real
-# ci.yaml holds them, and the push trigger of the bot's branches that the job's if: tests.
+# ci.yaml holds them, ci-ok's need of that job, and the push trigger of the bot's branches that the
+# job's if: tests.
 router() {
   replace "$1/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  push:\n    branches: [\'automation/merge-bot/**\']'
+  replace "$1/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   targets:
     runs-on: ubuntu-24.04
@@ -188,8 +190,8 @@ for drift in name if push-arm needs secret verdict; do
     secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \
               "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
             want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
-    verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
-             want="job ci-ok needs private-names, whose own check run is the check private-names: the verdict waits for nothing of it" ;;
+    verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint, private-names]" "    needs: [app, image, lint]"
+             want="job ci-ok does not need private-names: on a merge group and on the merge bot's staging push the verdict would post before private-names ends" ;;
   esac
   run_check "$root"
   check "$drift: fails" "$(is "$status" 1)"

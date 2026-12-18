@@ -134,7 +134,7 @@ func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 		suites := []map[string]any{checkSuiteNode(app, head, false)}
 		switch n {
 		case 5:
-			suites = []map[string]any{checkSuiteNode(app, head, false, checkRunNode(9, "merge-bot", "SUCCESS"), checkRunNode(7, "merge-bot", "FAILURE"))}
+			suites = []map[string]any{checkSuiteNode(app, head, false, checkRunNode(7, "merge-bot", "FAILURE"), checkRunNode(9, "merge-bot", "SUCCESS"))}
 		case 6:
 			suites = []map[string]any{checkSuiteNode(99, head, false, checkRunNode(11, "merge-bot", "SUCCESS")), checkSuiteNode(app, "another-commit", false, checkRunNode(12, "merge-bot", "SUCCESS")),
 				checkSuiteNode(app, head, false, checkRunNode(13, "ci-ok", "SUCCESS"))}

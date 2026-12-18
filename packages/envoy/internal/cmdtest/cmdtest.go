@@ -395,8 +395,10 @@ type Process struct {
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
-// Output, and kills it when the test ends if it is still running. It closes every file in
-// cmd.ExtraFiles once cmd.Start returns, whether the process started or not (CloseExtraFiles).
+// Output, and kills it when the test ends if it is still running: with what is left in its process
+// group where it leads a group of its own (procgroup.Leads), such as a child a killed parent left
+// writing into the test's directories. It closes every file in cmd.ExtraFiles once cmd.Start
+// returns, whether the process started or not (CloseExtraFiles).
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
 	return StartThen(t, name, cmd, nil)
@@ -415,14 +417,25 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	if err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
+	waited := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
+		close(waited)
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
 	t.Cleanup(func() {
+		// The group is killed only while its leader has not been waited for: until then its pid,
+		// the group's id, names no other process or group.
+		select {
+		case <-waited:
+		default:
+			if procgroup.Leads(cmd) {
+				procgroup.Kill(cmd.Process.Pid)
+			}
+		}
 		_ = cmd.Process.Kill()
 		<-exited
 	})
