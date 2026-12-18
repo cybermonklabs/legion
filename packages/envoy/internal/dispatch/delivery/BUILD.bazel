@@ -238,6 +238,7 @@ go_test(
         "window_acceptance_test.go",
         "window_approval_check_test.go",
         "window_bot_facts_test.go",
+        "window_branch_rules_test.go",
         "window_facts_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",

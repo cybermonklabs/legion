@@ -21,11 +21,13 @@ import (
 // (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
-// (keptAsRecorded); the evaluator fills it.
+// (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
+// branch's rules found beside the names they require.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	BotHeadChecks                bool `json:",omitempty"`
+	Rules                        BranchRules `json:",omitzero"`
+	BotHeadChecks                bool        `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
@@ -38,6 +40,17 @@ type Snapshot struct {
 	// built the snapshot from, for the moment it gives way (giveWayAt).
 	readAt    *time.Time
 	Published []string
+}
+
+// BranchRules is what a complete read of a branch's rules found beside the names they require: by
+// required status check, the integration_id of each App a rule takes it from alone (CheckApps, a
+// check no rule pins to an App absent), and whether a merge_queue rule applies (MergeQueue). Read
+// is false where no read recorded them, as a read of a release before them records neither; a
+// reader then knows neither which App a check needs nor whether a merge queue applies.
+type BranchRules struct {
+	Read       bool
+	CheckApps  map[string][]int64 `json:",omitempty"`
+	MergeQueue bool
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
