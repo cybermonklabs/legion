@@ -99,7 +99,7 @@ theorem control :
       (taskOf Witnesses.SeveralMerges.firstOut.1.tasks "a").1.state = TaskDone := by
   decide +kernel
 
-/-- info: 'Workflow.SeveralMergesRules.take_verifies_iff' depends on axioms: [propext] -/
+/-- info: 'Workflow.SeveralMergesRules.take_verifies_iff' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms take_verifies_iff
 
 end Workflow.SeveralMergesRules
