@@ -957,6 +957,54 @@ module promise {
 
   // The step of a trace module: the system's step until reached holds, then that state again.
   action traceStep(reached: bool): bool = any { all { not(reached), systemStep }, all { reached, stutter } }
+
+  // ------------------------------------------------------------------ properties
+
+  // The body of each property. Each row's main module declares the property under its own name
+  // as one of these (README.md, "Rows"), so that no row's module imports another row's module.
+
+  // Under the fairness of fanoutBusy and clientBusy, each eligible message is delivered or has an
+  // explicit gap: retention, store_loss, context_retired or repository_withheld.
+  def deliveredOrGapHolds: bool = settled implies SESSIONS.forall(s => promiseFor(s))
+
+  // A full or stalled client window delays no other recipient: a session's promise holds once
+  // fan-out and that session's own clients are done, whatever another session's client does.
+  def othersUndelayedHolds: bool = SESSIONS.forall(s => quiescentFor(s) implies promiseFor(s))
+
+  // A full client window causes no loss: no context's mailbox_seq passes a copy of its own
+  // mailbox that its session neither handled nor has a gap for.
+  def windowNoLossHolds: bool = CONTEXTS.forall(c =>
+    client(c).sid == mailbox.sid implies items.indices().forall(a =>
+      (a < client(c).mseq and items[a].ctx == c and items[a].kind == "copy") implies
+        fate.keys().contains((sessionOf(c), items[a].src))))
+
+  // An accepted quiet follow applies after takeover: a process that believes it is active holds
+  // every follow record below its position in its eligibility state.
+  def quietFollowAppliesHolds: bool = Set(1, 2).forall(t =>
+    proc(t).role == "active" implies range(1, proc(t).cur).foldl(true, (ok, i) =>
+      ok and (src(i).kind == "follow" implies proc(t).applied.contains(i))))
+
+  // A former owner's writes are refused: the checkpoint stored after the owner key's last write
+  // is the owner's, and each fan-out write in either stream carries the term of the fence in
+  // force where it landed.
+  def formerOwnerRefusedHolds: bool = and {
+    fanout.cp.rev > fanout.owner.rev implies fanout.cp.term == fanout.owner.term,
+    items.indices().forall(a => items[a].term > 0 implies items[a].term == fenceBefore(a + 1).term),
+    1.to(stream.length()).forall(i => src(i).term > 0 implies (
+      if (i > fanout.copyFence.at) src(i).term == fanout.copyFence.term else src(i).term < fanout.copyFence.term)),
+  }
+
+  // A source is acknowledged only after its copies and its checkpoint are durable: no
+  // acknowledgement passes the newest checkpoint stored, which a restore of envoy_fanout can
+  // return to an older one, and each acknowledged source's copy step completed.
+  def ackAfterDurableHolds: bool =
+    fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
+
+  // Order: one partition writes each session's copies and source markers in source order; the
+  // restore's markers name no source, and a repeat a rebuild stores is no new copy.
+  def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
+    (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
+      sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
 }
 
 // The model of the manifest's row delivery-promise: its initial states over the profiles without
@@ -968,49 +1016,14 @@ module deliveryPromise {
   action init = nondet p = Set("window", "takeover", "move", "authority", "absence").oneOf() initProfile(p)
   action step = systemStep
 
-  // Under the fairness of promise's fanoutBusy and clientBusy, each eligible message is
-  // delivered or has an explicit gap: retention, store_loss, context_retired or
-  // repository_withheld.
-  invariant deliveredOrGap = settled implies SESSIONS.forall(s => promiseFor(s))
-
-  // A full or stalled client window delays no other recipient: a session's promise holds once
-  // fan-out and that session's own clients are done, whatever another session's client does.
-  invariant othersUndelayed = SESSIONS.forall(s => quiescentFor(s) implies promiseFor(s))
-
-  // A full client window causes no loss: no context's mailbox_seq passes a copy of its own
-  // mailbox that its session neither handled nor has a gap for.
-  invariant windowNoLoss = CONTEXTS.forall(c =>
-    client(c).sid == mailbox.sid implies items.indices().forall(a =>
-      (a < client(c).mseq and items[a].ctx == c and items[a].kind == "copy") implies
-        fate.keys().contains((sessionOf(c), items[a].src))))
-
-  // An accepted quiet follow applies after takeover: a process that believes it is active holds
-  // every follow record below its position in its eligibility state.
-  invariant quietFollowApplies = Set(1, 2).forall(t =>
-    proc(t).role == "active" implies range(1, proc(t).cur).foldl(true, (ok, i) =>
-      ok and (src(i).kind == "follow" implies proc(t).applied.contains(i))))
-
-  // A former owner's writes are refused: the checkpoint stored after the owner key's last write
-  // is the owner's, and each fan-out write in either stream carries the term of the fence in
-  // force where it landed.
-  invariant formerOwnerRefused = and {
-    fanout.cp.rev > fanout.owner.rev implies fanout.cp.term == fanout.owner.term,
-    items.indices().forall(a => items[a].term > 0 implies items[a].term == fenceBefore(a + 1).term),
-    1.to(stream.length()).forall(i => src(i).term > 0 implies (
-      if (i > fanout.copyFence.at) src(i).term == fanout.copyFence.term else src(i).term < fanout.copyFence.term)),
-  }
-
-  // A source is acknowledged only after its copies and its checkpoint are durable: no
-  // acknowledgement passes the newest checkpoint stored, which a restore of envoy_fanout can
-  // return to an older one, and each acknowledged source's copy step completed.
-  invariant ackAfterDurable =
-    fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
-
-  // Order: one partition writes each session's copies and source markers in source order; the
-  // restore's markers name no source, and a repeat a rebuild stores is no new copy.
-  invariant sourceOrder = items.indices().forall(a => items.indices().forall(b =>
-    (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
-      sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
+  // The seven hold properties, whose bodies module promise defines.
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
 
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
   observation deliveredSeen = settledWith("delivered")
@@ -1301,80 +1314,79 @@ module deliveryPromise {
 // The rows delivery-promise-restore, delivery-promise-notifications-restore,
 // delivery-promise-restart-restore and delivery-promise-restart-fanout-restore: each declares
 // deliveryPromise's properties over one restore profile, with the witnesses that profile reaches.
+// Each takes the bodies from module promise, as deliveryPromise does, and imports no other row's
+// module: `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that
+// imports deliveryPromise under a name.
 module restoreRow {
   import promise.*
-  import deliveryPromise as base
 
   action init = initProfile("restore")
   action step = systemStep
 
-  invariant deliveredOrGap = base::deliveredOrGap
-  invariant othersUndelayed = base::othersUndelayed
-  invariant windowNoLoss = base::windowNoLoss
-  invariant quietFollowApplies = base::quietFollowApplies
-  invariant formerOwnerRefused = base::formerOwnerRefused
-  invariant ackAfterDurable = base::ackAfterDurable
-  invariant sourceOrder = base::sourceOrder
-  observation deliveredSeen = base::deliveredSeen
-  observation retentionGapSeen = base::retentionGapSeen
-  observation storeLossGapSeen = base::storeLossGapSeen
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
 }
 
 module notificationsRestoreRow {
   import promise.*
-  import deliveryPromise as base
 
   action init = initProfile("notificationsRestore")
   action step = systemStep
 
-  invariant deliveredOrGap = base::deliveredOrGap
-  invariant othersUndelayed = base::othersUndelayed
-  invariant windowNoLoss = base::windowNoLoss
-  invariant quietFollowApplies = base::quietFollowApplies
-  invariant formerOwnerRefused = base::formerOwnerRefused
-  invariant ackAfterDurable = base::ackAfterDurable
-  invariant sourceOrder = base::sourceOrder
-  observation deliveredSeen = base::deliveredSeen
-  observation retentionGapSeen = base::retentionGapSeen
-  observation storeLossGapSeen = base::storeLossGapSeen
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
 }
 
 module restartRestoreRow {
   import promise.*
-  import deliveryPromise as base
 
   action init = initProfile("restartRestore")
   action step = systemStep
 
-  invariant deliveredOrGap = base::deliveredOrGap
-  invariant othersUndelayed = base::othersUndelayed
-  invariant windowNoLoss = base::windowNoLoss
-  invariant quietFollowApplies = base::quietFollowApplies
-  invariant formerOwnerRefused = base::formerOwnerRefused
-  invariant ackAfterDurable = base::ackAfterDurable
-  invariant sourceOrder = base::sourceOrder
-  observation deliveredSeen = base::deliveredSeen
-  observation retentionGapSeen = base::retentionGapSeen
-  observation storeLossGapSeen = base::storeLossGapSeen
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
 }
 
 // A restore of envoy_fanout loses no record, so this row reaches no store_loss gap.
 module restartFanoutRestoreRow {
   import promise.*
-  import deliveryPromise as base
 
   action init = initProfile("restartFanoutRestore")
   action step = systemStep
 
-  invariant deliveredOrGap = base::deliveredOrGap
-  invariant othersUndelayed = base::othersUndelayed
-  invariant windowNoLoss = base::windowNoLoss
-  invariant quietFollowApplies = base::quietFollowApplies
-  invariant formerOwnerRefused = base::formerOwnerRefused
-  invariant ackAfterDurable = base::ackAfterDurable
-  invariant sourceOrder = base::sourceOrder
-  observation deliveredSeen = base::deliveredSeen
-  observation retentionGapSeen = base::retentionGapSeen
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
 }
 
 // The trace modules of the Go test in packages/envoy/modelreplay/deliverypromise. Each starts
@@ -1418,12 +1430,19 @@ module restartTrace {
   action step = traceStep(settledWith("delivered") and mailbox.sid > 1)
 }
 
-// restartRestore starts with two mailbox messages, and its restart, which installs a new mailbox
-// fence, comes after a copy step that stored a third. A restore that keeps at most two messages so
-// puts back the fence from before the restart, and this trace stops only after the owner's forced
-// restart from its checkpoint and the rebuild that follows it.
+// A restore in restartRestore that keeps at most two messages, below the fence the restart
+// installed after a copy step stored a third, puts back the fence from before the restart: the
+// owner's next write is refused and it stops (fencedOut), and its forced restart from the
+// checkpoint and the rebuild follow. A restart whose copy step stored no third message installs
+// its fence at the second, which such a restore keeps, so the other conditions hold with no forced
+// restart; fencedOutSeen records the stop, and this trace stops only after it.
 module forcedRestartTrace {
   import promise.*
-  action init = initProfile("restartRestore")
-  action step = traceStep(settledWith("delivered") and mailbox.sid > 1 and mailbox.restoredThrough <= 2)
+  // Whether the owner was stopped by a refused write in some earlier state of the run.
+  var fencedOutSeen: bool
+  action init = all { initProfile("restartRestore"), fencedOutSeen' = false }
+  action step = all {
+    traceStep(fencedOutSeen and settledWith("delivered") and mailbox.sid > 1 and mailbox.restoredThrough <= 2),
+    fencedOutSeen' = fencedOutSeen or fencedOut(fanout.owner.term),
+  }
 }

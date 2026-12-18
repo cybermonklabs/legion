@@ -1,7 +1,7 @@
 # Delivery promise
 
 This model specifies the delivery promise of Envoy's native delivery: fan-out's durable copies from ENVOY_NOTIFICATIONS into ENVOY_MAILBOXES, and each session's catch-up and live delivery from its mailboxes.
-[`delivery_promise.qnt`](delivery_promise.qnt) holds it; module `promise` holds the state and the actions, and module `deliveryPromise` the initial states, the step and the properties the manifest checks.
+[`delivery_promise.qnt`](delivery_promise.qnt) holds it; module `promise` holds the state, the actions and the body of each property, and module `deliveryPromise` the initial states, the step and the properties the manifest checks.
 
 ## What it covers
 
@@ -84,7 +84,8 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 ## Rows
 
 The manifest checks the model in five rows, one for each set of profiles, so that each row's TLC run and planted faults end within the `ci` limit and CI runs the rows side by side.
-Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties as `deliveryPromise`'s, over its own profiles.
+Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its own profiles.
+Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
 | Row | Module | Profiles | Witnesses | Planted faults |
 | --- | --- | --- | --- | --- |
@@ -202,7 +203,8 @@ The `ci` simulation of the `restore` and `restartRestore` rows with that change 
 [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) runs each trace module of the model with `modelreplay.Quint`, seed `0x51a7`, 300 samples and 60 steps, and reads the ITF trace it writes through `modelreplay.ReadITF`.
 A trace module starts from one profile and stops the system once a settled session holds a message with its outcome, then repeats that state, so the longest trace, which Quint writes, reached the outcome.
 `restartTrace` starts from `restartRestore`, whose D1 and D2 are delivered from the start, so it stops only at a settled state after the restore, and the test checks that its trace takes the restart, the restore and a step of the rebuild, in that order, before it stops.
-`forcedRestartTrace` stops only after a restore below the restart's fence and a settled delivery, and the test requires a second `restartOwner` after `restore`, before the rebuild.
+`forcedRestartTrace` stops only after the owner was stopped by a refused write (`fencedOutSeen`, a variable of that module alone), a restore below the restart's fence and a settled delivery, and the test requires a second `restartOwner` after `restore`, before the rebuild.
+Without `fencedOutSeen` a run reaches the other conditions with no forced restart: a restart whose copy step stored no third message installs its fence at the second, which a restore that keeps two messages keeps.
 The test checks that each state decodes, that the trace stops at a settled state holding the outcome and only repeats it afterwards, and that each `fate` entry names a session and a message of the decoded stream.
 Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go -C packages/envoy test -count=1 -run '^TestEachOutcomeTraceDecodes$' ./modelreplay/deliverypromise` from the repository root.
 
