@@ -471,8 +471,8 @@ func TestAnAgentsWriteOnARecordedChildDispatchDidNotJudgeIsSetBack(t *testing.T)
 			rig := childWriteRig(t)
 			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: status,
 				StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-controller"})
-			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Status != status {
-				t.Fatalf("%s after the controller's %s = %+v, want the %s taken", waitChild, status, got, status)
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Phase != phase.Done {
+				t.Fatalf("%s after the controller's %s = %+v, want the %s taken: the child left the workflow", waitChild, status, got, status)
 			}
 			if got := reassertsOf(t, rig, waitChild); got != 0 {
 				t.Fatalf("set-backs of %s after the controller's %s = %d, want none", waitChild, status, got)
@@ -482,8 +482,8 @@ func TestAnAgentsWriteOnARecordedChildDispatchDidNotJudgeIsSetBack(t *testing.T)
 			rig := childWriteRig(t)
 			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: status,
 				StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer", StatusRights: true})
-			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Status != status {
-				t.Fatalf("%s after a %s Dispatch judged = %+v, want the %s taken", waitChild, status, got, status)
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Phase != phase.Done {
+				t.Fatalf("%s after a %s Dispatch judged = %+v, want the %s taken: the child left the workflow", waitChild, status, got, status)
 			}
 			if got := reassertsOf(t, rig, waitChild); got != 0 {
 				t.Fatalf("set-backs of %s after a %s Dispatch judged = %d, want none", waitChild, status, got)
