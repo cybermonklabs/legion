@@ -858,6 +858,31 @@ output="$(bash -c 'set -euo pipefail; source "$1"; source "$2"; k8_named malform
 label="k8_named reads the malformed copy's parse position on its first line, however slowly the output is written"
 check test "$status" -eq 0
 
+# --- k8_some_answer_lacks, read out of airlock-check.sh and run on its own under set -euo
+# pipefail: k8's two reads of the brokers' answers, where an empty answer a trailing ";" or line
+# leaves counts as one that lacks the text, as the pipeline it replaced counted it.
+definition="$(sed -n '/^k8_some_answer_lacks() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_some_answer_lacks()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_some_answer_lacks.sh"
+lacks() { # <answers> <text>: 0 when some answer lacks the text
+  bash -c 'set -euo pipefail; source "$1"; k8_some_answer_lacks "$2" "$3"' _ "$stall_dir/k8_some_answer_lacks.sh" "$1" "$2"
+}
+for row in \
+  "1|200 served=true reason=; 200 served=true reason=|every answer was served" \
+  "0|200 served=true reason=; 403 served=false reason=judge-out-of-range|one answer was not served" \
+  "0|200 served=true reason=;;|a trailing empty answer" \
+  "1||no answer at all"; do
+  IFS='|' read -r want answers what <<<"$row"
+  status=0
+  lacks "$answers" 'served=true' || status=$?
+  label="k8_some_answer_lacks answers $want for $what"
+  check test "$status" -eq "$want"
+done
+status=0
+lacks $'200 served=true reason=\n\n' 'served=true' || status=$?
+label="k8_some_answer_lacks counts an empty last line as an answer that lacks the text"
+check test "$status" -eq 0
+
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.
 for function in pass fail unknown deferred report; do

@@ -2215,6 +2215,14 @@ k8_named() { # <label> <output>
 	done < <(k8_names "$1")
 }
 
+# k8_some_answer_lacks answers 0 when one of <answers>, split at each ";" and each line, lacks
+# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads every line
+# before it answers (no -q), so under pipefail no writer before it is cut off mid-list by a reader
+# that left at its first match.
+k8_some_answer_lacks() { # <answers> <text>
+	printf '%s' "$1" | tr ';' '\n' | grep -v -- "$2" >/dev/null
+}
+
 # k8_untagged writes a store list (k47_secrets_json's form) with the proxy tag taken off each
 # secret whose proxy tag names <kind>, and every other secret and tag as it was: the store as it is
 # once a reviewed retag has moved that kind's secrets off it, which is the order a removal of the
@@ -2329,7 +2337,7 @@ check_k8() {
 	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
 	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
-	grep -qv 'reason=judge-out-of-range' <<<"$(printf '%s' "$over_answers" | tr ';' '\n')" && ok=1
+	k8_some_answer_lacks "$over_answers" 'reason=judge-out-of-range' && ok=1
 	judge "$([ "$ok" = 0 ] && contains '"reason":"judge-out-of-range"' "$over_line" && contains "$suffix" "$over_line" && echo 0 || echo 1)" \
 		"the policy load refuses the judge tag of 1800 seconds and names the key" \
 		"rereads [$over_answers]; log line ${over_line:-none}"
@@ -2338,7 +2346,7 @@ check_k8() {
 	k8_reread "$name"
 	ok=0
 	case "$K8_ANSWERS" in "" | *unsigned* | *served=false*) ok=1 ;; esac
-	grep -qv 'served=true' <<<"$(printf '%s' "$K8_ANSWERS" | tr ';' '\n')" && ok=1
+	k8_some_answer_lacks "$K8_ANSWERS" 'served=true' && ok=1
 	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$K8_ANSWERS]"
 	judge "$ok" "negative control: the same policy load with a judge tag of 900 seconds refuses nothing" \
 		"rereads [$K8_ANSWERS], where at 1800 they answered [$over_answers]"
