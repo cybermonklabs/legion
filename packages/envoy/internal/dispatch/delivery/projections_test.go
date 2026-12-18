@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // projectionSample is one series of WebhookProjectionMetric: its event and projection labels.
@@ -265,4 +266,97 @@ func routeAdding(t *testing.T, intake *Intake, registry *metrics.Registry, setti
 		}
 	}
 	return added, err
+}
+
+// Each deployed event of one pass of RecordDeployedEvents is observed at its own commit, from the
+// time the message that ran the pass was stored, 2 s before on the broker's clock, which does not
+// move, so each sample is exactly 2 s. Two pull requests whose writes both commit give two samples.
+// A pass whose second write fails after the first committed gives the first one's sample and the
+// error. With the second pull request's row held by a transaction of the test's own, which the
+// second write's mark waits on, the first one's sample is there while the second waits, and the
+// second's comes once the hold is let go.
+func TestEachDeployedEventIsTimedAtItsOwnCommit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"both commit", "the second fails", "the second waits"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			seedDeployedIssues(t, ctx, pool)
+			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+			seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
+			seedMergedPullRequest(t, ctx, pool, "acme/widgets", 502, merged.Add(time.Minute), deployedOtherIssue)
+			seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+			attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
+			registry := metrics.New()
+			deliveries := clocktest.New(time.Now())
+			broker := events.NewBroker()
+			broker.TimeDelivery(events.NewLiveDelivery(metrics.New(), deliveries))
+			intake := &Intake{projections: NewProjectionTimer(registry)}
+			observed := intake.projectionsFor(withMessageStored(ctx, deliveries.Now().Add(-2*time.Second)), "workflow")
+			deployed := projectionSample{"workflow", projectionDeployedEvents}
+			requireSamples := func(what string, want float64) {
+				t.Helper()
+				counts, sums := projectionSeries(t, registry)
+				if counts[deployed] != want || sums[deployed] != 2*want {
+					t.Fatalf("%s: %v deployed_events samples summing %v s, want %v of exactly 2 s", what, counts[deployed], sums[deployed], want)
+				}
+			}
+			switch row {
+			case "both commit":
+				if written, err := RecordDeployedEvents(observed, pool, settings, broker); err != nil || written != 2 {
+					t.Fatalf("RecordDeployedEvents wrote %d, %v; want both pull requests' events", written, err)
+				}
+				requireSamples("two pull requests committed", 2)
+			case "the second fails":
+				if _, err := pool.Exec(ctx, `
+					create function refuse_second_mark() returns trigger language plpgsql as $$
+					begin raise exception 'the test refuses the second pull request''s mark'; end $$;
+					create trigger refuse_second_mark before update on delivery_pull_requests for each row
+						when (new.number = 502 and new.deployed_event_at is not null) execute function refuse_second_mark();
+				`); err != nil {
+					t.Fatalf("refuse the second pull request's mark: %v", err)
+				}
+				if written, err := RecordDeployedEvents(observed, pool, settings, broker); err == nil || written != 1 {
+					t.Fatalf("RecordDeployedEvents wrote %d, %v; want the first pull request's event and the second's error", written, err)
+				}
+				requireSamples("the second write failed after the first committed", 1)
+			case "the second waits":
+				holder, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the hold: %v", err)
+				}
+				defer holder.Rollback(ctx)
+				if _, err := holder.Exec(ctx, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 502 for update`); err != nil {
+					t.Fatalf("hold the second pull request's row: %v", err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					written, err := RecordDeployedEvents(observed, pool, settings, broker)
+					if err == nil && written != 2 {
+						err = fmt.Errorf("wrote %d issue.deployed events, want 2", written)
+					}
+					done <- err
+				}()
+				testwait.Until(t, "the first pull request's sample while the second waits on its row", func() (string, bool) {
+					counts, _ := projectionSeries(t, registry)
+					var waiting int
+					if err := pool.QueryRow(ctx, `
+						select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+					`).Scan(&waiting); err != nil {
+						t.Fatalf("count the lock waits: %v", err)
+					}
+					return fmt.Sprintf("%v samples, %d waiting on a lock", counts[deployed], waiting), counts[deployed] == 1 && waiting == 1
+				})
+				requireSamples("the second write waiting on its row", 1)
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatalf("let the hold go: %v", err)
+				}
+				if err := testwait.Receive(t, "the pass to finish once the hold was let go", done); err != nil {
+					t.Fatalf("RecordDeployedEvents: %v", err)
+				}
+				requireSamples("the hold let go", 2)
+			}
+		})
+	}
 }
