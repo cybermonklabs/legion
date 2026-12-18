@@ -194,6 +194,23 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 	return fact
 }
 
+// writeJudged is write for an event that says Dispatch judged its writer by its rights on a
+// child's status (intake.DispatchIssue.StatusRights).
+func (r *ownerRig) writeJudged(key, status, session string) intake.DispatchIssue {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	seq := recorded.LastDispatchSeq + 1
+	kind := "issue.updated"
+	if status == record.DoneStatus {
+		kind = "issue.closed"
+	}
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: kind, Status: status,
+		Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: recorded.HandedOver,
+		ActorSession: session, StatusRights: true}
+	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-%q-judged", key, seq, status, session), fact)
+	return fact
+}
+
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if r.mirrored {
@@ -387,12 +404,17 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 	}
 }
 
-// A session's status write on a child that Dispatch took is a person's move, whoever wrote it:
-// Dispatch judges who may write a child's status and refuses every other write (R35, design row
-// 14), so the daemon reads no claim of the writer. The child leaves the workflow at the status as a
-// person's move takes it out, and nothing is set back.
-func TestASessionsStatusWriteOnAChildIsAPersonsMove(t *testing.T) {
+// A session's status write on a child whose event says Dispatch judged its writer (status_rights)
+// is a person's move, whoever wrote it: Dispatch refuses every write on a child its writer has no
+// right to (R35, design row 14), so the daemon reads no claim of the writer, and the child leaves
+// the workflow at the status as a person's move takes it out. So does the project controller's
+// write, which Dispatch takes where it judges. Any other session's write whose event carries no
+// such word, from a Dispatch that does not judge the project's child writes, is set back as on a
+// root (workflow's childWriteTaken): the record keeps its phase and status, and the daemon queues
+// its own status over the write.
+func TestASessionsStatusWriteOnAChildIsSetBackUnlessDispatchOrTheControllerTakesIt(t *testing.T) {
 	t.Parallel()
+	const controller = "ses-controller"
 	for _, tc := range []struct {
 		name, key, status, session string
 	}{
@@ -406,10 +428,27 @@ func TestASessionsStatusWriteOnAChildIsAPersonsMove(t *testing.T) {
 		{"a sub-architect writes done on an issue under its own", ownerGrandchild, record.DoneStatus, childArchitect},
 		{"the root's architect writes done on a grandchild", ownerGrandchild, record.DoneStatus, rootArchitect},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+", Dispatch not judging it", func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			rig.write(tc.key, tc.status, tc.session)
+			before := issue(t, rig.pool, tc.key)
+			fact := rig.write(tc.key, tc.status, tc.session)
+			rig.assertSetBack(before, tc.status, fact)
+		})
+		t.Run(tc.name+", which Dispatch judged", func(t *testing.T) {
+			rig := seedOwnerTree(t, nil)
+			rig.writeJudged(tc.key, tc.status, tc.session)
 			rig.assertLeft(tc.key, tc.status)
+		})
+	}
+	for _, status := range []string{record.DoneStatus, "backlog"} {
+		t.Run("the controller writes "+status, func(t *testing.T) {
+			rig := seedOwnerTree(t, nil)
+			if _, err := rig.pool.Exec(context.Background(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at)
+				values ('legion', 'x', 1, $1, 'x', now())`, controller); err != nil {
+				t.Fatal(err)
+			}
+			rig.write(ownerChild, status, controller)
+			rig.assertLeft(ownerChild, status)
 		})
 	}
 }
