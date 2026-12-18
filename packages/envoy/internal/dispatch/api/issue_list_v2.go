@@ -359,8 +359,7 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
 		union all
 		select c.key, t.priority, t.depth + 1
-		from advances_tainted t
-		join issues c on c.parent_key = t.key
+		from advances_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where t.depth < ` + parentDepthCapSQL + `
 		  and not exists (
 			select 1 from priority_members s
@@ -403,8 +402,7 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
 		union all
 		select c.key, t.depth + 1
-		from priority_tainted t
-		join issues c on c.parent_key = t.key
+		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where c.priority is null and t.depth < ` + parentDepthCapSQL + `
 	), priority_inherited as (
 		select r.issue_key as key, r.priority
@@ -842,7 +840,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		terms = append(terms, `filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
-		where ` + refs.IssuePrioritySeenOpen + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		where `+refs.IssuePrioritySeenOpen+` and (cardinality($7::smallint[]) > 0 or $8::boolean)
 	), filter_priority as (
 		select c.start as key, max(c.priority) as priority
 		from filter_priority_chain c

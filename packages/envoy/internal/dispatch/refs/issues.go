@@ -201,7 +201,8 @@ func IssueInheritingDescentSeen(term string, seen func(alias string) string, see
 
 // issueInheritingDescent is the text of IssueInheritingDescent and IssueInheritingDescentSeen: the
 // seeds' arms select seedColumns after c.key, the recursive arm stepColumns, and step is a test of
-// the child c beside the rule's stop and cap.
+// the child c beside the rule's stop and cap. The recursive arm reads each walked issue's children
+// through IssueChildrenLateral, so they are read by issues_parent_key whatever the walk holds.
 func issueInheritingDescent(term, seedColumns, stepColumns, step string, seeds []string) string {
 	columns := func(extra string) string {
 		if extra == "" {
@@ -214,13 +215,24 @@ func issueInheritingDescent(term, seedColumns, stepColumns, step string, seeds [
 		arms = append(arms, `select `+columns(seedColumns)+`, 0 as depth from issues c where `+seed)
 	}
 	arms = append(arms, `select `+columns(stepColumns)+`, d.depth + 1
-		from `+term+` d join issues c on c.parent_key = d.key
+		from `+term+` d `+IssueChildrenLateral("c", "d.key")+`
 		where c.priority is null and d.depth < `+issueDepthCapSQL+step)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all
 		`) + `
 	)`
+}
+
+// IssueChildrenLateral is a FROM item that reads every column of the children of the issue whose
+// key parent names, as the issues aliased alias, for a recursive walk's arm that steps from its
+// work table into each walked issue's children. The lateral is fenced by `offset 0`, which
+// changes no row: unfenced, Postgres flattens the lookup into a join with the work table, whose
+// size it cannot estimate, and over a large table it hashes every issue on each level of the walk
+// rather than read each walked issue's children through issues_parent_key (a sequential scan of
+// 164,710 issues on each of four levels at ten times production's issues).
+func IssueChildrenLateral(alias, parent string) string {
+	return `cross join lateral (select * from issues ` + alias + ` where ` + alias + `.parent_key = ` + parent + ` offset 0) ` + alias
 }
 
 // issueDescendantColumns are the columns of the issue c that the walks of IssueDescendantRows and

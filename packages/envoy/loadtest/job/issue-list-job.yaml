@@ -150,6 +150,13 @@ spec:
                     # less: the D/api test binaries, two trees and the Job's own Postgres with the
                     # Scale(75580) corpora.
                     storage: 40Gi
+        # /dev/shm: the stack's Postgres keeps a parallel query's dynamic shared memory there
+        # (dynamic_shared_memory_type posix, its default). A container's own /dev/shm is 64 MB,
+        # which the /api/v2 forms' parallel counts filled at 49 requests a second, each statement
+        # that met it failing with SQLSTATE 53100; 2 GiB of memory, counted in the container's
+        # limit as the pages are written.
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
       containers:
         - name: issue-list
           # The worker image the issue pod runs, by digest (${ISSUE_LIST_IMAGE}, above).
@@ -205,6 +212,8 @@ spec:
           volumeMounts:
             - name: scratch
               mountPath: /scratch
+            - name: dshm
+              mountPath: /dev/shm
           # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
           securityContext:
             allowPrivilegeEscalation: false

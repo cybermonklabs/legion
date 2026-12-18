@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -3793,4 +3794,104 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 	})
+}
+
+// v2ChildWalks are the walks of the plain /api/v2 issue list that step from issues down to their
+// children: the priority filter's descent (refs.IssueInheritingDescentSeen), the advances filter's
+// spread, and the stored texts' walks from the issues a reader may not read (advances_tainted,
+// priority_tainted).
+var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted", "priority_tainted"}
+
+// TestEveryV2WalkReadsEachChildByItsParent holds the recursive arm of each walk of v2ChildWalks
+// to reading each walked issue's children through issues_parent_key, the one read whose cost
+// follows the walk rather than the table. It plans every statement of priority=, advances= and
+// advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
+// and as the outsider, who sees every project but PB, with the fills of priority_members and
+// issue_resolved recorded not done (the walking texts) and done (the stored texts), under
+// enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
+// flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
+// ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
+// a lookup it cannot flatten is a nested loop whatever the setting, and keeps the key.
+//
+// Control: a walk that joins issues to its work table (join issues c on c.parent_key = t.key)
+// reads issues by a sequential scan here, and the test fails naming the walk.
+func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum and analyze AccessTree: %v", err)
+	}
+	planned := map[string]bool{}
+	for _, done := range []bool{false, true} {
+		recordV2ChainFills(t, database, done)
+		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+		for _, reader := range []string{corpus.Member, corpus.Outsider} {
+			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
+				target := "/api/v2/issues?limit=50&" + query
+				rig.trace.take()
+				request := newDispatchRequest(t, http.MethodGet, target, nil, reader)
+				answer := httptest.NewRecorder()
+				rig.handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), countedRead{}, true)))
+				if answer.Code != http.StatusOK {
+					t.Fatalf("%s as %s: %d %s", target, reader, answer.Code, answer.Body.String())
+				}
+				statements, _ := rig.trace.take()
+				for _, statement := range statements {
+					if !strings.HasPrefix(strings.TrimSpace(statement.sql), "with recursive") {
+						continue
+					}
+					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_nestloop = off"}, statement.arguments...)
+					for _, walk := range unkeyedChildReads(t, plan, planned) {
+						t.Errorf("%s as %s (fills done %t): %s\n%s", target, reader, done, walk, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+	}
+	for _, walk := range v2ChildWalks {
+		if !planned[walk] {
+			t.Errorf("no statement planned the walk %s, so the test proves nothing of it", walk)
+		}
+	}
+}
+
+// unkeyedChildReads answers, for each walk of v2ChildWalks that plan holds, each read of issues
+// in the walk's recursive arm (the second child of its Recursive Union) that is not keyed by
+// issues_parent_key, and marks each walk it found in planned.
+func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bool) []string {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	var unkeyed []string
+	for at, node := range nodes {
+		walk := strings.TrimPrefix(node.SubplanName, "CTE ")
+		if node.Type != "Recursive Union" || !slices.Contains(v2ChildWalks, walk) {
+			continue
+		}
+		if len(children[at]) != 2 {
+			t.Fatalf("the Recursive Union of %s has %d children, want its two terms", walk, len(children[at]))
+		}
+		planned[walk] = true
+		for _, inner := range explaintest.Subtree(nodes, children[at][1]) {
+			read := nodes[inner]
+			if read.Relation != issuesTable {
+				continue
+			}
+			index := read.Index
+			if read.Type == "Bitmap Heap Scan" {
+				for _, bitmap := range children[inner] {
+					index = nodes[bitmap].Index
+				}
+			}
+			if index != "issues_parent_key" {
+				unkeyed = append(unkeyed, fmt.Sprintf("the walk %s reads issues by %s", walk, read))
+			}
+		}
+	}
+	return unkeyed
 }
