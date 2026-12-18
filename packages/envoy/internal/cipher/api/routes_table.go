@@ -88,6 +88,13 @@ const (
 	// every person's secrets already, and a judge that can be fooled into a grant must reach
 	// nothing past the requests it holds.
 	judgesRequests
+	// readsJudgeScopes is reading one key's facts as the judge reads them (GET /v1/judge/scopes):
+	// its tier, guidance and its digest, maximum grant, target kind and, for a profile, its source,
+	// with no secret value. cipher-judge replay reads them with the access review's credential, so
+	// a replay runs beside a broker whose in-process judge is on, with no judge credential (R14). It
+	// grants nothing and reads no held request, and it is the access review's alone: the judge reads
+	// the same route through judgesRequests.
+	readsJudgeScopes
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -112,7 +119,8 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
 // person's decisions and reads tokens back; listener is the Envoy listener, which reads a token
 // back and relays no decision; access-review is the identity a quarterly access review calls as,
-// which reads the grant log and nothing else; judge is cipher-judge, the model judge's own
+// which reads the grant log and, for cipher-judge replay, each judged key's facts, and nothing
+// else; judge is cipher-judge, the model judge's own
 // program, which reads the requests it holds and posts its verdicts and does nothing else. The
 // review is a third name rather than another of Dispatch's powers because Dispatch's server
 // already holds approval authority over every person's secrets: giving the whole audit trail to
@@ -123,7 +131,7 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 // reads no grant log. A new caller is a deliberate row here, since a name is an authority and not
 // a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
-	"access-review": readsGrantLog,
+	"access-review": readsGrantLog | readsJudgeScopes,
 	"dispatch":      readsTokensBack | relaysDecisions,
 	"judge":         judgesRequests,
 	"listener":      readsTokensBack,
@@ -155,6 +163,10 @@ type routeHandler struct {
 	// power is what a caller must hold to reach this route, noPower on every route no
 	// ServiceAccount token authenticates.
 	power power
+	// orPower is a second power that also reaches the route, noPower on every route one power
+	// alone reaches: GET /v1/judge/scopes takes the judge's judgesRequests or the access review's
+	// readsJudgeScopes.
+	orPower power
 	// hold is the route's hold step, which handle runs once authenticate has proved the caller and
 	// before the route: it asks the hold gate (Deps.Hold) about the person the credential names,
 	// and writes the refusal and reports true for a person it refuses. Nil is a route that asks the
@@ -253,6 +265,14 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.account.Name)
 	}}
+}
+
+// accountAuthEither is accountAuth for a route that either of two powers reaches: a caller holding
+// needs or or reaches it, and every other caller is refused 403 ACCOUNT_LACKS_POWER.
+func accountAuthEither(needs, or power, h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
+	handler := accountAuth(needs, h)
+	handler.orPower = or
+	return handler
 }
 
 // serviceAuth is a route for a service calling the broker with its own Kubernetes ServiceAccount
@@ -685,9 +705,9 @@ func routes() []apiRoute {
 		// /v1/judge/held for that name, and for a profile the stored secret it is made from, as
 		// the broker resolves it, for a name of tier judge; 404 NO_JUDGE_SCOPE for any other name,
 		// one a person decides, an administrator's and one the broker does not serve alike.
-		// cipher-judge replay reads it for each key it replays. It is one of the three routes
-		// judgesRequests reaches.
-		{http.MethodGet, "/v1/judge/scopes", accountAuth(judgesRequests, (*server).readJudgeScope)},
+		// cipher-judge replay reads it for each key it replays, with the access review's token
+		// (readsJudgeScopes). It is one of the three routes judgesRequests reaches.
+		{http.MethodGet, "/v1/judge/scopes", accountAuthEither(judgesRequests, readsJudgeScopes, (*server).readJudgeScope)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
 		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
 		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:

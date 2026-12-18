@@ -588,15 +588,24 @@ memory store over a file the script writes, and the clients), run
 ## The model judge
 
 The model judge runs as `cipher-judge`, a program of its own (`cmd/cipher-judge/README.md`), which the Envoy image ships beside `envoy-broker` at `/usr/local/bin/cipher-judge`.
-The broker links no model code: `go list -deps ./cmd/cipherd` names no model SDK, no `agentloop` and no package under `internal/cipher/judge`.
-It refuses to start while `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` or `BROKER_JUDGE_TEST_SKIP_CHECKS` is set, naming the setting and saying to set it in `cipher-judge`'s environment instead.
-`BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` stay the broker's own, both or neither: the broker reads there the assignee of the issue a Legion worker pod's claim names (`internal/cipher/assignees`), and nothing for the judge.
+This release is additive: until the switch to `cipher-judge serve`, the broker keeps running the same judge in its own process when its legacy settings ask for it, so it still links the judge and its model clients.
+A later release removes that path and refuses the legacy model settings, once the switch is applied.
 
-The broker holds a request for the judge only when `BROKER_API_ACCOUNTS` names an account of the caller `judge`, `cipher-judge`'s own Kubernetes ServiceAccount (`judge=system:serviceaccount:<namespace>:<account>`).
-Then a request each of whose keys that needs a decision is a judge key is on nobody's list for two minutes (`requests.judge_until`), while the judge decides it; without such an entry every request a person decides waits for that person from the start.
-The boot line `model judge` says which: `state=remote`, or `state=off` with the reason.
-`BROKER_SIGNIN=off` refuses a `judge` entry, since no request then waits for a person.
-The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/routes_table.go`), which no other caller holds, and which reaches three routes and nothing else:
+The broker runs one of two judge owners, or none, and refuses a start that names both:
+
+- The in-process judge, on when `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` are all set; `BROKER_JUDGE_MODEL_PROTOCOL` (default `anthropic-messages`, else `openai-responses`, `openai-chat` or `azure-anthropic`) and `BROKER_JUDGE_MODEL_ACCOUNT` are optional.
+  Some of the three model settings, all three without the Dispatch pair, or the protocol or account alone refuse the start naming what is missing.
+  It is `cipher-judge`'s own core run against the request machine in this process (`wireJudge`), so its verdicts go through the same transaction as a posted verdict.
+  Until the switch it asks its model only about `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`, each served as itself; any other key reaches its person with no model call.
+  `BROKER_JUDGE_TEST_SKIP_CHECKS` turns its checks off as a bar on the local stack alone, is refused on a production store, and turns no judge on by itself.
+- `cipher-judge`, as the caller `judge`, when `BROKER_API_ACCOUNTS` names its Kubernetes ServiceAccount (`judge=system:serviceaccount:<namespace>:<account>`).
+
+`BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` alone, both or neither, turn no judge on: the broker reads there the assignee of the issue a Legion worker pod's claim names (`internal/cipher/assignees`).
+
+With either owner, a request each of whose keys that needs a decision is a judge key is on nobody's list for two minutes (`requests.judge_until`), while the judge decides it; with neither, every request a person decides waits for that person from the start.
+The boot line `model judge` says which: `state=on` for the in-process judge, `state=remote` for `cipher-judge` (which does not say that `cipher-judge` is running), or `state=off` with the reason.
+`BROKER_SIGNIN=off` refuses either owner, since no request then waits for a person.
+The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/routes_table.go`), which no other caller holds, and which reaches three routes and nothing else; the caller `access-review` also reads `GET /v1/judge/scopes`, so `cipher-judge replay` needs no judge credential:
 
 - `GET /v1/judge/held` answers the requests the judge holds now, 16 a page in record id order after `?after=`, or the one `?record=` names (`404 JUDGE_NOT_HOLDING` once it is not held): each with the facts of the judge's six checks, each key's tier, guidance, guidance digest, longest judged grant and target kind, the requester's projects, the target, and the record's scope digest and policy revision, and no secret value.
   `test_store` says whether the broker's secret store is a development store, the one store beside which `cipher-judge` honours `BROKER_JUDGE_TEST_SKIP_CHECKS`.

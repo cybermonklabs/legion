@@ -325,7 +325,7 @@ func configPage(root string) (string, error) {
 			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 		}
 	}
-	b.WriteString("\n## Variables cipher-judge reads\n\n`cipher-judge`, the model judge's own program, reads these from its environment. `serve` and `replay` each refuse to start, naming the variable, when one they need is missing or malformed; the broker refuses the model's settings and the skip-checks switch (above), and reads its own `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` for a Legion pod's issue's assignee.\n\n| Variable | What it sets |\n| --- | --- |\n")
+	b.WriteString("\n## Variables cipher-judge reads\n\n`cipher-judge`, the model judge's own program, reads these from its environment. `serve` and `replay` each refuse to start, naming the variable, when one they need is missing or malformed; the broker reads the same `BROKER_JUDGE_*` names for its in-process judge until the switch to `cipher-judge` (above), and reads `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` alone for a Legion pod's issue's assignee.\n\n| Variable | What it sets |\n| --- | --- |\n")
 	for _, v := range judgeVars {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 	}

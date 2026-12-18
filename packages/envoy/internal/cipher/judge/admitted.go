@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +47,9 @@ const admittedVersion = 1
 // (refresh). A nil Admitted admits no key.
 type Admitted struct {
 	path string
+	// initialOnly is cipherd's in-process gate (InitialOnly): it reads no file and admits only the
+	// initial sources, each requested as itself.
+	initialOnly bool
 
 	mu sync.Mutex
 	// modified is the file's modification time at the last read, and keys what it named then; a
@@ -53,6 +58,18 @@ type Admitted struct {
 	modified time.Time
 	keys     map[string]AdmittedKey
 }
+
+// InitialSources are the two source identities INFRA-1356 authorized for the first activation of
+// cipherd's in-process judge, the only keys that judge may ask its model about before the switch
+// to cipher-judge serve.
+var InitialSources = []string{"AIRLOCK_JUDGE_PROBE", "DATADOG_DISPATCH_RUM_READ"}
+
+// InitialOnly is the gate of cipherd's in-process judge (R14): it reads no admitted-keys file, and
+// its legacy settings are no admitted entry. It admits a key only when its name is one of
+// InitialSources and the broker resolves it to that same stored secret: the name itself, or an
+// own-name profile over it. Another name, an alias of either, or either name served from another
+// source goes to its person with no model call, whatever the key's guidance or the model says.
+func InitialOnly() *Admitted { return &Admitted{initialOnly: true} }
 
 // ReadAdmitted reads the admitted-keys file at path, refusing a file that cannot be read, is not of
 // the file's form, or names a key twice.
@@ -132,6 +149,15 @@ func (a *Admitted) refresh() {
 func (a *Admitted) admits(key wire.JudgeKey, model string) (bool, string) {
 	if a == nil {
 		return false, "no admitted-keys file is read, so no key is admitted"
+	}
+	if a.initialOnly {
+		switch {
+		case !slices.Contains(InitialSources, key.Name):
+			return false, fmt.Sprintf("%s is not one of the in-process judge's initial sources (%s)", key.Name, strings.Join(InitialSources, ", "))
+		case key.Source != "" && key.Source != key.Name:
+			return false, fmt.Sprintf("%s is served from %s, not from itself, and the in-process judge asks its model only about an initial source served as itself", key.Name, key.Source)
+		}
+		return true, ""
 	}
 	a.mu.Lock()
 	entry, named := a.keys[key.Name]

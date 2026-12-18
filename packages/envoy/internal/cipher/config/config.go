@@ -466,14 +466,45 @@ type Config struct {
 	// start. For the broker's local stack alone: a production start, one whose store
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	AirlockTestAzureAuthority string
+	// BROKER_JUDGE_MODEL_URL: the base URL the broker's in-process model judge calls its model at,
+	// an absolute http(s) URL. Required with the rest of JudgeSettings, which turn that judge on
+	// all together: with none of the three model settings set there is no in-process judge. The
+	// in-process judge is the legacy owner this release keeps working beside cipher-judge, and it
+	// asks its model only about judge.InitialSources until the switch to cipher-judge serve
+	// (cmd/cipherd's wireJudge). A broker never runs both: these settings beside the caller judge in
+	// BROKER_API_ACCOUNTS refuse the start.
+	JudgeModelURL string
+	// BROKER_JUDGE_MODEL: the id of the model the in-process judge asks, as the endpoint at
+	// BROKER_JUDGE_MODEL_URL names it. Required with the rest of JudgeSettings.
+	JudgeModel string
+	// BROKER_JUDGE_MODEL_PROTOCOL: the wire protocol that endpoint speaks, one of
+	// anthropic-messages (the default), openai-responses, openai-chat and azure-anthropic,
+	// agentloop's four Run kinds; any other value refuses the start naming the setting, the value
+	// and the four it takes. Set while the model settings are not, it turns no judge on and refuses
+	// the start, naming the settings a judge needs.
+	JudgeModelProtocol string
+	// BROKER_JUDGE_MODEL_AUDIENCE: the audience of the Google identity token the broker presents
+	// to the endpoint at BROKER_JUDGE_MODEL_URL, minted for the broker's own machine identity, or
+	// for the service account BROKER_JUDGE_MODEL_ACCOUNT names when that is set. Required with the
+	// rest of JudgeSettings.
+	JudgeModelAudience string
+	// BROKER_JUDGE_MODEL_ACCOUNT: optional, the Google service account, by its email, whose
+	// identity token the in-process judge presents to the endpoint at BROKER_JUDGE_MODEL_URL,
+	// minted at IAM Service Account Credentials' generateIdToken with the pod's own credential, in
+	// place of the metadata server's identity token. It is not one of JudgeSettings; set while the
+	// model settings are not, it turns no judge on and refuses the start. Its value is one
+	// user-managed Google service account, held to secrets.ValidServiceAccountEmail, and a
+	// Google-managed service agent is refused.
+	JudgeModelAccount string
 	// BROKER_JUDGE_DISPATCH_URL: the base URL of the Dispatch the broker reads a Legion pod's
 	// issue's assignee from, an absolute http(s) URL: for a request a Legion pod makes for a
 	// shared human-tier secret, the issue its claim names, whose assignee alone is asked to decide
 	// it in their Dispatch Inbox (internal/cipher/assignees). It makes one GET of that issue and
 	// writes nothing: no ask, no comment, no status. Set with BROKER_JUDGE_DISPATCH_TOKEN_FILE or
-	// not at all; unset, a pod's request for a shared secret is listed for everyone. The model
-	// judge reads Dispatch from its own program, cipher-judge, under the same two names in its own
-	// environment.
+	// not at all; unset, a pod's request for a shared secret is listed for everyone. The pair alone
+	// turns no judge on. With the model settings it is also the Dispatch the in-process judge reads
+	// a request's issue, its spec and the ask its reason cites from (JudgeSettings). cipher-judge
+	// reads Dispatch under the same two names in its own environment.
 	JudgeDispatchURL string
 	// BROKER_JUDGE_DISPATCH_TOKEN_FILE: the file holding the broker's own projected
 	// ServiceAccount token for the Dispatch at BROKER_JUDGE_DISPATCH_URL. Read when the broker
@@ -482,6 +513,12 @@ type Config struct {
 	// last read is 30 seconds old, so a rotation reaches the broker without a restart. Set with
 	// BROKER_JUDGE_DISPATCH_URL or not at all.
 	JudgeDispatchTokenFile string
+	// BROKER_JUDGE_TEST_SKIP_CHECKS: with it true, the in-process judge's checks before the model
+	// are off as a bar, so a request one of them would hold back is asked about anyway. It is the
+	// negative control of the judge's checks and turns no judge on by itself. For the broker's local
+	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
+	// store, is refused naming it.
+	JudgeTestSkipChecks bool
 	// BROKER_AUDIT_EXPORT_BUCKET: the Cloud Storage bucket the broker archives its audit rows to,
 	// a bucket name (lowercase letters, digits, dots, dashes and underscores, beginning and ending
 	// with a letter or digit, 3 to 222 characters), not a gs:// URL. Optional, and read once at
@@ -1135,21 +1172,38 @@ var signInOffRefuses = append(slices.Clone(SignInSettings), "BROKER_SIGNIN_SESSI
 // part one path segment with no space.
 var caPoolName = regexp.MustCompile(`^projects/[^/\s]+/locations/[^/\s]+/caPools/[^/\s]+$`)
 
-// The two settings of the broker's read of a Legion pod's issue's assignee, both or neither: the
-// Dispatch it reads the issue from, and the file holding its token for that Dispatch.
+// The settings of the broker's in-process model judge, each read by its own name: the endpoint it
+// calls its model at, the model's id, the audience of the identity token it presents there, the
+// Dispatch it reads an issue from, and the file holding its token for that Dispatch. The last two
+// are also, alone, the broker's read of a Legion pod's issue's assignee. The protocol has a
+// default, and the account is optional.
 const (
+	judgeModelURLSetting          = "BROKER_JUDGE_MODEL_URL"
+	judgeModelSetting             = "BROKER_JUDGE_MODEL"
+	judgeModelAudienceSetting     = "BROKER_JUDGE_MODEL_AUDIENCE"
 	judgeDispatchURLSetting       = "BROKER_JUDGE_DISPATCH_URL"
 	judgeDispatchTokenFileSetting = "BROKER_JUDGE_DISPATCH_TOKEN_FILE"
+	judgeModelProtocolSetting     = "BROKER_JUDGE_MODEL_PROTOCOL"
+	judgeModelAccountSetting      = "BROKER_JUDGE_MODEL_ACCOUNT"
+	judgeTestSkipChecksSetting    = "BROKER_JUDGE_TEST_SKIP_CHECKS"
 )
+
+// JudgeSettings are the five settings the in-process judge needs, all together: the three model
+// settings and the Dispatch pair. None of the model settings set is a broker with no in-process
+// judge, the pair alone serving the assignee read; some of them set, or all three without the
+// pair, refuses the start naming the ones missing. Every message that names them names them in
+// this order.
+var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting, judgeDispatchURLSetting, judgeDispatchTokenFileSetting}
+
+// judgeModelProtocols are the wire protocols BROKER_JUDGE_MODEL_PROTOCOL takes, in the order every
+// refusal naming them uses: agentloop's four Run kinds, written out here rather than imported, so
+// config, which every broker command loads first, imports no model client library.
+var judgeModelProtocols = []string{"anthropic-messages", "openai-responses", "openai-chat", "azure-anthropic"}
 
 // judgeCaller is the name BROKER_API_ACCOUNTS gives cipher-judge's account, the one caller that
 // holds the power to read the requests the judge holds and post its verdicts (api's
 // accountPowers row "judge").
 const judgeCaller = "judge"
-
-// judgeRunsApart is why the model judge's settings are refused on the broker: the judge runs as
-// cipher-judge, a program of its own, which reads them, and the broker links none of its code.
-const judgeRunsApart = "the model judge runs as cipher-judge, a program of its own, which reads it: set it in cipher-judge's environment, take it out of the broker's, and list cipher-judge's account as the caller judge in BROKER_API_ACCOUNTS"
 
 // noUIToken is why BROKER_UI_TOKEN and its file are gone: the routes it authenticated take the
 // caller's own Kubernetes ServiceAccount token now.
@@ -1207,12 +1261,6 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
-	{"BROKER_JUDGE_MODEL_URL", judgeRunsApart},
-	{"BROKER_JUDGE_MODEL", judgeRunsApart},
-	{"BROKER_JUDGE_MODEL_PROTOCOL", judgeRunsApart},
-	{"BROKER_JUDGE_MODEL_AUDIENCE", judgeRunsApart},
-	{"BROKER_JUDGE_MODEL_ACCOUNT", judgeRunsApart},
-	{"BROKER_JUDGE_TEST_SKIP_CHECKS", judgeRunsApart},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -2086,6 +2134,12 @@ func (c Config) TimeUnit() time.Duration {
 	return cmp.Or(c.TestSecond, time.Second)
 }
 
+// JudgeInProcess is whether the broker runs its own in-process model judge: its model settings are
+// set, which Load accepts only beside the Dispatch pair and without the caller judge.
+func (c Config) JudgeInProcess() bool {
+	return c.JudgeModelURL != ""
+}
+
 // JudgeRemote is whether the model judge runs beside this broker: BROKER_API_ACCOUNTS names an
 // account of the caller judge, cipher-judge's, which reads the requests the judge holds and posts
 // a verdict on each (requests.Machine.JudgeRemote). The broker holds a request for the judge only
@@ -2799,6 +2853,11 @@ func Load(getenv func(string) string) (Config, error) {
 		AirlockTestGitHubAPIBase:  strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
 		AirlockTestGoogleTokenURL: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
 		AirlockTestUpstreamCAFile: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
+		JudgeModelURL:             strings.TrimSpace(getenv(judgeModelURLSetting)),
+		JudgeModel:                strings.TrimSpace(getenv(judgeModelSetting)),
+		JudgeModelProtocol:        orDefault(getenv(judgeModelProtocolSetting), "anthropic-messages"),
+		JudgeModelAudience:        strings.TrimSpace(getenv(judgeModelAudienceSetting)),
+		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
 		JudgeDispatchURL:          strings.TrimSpace(getenv(judgeDispatchURLSetting)),
 		JudgeDispatchTokenFile:    strings.TrimSpace(getenv(judgeDispatchTokenFileSetting)),
 		ProjectAccessURL:          policyInputs.ProjectAccessURL,
@@ -2841,6 +2900,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, testSwitchErr
 	}
 	if cfg.AirlockTestGitHubAPIHost, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_GITHUB_API_HOST", getenv("BROKER_AIRLOCK_TEST_GITHUB_API_HOST")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting(judgeTestSkipChecksSetting, getenv(judgeTestSkipChecksSetting)); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
 	if cfg.AuditExportBucket, err = ParseAuditBucket(AuditExportBucketSetting, getenv(AuditExportBucketSetting)); err != nil {
@@ -2950,13 +3012,66 @@ func Load(getenv func(string) string) (Config, error) {
 	case cfg.JudgeDispatchURL == "" && cfg.JudgeDispatchTokenFile == "":
 		// No assignee read: a pod's request for a shared secret is listed for everyone.
 	case cfg.JudgeDispatchTokenFile == "":
-		return Config{}, fmt.Errorf("%s is set and %s is not: the broker presents its own projected ServiceAccount token from that file when it reads an issue's assignee, so set both or neither", judgeDispatchURLSetting, judgeDispatchTokenFileSetting)
+		return Config{}, fmt.Errorf("%s is set and %s is not: the broker presents its own projected ServiceAccount token from that file when it reads Dispatch, so set both or neither", judgeDispatchURLSetting, judgeDispatchTokenFileSetting)
 	case cfg.JudgeDispatchURL == "":
-		return Config{}, fmt.Errorf("%s is set and %s is not: that URL names the Dispatch the broker reads an issue's assignee from, so set both or neither", judgeDispatchTokenFileSetting, judgeDispatchURLSetting)
+		return Config{}, fmt.Errorf("%s is set and %s is not: that URL names the Dispatch the broker reads, so set both or neither", judgeDispatchTokenFileSetting, judgeDispatchURLSetting)
 	default:
 		if err := httpURLSetting(judgeDispatchURLSetting, cfg.JudgeDispatchURL); err != nil {
 			return Config{}, err
 		}
+	}
+	// The in-process judge's settings (JudgeSettings) turn it on all together: the three model
+	// settings and the Dispatch pair. None of the three is no in-process judge, the pair alone
+	// serving the assignee read above. One or two of the three, or all three without the pair, is
+	// a judge named in part, refused naming the missing ones rather than run past. The protocol and
+	// the account say nothing on their own, so either set with no model settings is refused as the
+	// same mistake. The values are read in JudgeSettings' order, so the missing ones are named in
+	// the order every message naming them uses.
+	judgeValues := []string{cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelAudience, cfg.JudgeDispatchURL, cfg.JudgeDispatchTokenFile}
+	var judgeMissing []string
+	for i, setting := range JudgeSettings {
+		if judgeValues[i] == "" {
+			judgeMissing = append(judgeMissing, setting)
+		}
+	}
+	modelNamed := cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != ""
+	switch {
+	case !modelNamed && getenv(judgeModelProtocolSetting) == "" && cfg.JudgeModelAccount == "":
+		// No in-process judge, which is every deployment that runs cipher-judge or no judge at all.
+	case !modelNamed:
+		return Config{}, fmt.Errorf("%s or %s is set and no in-process judge is configured: it turns no judge on alone; the broker's in-process model judge needs %s; missing %s",
+			judgeModelProtocolSetting, judgeModelAccountSetting, strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
+	case len(judgeMissing) > 0:
+		return Config{}, fmt.Errorf("the broker's in-process model judge needs %s; missing %s",
+			strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
+	default:
+		if err := httpURLSetting(judgeModelURLSetting, cfg.JudgeModelURL); err != nil {
+			return Config{}, err
+		}
+		if !slices.Contains(judgeModelProtocols, cfg.JudgeModelProtocol) {
+			return Config{}, fmt.Errorf("%s must be one of %s, got %q",
+				judgeModelProtocolSetting, strings.Join(judgeModelProtocols, ", "), cfg.JudgeModelProtocol)
+		}
+		// The account is held to the rule BROKER_SERVICE_ACCOUNT_SECRETS' accounts are held to
+		// (parseServiceAccountSecrets): a value that is no one service account's address would boot
+		// and then hand every request the judge holds to its person on a refused mint, and a service
+		// agent is an account of Google's own that the broker must not mint for.
+		if cfg.JudgeModelAccount != "" {
+			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
+				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
+			}
+			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
+			}
+		}
+	}
+	// A judge decides a request that waits for a person, and with sign-in off no request waits:
+	// every one is refused at once (requests.Machine.SignInOff). So an in-process judge beside off
+	// is a setting that configures nothing, refused as the broker refuses every other such setting.
+	// The Dispatch pair alone stays allowed: it turns no judge on.
+	if cfg.PolicyConfiguration.SignInOff && cfg.JudgeInProcess() {
+		return Config{}, fmt.Errorf("%s=%s refuses at once every request that would wait for a person, so the broker's in-process model judge, which decides such a request, would never run: unset the judge's model settings (%s, %s, %s) or %s",
+			signInSwitchSetting, signInOffValue, judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting, signInSwitchSetting)
 	}
 	// The project-access settings are both or neither, as the assignee read's are: a URL with no
 	// token to present would be refused at every call, and a token with nowhere to present it asks
@@ -3092,6 +3207,12 @@ func Load(getenv func(string) string) (Config, error) {
 	// The judge decides a request that waits for a person, and with sign-in off no request waits:
 	// every one is refused at once (requests.Machine.SignInOff). So a judge caller beside off is a
 	// setting that configures nothing, refused as the broker refuses every other such setting.
+	// The in-process judge and cipher-judge are two owners of the same held requests, so a broker
+	// that names both is refused rather than one of them silently turned off.
+	if cfg.JudgeInProcess() && cfg.JudgeRemote() {
+		return Config{}, fmt.Errorf("the broker's in-process model judge (%s, %s, %s) and the caller %s in BROKER_API_ACCOUNTS would both decide the requests it holds: unset the judge's model settings to run cipher-judge, or take the caller %s out of BROKER_API_ACCOUNTS to keep the in-process judge",
+			judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting, judgeCaller, judgeCaller)
+	}
 	if cfg.PolicyConfiguration.SignInOff && cfg.JudgeRemote() {
 		return Config{}, fmt.Errorf("%s=%s refuses at once every request that would wait for a person, so the model judge, cipher-judge, which decides such a request, would never be given one: take the caller %s out of BROKER_API_ACCOUNTS or unset %s",
 			signInSwitchSetting, signInOffValue, judgeCaller, signInSwitchSetting)

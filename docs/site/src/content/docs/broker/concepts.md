@@ -2758,6 +2758,7 @@ That caller can only list held requests, read key facts without secret values, a
 The `judge` token reads no grant log and relays no person's decision.
 The program also links no store.
 The broker commits the verdict and remains the only writer of grants.
+Until the switch to `cipher-judge`, a broker may still run the same judge in its own process from its legacy settings, never beside `cipher-judge`; that judge asks its model only about `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`.
 [Operating the broker](/legion/broker/operate/#running-the-model-judge) says how to run it.
 
 Who decides a request is a setting of its keys, in each secret's own tags:

@@ -153,6 +153,7 @@ var brokerModules = []string{
 	"cloud.google.com/go/iam",
 	"cloud.google.com/go/secretmanager",
 	"github.com/1password/onepassword-sdk-go",
+	"github.com/anthropics/anthropic-sdk-go",
 	"github.com/aws/aws-sdk-go-v2",
 	"github.com/aws/aws-sdk-go-v2/config",
 	"github.com/aws/aws-sdk-go-v2/credentials",
@@ -170,7 +171,10 @@ var brokerModules = []string{
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc",
 	"github.com/aws/aws-sdk-go-v2/service/sts",
 	"github.com/aws/smithy-go",
+	"github.com/bahlo/generic-list-go",
+	"github.com/buger/jsonparser",
 	"github.com/cespare/xxhash/v2",
+	"github.com/coder/websocket",
 	"github.com/coreos/go-oidc/v3",
 	"github.com/dgraph-io/ristretto",
 	"github.com/dustin/go-humanize",
@@ -185,9 +189,15 @@ var brokerModules = []string{
 	"github.com/google/uuid",
 	"github.com/googleapis/enterprise-certificate-proxy",
 	"github.com/googleapis/gax-go/v2",
+	"github.com/grafana/ai-sdk",
+	"github.com/grafana/ai-sdk/providers/anthropic",
+	"github.com/grafana/ai-sdk/providers/azure",
+	"github.com/grafana/ai-sdk/providers/openai",
+	"github.com/grafana/ai-sdk/providers/openai-compatible",
 	"github.com/hashicorp/go-cleanhttp",
 	"github.com/hashicorp/go-retryablehttp",
 	"github.com/ianlancetaylor/demangle",
+	"github.com/invopop/jsonschema",
 	"github.com/jackc/pgpassfile",
 	"github.com/jackc/pgservicefile",
 	"github.com/jackc/pgx/v5",
@@ -200,13 +210,22 @@ var brokerModules = []string{
 	"github.com/nats-io/nats.go",
 	"github.com/nats-io/nkeys",
 	"github.com/nats-io/nuid",
+	"github.com/openai/openai-go/v3",
+	"github.com/pb33f/go-yaml",
+	"github.com/pb33f/ordered-map/v2",
 	// The migration guardrails' typed parse trees (internal/pgmigrate) bring in pg_query types;
 	// the broker links them through internal/cipher/store's migrations.
 	"github.com/pganalyze/pg_query_go/v6",
 	"github.com/pkg/errors",
+	"github.com/santhosh-tekuri/jsonschema/v6",
+	"github.com/standard-webhooks/standard-webhooks/libraries",
 	"github.com/stretchr/testify",
 	"github.com/tetratelabs/wabin",
 	"github.com/tetratelabs/wazero",
+	"github.com/tidwall/gjson",
+	"github.com/tidwall/match",
+	"github.com/tidwall/pretty",
+	"github.com/tidwall/sjson",
 	"github.com/wasilibs/go-pgquery",
 	"github.com/wasilibs/wazero-helpers",
 	"go.opentelemetry.io/auto/sdk",
@@ -346,15 +365,13 @@ var modelModules = []string{
 	"github.com/openai/openai-go/v3",
 }
 
-// TestTheBrokerBinaryLinksNoJudgeCode: the broker, ../cipherd, built for linux as its image builds
-// it, links no package of the judge's tree, no package at a model loop's path, and no module of a
-// model client, since the judge runs as cipher-judge, a program of its own (R1); and
-// brokerModules names none of those modules. Control: cipher-judge's own listing names the judge's
-// package and a model client's module, so a listing that read no imports fails here.
-func TestTheBrokerBinaryLinksNoJudgeCode(t *testing.T) {
-	t.Parallel()
-	var judgePackages, clientModules []string
-	for _, dep := range listDeps(t, "the broker for linux", filepath.Join("..", "cipherd")) {
+// finalBrokerLinks is the final broker boundary (R1) as a predicate over a broker build's
+// packages: what of the judge's tree, of a model loop's path and of model clients' modules the build
+// links. A broker passes it when both answers are empty. INFRA-8600's contraction proves the
+// broker passes it; during this additive release the broker still runs the in-process judge, so
+// the predicate must reject it.
+func finalBrokerLinks(deps []linkedPackage) (judgePackages, clientModules []string) {
+	for _, dep := range deps {
 		switch {
 		case isSDKModule(dep.path, []string{judgeTree, modelLoop}) || path.Base(dep.path) == "agentloop" || strings.Contains(dep.path, "/agentloop/"):
 			judgePackages = append(judgePackages, dep.path)
@@ -362,16 +379,29 @@ func TestTheBrokerBinaryLinksNoJudgeCode(t *testing.T) {
 			clientModules = append(clientModules, dep.module)
 		}
 	}
-	if len(judgePackages) > 0 {
-		t.Errorf("the broker links packages of the model judge's code: %q", judgePackages)
+	return judgePackages, clientModules
+}
+
+// noJudgeTag builds the broker with no in-process judge (judge_wire_off.go): the model-free control
+// of the final broker predicate, built here alone and never shipped.
+const noJudgeTag = "GOFLAGS=-tags=cipherd_no_judge"
+
+// TestTheFinalBrokerPredicateRejectsTheAdditiveBroker holds the final broker predicate
+// (finalBrokerLinks) to its two controls during the additive release. The broker, ../cipherd built
+// for linux as its image builds it, still links the in-process judge, so the predicate must reject
+// it: that rejection is expected, and it is no pass of the final boundary. The same broker built
+// with noJudgeTag, a model-free control made only in this test, must pass it, so the predicate is
+// no check that rejects every broker. And cipher-judge's own listing must name the judge's package
+// and a model client's module, so a listing that read no imports fails here.
+func TestTheFinalBrokerPredicateRejectsTheAdditiveBroker(t *testing.T) {
+	t.Parallel()
+	judgePackages, clientModules := finalBrokerLinks(listDeps(t, "the broker for linux", filepath.Join("..", "cipherd")))
+	if len(judgePackages) == 0 || len(clientModules) == 0 {
+		t.Errorf("the final broker predicate accepts the broker, which links judge packages %q and model client modules %q: while the broker runs the in-process judge it must reject it", judgePackages, clientModules)
 	}
-	if len(clientModules) > 0 {
-		t.Errorf("the broker links modules of model clients: %q", clientModules)
-	}
-	for _, module := range brokerModules {
-		if isSDKModule(module, modelModules) {
-			t.Errorf("brokerModules names %s, a model client's module, which the broker must not link", module)
-		}
+	controlPackages, controlModules := finalBrokerLinks(listDeps(t, "the model-free broker control for linux", filepath.Join("..", "cipherd"), noJudgeTag))
+	if len(controlPackages) > 0 || len(controlModules) > 0 {
+		t.Errorf("the final broker predicate rejects the model-free control, which links judge packages %q and model client modules %q: it must accept a broker with no judge", controlPackages, controlModules)
 	}
 	judgeDeps := listDeps(t, "cipher-judge for linux", filepath.Join("..", "cipher-judge"))
 	if !slices.ContainsFunc(judgeDeps, func(dep linkedPackage) bool { return dep.path == judgeTree }) ||
@@ -415,7 +445,7 @@ type linkedPackage struct{ path, module string }
 // listDeps is every package the command in dir compiles when built for linux with CGO_ENABLED=0,
 // as its image builds it, read with `go list -deps -f '{{.ImportPath}} {{with
 // .Module}}{{.Path}}{{end}}'` as listModules reads a command's modules.
-func listDeps(t *testing.T, what, dir string) []linkedPackage {
+func listDeps(t *testing.T, what, dir string, env ...string) []linkedPackage {
 	t.Helper()
 	args := []string{"list", "-deps", "-f", "{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}"}
 	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
@@ -423,7 +453,7 @@ func listDeps(t *testing.T, what, dir string) []linkedPackage {
 	}
 	list := exec.Command("go", append(args, ".")...)
 	list.Dir = testcheckout.In(t, dir)
-	list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	list.Env = append(append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux"), env...)
 	out, err := list.Output()
 	if err != nil {
 		stderr := ""
@@ -504,68 +534,6 @@ func isSDKModule(path string, sdks []string) bool {
 func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 	t.Parallel()
 	requireModules(t, "agent-secrets for linux without AWS", ".", agentSecretsModulesWithoutAWS, "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=-tags=cipher_no_aws")
-}
-
-// TestAgentloopSitsUnderTheJudge holds the model loop to the judge's own tree: the module has no
-// package at agentloop's old path and one at internal/cipher/judge/internal/agentloop, which Go's
-// internal rule lets only packages under internal/cipher/judge import. It lists every package of
-// the module with its imports, its tests' and its external tests' among them, as go list ./...
-// in the module's root prints them, and holds each package that imports the loop to the judge's
-// tree. Control: the judge itself imports the loop, so a listing that read no imports fails here
-// rather than finding no importer outside the tree.
-func TestAgentloopSitsUnderTheJudge(t *testing.T) {
-	t.Parallel()
-	const (
-		module = "github.com/sjawhar/envoy"
-		judge  = module + "/internal/cipher/judge"
-		loop   = judge + "/internal/agentloop"
-		old    = module + "/agentloop"
-	)
-	args := []string{"list", "-f", `{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`}
-	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
-		args = append(args, "-overlay", overlay)
-	}
-	list := exec.Command("go", append(args, "./...")...)
-	list.Dir = filepath.Join("..", "..")
-	out, err := list.Output()
-	if err != nil {
-		stderr := ""
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		t.Fatalf("go list ./... in %s: %v\n%s", list.Dir, err, stderr)
-	}
-	listed := false
-	var importers, outside []string
-	for line := range strings.Lines(string(out)) {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		pkg := fields[0]
-		switch pkg {
-		case old:
-			t.Errorf("the module still has a package at %s, agentloop's old path", old)
-		case loop:
-			listed = true
-		}
-		if !slices.Contains(fields[1:], loop) {
-			continue
-		}
-		importers = append(importers, pkg)
-		if pkg != judge && !strings.HasPrefix(pkg, judge+"/") {
-			outside = append(outside, pkg)
-		}
-	}
-	if !listed {
-		t.Errorf("go list ./... lists no package %s", loop)
-	}
-	if !slices.Contains(importers, judge) {
-		t.Errorf("control: %s does not import %s, so the listing read no import of the loop; it found these importers: %q", judge, loop, importers)
-	}
-	if len(outside) > 0 {
-		t.Errorf("packages outside %s import %s: %q", judge, loop, outside)
-	}
 }
 
 // requireModules fails t unless the dependency modules listed by go list -deps for the command

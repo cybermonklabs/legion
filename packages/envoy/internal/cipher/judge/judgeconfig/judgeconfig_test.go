@@ -10,8 +10,7 @@ func replayEnv() map[string]string {
 	return map[string]string{
 		ModelURLSetting: "https://model.example", ModelSetting: "claude-example", ModelAudienceSetting: "https://model.example",
 		DispatchURLSetting: "https://dispatch.example", DispatchTokenFileSetting: "/var/run/dispatch/token",
-		BrokerURLSetting: "https://broker.example", BrokerTokenFileSetting: "/var/run/judge/token",
-		ReviewTokenFileSetting: "/var/run/review/token",
+		BrokerURLSetting: "https://broker.example", ReviewTokenFileSetting: "/var/run/review/token",
 	}
 }
 
@@ -26,6 +25,11 @@ func TestLoadReplayReadsEachSetting(t *testing.T) {
 	}
 	if got.ModelProtocol != DefaultModelProtocol || got.BrokerURL != "https://broker.example" || got.ReviewTokenFile != "/var/run/review/token" || got.ModelAccount != "" {
 		t.Errorf("LoadReplay = %+v; want each setting as given and the default protocol", got)
+	}
+	// Replay reads no judge token: it reads each key's scope and the grant log with the review
+	// token, so it runs beside a broker whose in-process judge is on (R14).
+	if env := replayEnv(); env[BrokerTokenFileSetting] != "" {
+		t.Fatalf("replayEnv sets %s; replay needs no judge credential", BrokerTokenFileSetting)
 	}
 	for _, row := range []struct {
 		name, setting, value, refusal string
@@ -51,6 +55,7 @@ func TestLoadReplayReadsEachSetting(t *testing.T) {
 func serveEnv() map[string]string {
 	env := replayEnv()
 	delete(env, ReviewTokenFileSetting)
+	env[BrokerTokenFileSetting] = "/var/run/judge/token"
 	env[AdmittedFileSetting] = "/etc/judge/admitted.json"
 	return env
 }
@@ -65,7 +70,7 @@ func TestLoadServeReadsEachSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AdmittedFile != "/etc/judge/admitted.json" || got.SkipChecks || got.BrokerURL != "https://broker.example" || got.ModelProtocol != DefaultModelProtocol {
+	if got.AdmittedFile != "/etc/judge/admitted.json" || got.BrokerTokenFile != "/var/run/judge/token" || got.SkipChecks || got.BrokerURL != "https://broker.example" || got.ModelProtocol != DefaultModelProtocol {
 		t.Errorf("LoadServe = %+v; want each setting as given, skip-checks off and the default protocol", got)
 	}
 	for _, row := range []struct {
@@ -82,6 +87,7 @@ func TestLoadServeReadsEachSetting(t *testing.T) {
 		name, setting, value, refusal string
 	}{
 		{"a missing admitted-keys file", AdmittedFileSetting, "", "cipher-judge serve needs"},
+		{"a missing judge token", BrokerTokenFileSetting, "", "missing " + BrokerTokenFileSetting},
 		{"a skip-checks value that is no boolean", SkipChecksSetting, "sometimes", SkipChecksSetting + " must be true or false"},
 		{"a broker of no scheme", BrokerURLSetting, "broker.example:443", BrokerURLSetting + " must be an absolute http(s) URL"},
 	} {

@@ -47,10 +47,9 @@ const (
 	// requester is the person of every session that asks.
 	owner     = "owner@example.com"
 	requester = "dev@example.com"
-	// reviewAccount is the ServiceAccount the grant-log route's caller access-review presents, and
-	// judgeAccount the one the judge routes' caller judge presents, each at audience.
+	// reviewAccount is the ServiceAccount the caller access-review presents, at audience: replay
+	// reads the grant log and each key's scope with it, and needs no judge credential.
 	reviewAccount = "system:serviceaccount:example-ns:example-access-review"
-	judgeAccount  = "system:serviceaccount:example-ns:example-judge"
 	audience      = "legion-broker-pod"
 	// key is the key most tests replay, guidance its guidance, and issueKey the issue each past
 	// request's reason names, an open issue of issueProject, the project every past request's
@@ -73,7 +72,6 @@ type broker struct {
 	machine *requests.Machine
 	url     string
 	review  string
-	judge   string
 	page    store.BrowserSessionRef
 	clock   *clocktest.Fake
 	until   time.Time
@@ -116,7 +114,7 @@ func newBroker(t *testing.T, keys ...string) *broker {
 			if !stood {
 				break
 			}
-			if r.Header.Get("Authorization") != "Bearer "+b.judge {
+			if r.Header.Get("Authorization") != "Bearer "+b.review {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -141,7 +139,6 @@ func newBroker(t *testing.T, keys ...string) *broker {
 		PublicURL: server.URL,
 		APIAccounts: map[identity.Account]api.Account{
 			ciphertest.ClusterAccount(t, reviewAccount): ciphertest.Caller(t, "access-review"),
-			ciphertest.ClusterAccount(t, judgeAccount):  ciphertest.Caller(t, "judge"),
 		},
 		Callers: ciphertest.ClusterCallers(t, issuer.URL(), audience),
 		Machine: b.machine, Policy: cur,
@@ -150,7 +147,6 @@ func newBroker(t *testing.T, keys ...string) *broker {
 		Proof: &proof.Verifier{Skew: time.Minute},
 	})
 	b.review = issuer.Mint(t, signing, issuer.Claims(reviewAccount, audience))
-	b.judge = issuer.Mint(t, signing, issuer.Claims(judgeAccount, audience))
 
 	// The owner decides on the approval page, under a page session of their own.
 	secret := make([]byte, 32)
@@ -436,7 +432,7 @@ const (
 func (b *broker) run(t *testing.T, m *modelStand, dispatch judge.Dispatch, o replay.Options) []replay.Report {
 	t.Helper()
 	o.Model, o.Dispatch, o.Broker, o.Clock = m.model(), dispatch, b.url, b.clock
-	o.JudgeToken, o.ReviewToken = bearer(b.judge), bearer(b.review)
+	o.ReviewToken = bearer(b.review)
 	reports, err := replay.Run(t.Context(), o)
 	if err != nil {
 		t.Fatal(err)
@@ -812,7 +808,7 @@ func TestAReplayReadsTheLogAtMostFivePagesASecond(t *testing.T) {
 	pages := rows/limit + 1
 	m := answering(t, judge.Person, "")
 	o := replay.Options{Keys: []string{key}, PageLimit: limit, Model: m.model(), Dispatch: issueStand(t, issueSpec, issuePlan),
-		Broker: b.url, Clock: b.clock, JudgeToken: bearer(b.judge), ReviewToken: bearer(b.review)}
+		Broker: b.url, Clock: b.clock, ReviewToken: bearer(b.review)}
 	type result struct {
 		reports []replay.Report
 		err     error

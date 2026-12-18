@@ -510,11 +510,17 @@ type Machine struct {
 	// JudgeRemote is whether the model judge runs beside this broker: BROKER_API_ACCOUNTS names
 	// an account of the caller judge, cipher-judge's (config.Config.JudgeRemote), which reads the
 	// requests the judge holds at GET /v1/judge/held (JudgeHeld) and posts one verdict for each.
-	// With it set, Create holds for the judge a request whose every key needing a decision is a
-	// judge key, writing its judge_until; false, the zero value, is a broker beside which no
-	// judge runs, and then every human-tier request waits from the start for the person who
-	// decides it.
+	// With it set, or with Judge set, Create holds for the judge a request whose every key needing
+	// a decision is a judge key, writing its judge_until (judgeRuns); with neither, no judge runs,
+	// and every human-tier request waits from the start for the person who decides it.
 	JudgeRemote bool
+	// Judge is the post-commit hook of the broker's own in-process judge, which its legacy
+	// settings turn on (cmd/cipherd's wireJudge): Create calls it with the record id of each request
+	// it committed held for the judge, after the commit, and it must return at once. That judge
+	// reads the request and posts its verdict through JudgeHeld and CommitVerdict, as cipher-judge
+	// does over the API. nil, the zero value, is a broker with no in-process judge. A broker never
+	// has both: config.Load refuses legacy settings beside the caller judge.
+	Judge func(recordID string)
 	// DevelopmentStore is whether the broker's secret store is a development store
 	// (secretstore.Backend.Development: the memory store), which GET /v1/judge/held answers as
 	// test_store (JudgeHeld): cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS only beside one.
@@ -1131,7 +1137,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
-	if m.JudgeRemote && m.namesAJudgeKey(set, names) {
+	if m.judgeRuns() && m.namesAJudgeKey(set, names) {
 		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 		if err != nil {
 			return Request{}, err
@@ -1251,12 +1257,13 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		e.decisions[i].Target = target
 	}
 	// Who decides is the keys' setting, read now and kept on the row: the judge holds a request
-	// whose every key needing a decision is a judge key, on a broker beside which the judge runs
-	// (JudgeRemote); every other pending request is a person's from the start. judgeBounded is the
-	// same answer read before the transaction, which bounded the lifetime by the judge seconds: a
+	// whose every key needing a decision is a judge key, on a broker whose judge runs (judgeRuns:
+	// cipher-judge or the in-process judge); every other pending request is a person's from the
+	// start. judgeBounded is the same answer read before the transaction, which bounded the
+	// lifetime by the judge seconds: a
 	// request the withheld names moved into the judge's class in between was never bounded, so it
 	// is its person's.
-	judgeHolds := e.state == "pending" && m.JudgeRemote && m.judgeDecides(set, e.decisions) && judgeBounded
+	judgeHolds := e.state == "pending" && m.judgeRuns() && m.judgeDecides(set, e.decisions) && judgeBounded
 	// The ends run here, whatever the evaluation decided the request to, pending, granted or
 	// denied, and only once it has answered, so an ask it refuses ends nothing. ended is every
 	// request this call ended because its record is signed for another broker address, logged
@@ -1351,6 +1358,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	m.logBrokerMoved(ended, r.id, enrollmentID)
 	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr, created))
+	// The in-process judge takes the request it holds once the request is committed, so its run
+	// reads the request as every reader sees it.
+	if judgeHolds && m.Judge != nil && req.RecordID != nil {
+		m.Judge(*req.RecordID)
+	}
 	return req, nil
 }
 
@@ -3957,4 +3969,10 @@ func sortedCopy(s []string) []string {
 	sorted := append([]string(nil), s...)
 	sort.Strings(sorted)
 	return sorted
+}
+
+// judgeRuns is whether a model judge decides the requests this broker holds for it: cipher-judge
+// as the caller judge (JudgeRemote), or the in-process judge (Judge).
+func (m *Machine) judgeRuns() bool {
+	return m.JudgeRemote || m.Judge != nil
 }

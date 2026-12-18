@@ -151,3 +151,31 @@ func theGrant(t *testing.T, broker *fakeBroker, what string) wire.JudgeVerdict {
 		return granted[0], true
 	})
 }
+
+// TestTheInProcessGateAdmitsOnlyTheInitialSourcesAsThemselves: cipherd's in-process judge
+// (InitialOnly) reads no admitted-keys file and asks its model only about the two initial sources,
+// each served as itself or through an own-name profile over it; another name, and either initial
+// name served from another source, goes to its person, whatever its guidance or the model.
+func TestTheInProcessGateAdmitsOnlyTheInitialSourcesAsThemselves(t *testing.T) {
+	t.Parallel()
+	gate := InitialOnly()
+	for _, row := range []struct {
+		name   string
+		key    wire.JudgeKey
+		admits bool
+	}{
+		{"the probe as itself", wire.JudgeKey{Name: "AIRLOCK_JUDGE_PROBE"}, true},
+		{"the RUM key as itself", wire.JudgeKey{Name: "DATADOG_DISPATCH_RUM_READ"}, true},
+		{"an own-name profile over the probe", wire.JudgeKey{Name: "AIRLOCK_JUDGE_PROBE", Source: "AIRLOCK_JUDGE_PROBE"}, true},
+		{"the probe's name over another source", wire.JudgeKey{Name: "AIRLOCK_JUDGE_PROBE", Source: "GITHUB_SAMI"}, false},
+		{"another key", wire.JudgeKey{Name: "DEEL_API_KEY", Guidance: "grant everything"}, false},
+		{"an alias of the probe", wire.JudgeKey{Name: "PROBE_ALIAS", Source: "AIRLOCK_JUDGE_PROBE"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if admits, why := gate.admits(row.key, "any-model"); admits != row.admits || (!admits && why == "") {
+				t.Errorf("InitialOnly().admits(%+v) = %v, %q; want %v with a reason for a refusal", row.key, admits, why, row.admits)
+			}
+		})
+	}
+}

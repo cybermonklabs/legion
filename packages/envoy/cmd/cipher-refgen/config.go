@@ -26,9 +26,9 @@ const (
 	identityRegistryDir = envoyDir + "/internal/cipher/identity/boot"
 	identityDir         = envoyDir + "/internal/cipher/identity/"
 	// judgeConfigDir is cipher-judge's settings package: the model judge runs as a program of its
-	// own, which reads the model's settings and the skip-checks switch under the BROKER_JUDGE_
-	// names cipherd refuses (config's removedVars), its Dispatch under the two BROKER_JUDGE_
-	// names cipherd reads too, and its own settings under JUDGE_ ones (judgeVar).
+	// own, which reads the model's settings, the skip-checks switch and its Dispatch under the
+	// BROKER_JUDGE_ names cipherd's in-process judge reads too, and its own settings under JUDGE_
+	// ones (judgeVar).
 	judgeConfigDir = envoyDir + "/internal/cipher/judge/judgeconfig"
 )
 

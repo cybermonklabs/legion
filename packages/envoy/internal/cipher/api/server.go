@@ -473,7 +473,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		// account the broker does not know at all, and a known caller reaching past its own
 		// routes — so each has its own code. The refusal names the caller and the route, and
 		// nothing of the token presented.
-		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
+		if !(route.Handler.orPower != noPower && who.account.may(route.Handler.orPower)) && refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 			return caller{}, false
 		}
 		return who, true

@@ -8,7 +8,7 @@ Those routes return held requests and key facts without secret values, and accep
 The `judge` token reads no grant log and relays no person's decision.
 `replay` reads the grant log with the separate token of the caller `access-review`.
 The program also links no broker store, secret store or Postgres driver.
-The broker's side of it (the caller `judge`, the three routes, the settings the broker refuses) is in `cmd/cipherd/README.md`, "The model judge", and the docs site's broker pages describe what the judge decides and why ("Concepts", "The model judge").
+The broker's side of it (the caller `judge`, the three routes, the in-process judge the broker keeps until the switch) is in `cmd/cipherd/README.md`, "The model judge", and the docs site's broker pages describe what the judge decides and why ("Concepts", "The model judge").
 
 ## Build
 
@@ -40,12 +40,13 @@ It reads its settings from the environment (`internal/cipher/judge/judgeconfig`)
 | `BROKER_JUDGE_MODEL_ACCOUNT`: the Google service account whose identity token is minted for the model at IAM Service Account Credentials, in place of the machine's own | optional | optional |
 | `BROKER_JUDGE_DISPATCH_URL`, `BROKER_JUDGE_DISPATCH_TOKEN_FILE`: the Dispatch the judge reads a request's issue and ask from, and the file of its own projected ServiceAccount token there | required | required |
 | `JUDGE_BROKER_URL`: `cipherd`'s API | required | required |
-| `JUDGE_BROKER_TOKEN_FILE`: the file of the judge's own Kubernetes ServiceAccount token, which `cipherd`'s `BROKER_API_ACCOUNTS` lists as the caller `judge` | required | required |
+| `JUDGE_BROKER_TOKEN_FILE`: the file of the judge's own Kubernetes ServiceAccount token, which `cipherd`'s `BROKER_API_ACCOUNTS` lists as the caller `judge` | required | — |
 | `JUDGE_ADMITTED_FILE`: the admitted-keys file (below) | required | — |
-| `JUDGE_REVIEW_TOKEN_FILE`: the file of the token of the caller `access-review`, which reads the grant log | — | required |
+| `JUDGE_REVIEW_TOKEN_FILE`: the file of the token of the caller `access-review`, which reads the grant log and each key's scope | — | required |
 | `BROKER_JUDGE_TEST_SKIP_CHECKS`: `true` or `false`, the local stack's negative control of the judge's checks | optional | — |
 
-The model's settings and the Dispatch pair carry the names `cipherd` read before the judge became a program of its own; `cipherd` now refuses the model's settings and `BROKER_JUDGE_TEST_SKIP_CHECKS`, and keeps a Dispatch pair of its own under the same two names.
+The model's settings and the Dispatch pair carry the names `cipherd`'s in-process judge reads; that judge stays until the switch to `serve`, and `cipherd` refuses a start that sets its model settings beside the caller `judge`.
+Replay reads with the `access-review` token alone, so it runs beside a broker whose in-process judge is on.
 Each token file is read when it is needed, and again once what was last read is 30 seconds old, so a rotation needs no restart.
 
 ## serve
@@ -93,7 +94,7 @@ It is the negative control of those checks on the broker's local stack: `serve` 
 ## replay
 
 `cipher-judge replay` is the gate a key passes before the judge decides it.
-For each `--key`, a key or a profile, given once each, it reads the key's current facts as the held answer gives them at `GET /v1/judge/scopes?name=`, as the caller `judge`; a name the route answers 404 for is no key of tier judge, which the replay cannot decide.
+For each `--key`, a key or a profile, given once each, it reads the key's current facts as the held answer gives them at `GET /v1/judge/scopes?name=`, as the caller `access-review`; a name the route answers 404 for is no key of tier judge, which the replay cannot decide.
 It reads the grant log (`GET /v1/grant-log`) once for every key, as the caller `access-review`, at most 5 pages a second, over the 30 days that end at the last whole hour at least one hour before now.
 It decides again, through the judge's own run, with the production prompt, the configured model and the key's guidance now, each request a person granted or refused in that window that names the key, or, for a profile, the profile or its source.
 A past request is decided on the target its `request.created` row froze, so a request for a key that declares a target kind hands over, and counts as no decision, where it named no target or its row was written before rows froze one.

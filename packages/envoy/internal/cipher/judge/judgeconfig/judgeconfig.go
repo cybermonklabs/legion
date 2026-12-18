@@ -66,16 +66,17 @@ const (
 	// serve exits 1 once a held answer says cipherd's secret store is no development store.
 	SkipChecksSetting = "BROKER_JUDGE_TEST_SKIP_CHECKS"
 	// JUDGE_BROKER_URL: the base URL of cipherd's API, an absolute http(s) URL: serve's GET
-	// /v1/judge/held and POST /v1/judge/verdicts and replay's GET /v1/judge/scopes, called as the
-	// caller judge, and replay's GET /v1/grant-log, called as the caller access-review. serve and
-	// replay both require it.
+	// /v1/judge/held and POST /v1/judge/verdicts, called as the caller judge, and replay's GET
+	// /v1/judge/scopes and GET /v1/grant-log, called as the caller access-review. serve and replay
+	// both require it.
 	BrokerURLSetting = "JUDGE_BROKER_URL"
 	// JUDGE_BROKER_TOKEN_FILE: the file of the judge's own Kubernetes ServiceAccount token, which
 	// cipherd's BROKER_API_ACCOUNTS lists as the caller judge, read again once what it last read is
-	// 30 seconds old. serve and replay both require it.
+	// 30 seconds old. serve requires it, and replay reads none, so a replay needs no judge
+	// credential (R14).
 	BrokerTokenFileSetting = "JUDGE_BROKER_TOKEN_FILE"
-	// JUDGE_REVIEW_TOKEN_FILE: the file of the token of the caller access-review, the one caller
-	// that reads GET /v1/grant-log. replay requires it, and serve reads none.
+	// JUDGE_REVIEW_TOKEN_FILE: the file of the token of the caller access-review, which reads GET
+	// /v1/grant-log and GET /v1/judge/scopes. replay requires it, and serve reads none.
 	ReviewTokenFileSetting = "JUDGE_REVIEW_TOKEN_FILE"
 	// JUDGE_ADMITTED_FILE: the admitted-keys file replay writes (--admitted), which names each key
 	// serve may ask the model about. serve requires it and refuses to start on a file it cannot
@@ -99,9 +100,8 @@ type Judge struct {
 	// DispatchURL is the Dispatch a request's reason is read from, and DispatchTokenFile the file
 	// of the judge's own token for it.
 	DispatchURL, DispatchTokenFile string
-	// BrokerURL is cipherd's API, and BrokerTokenFile the file of the judge's own Kubernetes
-	// ServiceAccount token, which calls as the caller judge.
-	BrokerURL, BrokerTokenFile string
+	// BrokerURL is cipherd's API.
+	BrokerURL string
 }
 
 // Replay is what cipher-judge replay runs with.
@@ -114,6 +114,9 @@ type Replay struct {
 // Serve is what cipher-judge serve runs with.
 type Serve struct {
 	Judge
+	// BrokerTokenFile is the file of the judge's own Kubernetes ServiceAccount token, which calls
+	// as the caller judge.
+	BrokerTokenFile string
 	// AdmittedFile is the admitted-keys file (R8) that names each key serve may ask the model
 	// about, which replay writes.
 	AdmittedFile string
@@ -141,13 +144,13 @@ func LoadReplay(getenv func(string) string) (Replay, error) {
 	return r, nil
 }
 
-// LoadServe reads serve's settings through getenv, as LoadReplay reads replay's: the admitted-keys
-// file is required in place of the review token, and BROKER_JUDGE_TEST_SKIP_CHECKS, unset for
+// LoadServe reads serve's settings through getenv, as LoadReplay reads replay's: the judge's own
+// token file and the admitted-keys file are required in place of the review token, and BROKER_JUDGE_TEST_SKIP_CHECKS, unset for
 // false, is true or false.
 func LoadServe(getenv func(string) string) (Serve, error) {
-	s := Serve{AdmittedFile: strings.TrimSpace(getenv(AdmittedFileSetting))}
+	s := Serve{AdmittedFile: strings.TrimSpace(getenv(AdmittedFileSetting)), BrokerTokenFile: strings.TrimSpace(getenv(BrokerTokenFileSetting))}
 	var err error
-	s.Judge, err = load("serve", getenv, setting{AdmittedFileSetting, s.AdmittedFile})
+	s.Judge, err = load("serve", getenv, setting{BrokerTokenFileSetting, s.BrokerTokenFile}, setting{AdmittedFileSetting, s.AdmittedFile})
 	if err != nil {
 		return Serve{}, err
 	}
@@ -167,7 +170,7 @@ func load(command string, getenv func(string) string, own ...setting) (Judge, er
 		ModelURL: get(ModelURLSetting), Model: get(ModelSetting), ModelProtocol: get(ModelProtocolSetting),
 		ModelAudience: get(ModelAudienceSetting), ModelAccount: get(ModelAccountSetting),
 		DispatchURL: get(DispatchURLSetting), DispatchTokenFile: get(DispatchTokenFileSetting),
-		BrokerURL: get(BrokerURLSetting), BrokerTokenFile: get(BrokerTokenFileSetting),
+		BrokerURL: get(BrokerURLSetting),
 	}
 	if j.ModelProtocol == "" {
 		j.ModelProtocol = DefaultModelProtocol
@@ -175,7 +178,7 @@ func load(command string, getenv func(string) string, own ...setting) (Judge, er
 	required := append([]setting{
 		{ModelURLSetting, j.ModelURL}, {ModelSetting, j.Model}, {ModelAudienceSetting, j.ModelAudience},
 		{DispatchURLSetting, j.DispatchURL}, {DispatchTokenFileSetting, j.DispatchTokenFile},
-		{BrokerURLSetting, j.BrokerURL}, {BrokerTokenFileSetting, j.BrokerTokenFile},
+		{BrokerURLSetting, j.BrokerURL},
 	}, own...)
 	var missing []string
 	for _, s := range required {

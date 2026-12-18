@@ -151,8 +151,8 @@ func TestSettingsFieldsAreDocumented(t *testing.T) {
 // TestTheConfigPageListsTheJudgeSettings: each setting cipher-judge reads, every name its serve
 // and its replay ask their environment for (judgeconfig.LoadServe and LoadReplay, each given what
 // it needs, so neither stops short of a name), is a row of the page's cipher-judge table with its
-// own description; and the broker's table of the variables it refuses still names the model's
-// settings and the skip-checks switch, which the broker no longer reads.
+// own description; and the broker's own table describes the model's settings and the skip-checks
+// switch too, which the broker's in-process judge still reads until the switch to cipher-judge.
 func TestTheConfigPageListsTheJudgeSettings(t *testing.T) {
 	env := map[string]string{
 		judgeconfig.ModelURLSetting: "https://model.example", judgeconfig.ModelSetting: "model-example",
@@ -180,7 +180,7 @@ func TestTheConfigPageListsTheJudgeSettings(t *testing.T) {
 	if !ok {
 		t.Fatalf("the configuration page has no cipher-judge section:\n%s", page)
 	}
-	_, refused, ok := strings.Cut(broker, "\n## Variables the broker refuses\n")
+	reads, _, ok := strings.Cut(broker, "\n## Variables the broker refuses\n")
 	if !ok {
 		t.Fatal("the configuration page has no section of the variables the broker refuses")
 	}
@@ -201,8 +201,8 @@ func TestTheConfigPageListsTheJudgeSettings(t *testing.T) {
 		judgeconfig.ModelURLSetting, judgeconfig.ModelSetting, judgeconfig.ModelProtocolSetting,
 		judgeconfig.ModelAudienceSetting, judgeconfig.ModelAccountSetting, judgeconfig.SkipChecksSetting,
 	} {
-		if strings.TrimSpace(row(refused, name)) == "" {
-			t.Errorf("the broker refuses %s, and the page's table of refused variables has no row saying why", name)
+		if !strings.Contains(reads, "`"+name+"`") {
+			t.Errorf("the broker's in-process judge reads %s, and the page's table of the broker's variables has no row naming it", name)
 		}
 	}
 }

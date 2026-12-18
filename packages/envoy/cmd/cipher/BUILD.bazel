@@ -33,7 +33,7 @@ MODULES = [
     "TestTheAgentSecretsBinaryLinksNoDatabaseDriver",
     "TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules",
     "TestTheBrokerBinaryLinksItsListedModules",
-    "TestTheBrokerBinaryLinksNoJudgeCode",
+    "TestTheFinalBrokerPredicateRejectsTheAdditiveBroker",
     "TestTheJudgeBinaryLinksNoStore",
 ]
 
@@ -472,8 +472,6 @@ go_test(
         ":cipher_test_backoff",  # keep
         ":cipher_test_stamped",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        # TestAgentloopSitsUnderTheJudge runs go list ./... over the module (its test files too).
-        "//packages/envoy:tree",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
@@ -694,7 +692,8 @@ go_test_part(
 )
 
 # The commands cipher_modules_test lists and builds with the declared go (this package,
-# cmd/cipherd and cmd/cipher-judge), as their sources (bazel/go:srcs.bzl).
+# cmd/cipherd with and without its in-process judge, and cmd/cipher-judge), as their sources
+# (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -702,5 +701,6 @@ go_srcs(
         ":cipher",
         "//packages/envoy/cmd/cipher-judge",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_no_judge",
     ],
 )

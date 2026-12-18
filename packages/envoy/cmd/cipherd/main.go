@@ -9,9 +9,10 @@
 // issue is assigned to (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may see
 // the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
 // issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
-// to (BROKER_PROJECT_REPOSITORIES_URL). It runs no model judge and links none of its code: the
-// judge is cipher-judge, a program of its own, which reads the requests it holds and posts its
-// verdicts through the broker's API as the caller judge.
+// to (BROKER_PROJECT_REPOSITORIES_URL). Its model judge is cipher-judge, a program of its own, which
+// reads the requests it holds and posts its verdicts through the broker's API as the caller judge;
+// until the switch to it, the broker's legacy settings still run the same judge in this process
+// (wireJudge), never both.
 package main
 
 import (
@@ -585,8 +586,9 @@ func main() {
 	// The held answer says test_store where the store is a development store, the one store beside
 	// which cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS (requests.Machine.DevelopmentStore).
 	reqMachine.DevelopmentStore = storeBackend.Development()
+	// The in-process judge's hook is set before the machine serves its first request.
+	wireJudge(ctx, cfg, reqMachine)
 	requestMachine.Store(reqMachine)
-	logJudge(cfg)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enr.RevokeReusedCredential
@@ -1289,6 +1291,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
+		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
@@ -1898,21 +1901,6 @@ func assigneesReader(cfg config.Config) *assignees.Reader {
 // bound for the same kind of call, an authorized GET against a service inside the cluster. The
 // request machine holds its read to a shorter bound of its own (requests' assigneeBound).
 const assigneeReadTimeout = 10 * time.Second
-
-// logJudge logs, in one line at boot, whether the model judge runs beside this broker: remote
-// where BROKER_API_ACCOUNTS names the caller judge, whose program, cipher-judge, reads the requests
-// the broker holds for it and posts its verdicts, and off where it names none, so every request a
-// person would decide waits for that person.
-func logJudge(cfg config.Config) {
-	switch {
-	case cfg.JudgeRemote():
-		slog.Info("model judge", "state", "remote", "detail", "BROKER_API_ACCOUNTS names the caller judge, so cipher-judge, a program of its own, decides each request whose every key needing a decision is a judge key, and the broker holds such a request for it")
-	case cfg.PolicyConfiguration.SignInOff:
-		slog.Info("model judge", "state", "off", "detail", "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide")
-	default:
-		slog.Info("model judge", "state", "off", "detail", "BROKER_API_ACCOUNTS names no caller judge, so every human-tier request waits for the person who decides it today")
-	}
-}
 
 // logPodRegistrars logs, once at boot, what POST /v1/oauth/exchange/pod-sessions admits: how
 // many registrar and pod account pairs BROKER_POD_REGISTRARS holds, none being a route that admits

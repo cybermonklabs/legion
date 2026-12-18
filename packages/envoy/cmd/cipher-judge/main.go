@@ -176,7 +176,6 @@ func replayCommand(args []string, getenv func(string) string, stdout, stderr io.
 		Model:       model(cfg.Judge),
 		Dispatch:    dispatch(cfg.Judge),
 		Broker:      cfg.BrokerURL,
-		JudgeToken:  ciphertoken.NewAccountToken(judgeconfig.BrokerTokenFileSetting, cfg.BrokerTokenFile),
 		ReviewToken: ciphertoken.NewAccountToken(judgeconfig.ReviewTokenFileSetting, cfg.ReviewTokenFile),
 	}
 	if *casesPath != "" {

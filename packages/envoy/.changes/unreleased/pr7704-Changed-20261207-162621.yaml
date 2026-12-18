@@ -1,21 +1,23 @@
 kind: Changed
 body: |-
-  `envoy-broker` links no model code and runs no model judge of its own. It refuses to start while
-  `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`,
-  `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` or `BROKER_JUDGE_TEST_SKIP_CHECKS` is
-  set, naming it: these are `cipher-judge`'s settings now. The broker holds a request for the judge
-  only when `BROKER_API_ACCOUNTS` names an account of the new caller `judge`, `cipher-judge`'s own;
-  with none, every request a person decides waits for that person from the start, and the boot line
-  `model judge` says `state=off`, where it says `state=remote` beside a `judge` entry.
-  `BROKER_SIGNIN=off` refuses a `judge` entry, as it refused the judge's settings.
-  `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` stay the broker's, both or
-  neither, for the assignee of a Legion pod's issue alone; `cipher-judge` reads its Dispatch under
-  the same two names in its own environment, with a token of its own. To move a deployment's judge,
-  take the six settings out of the broker's environment before this release rolls out, run
-  `cipher-judge serve` with the model's settings, its Dispatch pair, `JUDGE_BROKER_URL`,
-  `JUDGE_BROKER_TOKEN_FILE` and an admitted-keys file `cipher-judge replay` wrote, and list its
-  ServiceAccount as `judge` in `BROKER_API_ACCOUNTS`. A key the admitted-keys file does not name
-  goes to its person.
+  The model judge also runs as `cipher-judge`, a program of its own, which `envoy-broker` decides
+  for when `BROKER_API_ACCOUNTS` names an account of the new caller `judge`; the boot line `model
+  judge` then says `state=remote`. The broker keeps its in-process judge for this release: the
+  complete legacy settings (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
+  `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE`,
+  with the optional `BROKER_JUDGE_MODEL_PROTOCOL` and `BROKER_JUDGE_MODEL_ACCOUNT`) still turn it
+  on, `state=on`, and it now asks its model only about `AIRLOCK_JUDGE_PROBE` and
+  `DATADOG_DISPATCH_RUM_READ`; every other key reaches its person. The broker refuses a start that
+  sets those legacy model settings beside a `judge` entry, since both would decide the same
+  requests. `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` alone, both or
+  neither, turn no judge on and serve the assignee read of a Legion pod's issue.
+  `BROKER_SIGNIN=off` refuses either judge. The caller `access-review` may also read `GET
+  /v1/judge/scopes`, so `cipher-judge replay` runs with that token alone. To move a deployment's
+  judge, run `cipher-judge serve` with its own model settings, Dispatch pair, `JUDGE_BROKER_URL`,
+  `JUDGE_BROKER_TOKEN_FILE` and an admitted-keys file `cipher-judge replay` wrote, take the legacy
+  model settings out of the broker's environment, and list its ServiceAccount as `judge` in
+  `BROKER_API_ACCOUNTS`, in one rollout. A key the admitted-keys file does not name goes to its
+  person.
 time: 2026-12-07T16:26:21Z
 custom:
     Issue: pr7704

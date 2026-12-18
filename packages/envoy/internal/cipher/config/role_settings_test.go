@@ -47,14 +47,13 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_RULES_FILE":   givesNone("a removed setting, refused when set"),
 	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
 	"BROKER_LEASE_TEST_SECONDS":   givesNone("a removed setting, refused when set"),
-	// The model judge's own settings, read so that a broker still setting one is refused naming
-	// cipher-judge, which reads them now.
-	"BROKER_JUDGE_MODEL_URL":        givesNone("cipher-judge's setting, refused when set"),
-	"BROKER_JUDGE_MODEL":            givesNone("cipher-judge's setting, refused when set"),
-	"BROKER_JUDGE_MODEL_PROTOCOL":   givesNone("cipher-judge's setting, refused when set"),
-	"BROKER_JUDGE_MODEL_AUDIENCE":   givesNone("cipher-judge's setting, refused when set"),
-	"BROKER_JUDGE_MODEL_ACCOUNT":    givesNone("cipher-judge's setting, refused when set"),
-	"BROKER_JUDGE_TEST_SKIP_CHECKS": givesNone("cipher-judge's setting, refused when set"),
+	// The in-process model judge's legacy settings, which this release keeps (R14).
+	"BROKER_JUDGE_MODEL_URL":        givesNone("the in-process judge's model endpoint"),
+	"BROKER_JUDGE_MODEL":            givesNone("the in-process judge's model id"),
+	"BROKER_JUDGE_MODEL_PROTOCOL":   givesNone("the in-process judge's model protocol"),
+	"BROKER_JUDGE_MODEL_AUDIENCE":   givesNone("the in-process judge's identity token audience"),
+	"BROKER_JUDGE_MODEL_ACCOUNT":    givesNone("a Google service account, no Kubernetes account"),
+	"BROKER_JUDGE_TEST_SKIP_CHECKS": givesNone("the local stack's switch of the judge's checks"),
 
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),

@@ -222,8 +222,8 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 // airlockTestSettings lists the test-only settings of the broker's local stack. Each row gives
 // the Config the refusal reads and the real start's environment, including any load dependency.
 // The refusal must name the setting the operator needs to remove. The judge's skip-checks switch
-// is cipher-judge's (judgeconfig, honoured only beside a held answer's test_store), and the broker
-// refuses it outright (TestTheBrokerRefusesAModelSetting).
+// is among them: the in-process judge reads it (wireJudge), and cipher-judge reads its own copy,
+// honoured only beside a held answer's test_store.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -254,6 +254,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_NO_KIND", func(c *config.Config) { c.AirlockTestNoKind = true }, "true", nil},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", func(c *config.Config) { c.AirlockTestAzureAuthority = "microsoft.airlock.test" }, "microsoft.airlock.test", nil},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", func(c *config.Config) { c.AirlockTestGitHubAPIHost = "api.github.test" }, "api.github.test", nil},
+		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
 		{"BROKER_TEST_SECOND", func(c *config.Config) { c.TestSecond = 50 * time.Millisecond }, "50ms", nil},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},

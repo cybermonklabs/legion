@@ -922,7 +922,6 @@ func (r *targetRig) failedCandidateReplay(t *testing.T) {
 	cmd := exec.CommandContext(testwait.Context(t), binary, "replay", "--key", targetCandidate, "--report", report, "--admitted", admitted)
 	cmd.Env = append(os.Environ(), r.judgeStart.modelEnv(t)...)
 	cmd.Env = append(cmd.Env, judgeconfig.BrokerURLSetting+"="+r.front.URL,
-		judgeconfig.BrokerTokenFileSetting+"="+writeTempFile(t, "replay-judge-token", []byte(r.judgeStart.brokerToken)),
 		"JUDGE_REVIEW_TOKEN_FILE="+writeTempFile(t, "replay-review-token", []byte(r.reviewToken)))
 	out, err := cmd.CombinedOutput()
 	exit, ok := err.(*exec.ExitError)

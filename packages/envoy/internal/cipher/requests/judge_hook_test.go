@@ -151,6 +151,29 @@ func TestABrokerWithNoJudgeHoldsNothing(t *testing.T) {
 	}
 }
 
+// TestTheInProcessJudgeIsHandedEachRequestItHolds: on a broker whose in-process judge is on
+// (Machine.Judge set, JudgeRemote off, as cmd/cipherd's wireJudge leaves a broker with the legacy
+// settings), Create holds a request for a judge key as it does for cipher-judge, and calls the hook
+// once, after the commit, with the request's record id, which the held answer then names; a
+// request the policy decided calls it not at all.
+func TestTheInProcessJudgeIsHandedEachRequestItHolds(t *testing.T) {
+	t.Parallel()
+	m, enr, key := newJudgeFixture(t)
+	m.JudgeRemote = false
+	var handed []string
+	m.Judge = func(recordID string) { handed = append(handed, recordID) }
+	req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "Rotating the Deel key for INFRA-1353", 900, "DEEL_API_KEY"), "")
+	if err != nil || req.State != "pending" || req.RecordID == nil || !req.JudgeDeciding {
+		t.Fatalf("Create(DEEL_API_KEY) beside the in-process judge = %+v, %v; want a pending request the judge holds", req, err)
+	}
+	if !slices.Equal(handed, []string{*req.RecordID}) {
+		t.Fatalf("the in-process judge was handed %q; want the record %s once", handed, *req.RecordID)
+	}
+	if held := heldRecords(t, m); len(held) != 1 || held[0].RecordID != *req.RecordID {
+		t.Fatalf("the held answer names %+v; want the record the hook was handed", held)
+	}
+}
+
 // TestJudgePolicyAnswersTheLivePolicy: the decision the judge's third check reads is the one the
 // policy makes for the enrollment that asked, right now — an approval for a human-tier secret
 // that is still the operator's, and the deny the policy gives a service's secret to a session

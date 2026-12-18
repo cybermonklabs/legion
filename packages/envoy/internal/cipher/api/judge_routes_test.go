@@ -4,7 +4,7 @@
 // /v1/judge/verdicts, one verdict committed in the decision's own transaction at the scope the
 // judge read, or handed to the request's person; and GET /v1/judge/scopes, one key's facts. Who
 // reaches them is the judgesRequests power, which the caller judge alone holds and which reaches
-// nothing else.
+// nothing else; the access review also reads GET /v1/judge/scopes (readsJudgeScopes), for replay.
 //
 // The request machine holds a request for the judge only on a broker beside which the judge runs
 // (requests.Machine.JudgeRemote, which a judge entry of BROKER_API_ACCOUNTS sets in cipherd), so
@@ -315,6 +315,10 @@ func TestOnlyTheJudgeCallerReachesTheJudgeRoutes(t *testing.T) {
 	for _, route := range routes {
 		what := route.method + " " + route.path
 		for caller, bearer := range map[string]string{"dispatch": r.uiToken, "listener": r.listenerToken, "access-review": r.reviewToken} {
+			if caller == "access-review" && route.path == "/v1/judge/scopes?name=DEEL_API_KEY" {
+				// The access review reads scopes (readsJudgeScopes), for cipher-judge replay.
+				continue
+			}
 			status, body := r.as(t, bearer, route.method, route.path, route.body)
 			if got := decode[wireError](t, body); status != http.StatusForbidden || got.Code != "ACCOUNT_LACKS_POWER" {
 				t.Errorf("%s as %s = %d %s; want 403 ACCOUNT_LACKS_POWER", what, caller, status, body)
@@ -574,6 +578,12 @@ func TestTheScopesAnswerHoldsAJudgeOrCandidateNameAlone(t *testing.T) {
 	want := wire.JudgeKey{Name: "DEEL_API_KEY", Tier: wire.JudgeTier, Guidance: deelGuidance, GuidanceDigest: requests.GuidanceDigest(deelGuidance), MaxGrantSeconds: 900, TargetKind: record.TargetGitHubRepository}
 	if got := decode[wire.JudgeKey](t, body); status != http.StatusOK || got != want {
 		t.Errorf("the scope of DEEL_API_KEY = %d %s; want %+v", status, body, want)
+	}
+	// The access review reads the same answer (readsJudgeScopes), so cipher-judge replay needs no
+	// judge credential; it reaches neither held requests nor verdicts
+	// (TestOnlyTheJudgeCallerReachesTheJudgeRoutes).
+	if status, body := scope(t, r.testServer, r.reviewToken, "DEEL_API_KEY"); status != http.StatusOK || decode[wire.JudgeKey](t, body) != want {
+		t.Errorf("the scope of DEEL_API_KEY as access-review = %d %s; want %+v", status, body, want)
 	}
 	for _, name := range []string{"PERSON_KEY", "ADMIN_KEY", "NO_SUCH_KEY"} {
 		if name == "PERSON_KEY" {

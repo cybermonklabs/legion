@@ -4351,27 +4351,190 @@ func TestLoadReadsTheAuditArchiveSettings(t *testing.T) {
 	}
 }
 
-// judgeSettings are the model judge's own settings, which cipher-judge reads in its own
-// environment and the broker refuses (removedVars): its model's four and the account whose
-// identity token it presents, and the local stack's switch that skips its checks.
-var judgeSettings = []string{
-	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_PROTOCOL",
-	"BROKER_JUDGE_MODEL_AUDIENCE", "BROKER_JUDGE_MODEL_ACCOUNT", "BROKER_JUDGE_TEST_SKIP_CHECKS",
+// legacyJudge is the in-process judge's complete legacy tuple: the model triple and the Dispatch
+// pair (JudgeSettings).
+func legacyJudge(e map[string]string) map[string]string {
+	e["BROKER_JUDGE_MODEL_URL"] = "https://model.internal.example/v1"
+	e["BROKER_JUDGE_MODEL"] = "model-example"
+	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
+	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+	return e
 }
 
-// TestLoadRefusesTheJudgesOwnSettings: each of the model judge's own settings, set on the broker
-// with any value, refuses the start naming the setting and cipher-judge, the program that reads
-// it now, so a deployment still configuring the judge on the broker is told where its settings
-// went rather than running a broker that ignores them.
-func TestLoadRefusesTheJudgesOwnSettings(t *testing.T) {
-	for _, setting := range judgeSettings {
-		e := validEnv()
-		e[setting] = "true"
-		_, err := Load(env(e))
-		if err == nil || !strings.HasPrefix(err.Error(), setting+" is removed; ") || !strings.Contains(err.Error(), "cipher-judge") {
-			t.Errorf("Load(%s set) = %v; want a refusal naming it and cipher-judge", setting, err)
+// modelTriple is the model triple of the legacy tuple, each with its value.
+var modelTriple = [][2]string{
+	{"BROKER_JUDGE_MODEL_URL", "https://model.internal.example/v1"},
+	{"BROKER_JUDGE_MODEL", "model-example"},
+	{"BROKER_JUDGE_MODEL_AUDIENCE", "https://model.internal.example"},
+}
+
+// TestTheBrokerKeepsAcceptedJudgeSettings holds every row of R14's validity table for the legacy
+// judge settings (INFRA-7129's spec, "Legacy settings validity and replay access"): a complete
+// legacy tuple keeps the in-process judge on with each protocol and an optional account; the
+// Dispatch pair alone is accepted and turns no judge on; a half pair, a partial model triple, a
+// model triple with no pair, and an option with no tuple are each refused naming what is missing;
+// skip-checks is read and turns no judge on alone (its production refusal is cmd/cipherd's); a
+// legacy tuple beside the caller judge is refused as two owners; access-review beside the legacy
+// tuple keeps it on; the caller judge with the pair alone is remote; and BROKER_SIGNIN=off refuses
+// either owner while keeping the pair alone.
+func TestTheBrokerKeepsAcceptedJudgeSettings(t *testing.T) {
+	t.Parallel()
+	load := func(t *testing.T, e map[string]string) (Config, error) {
+		t.Helper()
+		return Load(env(e))
+	}
+	refused := func(t *testing.T, e map[string]string, want ...string) {
+		t.Helper()
+		_, err := load(t, e)
+		if err == nil {
+			t.Fatalf("Load = nil; want a refusal naming %q", want)
+		}
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Fatalf("Load = %v; want a refusal naming %q", err, w)
+			}
 		}
 	}
+	t.Run("legacy-complete", func(t *testing.T) {
+		cfg, err := load(t, legacyJudge(validEnv()))
+		if err != nil || !cfg.JudgeInProcess() || cfg.JudgeRemote() || cfg.JudgeModelProtocol != "anthropic-messages" || cfg.JudgeModelAccount != "" {
+			t.Fatalf("Load(legacy tuple) = in-process %v, remote %v, protocol %q, account %q, %v; want the in-process judge on with the default protocol and no account", cfg.JudgeInProcess(), cfg.JudgeRemote(), cfg.JudgeModelProtocol, cfg.JudgeModelAccount, err)
+		}
+	})
+	t.Run("legacy-options", func(t *testing.T) {
+		for _, protocol := range judgeModelProtocols {
+			e := legacyJudge(validEnv())
+			e["BROKER_JUDGE_MODEL_PROTOCOL"] = protocol
+			e["BROKER_JUDGE_MODEL_ACCOUNT"] = "judge-model@example-project.iam.gserviceaccount.com"
+			cfg, err := load(t, e)
+			if err != nil || !cfg.JudgeInProcess() || cfg.JudgeModelProtocol != protocol || cfg.JudgeModelAccount != "judge-model@example-project.iam.gserviceaccount.com" {
+				t.Errorf("Load(legacy tuple, %s, account) = %+v, %v; want the in-process judge on with them", protocol, cfg.JudgeModelProtocol, err)
+			}
+		}
+		e := legacyJudge(validEnv())
+		e["BROKER_JUDGE_MODEL_PROTOCOL"] = "smoke-signals"
+		refused(t, e, "BROKER_JUDGE_MODEL_PROTOCOL must be one of")
+		e = legacyJudge(validEnv())
+		e["BROKER_JUDGE_MODEL_ACCOUNT"] = "person@example.com"
+		refused(t, e, "BROKER_JUDGE_MODEL_ACCOUNT must name one user-managed Google service account")
+	})
+	t.Run("assignee-pair-only", func(t *testing.T) {
+		e := validEnv()
+		e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+		e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+		cfg, err := load(t, e)
+		if err != nil || cfg.JudgeInProcess() || cfg.JudgeDispatchURL == "" {
+			t.Fatalf("Load(the Dispatch pair alone) = in-process %v, %v; want it accepted with no in-process judge", cfg.JudgeInProcess(), err)
+		}
+	})
+	t.Run("assignee-half-pair", func(t *testing.T) {
+		for _, withModel := range []bool{false, true} {
+			for _, keep := range []string{"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE"} {
+				e := validEnv()
+				if withModel {
+					e = legacyJudge(e)
+				}
+				e["BROKER_JUDGE_DISPATCH_URL"], e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "", ""
+				e[keep] = map[string]string{"BROKER_JUDGE_DISPATCH_URL": "https://dispatch.internal.example", "BROKER_JUDGE_DISPATCH_TOKEN_FILE": "/var/run/secrets/dispatch/token"}[keep]
+				refused(t, e, keep+" is set")
+			}
+		}
+	})
+	t.Run("model-partial", func(t *testing.T) {
+		pairs := []struct {
+			name string
+			set  func(map[string]string)
+		}{
+			{"no pair", func(map[string]string) {}},
+			{"a half pair", func(e map[string]string) { e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example" }},
+			{"the complete pair", func(e map[string]string) {
+				e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+				e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+			}},
+		}
+		for mask := 1; mask < 7; mask++ {
+			for _, pair := range pairs {
+				e := validEnv()
+				pair.set(e)
+				for i, setting := range modelTriple {
+					if mask&(1<<i) != 0 {
+						e[setting[0]] = setting[1]
+					}
+				}
+				if _, err := load(t, e); err == nil {
+					t.Errorf("Load(model subset %03b, %s) = nil; want an incomplete activation refused", mask, pair.name)
+				}
+			}
+		}
+	})
+	t.Run("model-without-pair", func(t *testing.T) {
+		e := legacyJudge(validEnv())
+		delete(e, "BROKER_JUDGE_DISPATCH_URL")
+		delete(e, "BROKER_JUDGE_DISPATCH_TOKEN_FILE")
+		refused(t, e, "in-process model judge needs", "missing BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE")
+	})
+	t.Run("option-without-tuple", func(t *testing.T) {
+		for _, option := range [][2]string{
+			{"BROKER_JUDGE_MODEL_PROTOCOL", "openai-chat"},
+			{"BROKER_JUDGE_MODEL_ACCOUNT", "judge-model@example-project.iam.gserviceaccount.com"},
+		} {
+			for _, withPair := range []bool{false, true} {
+				e := validEnv()
+				if withPair {
+					e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+					e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+				}
+				e[option[0]] = option[1]
+				refused(t, e, "turns no judge on alone")
+			}
+		}
+	})
+	t.Run("skip-restriction", func(t *testing.T) {
+		for _, value := range []string{"false", "true"} {
+			e := validEnv()
+			e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = value
+			cfg, err := load(t, e)
+			if err != nil || cfg.JudgeInProcess() || cfg.JudgeTestSkipChecks != (value == "true") {
+				t.Errorf("Load(BROKER_JUDGE_TEST_SKIP_CHECKS=%s alone) = skip %v, in-process %v, %v; want it read and no judge on", value, cfg.JudgeTestSkipChecks, cfg.JudgeInProcess(), err)
+			}
+		}
+		e := validEnv()
+		e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = "sometimes"
+		refused(t, e, "BROKER_JUDGE_TEST_SKIP_CHECKS")
+	})
+	t.Run("owner-conflict", func(t *testing.T) {
+		e := legacyJudge(withK8sIssuer())
+		e["BROKER_API_ACCOUNTS"] = "judge=system:serviceaccount:example-ns:example-judge"
+		refused(t, e, "BROKER_JUDGE_MODEL_URL", "the caller judge in BROKER_API_ACCOUNTS would both decide")
+	})
+	t.Run("review-beside-legacy", func(t *testing.T) {
+		e := legacyJudge(withK8sIssuer())
+		e["BROKER_API_ACCOUNTS"] = "access-review=system:serviceaccount:example-ns:example-access-review"
+		cfg, err := load(t, e)
+		if err != nil || !cfg.JudgeInProcess() || cfg.JudgeRemote() {
+			t.Fatalf("Load(legacy tuple beside access-review) = in-process %v, remote %v, %v; want the in-process judge on and no remote owner", cfg.JudgeInProcess(), cfg.JudgeRemote(), err)
+		}
+	})
+	t.Run("remote-with-assignee", func(t *testing.T) {
+		e := withK8sIssuer()
+		e["BROKER_API_ACCOUNTS"] = "judge=system:serviceaccount:example-ns:example-judge"
+		e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+		e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+		cfg, err := load(t, e)
+		if err != nil || cfg.JudgeInProcess() || !cfg.JudgeRemote() || cfg.JudgeDispatchURL == "" {
+			t.Fatalf("Load(caller judge beside the Dispatch pair) = in-process %v, remote %v, %v; want remote with the assignee read", cfg.JudgeInProcess(), cfg.JudgeRemote(), err)
+		}
+	})
+	t.Run("signin-off", func(t *testing.T) {
+		refused(t, legacyJudge(signInOffEnv()), "BROKER_SIGNIN=off", "in-process model judge")
+		e := signInOffEnv()
+		e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+		e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+		if cfg, err := load(t, e); err != nil || cfg.JudgeInProcess() {
+			t.Fatalf("Load(BROKER_SIGNIN=off beside the Dispatch pair alone) = in-process %v, %v; want it accepted with no judge", cfg.JudgeInProcess(), err)
+		}
+	})
 }
 
 // TestTheAssigneeReadsSettingsComeTogether pins BROKER_JUDGE_DISPATCH_URL and

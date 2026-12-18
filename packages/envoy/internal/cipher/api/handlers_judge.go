@@ -1,6 +1,7 @@
 // handlers_judge.go: GET /v1/judge/held, POST /v1/judge/verdicts and GET /v1/judge/scopes, the
 // routes cipher-judge, the model judge's own program, calls with its own ServiceAccount token as
-// the caller judge (accountAuth), and the only routes the judgesRequests power reaches. The judge
+// the caller judge (accountAuth), and the only routes the judgesRequests power reaches; the access
+// review also reads GET /v1/judge/scopes (readsJudgeScopes), for cipher-judge replay. The judge
 // reads the requests it holds and posts one verdict for each run; cipherd commits the verdict in
 // the decision's own transaction and stays the only writer of grants. No answer holds a secret
 // value.

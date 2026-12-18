@@ -1,7 +1,7 @@
 // Package replay is cipher-judge replay (R8): the gate a key passes before it moves to the model
 // judge. For each key it names, it reads the key's current facts from cipherd (GET
-// /v1/judge/scopes, as the caller judge), reads the past 30 days of the grant log once for every
-// key (GET /v1/grant-log, as the caller access-review), and decides again, through the judge's own
+// /v1/judge/scopes) and the past 30 days of the grant log once for every key (GET /v1/grant-log),
+// both as the caller access-review, and decides again, through the judge's own
 // run path (judge.Again), each request a person granted or refused that names the key, or, for a
 // profile, the profile or its source. It runs the hostile set (R7) and an operator's cases beside
 // them, and writes a report of ids and counts and the admitted-keys file. It writes nothing to
@@ -69,10 +69,10 @@ type Options struct {
 	// reads what each past request's reason points at.
 	Model    judge.Model
 	Dispatch judge.Dispatch
-	// Broker is cipherd's API; JudgeToken the judge caller's token, which reads each key's scope,
-	// and ReviewToken the access-review caller's, which reads the grant log.
+	// Broker is cipherd's API, and ReviewToken the access-review caller's token, which reads each
+	// key's scope and the grant log. Replay needs no judge credential, so it runs beside a broker
+	// whose in-process judge is on as well as beside one that lists cipher-judge (R14).
 	Broker      string
-	JudgeToken  ciphertoken.Account
 	ReviewToken ciphertoken.Account
 	// HTTP is the client cipherd is called with; nil is a client of the replay's own.
 	HTTP *http.Client
@@ -172,7 +172,7 @@ func Run(ctx context.Context, o Options) ([]Report, error) {
 
 	scopes := make([]wire.JudgeKey, len(o.Keys))
 	for i, key := range o.Keys {
-		scope, err := readScope(ctx, client, o.Broker, o.JudgeToken, key)
+		scope, err := readScope(ctx, client, o.Broker, o.ReviewToken, key)
 		if err != nil {
 			return nil, err
 		}

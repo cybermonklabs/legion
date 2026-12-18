@@ -12,6 +12,7 @@ go_library(
         "boot.go",
         "database_metrics.go",
         "edge_server.go",
+        "judge_wire.go",
         "logs.go",
         "main.go",
         "migrate.go",
@@ -44,6 +45,7 @@ go_library(
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/machine",
@@ -108,6 +110,19 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The broker with no in-process judge, whose tag adds judge_wire_off.go and leaves out judge_wire.go:
+# Gazelle reads the tag as false, so cipherd_lib holds the judge's file and not this one. It is the
+# model-free control of the final broker predicate, whose sources cmd/cipher's
+# cipher_modules_test lists with the host go (commands_go_srcs there); it is never shipped.
+# keep
+go_binary(
+    name = "cipherd_no_judge",
+    srcs = ["judge_wire_off.go"],
+    embed = [":cipherd_lib"],
+    gotags = ["cipherd_no_judge"],
+    visibility = ["//packages/envoy/cmd/cipher:__pkg__"],
 )
 
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each

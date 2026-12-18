@@ -1730,6 +1730,7 @@ go_srcs(
         "//packages/envoy/cmd/cipher-judge",
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_no_judge",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
