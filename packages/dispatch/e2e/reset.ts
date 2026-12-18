@@ -246,11 +246,14 @@ const tables = [
   "merge_window_queues",
   "merge_window_repositories",
   "merge_window_verdicts",
-  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
-  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
-  // delivery of the same key a repeat, or a run of the same id one already called.
+  // The merge-group cancel's calls, events and recorded runs (migrations
+  // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
+  // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
+  // the same key a repeat, a run of the same id one already called, or a run of the same id one
+  // already recorded.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  "merge_group_cancel_runs",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",

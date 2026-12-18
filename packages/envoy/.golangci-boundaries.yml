@@ -1381,6 +1381,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
@@ -1598,6 +1599,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
+            - github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
@@ -1778,6 +1780,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
@@ -2011,6 +2014,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
