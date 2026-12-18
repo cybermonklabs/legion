@@ -313,9 +313,9 @@ type heldNode struct {
 // text the block index recorded of it (document_block_texts), newest first, each beside its
 // version's renderer stamp and created_at; the document's indexed versions are
 // document_indexed_versions', newest first; and the document owes its block index where
-// document_block_versions holds no version.
-func nodesRead() string {
-	return `
+// document_block_versions holds no version. It is a variable, not a function, so the keyed-write
+// guard (api's keyed_write_guard_test.go) reads its text where readNodes sends it.
+var nodesRead = `
 	select w.n, g.kind, g.id, g.supertag, g.state,
 	       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 	       coalesce(doc.kind, ''), doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
@@ -352,7 +352,6 @@ func nodesRead() string {
 		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id
 	) place on doc.id is not null
 	order by w.n`
-}
 
 // storedText is one text the block index recorded of a block: the version it stands from, the
 // block's text (nil where that version deleted the block), its renderer stamp, and when it was written.
@@ -365,7 +364,7 @@ type storedText struct {
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
 func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
-	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	rows, err := q.Query(ctx, nodesRead, kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
 	}
@@ -439,10 +438,10 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 // may see (refs.VisibleKind), in one statement, with the times a link's two facts compare: the
 // tuple's own event and time, and the event and time that wrote the version the target's text
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
-// owes its block index - has no such version. A target in a document a delete marked (its row of
-// artifact_deletions) is left out, its tuple kept, so the restore answers the link again. It sets
-// each link's ChangedSinceTie; its Stale waits on the decision's own change, which the walk
-// answers (markStale).
+// owes its block index - has no such version. A target in a document an earlier build's delete
+// marked (its row of artifact_deletions) is left out and its tuple kept; this build marks and
+// restores no document. It sets each link's ChangedSinceTie; its Stale waits on the decision's own
+// change, which the walk answers (markStale).
 //
 // A target's Text is its stored excerpt (document_blocks.excerpt), which the block index cut from
 // the markdown of the version the target's text last changed in and read by that version's

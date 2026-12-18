@@ -785,7 +785,8 @@ type stepModelsLive struct {
 // TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
 // captures what a real Claude Code session writes. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
+// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
+// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)

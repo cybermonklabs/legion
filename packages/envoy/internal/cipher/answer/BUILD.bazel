@@ -17,8 +17,8 @@ go_test(
         "answer_test.go",
         "export_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":answer"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

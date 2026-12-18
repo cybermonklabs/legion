@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // storeDisplayTrees stores the display tree of every text a committed write stored, so a read of
@@ -450,7 +450,7 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // a list read again parses nothing.
 //
 // A caller still holding a pooled connection reads no derivable cache rows and stores none:
-// taking a second connection is the deadlock store.ErrNestedAcquire refuses. Such a caller
+// taking a second connection is the deadlock poolguard.ErrNestedAcquire refuses. Such a caller
 // rebuilds a derivable tree from its source, and draws a chosen label whose stored rendering it
 // cannot read as the label's own text (resolveLabelSources).
 func (r *displayTreeReader) resolve() error {
@@ -552,7 +552,7 @@ func (r *displayTreeReader) resolve() error {
 // failed - each of which leaves every text to be read for display, as it was before there was a
 // table.
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
-	if r.server == nil || len(keys) == 0 || store.HoldsPooledConnection(r.ctx) {
+	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
 	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
@@ -602,7 +602,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 // at a cut stores nothing either: the store refuses each write under a cut (asof.Bind), and the
 // present read stores the same trees, which are keyed by their text alone.
 func treesStorable(ctx context.Context) bool {
-	if store.HoldsPooledConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		return false
 	}
 	_, atCut := asof.CutFrom(ctx)
@@ -619,17 +619,17 @@ func treesStorable(ctx context.Context) bool {
 // It runs on ctx detached from its cancellation and its line (detachedFrom), since a caller who
 // goes away must not leave the saving to the next reader, and bounded by storeTreesTimeout, which
 // is what bounds it once cancellation no longer does. The hold mark is the goroutine's own
-// (store.ForConcurrentWorker), as the fill's connections are marked and as every other detached
+// (poolguard.ForConcurrentWorker), as the fill's connections are marked and as every other detached
 // run of this server is: the request's mark is still in use when the handler returns -
 // keyedWrites settles the Idempotency-Key on it - and the pool refuses a second connection under
-// a mark that already holds one (store.ErrNestedAcquire). A store that fails or runs out of time
+// a mark that already holds one (poolguard.ErrNestedAcquire). A store that fails or runs out of time
 // is logged under attrs and dropped, and costs the next reader of those texts a reading of the
 // markdown, which stores the trees itself.
 func (s *server) storeTreesDetached(ctx context.Context, write func(context.Context, texttrees.Table) error, attrs ...any) {
 	if !treesStorable(ctx) {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(ctx))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
 	s.detached.Go(func() {
 		if hold != nil {

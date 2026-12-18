@@ -23,7 +23,34 @@
  * ordinary documents - and a display surface turns such a throw into a body drawn as its literal
  * source.
  */
-import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { Fragment, type NodeType, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+
+/**
+ * `node` with each child replaced by `next(child, node.type)`. Children are copied only once a
+ * child has changed: up to that point the walk holds no array at all, and a node whose children
+ * all come back unchanged is returned as it came in. The copy joins the text nodes a change left
+ * alike (`Fragment.fromArray`). `withoutLeafMarks` and `./refused-marks.ts`'s walk both use it.
+ */
+export function withChildren(
+  node: ProseMirrorNode,
+  next: (child: ProseMirrorNode, parent: NodeType) => ProseMirrorNode
+): ProseMirrorNode {
+  let children: ProseMirrorNode[] | null = null;
+  for (let index = 0; index < node.childCount; index += 1) {
+    const child = node.child(index);
+    const changed = next(child, node.type);
+    if (changed === child) {
+      children?.push(child);
+      continue;
+    }
+    if (children === null) {
+      children = [];
+      for (let earlier = 0; earlier < index; earlier += 1) children.push(node.child(earlier));
+    }
+    children.push(changed);
+  }
+  return children === null ? node : node.copy(Fragment.fromArray(children));
+}
 
 /**
  * `doc` with every inline leaf's marks removed; the input is returned unchanged - the same node,
@@ -34,21 +61,5 @@ export function withoutLeafMarks(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf) {
     return doc.isInline && !doc.isText && doc.marks.length > 0 ? doc.mark([]) : doc;
   }
-  // Children are copied only once a child below has changed: up to that point the walk holds no
-  // array at all, and a node whose descendants are all unchanged is returned as it came in.
-  let children: ProseMirrorNode[] | null = null;
-  for (let index = 0; index < doc.childCount; index += 1) {
-    const child = doc.child(index);
-    const next = withoutLeafMarks(child);
-    if (next === child) {
-      children?.push(child);
-      continue;
-    }
-    if (children === null) {
-      children = [];
-      for (let earlier = 0; earlier < index; earlier += 1) children.push(doc.child(earlier));
-    }
-    children.push(next);
-  }
-  return children === null ? doc : doc.copy(Fragment.fromArray(children));
+  return withChildren(doc, withoutLeafMarks);
 }

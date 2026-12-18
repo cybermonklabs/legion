@@ -101,7 +101,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 	t.Parallel()
 	fixtures := loadFixtures(t)
 	wantNames := []string{
-		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list", "ask",
+		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list",
+		"ask-taking-several-answers", "ask",
 		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
@@ -117,7 +118,9 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"code-directive-example", "code-fence", "code-span-line-ends", "code-span-tag-line-in-containers", "code",
 		"definition-callout-holding-an-unclosed-fence",
 		"definition-items-spaced-around-callouts-holding-an-unclosed-fence", "delimiter-rows-on-partly-lazy-lines",
-		"directive-like-text", "email-autolinks-in-a-spec", "emphasis-beside-a-tilde", "emphasis-beside-another-marker",
+		"directive-like-text", "editor-frames-ask", "editor-frames-callout", "editor-frames-check",
+		"editor-frames-decision", "editor-frames-plain", "editor-frames-plan_task", "editor-frames-reading",
+		"editor-frames-requirement", "email-autolinks-in-a-spec", "emphasis-beside-a-tilde", "emphasis-beside-another-marker",
 		"emphasis-rule-of-three", "emphasis", "empty-containers", "empty-footnote-definitions-in-quoted-items",
 		"empty-items-before-a-block-outside-their-item", "empty-items-holding-the-next-line",
 		"empty-items-in-a-quote-after-indented-code", "empty", "escaped-block-markers", "escapes", "explicit-url-space",

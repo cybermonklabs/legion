@@ -21,7 +21,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks a push run's SHA, two-level staging ref, selection, job set,
   shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
-  the staging gates, every selected leg and the native jobs must pass. Each
+  the staging gates and every selected leg must pass. Each
   non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
   The archive's `attempt.json` must identify the same run, attempt, job, leg,
   check run and head; the checker reads invocation options only from
@@ -30,14 +30,41 @@ Both help forms accept `-h` and exit successfully without reading an API.
   fail the check. Unreadable or replaced evidence gives UNKNOWN.
   Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
-  `legion-verdict` and `private-names` as they join. Other required checks fail.
+- `required-set` checks that ruleset 12331919 is active and requires exactly
+  `pr-title` from App 15368 and `merge-bot` from App 5341240, with
+  `Legion verification` from App 5341240 once it is required. Another ruleset,
+  any enforcement but `active`, any other required check (`ci-ok` among them), a
+  check pinned to another App and a check that names no App fail; a record with
+  no enforcement, no rules or no required checks gives UNKNOWN. The ruleset's
+  `bypass_actors` must be empty, or hold only entries of `actor_type`
+  `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
+  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
+  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
+  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
+  every active ruleset at any level) to the same set, and fails a required
+  check there from any ruleset but 12331919, a `workflows` rule from any
+  ruleset, or no `merge_queue` rule from ruleset 12331919. It reads `main`'s
+  classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
+  fails any required status check there. A 404 `Branch not protected` or a
+  protection with `enabled: false` is no protection; any other answer but 200,
+  a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
+  only to a caller with write access to the ruleset, and classic protection
+  only to a token that may read it, so the cutover's reading needs such a
+  token; the GitHub App token reads neither today. It also reads
+  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails while its
+  `on:` key names `merge_group`, or when a record holds another file or ref, or
+  text whose git blob hash is not its `sha`. A live read whose text and `sha`
+  differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
+  document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
+  not a non-empty string or is a block scalar.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
-  with the same reason. The ruleset must explicitly list no bypass actor. Missing
-  or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
-  A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
-  binding gives UNKNOWN. The journal route must exist.
+  with the same reason. The ruleset's bypass list must pass the same rule as in
+  `required-set`: empty, or only `RepositoryRole` 5 in mode `pull_request`.
+  Missing or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind
+  event heads. A removal's `beforeCommit` is not a pull-request head. A missing
+  or conflicting binding gives UNKNOWN. The journal route must exist.
 - `private-names` checks recorded groups against the pull request base at the
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for
@@ -56,6 +83,33 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Failed targets must occur at the same input key in the complete main record
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
+
+## In ci.yaml: a failure the group did not cause
+
+Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging run. Only a
+merge group lands on their pass: the bot still splits a staging group whose run concluded failure
+(`dispatchFailed` in `internal/dispatch/mergebot/staging.go`).
+
+`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
+It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
+from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
+one `bazel query` file per failed target and ci.yaml's executed files, following every symlink
+those paths cross or hold. The leg uploads it as `bazel-failed-<check run id>`. It exits 0 once the
+file is written, complete or not: a file that cannot show every failed target and the files it
+reads says why, and nothing lands on it.
+
+`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+
+```sh
+bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \
+  --self <ci-ok's check run id> --base <base.txt's commit> --head HEAD [--staging] --record untouched.json
+```
+
+It reads the run's attempt-1 jobs, leaving out ci-ok's own, with the rules the bot reads a red
+group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff` from the base to
+the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
+reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
+the test legs still failed. `--from-file untouched.json` replays a reading.
 
 ## Record and replay
 

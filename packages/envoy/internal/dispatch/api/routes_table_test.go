@@ -871,6 +871,11 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/people/{login}/nodes",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
+		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
+		// above them are: a mark is the person's word on an answer given for them, and only that
+		// person writes or reads their own marks.
+		"GET /api/v1/me/agreements",
+		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
 		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
@@ -904,6 +909,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The review that names the version its caller read is the person's, as the review above
 		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+		// A document made by mistake is removed by the person whose credential it is.
+		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

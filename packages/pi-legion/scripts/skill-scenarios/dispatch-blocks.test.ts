@@ -68,13 +68,13 @@ import {
 } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
-  checkoutServed,
   dispatchIssue,
   parserCheckoutKey,
   repositoryParser,
   send,
 } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
+import { checkoutServed } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
@@ -110,7 +110,7 @@ function servedGit(cwd: string, ...args: string[]): string {
 let servedOrigins: { source: string; shallow: string; commit: string } | undefined;
 
 /** The origins both served-checkout rows read, planted once: `source`, a repository of one file
- *  whose served commit has a child that changes that file, which stands in for the public origin;
+ *  whose served commit has a child that changes that file, which stands in for this repository;
  *  and `shallow`, a depth-1 clone of it, which holds the child and not the served commit, as a
  *  depth-1 checkout misses an older served commit. A planted repository keeps the clones, the fetch
  *  and the checkout to that one file rather than this repository's tree, and holds no commit of
@@ -149,28 +149,31 @@ function plantedOrigins() {
   return servedOrigins;
 }
 
-// Catches a served checkout fetched from the fallback although the repository holds the commit (the
-// held row's fallback does not exist), or from the repository although it does not (the depth-1
-// clone misses the commit), or a checkout left at another commit or tree than the served one's.
-for (const holds of [false, true]) {
-  test(
-    holds
-      ? "a served commit held by the repository is checked out without reaching the fallback"
-      : "a served commit absent from a depth-1 repository is checked out from the fallback",
-    ...rowWithLimit(() => {
-      const { source, shallow, commit } = plantedOrigins();
-      const checkout = path.join(servedCheckouts, holds ? "held" : "missing");
-      checkoutServed(
-        commit,
-        checkout,
-        holds ? source : shallow,
-        holds ? path.join(servedCheckouts, "no-fallback") : source
-      );
-      expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
-      expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
-    }, PARSER_BUILD)
-  );
-}
+// Catches a served checkout made although the repository lacks the commit (a fetch from anywhere
+// else, which no test may reach), or refused although it holds it, or left at another commit or
+// tree than the served one's.
+test(
+  "a served commit held by the repository is checked out from it",
+  ...rowWithLimit(() => {
+    const { source, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "held");
+    checkoutServed(commit, checkout, source);
+    expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
+    expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
+  }, PARSER_BUILD)
+);
+
+test(
+  "a served commit absent from a depth-1 repository is refused, naming where to declare it",
+  ...rowWithLimit(() => {
+    const { shallow, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "missing");
+    expect(() => checkoutServed(commit, checkout, shallow)).toThrow(
+      "//packages/pi-legion:served_parsers"
+    );
+    expect(existsSync(checkout)).toBe(false);
+  }, PARSER_BUILD)
+);
 
 test("uncommitted parser sources have distinct stable kept-build keys", () => {
   const directory = fresh();
@@ -2298,24 +2301,33 @@ test("the fork-copy glue selects buildable forms and refuses another signature",
 });
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
-// refuses a plan task's size the held document stores and this build cannot write, so the anchor
-// answers that refusal where Dispatch marks the quote. Negative control: the fork-copy glue's
-// declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live)
-// in place of UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which
-// then reads the anchor's refusal.
+// refuses an element the held document stores and this build cannot write, here the task's issue,
+// so the anchor answers that refusal where Dispatch marks the quote. Negative control: the
+// fork-copy glue's declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling
+// Update(txn, fragment, live) in place of UpdateHolding(txn, fragment, live, live) fails this row at
+// its last assertion, which then reads the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
   const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
-  const plan = (size: string) => `:::plan_task{#task${size}}\nRead the issue's open asks.\n:::\n`;
-  // This build reads a size and writes none, so a document holds one only as a version-16 build
-  // stored it: its count followed by `m`, which the held text keeps.
+  const plan = (attributes: string) =>
+    `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
+  // Until the raise that creates a size, this build writes one as a version-16 build does, its
+  // count followed by `m`, so a new document may hold one; it reads a task's issue and writes
+  // none, so a document holds one only as a later build stored it, which the held text keeps.
+  const held = ' size="90m" issue="dispatch://ACME-2"';
   expect(isRefusal(parser.seed(plan("")))).toBe(false);
-  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(true);
-  const document = parser.blocks(plan(' size="90m"'));
+  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(false);
+  expect(isRefusal(parser.seed(plan(' issue="dispatch://ACME-2"')))).toBe(true);
+  const document = parser.blocks(plan(held));
   if (isRefusal(document)) throw new Error(document.body.error);
-  expect(document.markdown).toContain('{#task size="90m"}');
+  expect(document.markdown).toContain(`{#task${held}}`);
   const [task, body] = document.blocks;
   expect([task?.type, body?.type]).toEqual(["plan_task", "paragraph"]);
   expect(task?.attributes).toContainEqual({ name: "size", value: 90, kind: "minutes" });
+  expect(task?.attributes).toContainEqual({
+    name: "issue",
+    value: "dispatch://ACME-2",
+    kind: "issue",
+  });
   // Dispatch's anchor names the innermost block that holds the quote (readAnchored,
   // pmdoc.BlockIDForRange): the paragraph of the task's text.
   expect(

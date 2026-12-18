@@ -868,6 +868,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, err
 	}
+	for index := range response.Rows {
+		row := &response.Rows[index]
+		row.SubjectPiece = row.SubjectPiece && len(row.SubjectTree) != 0
+	}
 	return response, nil
 }
 

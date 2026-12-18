@@ -271,7 +271,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				executor.repositories = renamedRepositories([]string{serving},
 					ghrepo.MustRenames(ghrepo.MustRename(merge.Repo, serving)))
 			}
-			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner())
+			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner(), []string{"legion"})
 			if err != nil {
 				t.Fatalf("mint the expected test token: %v", err)
 			}

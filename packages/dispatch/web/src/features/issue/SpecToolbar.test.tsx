@@ -16,6 +16,7 @@ beforeAll(async () => {
 
 function renderToolbar(copied: boolean) {
   const toolbar: DocumentToolbar = {
+    artifactId: "artifact-1",
     connection: "connected",
     copyBlockLink: async () => copied,
     isNamingVersion: false,
@@ -61,6 +62,7 @@ test("spec-version-summary: a named version keeps its multiline summary's math a
       reference={{ key: "CORE-1", kind: "spec" }}
       showDiff={false}
       toolbar={{
+        artifactId: "artifact-1",
         connection: "connected",
         copyBlockLink: async () => true,
         isNamingVersion: false,
