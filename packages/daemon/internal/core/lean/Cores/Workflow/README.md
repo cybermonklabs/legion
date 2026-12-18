@@ -82,6 +82,18 @@ An entry whose agent is busy holds its start: `await_agent` keeps the start and 
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
+### Progress: every open task has a next move after every fact (INFRA-6532)
+
+LEGION agreed this guarantee on 2026-12-17 at 22:45Z (shape A), with M8 at 23:07Z; Main named the unstarted task's cases and the close's acts on 2026-12-18.
+
+- [Fact.lean](Fact.lean): the engine's fact over one issue as the runner applies it, shared with the no-obsolete-hold invariant: the engine's writes between events (`EngineWrite`, each cited to daemon-cutover 8ddf85a2), the acts, and the close: `Settle`, the engine's acts at the end of that apply (`CloseAct`: run ends and starts the `Settle` queued, the start of each task it made ready), then `AgentAvailable` (`closeFact`, `factOf`, `runFacts`).
+- [Progress.lean](Progress.lean): the statement. `NextMove` (M1-M9), `Progressing`, the invariant `Inv` (the input's `Contract`, the exclusion `NoHolds`, each task's history `Ledger`, the running steps `Occupants`), the contract on a fact's acts and close (`ActsOK`, `CloseOK`, `FactActs`, with the named exclusion `HandOffNotStale` in `EventOK`), `FactKeepsProgress`, `RunKeepsProgress`.
+- [ProgressWhole.lean](ProgressWhole.lean) and [ProgressFact.lean](ProgressFact.lean): the guarantee over a fact and over a run, from its parts: every event keeps the invariant (`EventKeeps`, [ProgressReport.lean](ProgressReport.lean), [ProgressEvents.lean](ProgressEvents.lean), [ProgressSettle.lean](ProgressSettle.lean), [ProgressEventsWhole.lean](ProgressEventsWhole.lean)), every write does (`writeKeeps`, [ProgressWrites.lean](ProgressWrites.lean)), and the close leaves a next move (`closeProgressExcluded_step`, [ProgressClose.lean](ProgressClose.lean) and its companions) under the named exclusions `Excluded`, each a state today's copy leaves with no next move ([ProgressCloseCx.lean](ProgressCloseCx.lean), [ProgressCloseCx2.lean](ProgressCloseCx2.lean)).
+- [ProgressEntry.lean](ProgressEntry.lean), [ProgressEntryAttest.lean](ProgressEntryAttest.lean), [ProgressEntryMoves.lean](ProgressEntryMoves.lean): each function that moves a task keeps the invariant at the `Stepping` level.
+- [ProgressRelease.lean](ProgressRelease.lean): a release lemma for each next move: the act it names takes the task out of that case.
+- [ProgressHolds.lean](ProgressHolds.lean): a counterexample for each hold `NoHolds` excludes that progress refutes, and why the others are excluded.
+- Planted faults, each a whole step refuted over a fact with a control on the copy: [Faults/ProgressLackingWaits.lean](Faults/ProgressLackingWaits.lean) (row 3), [Faults/ProgressMergedGateWaits.lean](Faults/ProgressMergedGateWaits.lean) (row 4), [Faults/ProgressUnreadWaits.lean](Faults/ProgressUnreadWaits.lean), [Faults/ProgressGateUnreadWaits.lean](Faults/ProgressGateUnreadWaits.lean), [Faults/ProgressAttesterUnreadWaits.lean](Faults/ProgressAttesterUnreadWaits.lean) (row 5), [Faults/ProgressLinkedRejection.lean](Faults/ProgressLinkedRejection.lean) (row 8's linked half, s2's rule).
+
 ## The input's contracts
 
 The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves_frame` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.
