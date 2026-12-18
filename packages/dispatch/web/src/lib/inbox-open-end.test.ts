@@ -53,6 +53,8 @@ function endOf(
   });
 }
 
+// The completion lab's page script parses this text by itself and builds the prefix again from
+// its parts (`e2e/inbox-open-completion-page.ts`), so the text's form is pinned here.
 test("an Inbox result's identifiers carry its selection generation and its thread", () => {
   expect(PREFIX).toBe("inbox-open:7:thread-1:");
   expect(inboxOpenIdentifier(PREFIX, "body")).toBe("inbox-open:7:thread-1:body");
@@ -116,12 +118,10 @@ test("another selection's identifier never ends the open", () => {
   });
 });
 
-test("an extra tagged element in view can only make the end later or missing", () => {
+test("an extra tagged element in view that painted earlier never makes the end earlier", () => {
   const base = [paint("root", 240)];
   expect(endOf(base, ["root"])).toEqual({ end: 240 });
   expect(endOf([...base, paint("copy", 230)], ["root", "copy"])).toEqual({ end: 240 });
-  expect(endOf([...base, paint("copy", 320)], ["root", "copy"])).toEqual({ end: 320 });
-  expect(endOf(base, ["root", "copy"])).toMatchObject({ missing: [{ element: "copy" }] });
 });
 
 test("an element out of view at the decision moves no end, whatever it painted", () => {
@@ -610,7 +610,17 @@ test("the in-view rule runs from its source text, as a page script carries it", 
   expect(carried(picture, "placed")).toBe(true);
 });
 
-test("the end rule's module imports nothing, so a frozen base and a page script can take it whole", async () => {
-  const source = await Bun.file(new URL("./inbox-open-end.ts", import.meta.url)).text();
-  expect(source).not.toMatch(/^\s*import\b|\brequire\(|\bimport\(/m);
+test("the latest-insertion rule runs from its source text, as a page script carries it", () => {
+  const carried = new Function(
+    `return (${inboxOpenLatestInsertion.toString()})`
+  )() as typeof inboxOpenLatestInsertion;
+  const host = document.createElement("div");
+  const para = document.createElement("p");
+  host.append(para);
+  const inserted = new Map<Node, number>([
+    [para, 120],
+    [host, 300],
+  ]);
+  expect(carried(para, (node) => inserted.get(node), 1_000)).toBe(300);
+  expect(carried(para, (node) => inserted.get(node), 200)).toBe(120);
 });

@@ -3955,17 +3955,6 @@ test("a malformed decision's early form builds each text holder of its block's c
   }
 });
 
-test("a decision whose readiness read fails draws no early form and opens its document as the column always did", async () => {
-  const ask = decisionAsk();
-  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
-  try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
 /** Draws `markdown`'s decision block in the live document's editor, as the real editor draws it
  *  once its build reaches the block. */
 function drawLiveAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
@@ -4402,13 +4391,21 @@ function retired(otherwise?: "writable" | "read_only"): BlockReadiness["admissio
   ) as BlockReadiness["admission"];
 }
 
-/** The room a column built, waited for past the settle timer: none for a retired document. */
+/** The decision's early form in the column, once it has drawn on the fake clock: waited for on
+ *  real turns, which move no clock. */
+async function earlyDecisionOnRealTurns(container: HTMLElement): Promise<HTMLElement> {
+  const early = () =>
+    container.querySelector<HTMLElement>('[data-inbox-pane-early] section[aria-label="Decision"]');
+  await onRealTurns(() => early() !== null, "the column's early decision");
+  const drawn = early();
+  if (drawn === null) throw new Error("the column drew no early decision");
+  return drawn;
+}
+
+/** Runs the fake clock past the open's bound, by which the column has built its document whatever
+ *  its early stage did, and finds no room built: none for a retired document. */
 async function settleWithNoRoom(runtime: { connections: unknown[]; editors: unknown[] }) {
-  await act(async () => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, DOCUMENT_SETTLE_MS * 3);
-    await promise;
-  });
+  await tick(PRESS_LIMIT_MS + DOCUMENT_SETTLE_MS);
   expect(runtime.connections).toHaveLength(0);
   expect(runtime.editors).toHaveLength(0);
 }
@@ -4425,6 +4422,7 @@ function retiredText(markdown: string) {
 }
 
 test("a decision in a retired document draws the notice, its question and the card its other disposition allows, with no Rewrite and no room", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
     readinessOf(retired("writable"))
@@ -4435,19 +4433,27 @@ test("a decision in a retired document draws the notice, its question and the ca
   const asks = mockAskReads([ask]);
   const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
-    const early = await earlyDecision(view.container);
+    const early = await earlyDecisionOnRealTurns(view.container);
     expect(early).toHaveTextContent("This document is retired.");
     expect(early).toHaveTextContent("Ship behind a flag?");
-    expect(await within(early).findByRole("radio", { name: "Ship" })).toBeVisible();
-    const user = userEvent.setup();
-    await user.click(within(early).getByRole("button", { name: "More actions" }));
-    const items = await within(globalThis.document.body).findAllByRole("menuitem");
+    await onRealTurns(
+      () => early.querySelector('input[type="radio"]') !== null,
+      "the card's options to pick"
+    );
+    expect(within(early).getByRole("radio", { name: "Ship" })).toBeVisible();
+    await userOnFakeClock().click(within(early).getByRole("button", { name: "More actions" }));
+    await onRealTurns(
+      () => globalThis.document.querySelector('[role="menuitem"]') !== null,
+      "the card's More actions menu"
+    );
+    const items = within(globalThis.document.body).getAllByRole("menuitem");
     const names = items.map((item) => item.firstElementChild?.textContent ?? "");
     expect(names).not.toContain("Rewrite");
     expect(names).toContain("Decline to answer");
     await settleWithNoRoom(runtime);
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     text.mockRestore();
     asks.mockRestore();
@@ -4455,6 +4461,7 @@ test("a decision in a retired document draws the notice, its question and the ca
 });
 
 test("a decision in a retired document that is otherwise read-only draws its record and nothing to answer", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
     readinessOf(retired("read_only"))
@@ -4465,7 +4472,7 @@ test("a decision in a retired document that is otherwise read-only draws its rec
   const asks = mockAskReads([ask]);
   const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
-    const early = await earlyDecision(view.container);
+    const early = await earlyDecisionOnRealTurns(view.container);
     expect(early).toHaveTextContent("This document is retired.");
     expect(within(early).getByRole("list", { name: "Options" })).toBeVisible();
     expect(within(early).queryByRole("textbox", ANSWER_BOX)).toBeNull();
@@ -4473,6 +4480,7 @@ test("a decision in a retired document that is otherwise read-only draws its rec
     await settleWithNoRoom(runtime);
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     text.mockRestore();
     asks.mockRestore();
@@ -4486,7 +4494,11 @@ async function expectUnreadable(
   runtime: { connections: unknown[]; editors: unknown[] },
   ask: InboxRow
 ) {
-  expect(await screen.findByText("This question's facts could not be read.")).toBeVisible();
+  await onRealTurns(
+    () => view.container.textContent?.includes("This question's facts could not be read.") === true,
+    "the column saying the question's facts could not be read"
+  );
+  expect(screen.getByText("This question's facts could not be read.")).toBeVisible();
   const fallback = view.container.querySelector<HTMLElement>("[data-inbox-pane-fallback]");
   if (fallback === null) throw new Error("the column draws no fall-back");
   expect(fallback).toHaveTextContent("This document is retired.");
@@ -4515,6 +4527,7 @@ async function expectUnreadable(
 }
 
 test("a decision in a retired document whose other disposition is unknown shows its fall-back with nothing that needs that fact, and no room", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(readinessOf(retired()));
   const asks = mockAskReads([ask]);
@@ -4523,12 +4536,14 @@ test("a decision in a retired document whose other disposition is unknown shows 
     await expectUnreadable(view, runtime, ask);
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     asks.mockRestore();
   }
 });
 
 test("a decision's Reply row whose readiness read fails, in a retired document, shows its own fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
     new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
@@ -4542,6 +4557,7 @@ test("a decision's Reply row whose readiness read fails, in a retired document, 
     await expectUnreadable(view, runtime, ask);
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     retirement.mockRestore();
     asks.mockRestore();
@@ -4549,6 +4565,7 @@ test("a decision's Reply row whose readiness read fails, in a retired document, 
 });
 
 test("a decision whose readiness read fails, in a document the artifact read says is retired, shows its fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
     new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
@@ -4561,6 +4578,7 @@ test("a decision whose readiness read fails, in a document the artifact read say
     expect(retirement.mock.calls[0]?.[0]).toBe("artifact-1");
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     retirement.mockRestore();
     asks.mockRestore();
@@ -4568,6 +4586,7 @@ test("a decision whose readiness read fails, in a document the artifact read say
 });
 
 test("a decision whose retired document's readiness answers without its block shows its fall-back with nothing that needs its facts, and no room", async () => {
+  jest.useFakeTimers();
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const paragraph = renderedDocument("Not a decision.\n").firstChild?.toJSON();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue({
@@ -4580,6 +4599,7 @@ test("a decision whose retired document's readiness answers without its block sh
     await expectUnreadable(view, runtime, ask);
   } finally {
     view.unmount();
+    realClock();
     readiness.mockRestore();
     asks.mockRestore();
   }
@@ -4595,6 +4615,7 @@ test("a decision whose readiness read fails, with no retirement the artifact rea
   const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(screen.queryByText("This question's facts could not be read.")).toBeNull();
     expect(view.container).not.toHaveTextContent("This document is retired.");
   } finally {
@@ -5821,12 +5842,10 @@ test("a decision whose readiness answer is already read when the feed hears its 
     const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
     act(() => onEvent(String(version.id), version));
     await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
-    await waitFor(
-      () =>
-        expect(
-          view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
-        ).toHaveTextContent("Ship behind a canary?"),
-      { timeout: 3_000 }
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+      ).toHaveTextContent("Ship behind a canary?")
     );
     expect(drawnStale).toEqual([]);
   } finally {
@@ -5866,12 +5885,10 @@ test("a decision whose readiness read owed after a version fails draws nothing o
     await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
     await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
     await act(async () => first.resolve(readinessOf({ state: "writable" })));
-    await waitFor(
-      () =>
-        expect(
-          client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
-        ).toBe("error"),
-      { timeout: 3_000 }
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("error")
     );
     expect(readiness).toHaveBeenCalledTimes(2);
     await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
@@ -7130,7 +7147,6 @@ for (const first of ["readiness", "document"] as const) {
       await waitFor(() => expect(drawn()).toBe(true));
       if (first === "document") {
         await act(async () => held.resolve(readinessOf({ state: "writable" })));
-        await waitFor(() => expect(readiness).toHaveBeenCalled());
         await act(async () => {});
       }
       await waitFor(() => expect(early()).toBe(false));
@@ -7444,11 +7460,9 @@ test("a decision whose card the section's placement already shows, cut by the co
     );
     const scroller = screen.getByTestId("inbox-pane-scroller");
     await waitFor(() => expect(scroller.scrollTop).toBe(1000));
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 100);
-      await promise;
-    });
+    // The placement writes the column only while it holds it, with the browser's own anchoring
+    // off, and lets it go once its drawing has stayed quiet (`pane-placement.ts`).
+    await waitFor(() => expect(scroller.style.getPropertyValue("overflow-anchor")).toBe(""));
     expect(scroller.scrollTop).toBe(1000);
   } finally {
     view.unmount();

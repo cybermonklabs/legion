@@ -56,6 +56,7 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { jump, onFakeClock } from "./fake-clock";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2303,13 +2304,16 @@ test("an answer that lands inside the batch window after an event it was compose
     const onEvent = receive;
     if (onEvent === undefined) throw new Error("the feed did not subscribe");
     const incoming = eventsByType["artifact.version"];
-    const heardAt = Date.now();
-    act(() => onEvent(String(incoming.id), incoming));
-    await act(async () => held.resolve("composed before the event"));
-    expect(owedAsItLanded).toEqual([true]);
-    expect(reads).toHaveLength(1);
-    await waitFor(() => expect(reads).toHaveLength(2), { timeout: 3_000 });
-    expect(reads[1] - heardAt).toBeGreaterThanOrEqual(BATCH_WINDOW_MS);
+    await onFakeClock(async () => {
+      const heardAt = Date.now();
+      act(() => onEvent(String(incoming.id), incoming));
+      await act(async () => held.resolve("composed before the event"));
+      expect(owedAsItLanded).toEqual([true]);
+      await jump(BATCH_WINDOW_MS - 2);
+      expect(reads).toHaveLength(1);
+      await jump(0);
+      expect(reads.slice(1)).toEqual([heardAt + BATCH_WINDOW_MS]);
+    });
   } finally {
     hook.unmount();
     unsubscribe();

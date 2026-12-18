@@ -637,11 +637,12 @@ test("an open over the bound with no evidence at all is unexplained and fails it
 });
 
 test("supported-browser opens marked from a frame estimate have no element paint and fail native readiness", () => {
+  const supported = { element_timing: "supported" };
   const judgement = judge(
     replace(
       caseOf("desktop", "issue-comment"),
-      open("desktop", "issue-comment", "repeated", 3, estimate(120)),
-      open("desktop", "issue-comment", "repeated", 9, estimate(130))
+      open("desktop", "issue-comment", "repeated", 3, { ...estimate(120), ...supported }),
+      open("desktop", "issue-comment", "repeated", 9, { ...estimate(130), ...supported })
     )
   );
 

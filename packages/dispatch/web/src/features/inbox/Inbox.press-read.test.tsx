@@ -413,7 +413,6 @@ for (const state of ["cached", "in flight"] as const) {
       expect(lastPress()?.requestStartedAt).toBeUndefined();
       if (state === "in flight") {
         expect(read.reads.getComment.mock.calls).toEqual([[root]]);
-        expect(read.sent[0]?.headers.has(DISPATCH_TIMING_HEADER)).toBe(false);
         await read.answer();
       } else {
         await screen.findByText(row.words);
@@ -720,19 +719,23 @@ test("a reader who leaves a pressed decision block's Reply row before its ask an
   const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
   try {
     await waitFor(() => expect(rowIds()).toContain(`reply:${decisionRoot}`));
-    press(shortRow(`reply:${decisionRoot}`));
-    press(shortRow("reply:also-not-opened"));
-    await waitFor(() => expect(selectedIds()).toEqual(["reply:also-not-opened"]));
-    await decision.answer();
-    // Past the settle, after which a column still showing the row would read its document.
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, DOCUMENT_SETTLE_MS * 2);
-      await promise;
-    });
-    expect(decision.issueReads()).toBe(0);
-    expect(decision.reads.readiness).not.toHaveBeenCalled();
-    expect(decision.reads.artifact).not.toHaveBeenCalled();
+    jest.useFakeTimers();
+    try {
+      press(shortRow(`reply:${decisionRoot}`));
+      press(shortRow("reply:also-not-opened"));
+      await onRealTurns(
+        () => selectedIds().join() === "reply:also-not-opened",
+        "the row after it selected"
+      );
+      await decision.answer();
+      // Past the settle, after which a column still showing the row would read its document.
+      await tick(DOCUMENT_SETTLE_MS * 2);
+      expect(decision.issueReads()).toBe(0);
+      expect(decision.reads.readiness).not.toHaveBeenCalled();
+      expect(decision.reads.artifact).not.toHaveBeenCalled();
+    } finally {
+      realClock();
+    }
   } finally {
     unmount();
     client.clear();

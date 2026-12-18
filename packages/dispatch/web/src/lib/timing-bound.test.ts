@@ -571,36 +571,29 @@ test("an Inbox open whose first attempt answers with its timing ID sends one mea
   });
 });
 
-test.each([
-  { retried: false, joined: true, start: 0 },
-  { retried: false, joined: false, start: 0 },
-  { retried: true, joined: true, start: 500 },
-])(
-  "an Inbox timed read records the answering attempt's start (retry $retried, joined $joined)",
-  async ({ retried, joined, start }) => {
-    const answer = Promise.withResolvers<Response>();
-    await withAskOpen(
-      retried ? ["refused", answer.promise] : [answer.promise],
-      async ({ mark, runFrame, to }) => {
-        if (retried) await to(600);
-        answer.resolve(
-          Response.json(ASK, {
-            headers: joined
-              ? { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" }
-              : undefined,
-          })
-        );
-        await to(900);
-        runFrame(1_000);
-        runFrame(1_016);
-        expect(mark).toHaveBeenCalledWith(
-          "dispatch.inbox.open",
-          expect.objectContaining({ request_start_ms: start })
-        );
-      }
-    );
-  }
-);
+test("an Inbox open whose first attempt answers with no timing ID names no request in its measured mark, only the attempt's start", async () => {
+  const answer = Promise.withResolvers<Response>();
+  await withAskOpen([answer.promise], async ({ attempts, mark, runFrame, to }) => {
+    answer.resolve(Response.json(ASK));
+    await to(900);
+    expect(attempts()).toBe(1);
+    runFrame(1_000);
+    runFrame(1_016);
+    expect(mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 916,
+          element_timing: "unsupported",
+          press_to_mark_ms: 916,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+          request_start_ms: 0,
+        },
+      ],
+    ]);
+  });
+});
 
 // A read the page asks again after a failed attempt still draws the open's result, and the retry
 // goes out timed for the open's press: the open's mark names the retry's read, with the attempts

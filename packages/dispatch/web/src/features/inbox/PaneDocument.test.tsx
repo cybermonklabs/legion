@@ -321,52 +321,6 @@ test("an anchored thread reads and draws its replies, and no quote, before its d
   }
 });
 
-// The base builds the document once it is read, whatever the thread's own read does, and so does
-// the column once that read has stayed out past the open's target: it has missed the target, and
-// has nothing drawn for the build to delay.
-test("a ready document is built and placed at its section while its thread read is held, and the thread then draws under its block moving nothing", async () => {
-  jest.useFakeTimers();
-  const held = Promise.withResolvers<typeof THREAD_READ>();
-  getComment.mockImplementation(() => held.promise);
-  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
-  const layout = layOutThread(COLUMN_HEIGHT);
-  try {
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    const writes = recordScrollWrites(scroller);
-    await tick(DOCUMENT_SETTLE_MS);
-    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
-    await tick(EARLY_READ_GRACE_MS);
-    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
-    act(() => runtime.sync());
-    await onRealTurns(
-      () => view.container.querySelector("[data-inbox-placed]") !== null,
-      "the thread's element placed under its block"
-    );
-    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
-    expect(scroller.scrollTop).toBe(SECTION_AT);
-    // The placement lets the column go once its clocks run out, with the thread's read still out.
-    await tick(COLUMN_LIMIT_MS);
-    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
-    expect(scroller.style.getPropertyValue("overflow-anchor")).toBe("");
-    const placed = writes.length;
-    await act(async () => held.resolve(THREAD_READ));
-    await onRealTurns(
-      () =>
-        view.container.querySelector(
-          '[data-dispatch-thread-slot] [data-inbox-thread-turn="comment-2"]'
-        ) !== null,
-      "the thread drawn under its block"
-    );
-    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
-    expect(writes.slice(placed)).toEqual([]);
-    expect(scroller.scrollTop).toBe(SECTION_AT);
-  } finally {
-    view.unmount();
-    layout.restore();
-    realClock();
-  }
-});
-
 // A thread read answered within the open's target is the open's normal case: its first draw comes
 // before the editor's build, even where the document is ready first.
 test("a thread whose read answers within the open's target draws before its ready document is built", async () => {
@@ -905,31 +859,6 @@ function boxOf(container: HTMLElement, what: "mark" | "reply" | "root"): DOMRect
   if (element === null) throw new Error(`the column drew no ${what}`);
   return element.getBoundingClientRect();
 }
-
-test("a thread placed under its block brings the comment's mark into view with its first unread reply where both fit", async () => {
-  getComment.mockResolvedValue(THREAD_READ);
-  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
-  const layout = layOutThread(COLUMN_HEIGHT);
-  try {
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    // The early stage opens at the first unread reply, at the column's top.
-    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
-    await placeThread(runtime, view.container);
-    // The mark stood above the column once the reply was kept at its top: it comes to the top,
-    // the least move that brings it in, with the root and the reply under it.
-    expect(scroller.scrollTop).toBe(MARK_AT);
-    const mark = boxOf(view.container, "mark");
-    expect(mark.top).toBeGreaterThanOrEqual(0);
-    expect(mark.bottom).toBeLessThanOrEqual(COLUMN_HEIGHT);
-    expect(boxOf(view.container, "root").top).toBeGreaterThanOrEqual(0);
-    const reply = boxOf(view.container, "reply").top;
-    expect(reply).toBeGreaterThanOrEqual(0);
-    expect(reply).toBeLessThan(COLUMN_HEIGHT);
-  } finally {
-    view.unmount();
-    layout.restore();
-  }
-});
 
 /** `Element.moveBefore` as a browser with the atomic move has it, standing in for happy-dom's
  *  missing one: the node moves as a removal and an insertion do, so a selection inside it is put

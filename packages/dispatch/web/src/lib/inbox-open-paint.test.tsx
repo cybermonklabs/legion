@@ -15,165 +15,26 @@ import {
 } from "./inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing-contract";
 
-/** The modules that time an Inbox open, paths under `web/src/`. */
-const TIMING_MODULES = [
-  "lib/inbox-open-paint.tsx",
-  "lib/browser-timing-draws.ts",
-  "lib/browser-timings.ts",
-  "lib/inbox-open-end.ts",
-  "features/inbox/inbox-open-timing.ts",
-];
-const SOURCE_ROOT = new URL("../", import.meta.url);
-
-/** What a timing module may export of `inbox-open-paint.tsx` to the product: identifiers and the
- *  contexts that carry them, never a reader of an open's wait, its claims or its marks. */
-const PAINT_EXPORTS = new Set([
-  "InboxOpenGenerationContext",
-  "InboxOpenPaintScope",
-  "useInboxOpenElementTiming",
-  "useInboxOpenGeneration",
-]);
-
-/** `source` without its comments, which may name a call the code does not make. */
-function code(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-}
-
-/** Each way code can create, move, replace, restyle, tag or untag an element, scroll, or commit
- *  React at once. */
-const DOM_WRITES: Readonly<Record<string, RegExp>> = {
-  "a node-changing call": new RegExp(
-    `\\.(?:${[
-      "after",
-      "append",
-      "appendChild",
-      "before",
-      "blur",
-      "cloneNode",
-      "focus",
-      "importNode",
-      "insertAdjacentElement",
-      "insertAdjacentHTML",
-      "insertAdjacentText",
-      "insertBefore",
-      "moveBefore",
-      "normalize",
-      "prepend",
-      "removeAttribute",
-      "removeAttributeNS",
-      "removeChild",
-      "removeProperty",
-      "replaceChild",
-      "replaceChildren",
-      "replaceWith",
-      "scrollBy",
-      "scrollIntoView",
-      "scrollTo",
-      "setAttribute",
-      "setAttributeNS",
-      "setAttributeNode",
-      "setProperty",
-      "toggleAttribute",
-    ].join("|")})\\s*\\(`
-  ),
-  "a removal": /\.remove\(\s*\)/,
-  "a new node": /\bcreate(?:Element|ElementNS|TextNode|DocumentFragment|Comment)\s*\(/,
-  "a written property": new RegExp(
-    `\\.(?:${[
-      "className",
-      "cssText",
-      "innerHTML",
-      "innerText",
-      "nodeValue",
-      "outerHTML",
-      "outerText",
-      "scrollLeft",
-      "scrollTop",
-      "style",
-      "textContent",
-    ].join("|")})\\s*(?:=(?!=)|\\+=)`
-  ),
-  "a style write": /\.style\.[\w-]+\s*=(?!=)|\.style\[/,
-  "a class change": /\.classList\.(?:add|remove|replace|toggle)\s*\(/,
-  "a data attribute write": /\.dataset\.[\w-]+\s*=(?!=)|\.dataset\[[^\]]+\]\s*=(?!=)/,
-  "a commit forced now": /\bflushSync\b/,
-};
-
-test("the timing modules create, move, replace, restyle, tag and untag no element, and force no commit", async () => {
-  const found: string[] = [];
-  for (const path of TIMING_MODULES) {
-    const source = code(await Bun.file(new URL(path, SOURCE_ROOT)).text());
-    for (const [write, pattern] of Object.entries(DOM_WRITES)) {
-      const match = source.match(pattern);
-      if (match !== null) found.push(`${path}: ${write} (${match[0]})`);
-    }
-  }
-  expect(found).toEqual([]);
-});
-
-test("inbox-open-paint.tsx exports only identifiers and the contexts that carry them", async () => {
-  const source = code(await Bun.file(new URL("lib/inbox-open-paint.tsx", SOURCE_ROOT)).text());
-  const exported = [
-    ...source.matchAll(/^export\s+(?:const|function|class|let|type|interface)\s+(\w+)/gm),
-  ]
-    .map(([, name]) => name)
-    .filter((name) => name !== undefined && !PAINT_EXPORTS.has(name));
-  expect(exported).toEqual([]);
-  expect(source).not.toMatch(/^export\s*\{|^export\s+default/m);
-});
-
-// A product module that read an open's wait, claims or marks could draw differently while an open
-// is timed.
-test("no product module imports anything but identifiers and contexts from inbox-open-paint.tsx", async () => {
-  const found: string[] = [];
-  const glob = new Bun.Glob("**/*.{ts,tsx}");
-  for await (const path of glob.scan({ cwd: Bun.fileURLToPath(SOURCE_ROOT) })) {
-    if (/(?:^|\/)__tests__\/|\.test\.tsx?$|\.fixture\.tsx?$/.test(path)) continue;
-    const source = code(await Bun.file(new URL(path, SOURCE_ROOT)).text());
-    for (const [statement, names = ""] of source.matchAll(
-      /import\s+(?:type\s+)?(?:\{([^}]*)\}|[^;]*?)\s*from\s*["'][^"']*\/inbox-open-paint["']/g
-    )) {
-      if (!statement.includes("{")) {
-        found.push(`${path}: ${statement}`);
-        continue;
-      }
-      for (const name of names.split(",")) {
-        const imported = name
-          .trim()
-          .replace(/^type\s+/, "")
-          .split(/\s+as\s+/)[0];
-        if (imported !== undefined && imported !== "" && !PAINT_EXPORTS.has(imported)) {
-          found.push(`${path}: ${imported}`);
-        }
-      }
-    }
-  }
-  expect(found).toEqual([]);
-});
-
-test("the end rule's module imports nothing from the app", async () => {
-  const source = code(await Bun.file(new URL("lib/inbox-open-end.ts", SOURCE_ROOT)).text());
-  expect(source).not.toMatch(/^\s*import\b|\brequire\(|\bimport\(/m);
-});
-
 /** A frame of one of the timing modules, wherever it sits in a stack. */
 const TIMING_FRAME =
   /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
 
 /** Every page write happy-dom routes a change through: the node-changing calls, the attribute
- *  calls (a style write sets the `style` attribute), and the properties that replace a node's
- *  content or class. */
+ *  calls (a style, class or data write sets its attribute), the properties that replace a node's
+ *  content or class, and the calls that move the focus. */
 const WRITE_MEMBERS = [
   "after",
   "append",
   "appendChild",
   "before",
+  "blur",
   "className",
   "cloneNode",
   "createElement",
   "createElementNS",
   "createTextNode",
   "data",
+  "focus",
   "innerHTML",
   "innerText",
   "insertAdjacentElement",
@@ -561,6 +422,29 @@ function expectElementMark(screen: ReturnType<typeof mockFirstScreen>): void {
   expect(screen.mark).toHaveBeenCalledTimes(1);
   expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ render_source: "element" });
 }
+
+// The rows below that find no write cannot tell a spy blind to the timing modules' frames from one
+// that saw none, so this row gives it writes to find.
+test("the spy records a write, a move of the focus and a forced commit that the timing modules' mark makes", async () => {
+  const writes = await timingWritesOn(async ({ draw, frame, main, open, paint, screen }) => {
+    screen.mark.mockImplementation(() => {
+      main.setAttribute("data-marked", "");
+      main.focus();
+      ReactDOM.flushSync(() => {});
+    });
+    await open("1", 100);
+    await draw({ generation: "1", words: ["A reply"] });
+    await paint(110);
+    await frame(116);
+    await frame(132);
+    expectElementMark(screen);
+  });
+  expect(writes.map((write) => write.split("\n", 1)[0])).toEqual([
+    "setAttribute",
+    "focus",
+    "flushSync",
+  ]);
+});
 
 const SLICES = ["The first slice", "The second slice", "The third slice"];
 

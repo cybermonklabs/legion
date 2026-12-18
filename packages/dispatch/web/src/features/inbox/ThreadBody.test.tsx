@@ -2,9 +2,11 @@ import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   focusManager,
   hashKey,
+  notifyManager,
   QueryClient,
   QueryClientProvider,
   QueryObserver,
@@ -1547,29 +1549,10 @@ test("a byline whose registry repeats the title its write carries builds the nam
 });
 
 // A byline below the fold draws nothing the reader sees yet: the open waits for none of it, and
-// completes at the paint of what is in view.
-test("an Inbox open whose only byline the registry has not settled is out of view completes at the paint of its bodies in view", async () => {
-  heldStates([session]);
-  const opened = openThread(commentThread, new QueryClient(NO_RETRY));
-  try {
-    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
-      each: opened.advance,
-    });
-    expect(opened.naming()).not.toBeNull();
-    opened.bylinesBelowView();
-    opened.paintTargets(160);
-    expect(opened.paint.mark).toHaveBeenCalledWith(
-      "dispatch.inbox.open",
-      expect.objectContaining({ duration_ms: 60, render_source: "element" })
-    );
-  } finally {
-    opened.restore();
-  }
-});
-
-// A byline marks itself while its registry entry has not settled whether or not an open still
-// waits: after the open's mark, one whose session settles reads no layout and draws no body
-// again, and one drawn later marks itself until its own session settles.
+// completes at the paint of what is in view. A byline marks itself while its registry entry has
+// not settled whether or not an open still waits: after the open's mark, one whose session
+// settles reads no layout and draws no body again, and one drawn later marks itself until its own
+// session settles.
 test("a byline whose session settles after the open's mark reads no layout and draws no body again, and a later one marks itself as before the mark", async () => {
   const states = Promise.withResolvers<void>();
   const read = spyOn(api, "listAgentStates")
@@ -2715,13 +2698,24 @@ test("a selected Agent root out of the list renders nothing for a refresh's list
     expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
   });
   commits = 0;
-  await act(async () => {
-    list.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
-    // The observers' notifications go out a task later (TanStack's notifyManager).
-    const notified = Promise.withResolvers<void>();
-    setTimeout(notified.resolve, 0);
-    await notified.promise;
+  const listQuery = client.getQueryCache().find({ exact: true, queryKey: listKey });
+  const notified = Promise.withResolvers<void>();
+  // Queued behind the thread's observers in the notifications that carry the answer to them,
+  // whenever the client's scheduler sends those, so once it runs a render they started is in
+  // this act's queue.
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.query === listQuery && event.type === "updated" && event.action.type === "success") {
+      notifyManager.schedule(notified.resolve);
+    }
   });
+  try {
+    await act(async () => {
+      list.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
+      await settled("the list answer's notifications to the thread's observers", notified.promise);
+    });
+  } finally {
+    stop();
+  }
   expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle");
   expect(commits).toBe(0);
   expect(screen.getByText("Focused words")).toBeInTheDocument();
@@ -3187,7 +3181,42 @@ const longBody = (index: number) =>
 const drawnTurns = (body: HTMLElement) => body.querySelectorAll("[data-inbox-thread-turn]").length;
 const laterPlace = (body: HTMLElement) => body.querySelector("[data-inbox-open-later]");
 
+/** Holds each frame the page asks for until `frame` runs the ones asked for so far, so a row reads
+ *  each staged draw before the next one comes. */
+function heldFrames(): { frame: () => void } {
+  const frames = new Map<number, FrameRequestCallback>();
+  let requested = 0;
+  restores.push(
+    spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      requested += 1;
+      frames.set(requested, callback);
+      return requested;
+    }),
+    spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    })
+  );
+  return {
+    frame: () =>
+      act(() => {
+        const due = [...frames.values()];
+        frames.clear();
+        for (const callback of due) callback(performance.now());
+      }),
+  };
+}
+
+/** Runs the held frames while `body` has replies still to draw, each frame drawing more. */
+function drawTheRest(body: HTMLElement, frames: { frame: () => void }): void {
+  while (laterPlace(body) !== null) {
+    const before = drawnTurns(body);
+    frames.frame();
+    expect(drawnTurns(body)).toBeGreaterThan(before);
+  }
+}
+
 test("a comment thread of hundreds of replies draws its first 40, then the rest below them in the frames after", async () => {
+  const frames = heldFrames();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getComment", longCommentThread(200));
   renderCard(commentRow());
@@ -3197,8 +3226,8 @@ test("a comment thread of hundreds of replies draws its first 40, then the rest 
   expect(drawnTurns(body)).toBe(41);
   expect(laterPlace(body)).not.toBeNull();
   const firstReply = body.querySelector('[data-inbox-thread-turn="reply-0"]');
-  await waitFor(() => expect(drawnTurns(body)).toBe(201));
-  expect(laterPlace(body)).toBeNull();
+  drawTheRest(body, frames);
+  expect(drawnTurns(body)).toBe(201);
   expect(body.querySelector('[data-inbox-thread-turn="reply-0"]')).toBe(firstReply);
 });
 
@@ -3219,6 +3248,7 @@ test("a new answer of a long comment thread's read draws every reply at once", a
 });
 
 test("an Agent conversation of hundreds of replies draws its first 40, then the rest in the frames after", async () => {
+  const frames = heldFrames();
   listed([session]);
   const replies = longReplies(200, (id, body, created_at) =>
     message(id, body, {
@@ -3236,8 +3266,8 @@ test("an Agent conversation of hundreds of replies draws its first 40, then the 
   await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
   expect(drawnTurns(body)).toBe(41);
   expect(laterPlace(body)).not.toBeNull();
-  await waitFor(() => expect(drawnTurns(body)).toBe(201));
-  expect(laterPlace(body)).toBeNull();
+  drawTheRest(body, frames);
+  expect(drawnTurns(body)).toBe(201);
 });
 
 // Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout (1440 ×
@@ -3876,7 +3906,6 @@ for (const host of ["issue", "document", "unresolved document"] as const) {
     );
     expect(focused).toHaveBeenCalledWith("comment-1", undefined);
     await screen.findByText("Only this thread");
-    expect(focused).toHaveBeenCalledWith("comment-1", undefined);
     expect(issueList).not.toHaveBeenCalled();
     expect(documentList).not.toHaveBeenCalled();
   });
@@ -3984,7 +4013,6 @@ test("an issue message thread reads only its focused message", async () => {
   renderCard(commentRow({ kind: "message", thread_id: root.id }));
   expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined);
   await screen.findByText("Focused message");
-  expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined);
   expect(list).not.toHaveBeenCalled();
 });
 
@@ -4222,9 +4250,7 @@ test("an unanchored document thread disappears when its document read fails", as
     document.reject(new ApiError(404, { code: "NOT_FOUND", error: "document not found" }));
     await document.promise.catch(() => {});
   });
-  await waitFor(() => expect(screen.getByTestId("inbox-thread-comment").textContent).toBe(""), {
-    timeout: 1_000,
-  });
+  await waitFor(() => expect(screen.getByTestId("inbox-thread-comment").textContent).toBe(""));
 });
 
 test("an unanchored document thread draws its reply box with its turns, before its document read answers", async () => {

@@ -3,7 +3,7 @@ import type { GitHubSnippetRead } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
-import type { Window as HappyDOMWindow } from "happy-dom";
+import { type Window as HappyDOMWindow, PropertySymbol } from "happy-dom";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
@@ -493,6 +493,7 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
     </SelectedResult>
   );
   let unmount: (() => void) | undefined;
+  const restoreScroll = clampTableScroll();
   try {
     opens.open(inboxOpenPrefix("1", "thread-1"));
     const view = renderWithQueries(draw(), { container: main });
@@ -549,6 +550,7 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
     opens.restore();
     main.remove();
     route.mockRestore();
+    restoreScroll();
   }
 });
 
@@ -797,8 +799,9 @@ function tableReach(table: HTMLTableElement): number {
  * Gives every table a sideways scroll a browser holds within what the table's rows allow
  * (`tableReach`): each frame's layout clamps the offset, here each read, and a clamped offset
  * stays clamped when wider rows come back. A table off the page has no box to scroll, so it
- * loses its offset, as Chromium's tables do when they are removed and put back. happy-dom keeps
- * whatever it is given. Answers the restore.
+ * loses its offset as it leaves the page, as Chromium's tables do when they are removed and put
+ * back, even within one task; happy-dom's `disconnectedFromDocument` hook says when one leaves.
+ * happy-dom keeps whatever it is given. Answers the restore.
  */
 function clampTableScroll(): () => void {
   const offsets = new WeakMap<Element, number>();
@@ -814,8 +817,22 @@ function clampTableScroll(): () => void {
       offsets.set(this, Math.min(offset, reach(this)));
     },
   });
+  const leaving = PropertySymbol.disconnectedFromDocument;
+  const tables = HTMLTableElement.prototype as unknown as Record<
+    symbol,
+    (this: HTMLTableElement) => void
+  >;
+  const leave = tables[leaving];
+  Object.defineProperty(HTMLTableElement.prototype, leaving, {
+    configurable: true,
+    value(this: HTMLTableElement) {
+      offsets.set(this, 0);
+      leave.call(this);
+    },
+  });
   return () => {
     Reflect.deleteProperty(HTMLTableElement.prototype, "scrollLeft");
+    Reflect.deleteProperty(HTMLTableElement.prototype, leaving);
   };
 }
 

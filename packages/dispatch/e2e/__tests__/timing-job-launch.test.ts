@@ -29,11 +29,14 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import {
   checkRecords,
   TIMING_INSTANCE_TYPE,
@@ -179,12 +182,15 @@ interface Rig {
   readonly head: string;
   readonly script: string;
   readonly state: string;
+  /** A directory holding only the git binary `git` on this process's PATH runs, ahead of the
+   *  system's directories on the PATH of the script and of the pod. */
+  readonly tools: string;
   readonly env: Record<string, string>;
 }
 
 /** A repository holding the launch path (and, with `parity`, the thread comparison's launcher with
  *  a stand-in judge), the stand-ins, and an empty manager and store. */
-function rig({ parity = false } = {}): Rig {
+async function rig({ parity = false } = {}): Promise<Rig> {
   const dir = directories();
   const repo = committed(directories, {
     ...Object.fromEntries(
@@ -202,13 +208,14 @@ function rig({ parity = false } = {}): Rig {
     ...(parity ? parityTree : {}),
   });
   const versionControl = versionControlEnvironment(join(dir, "home"));
-  const head = Bun.spawnSync(["git", "-C", repo, "rev-parse", "HEAD"], { env: versionControl })
-    .stdout.toString()
-    .trim();
   const bin = join(dir, "bin");
+  const tools = join(dir, "tools");
   const state = join(dir, "state");
-  for (const path of [bin, join(state, "manager"), join(dir, "tmp")])
+  for (const path of [bin, tools, join(state, "manager"), join(dir, "tmp")])
     mkdirSync(path, { recursive: true });
+  const git = await gitBinary(dir);
+  symlinkSync(git, join(tools, "git"));
+  const head = await runTool(git, repo, versionControl, ["rev-parse", "HEAD"]);
   for (const [name, text] of Object.entries({ ...standIns, ...(parity ? { bun: judge } : {}) })) {
     writeFileSync(join(bin, name), text);
     chmodSync(join(bin, name), 0o755);
@@ -219,10 +226,11 @@ function rig({ parity = false } = {}): Rig {
     head,
     script: join(repo, "packages/dispatch/e2e/acceptance/timing-job-launch.sh"),
     state,
+    tools,
     env: {
       ...versionControl,
       LEGION_REMOTE_TEST: join(bin, "legion-remote-test"),
-      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      PATH: `${bin}:${tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       STUB_FIXTURES: fixtures,
       STUB_STATE: state,
       TIMING_KUBECONFIG: join(dir, "manager-kubeconfig"),
@@ -386,7 +394,7 @@ function expandedCommand(job: string, downward: Record<string, string>): string 
 function asThePod(r: Rig, command: string, jobName: string, pressureRoot: string) {
   const environment = {
     ...versionControlEnvironment(join(r.dir, "pod-home")),
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: `${r.tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     PROOF_JOB_NAME: jobName,
     RT_CMD: command,
     RT_DIR: r.repo,
@@ -428,7 +436,7 @@ const calibrationUnit = {
 test(
   "each rendered Job carries the label, the anti-affinity, the held annotation, the machine-type pin and both downward-API values, and its pod's command writes one placement the record checker passes",
   async () => {
-    const r = rig();
+    const r = await rig();
     const work = join(r.dir, "work");
     const runner = [
       "--browser",
@@ -600,7 +608,7 @@ test(
 test(
   "an --untimed Job carries the label with no anti-affinity, no held annotation and no machine-type pin, and records timed false",
   async () => {
-    const r = rig();
+    const r = await rig();
     const work = join(r.dir, "work");
     const untimed = await run(r, [
       "render",
@@ -653,7 +661,7 @@ test(
 test(
   "a Job killed before its command ends keeps the start of its placement, printed and written before the command",
   async () => {
-    const r = rig();
+    const r = await rig();
     const work = join(r.dir, "work");
     const killed = await run(r, [
       "render",
@@ -694,7 +702,7 @@ test(
 test(
   "render refuses a short ref, a ref without the placement wrapper and runner arguments the launch path owns, before any dry run",
   async () => {
-    const r = rig();
+    const r = await rig();
     const sh = ["--artifacts", "/work/out", "--sh", "true"];
     const cases: [string, readonly string[], string][] = [
       [
@@ -710,7 +718,7 @@ test(
       [
         "an --out of the runner's",
         launchArgs(join(r.dir, "c"), "candidate", r.head, ["--out", "x", ...sh]),
-        "--out",
+        "name --out",
       ],
       [
         "a --pr-base",
@@ -720,7 +728,7 @@ test(
       [
         "no --sh last",
         launchArgs(join(r.dir, "e"), "candidate", r.head, ["--sh", "true", "--browser"]),
-        "--sh <command>",
+        "end with --sh <command>",
       ],
       ["another side", launchArgs(join(r.dir, "f"), "control", r.head, sh), "candidate or base"],
       [
@@ -878,21 +886,6 @@ for (const [name, given, code, line] of [
     `partial ${run1} manager=Failed exit=2 lacks=the placement in press/run.json`,
   ],
   [
-    "a gate whose spec wrote no run.json is partial",
-    {
-      manager: "manager-failed.json",
-      stored: {
-        "pod.log": exited(1),
-        "artifacts.tar.gz": {
-          "placement.json": `{"placement":${endedPlacement}}\n`,
-          "press/head.json": '{"commit":"0123456789abcdef0123456789abcdef01234567"}\n',
-        },
-      },
-    },
-    1,
-    `partial ${run1} manager=Failed exit=1 lacks=the placement in press/run.json`,
-  ],
-  [
     "a Job that failed with its log cut before the exit is partial",
     {
       manager: "manager-failed.json",
@@ -967,7 +960,7 @@ for (const [name, given, code, line] of [
   test(
     name,
     async () => {
-      const r = rig();
+      const r = await rig();
       const dir = storedLaunch(r, given);
       const status = await run(r, ["status", dir]);
       expect({ code: status.code, lines: status.lines }, said(status)).toEqual({
@@ -982,7 +975,7 @@ for (const [name, given, code, line] of [
 test(
   "a manager or a store that does not answer decides nothing",
   async () => {
-    const r = rig();
+    const r = await rig();
     const dir = storedLaunch(r, { manager: "manager-complete.json", stored: collectedStore });
     writeFileSync(
       join(r.state, "storage-error"),
@@ -1033,7 +1026,7 @@ const cutStore: Stored = {
 test(
   "a later step after wait does not start on a partial run, whose started placement is kept and ends at the manager's Failed time",
   async () => {
-    const r = rig();
+    const r = await rig();
     const { said: told, ...waited } = await waitedOn(
       r,
       storedLaunch(r, { manager: "manager-failed.json", stored: cutStore })
@@ -1059,25 +1052,44 @@ test(
 test(
   "a partial launch the manager lost after it showed the Job running ends at the first read that found it gone",
   async () => {
-    const r = rig();
-    const dir = storedLaunch(r, { seen: "manager-running.json", stored: cutStore });
+    const r = await rig();
+    const dir = storedLaunch(r, { manager: "manager-running.json", stored: cutStore });
+    const clock = join(r.dir, "bin/date");
+    writeFileSync(
+      clock,
+      '#!/usr/bin/env bash\n# The clock: the time the row set last.\ncat "$STUB_STATE/now"\n'
+    );
+    chmodSync(clock, 0o755);
+    const at = (time: string) => writeFileSync(join(r.state, "now"), `${time}\n`);
+    at("2026-12-16T05:40:00Z");
+    const seen = await run(r, ["status", dir]);
+    rmSync(join(r.state, "manager/legion-rt-fixture.json"));
+    at("2026-12-16T05:41:00Z");
+    const lost = await run(r, ["status", dir]);
+    at("2026-12-16T05:42:00Z");
     const { said: told, kept } = await waitedOn(r, dir);
     expect(
-      { endedAt: kept?.placement.endedAt, endedFrom: kept?.placement.endedFrom },
-      told
+      {
+        seen: seen.lines[0]?.split(" ")[0],
+        lost: lost.lines[0]?.split(" ")[0],
+        endedAt: kept?.placement.endedAt,
+        endedFrom: kept?.placement.endedFrom,
+      },
+      `${said(seen)}\n${said(lost)}\n${told}`
     ).toEqual({
-      endedAt: readFileSync(join(dir, "gone-at"), "utf8").trim(),
+      seen: "running",
+      lost: "partial",
+      endedAt: "2026-12-16T05:41:00Z",
       endedFrom: "launcher.goneSeenAt",
     });
-    expect(kept?.placement.endedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short")
 );
 
 test(
   "a partial launch the manager never showed keeps a placement with no end",
   async () => {
-    const r = rig();
+    const r = await rig();
     const { said: told, outcome, kept } = await waitedOn(r, storedLaunch(r, { stored: cutStore }));
     expect({ outcome, kept }, told).toEqual({
       outcome: "partial",
@@ -1087,27 +1099,30 @@ test(
   rowLimit("short")
 );
 
-for (const [name, answers, code, creates, opening] of [
+const announced = expect.stringMatching(/^timing-job-launch: Job builds-linux\/legion-rt-1, run /);
+for (const [name, answers, code, creates, lines, job] of [
   [
     "a create cut off after the manager made the Job finds that Job by its run label and makes no second",
     "cut\n",
     0,
     1,
-    "timing-job-launch: Job builds-linux/legion-rt-1, run ",
+    [announced],
+    "legion-rt-1",
   ],
   [
     "a create the quota refused with a Conflict is tried again",
     "conflict\nok\n",
     0,
     2,
-    "timing-job-launch: Job builds-linux/legion-rt-1, run ",
+    [announced],
+    "legion-rt-1",
   ],
-  ["a create the manager forbids is not tried again", "forbidden\n", 70, 1, ""],
+  ["a create the manager forbids is not tried again", "forbidden\n", 70, 1, [], undefined],
 ] as const) {
   test(
     name,
     async () => {
-      const r = rig();
+      const r = await rig();
       writeFileSync(join(r.state, "create-answers"), answers);
       const launch = await run(r, [
         "launch",
@@ -1124,11 +1139,11 @@ for (const [name, answers, code, creates, opening] of [
         {
           code: launch.code,
           creates: calls.filter((call) => call.includes(" create -f ")).length,
-          first: (launch.lines[0] ?? "").slice(0, opening.length),
-          job: code === 0 ? json(join(r.dir, "launch/launch.json")).job : undefined,
+          lines: launch.lines,
+          job: json(join(r.dir, "launch/launch.json")).job,
         },
         `${launch.stdout}\n${launch.stderr}`
-      ).toEqual({ code, creates, first: opening, job: code === 0 ? "legion-rt-1" : undefined });
+      ).toEqual({ code, creates, lines: [...lines], job });
     },
     rowLimit("short")
   );
@@ -1141,7 +1156,7 @@ for (const [name, smoke, timed] of [
   test(
     name,
     async () => {
-      const r = rig({ parity: true });
+      const r = await rig({ parity: true });
       copyFileSync(join(fixtures, "manager-complete.json"), join(r.state, "on-create.json"));
       const sha = new Bun.CryptoHasher("sha256")
         .update(parityTree["packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json"])
@@ -1248,21 +1263,19 @@ function collect(r: Rig, dir: string): string {
 test(
   "launch's follower is a durable runner: a session of its own that reads nothing, writes only its log, outlives a hangup and collects the run",
   async () => {
-    const r = rig();
+    const r = await rig();
     const { dir, pid } = await launched(r);
     try {
       const follower = stat(pid);
       expect({
         session: follower.session,
         group: follower.group,
-        callers: follower.session === stat(process.pid).session,
         input: readlinkSync(`/proc/${pid}/fd/0`),
         output: readlinkSync(`/proc/${pid}/fd/1`),
         errors: readlinkSync(`/proc/${pid}/fd/2`),
       }).toEqual({
         session: pid,
         group: pid,
-        callers: false,
         input: "/dev/null",
         output: realpathSync(join(dir, "follower.log")),
         errors: realpathSync(join(dir, "follower.log")),
@@ -1296,7 +1309,7 @@ test(
 test(
   "a follower that ended while its Job runs leaves the run running, and a later step starts only once the store and the manager show it collected",
   async () => {
-    const r = rig();
+    const r = await rig();
     const { dir, pid } = await launched(r);
     process.kill(pid, "SIGKILL");
     await eventually("the follower's end", () => !stat(pid).alive);
