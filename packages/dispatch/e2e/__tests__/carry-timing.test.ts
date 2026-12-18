@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import {
   ALIGNMENT_GATE_MS,
@@ -31,7 +30,7 @@ import {
   SLOWEST_PER_GATE,
 } from "../tools/carry-timing";
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { committed } from "./committed-tree";
+import { committed, gitIn } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -131,29 +130,15 @@ function lineOf(stdout: readonly string[]) {
 
 /** A checkout of its own laid out as c04d7c22's is for the tool: the page at its place, a source
  *  of packages/proof-editor, and a copy of the page outside that package, committed at a commit
- *  no row can choose, which a row expects as the page's. git runs there in `env`, a home of the
- *  checkout's own and none of this process's `GIT_*` variables, which a row hands the tool too. */
+ *  no row can choose, which a row expects as the page's. git runs there in `env` (`gitIn`), which
+ *  a row hands the tool too. */
 function checkout() {
   const repo = committed(scratch, {
     [PAGE_IN_CHECKOUT]: "export const page = 1;\n",
     "packages/proof-editor/src/carry.ts": "export const carry = 1;\n",
     "tests/carry-timing-page.ts": "export const page = 1;\n",
   });
-  const env = {
-    PATH: process.env.PATH ?? "",
-    ...versionControlEnvironment(join(dirname(repo), "home")),
-  };
-  const git = (...args: string[]): string => {
-    const identity = [
-      "-c",
-      "user.name=Legion Test",
-      "-c",
-      "user.email=legion-test@example.invalid",
-    ];
-    const ran = Bun.spawnSync(["git", ...identity, ...args], { cwd: repo, env, stderr: "pipe" });
-    if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
-    return ran.stdout.toString().trim();
-  };
+  const { env, git } = gitIn(repo);
   return { commit: git("rev-parse", "HEAD"), env, git, page: join(repo, PAGE_IN_CHECKOUT), repo };
 }
 
@@ -164,7 +149,7 @@ async function runOn(baseline: Omit<Baseline, "measure">) {
   const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
   const { commit, env, page } = baseline;
   const result = await run(C2D_NODE, {
-    baseline: { commit, env, measure: c04d.measure, page },
+    baseline: { commit, env, measure: () => c04d.measure, page },
     head: head.measure,
   });
   return { ...result, calls: head.calls.count + c04d.calls.count };
@@ -358,7 +343,7 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
       baseline: {
         commit: C04D_COMMIT,
         env: {},
-        measure: baseline.measure,
+        measure: () => baseline.measure,
         page: CARRY_TIMING_PAGE,
       },
       head: head.measure,
@@ -396,7 +381,7 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
       flat((name) => (atC2d ? medianGate(name, c04d(name)) : E2_GATES[name]))
     );
     const { code, stderr, stdout } = await run(C2D_NODE, {
-      baseline: { commit, env, measure: baseline.measure, page },
+      baseline: { commit, env, measure: () => baseline.measure, page },
       head: head.measure,
     });
     expect({ baseline: baseline.calls.count, head: head.calls.count }).toEqual({
@@ -465,7 +450,7 @@ test("the run on a node of another type or with no node name, or on c2d-highcpu 
       baseline:
         page === undefined
           ? undefined
-          : { commit: C04D_COMMIT, env: {}, measure: baseline.measure, page },
+          : { commit: C04D_COMMIT, env: {}, measure: () => baseline.measure, page },
       head: head.measure,
     });
     expect({ calls: head.calls.count + baseline.calls.count, result }).toEqual({
@@ -533,6 +518,25 @@ test("a checkout that changes a file of packages/proof-editor, the page's source
   );
 });
 
+test("a checkout that marks an entry of packages/proof-editor assume-unchanged or skip-worktree, so that git status reads no edit of it, is refused", async () => {
+  for (const [bit, file, tag] of [
+    ["--assume-unchanged", "packages/proof-editor/src/carry.ts", "h"],
+    ["--skip-worktree", PAGE_IN_CHECKOUT, "S"],
+  ] as const) {
+    const checked = checkout();
+    await expectTimed(checked);
+    checked.git("update-index", bit, file);
+    writeFileSync(join(checked.repo, file), "export const edited = 2;\n");
+    expect(checked.git("status", "--porcelain")).toBe("");
+    expect(await runOn(checked)).toEqual(
+      refused(
+        checked,
+        `its checkout hides entries of packages/proof-editor from git status (${tag} ${file})`
+      )
+    );
+  }
+});
+
 test("a baseline that names no file is refused with exit 2, where the checkout's page is timed", async () => {
   const checked = checkout();
   await expectTimed(checked);
@@ -547,6 +551,39 @@ test("a file of the checkout other than packages/proof-editor/tests/carry-timing
   expect(await runOn(other)).toEqual(
     refused(other, `it is ${realpathSync(other.page)}, not its checkout's ${PAGE_IN_CHECKOUT}`)
   );
+});
+
+test("c04d7c22's page is timed from the real path the check resolved: a baseline named through a link that is retargeted to another file after the check, before the first build, still times the file checked, and the line names that file", async () => {
+  const checked = checkout();
+  const link = join(dirname(checked.repo), "carry-timing-page.ts");
+  const elsewhere = join(dirname(checked.repo), "elsewhere.ts");
+  symlinkSync(checked.page, link);
+  writeFileSync(elsewhere, "export const page = 2;\n");
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
+  const built: string[] = [];
+  const { code, stdout } = await run(C2D_NODE, {
+    baseline: {
+      commit: checked.commit,
+      env: checked.env,
+      // The run makes its measurer between the check and the first build, so the link moves here.
+      measure: (path) => {
+        rmSync(link);
+        symlinkSync(elsewhere, link);
+        return () => {
+          built.push(readFileSync(path, "utf8"));
+          return c04d.measure();
+        };
+      },
+      page: link,
+    },
+    head: head.measure,
+  });
+  expect({ baseline: lineOf(stdout).baseline, built, code }).toEqual({
+    baseline: { commit: checked.commit, path: realpathSync(checked.page) },
+    built: Array.from({ length: PASSES }, () => readFileSync(checked.page, "utf8")),
+    code: 0,
+  });
 });
 
 test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass and its passes in the run skewed so that their median, mean and slowest differ, each case's gate is the e2 gate times the median of c04d7c22's per-pass medians over its e2 median, and each pass's slowest gate is from that pass's median; the line records its runs as each pass measured them", async () => {
@@ -565,7 +602,7 @@ test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass 
   const head = measurer(() => flat((name) => medianGate(name, c04d(name))));
   const { commit, env, page } = checkout();
   const { code, stderr, stdout } = await run(C2D_NODE, {
-    baseline: { commit, env, measure: baseline.measure, page },
+    baseline: { commit, env, measure: () => baseline.measure, page },
     head: head.measure,
   });
   expect({ code, stderr }).toEqual({ code: 0, stderr: [] });

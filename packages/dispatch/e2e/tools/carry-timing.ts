@@ -31,9 +31,11 @@
  *  median there over its median on e2-standard (`judge`): the head passes where its time, against
  *  c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard. Before it times
  *  anything there it checks that the file is c04d7c22's page (`baselineProvenance`): its checkout
- *  stands at `C04D_COMMIT`, `git status` shows no change under packages/proof-editor, and the
- *  file's real path is that checkout's packages/proof-editor/tests/carry-timing-page.ts. Where the
- *  variable names no file, or one that fails that check, it times nothing and exits 2.
+ *  stands at `C04D_COMMIT`, `git status` shows no change under packages/proof-editor and no entry
+ *  there is marked assume-unchanged or skip-worktree, and the file's real path is that
+ *  checkout's packages/proof-editor/tests/carry-timing-page.ts, which is the path it then
+ *  bundles. Where the variable names no file, or one that fails that check, it times nothing and
+ *  exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
@@ -336,12 +338,14 @@ export interface Measurement {
 }
 
 /** The page a run on c2d-highcpu is handed as c04d7c22's: the file, the commit its checkout must
- *  stand at, the environment git reads that checkout in, and a pass of it. */
+ *  stand at, the environment git reads that checkout in, and how a pass of the page at a path is
+ *  timed. `run` hands `measure` the real path `baselineProvenance` checked, never `page`, so the
+ *  file timed is the file checked even where `page` is a link retargeted after the check. */
 export interface Baseline {
   readonly page: string;
   readonly commit: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly measure: () => Promise<Measurement>;
+  readonly measure: (path: string) => () => Promise<Measurement>;
 }
 
 /** How a run times a pass of the head's page, and c04d7c22's page where it is handed one. */
@@ -361,7 +365,8 @@ export interface Provenance {
  * `baseline`'s page as the line records it, or why it is not the page of `baseline.commit`: no
  * file resolves from its path; the file is in no git checkout with a commit; that checkout stands
  * at another commit; `git status` shows a change under packages/proof-editor, whose sources the
- * page bundles; or the file is not that checkout's
+ * page bundles; `git ls-files -v` marks an entry there assume-unchanged or skip-worktree, which
+ * hides its edits from `git status`; or the file is not that checkout's
  * packages/proof-editor/tests/carry-timing-page.ts. So a path to the head's own page, or into a
  * checkout that failed and left the head's tree, is refused, and the head is never held to its
  * own times.
@@ -398,6 +403,15 @@ export function baselineProvenance({ commit, env, page }: Baseline): Provenance 
       `its checkout changes ${PAGE_PACKAGE} (${status.stdout.split("\n").join("; ")})`
     );
   }
+  const entries = git(top, "ls-files", "-v", "--", PAGE_PACKAGE);
+  if (!entries.ok) return refusal(`git ls-files failed in its checkout (${entries.stderr})`);
+  // A lower-case tag is assume-unchanged and S is skip-worktree.
+  const hidden = entries.stdout.split("\n").filter((line) => /^[a-zS] /.test(line));
+  if (hidden.length > 0) {
+    return refusal(
+      `its checkout hides entries of ${PAGE_PACKAGE} from git status (${hidden.join("; ")})`
+    );
+  }
   if (path !== join(realpathSync(top), PAGE_IN_CHECKOUT)) {
     return refusal(`it is ${path}, not its checkout's ${PAGE_IN_CHECKOUT}`);
   }
@@ -407,11 +421,11 @@ export function baselineProvenance({ commit, env, page }: Baseline): Provenance 
 /**
  * The run on the node named `nodeName`. Where its type has no gates, or it is c2d-highcpu and
  * there is no c04d7c22 page to time or the page fails `baselineProvenance`, it times nothing and
- * is refused (exit 2). On e2-standard it times the head's page once; on c2d-highcpu `PASSES`
- * times, each pass timing c04d7c22's page and the head's in turn, c04d7c22's first on odd passes.
- * It judges the head (`judge`) and answers the line, each gate a case is over, and the exit
- * status. The main block is this with Chromium as the measurers, so a row reaches every choice
- * the tool makes.
+ * is refused (exit 2); a page that passes is timed from the real path the check resolved. On
+ * e2-standard it times the head's page once; on c2d-highcpu `PASSES` times, each pass timing
+ * c04d7c22's page and the head's in turn, c04d7c22's first on odd passes. It judges the head
+ * (`judge`) and answers the line, each gate a case is over, and the exit status. The main block
+ * is this with Chromium as the measurers, so a row reaches every choice the tool makes.
  */
 export async function run(
   nodeName: string,
@@ -436,6 +450,8 @@ export async function run(
   }
   const provenance = given === undefined ? undefined : baselineProvenance(given);
   if (typeof provenance === "string") return refuse(provenance);
+  const measureBaseline =
+    given === undefined || provenance === undefined ? undefined : given.measure(provenance.path);
   const order: string[] = [];
   const head: Measurement[] = [];
   const baseline: Measurement[] = [];
@@ -443,12 +459,12 @@ export async function run(
     order.push("head");
     head.push(await measure.head());
   };
-  if (given === undefined) {
+  if (measureBaseline === undefined) {
     await timeHead();
   } else {
     const timeBaseline = async () => {
       order.push("c04d7c22");
-      baseline.push(await given.measure());
+      baseline.push(await measureBaseline());
     };
     for (let pass = 1; pass <= PASSES; pass++) {
       for (const time of pass % 2 === 1 ? [timeBaseline, timeHead] : [timeHead, timeBaseline]) {
@@ -457,7 +473,8 @@ export async function run(
     }
   }
   const cases = judge({
-    baseline: given === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
+    baseline:
+      measureBaseline === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
   });
@@ -574,7 +591,7 @@ if (import.meta.main) {
   const page = process.env.CARRY_TIMING_BASELINE;
   const { code, stderr, stdout } = await run(process.env.CARRY_TIMING_NODE ?? "", {
     baseline: page
-      ? { commit: C04D_COMMIT, env: process.env, measure: inChromium(page), page }
+      ? { commit: C04D_COMMIT, env: process.env, measure: inChromium, page }
       : undefined,
     head: inChromium(CARRY_TIMING_PAGE),
   });
