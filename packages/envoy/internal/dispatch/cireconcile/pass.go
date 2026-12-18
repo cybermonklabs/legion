@@ -1106,7 +1106,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			}
 		}
 	}
-	if candidate && afterRead && !after.WaitsOnAnEnd() && !answer.statusesUnread && !answer.pending() {
+	if candidate && afterRead && !after.WaitsOnAnEnd() && !answer.statusesUnread && !answer.pending() && !after.Stopped {
 		var how string
 		switch {
 		case answer.namesPull(pull.owner, pull.repo, head.number):
