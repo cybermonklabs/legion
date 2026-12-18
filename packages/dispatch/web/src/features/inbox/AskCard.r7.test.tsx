@@ -1,25 +1,29 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  Comment,
-  CreateCommentInput,
-  TextRewrite,
-} from "../../api/types";
+import type { AnswerAskInput, Ask, Comment, CreateCommentInput } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
-import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import {
+  agentWording,
+  answeredAsk,
+  card,
+  installAskCardApiMocks,
+  keyedCard,
+  openAsk,
+  renderCard,
+  rewrittenAt,
+  thread,
+} from "./ask-card-fixture";
 import { selectWordsOf } from "./inbox-fixture";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
@@ -35,64 +39,12 @@ installAskCardApiMocks();
 // order, the read can come before the load. So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
-    id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [
-      { description: "Go out today.", label: "Ship" },
-      { description: "Wait a week.", label: "Hold" },
-    ],
-    question: "Ship the release today, or hold it a week for the migration?",
-    state: "open",
-    urgency: "blocking",
-    waiting_on: "human",
-    waiting_on_person: "alice",
-    ...overrides,
-  };
-}
-
 function approvalAsk(): Ask {
   return openAsk({
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
     question: "Approve spec.md (version 4)?",
   });
-}
-
-const rewrittenAt = "2026-10-08T00:05:00Z";
-
-/** The ask the agent wrote, as Dispatch keeps it beside the rewrite. */
-const agentWording: TextRewrite["original"] = {
-  body: "R3 flip audit: go with B per the train?",
-  options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
-};
-
-/** The card for `ask` under the keymap its keys register with, as the app draws it. */
-function keyedCard(ask: Ask) {
-  return (
-    <KeymapProvider>
-      <AskCard ask={ask} initialThread={thread(ask)} />
-    </KeymapProvider>
-  );
-}
-
-/** The card drawn for the ask `id`, `openAsk`'s by default. */
-function card(id = "ask-1") {
-  return within(screen.getByTestId(`ask-${id}`));
 }
 
 /** Opens the card's menu and answers its groups: each the labels and keys of its items. */
@@ -410,7 +362,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
-    expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
+    expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt, undefined);
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
 
     // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
@@ -511,181 +463,12 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
 
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
-    await waitFor(() => expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt));
+    await waitFor(() => expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt, undefined));
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
-  }
-});
-
-/** Dispatch's answer to a press of Rewrite on `ask`: the run started. */
-function startedRun(ask: Ask) {
-  return {
-    ask_id: ask.id,
-    rewrite: {
-      at: "2026-10-08T00:06:00Z",
-      by: "person" as const,
-      original: agentWording,
-      state: "rewriting" as const,
-    },
-    started: true,
-  };
-}
-
-/** The box a Rewrite's instructions are typed in, on the card drawn for `id`, where it is open. */
-function instructionsBox(id = "ask-1") {
-  return card(id).queryByRole("textbox", { name: "Rewrite with instructions" });
-}
-
-// Shift+R opens the box between the card's header and the question, the focus in its field; Enter
-// sends what it holds as the Rewrite's instructions and closes it, and the run reads Rewriting….
-test("Shift+R opens the instructions box above the question, and Enter sends them and closes it", async () => {
-  const user = userEvent.setup();
-  const ask = openAsk();
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
-  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue(startedRun(ask));
-  const { view } = renderCard(keyedCard(ask));
-  try {
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    expect(instructionsBox()).toBeNull();
-    await user.keyboard("{Shift>}R{/Shift}");
-    const field = await card().findByRole("textbox", { name: "Rewrite with instructions" });
-    expect(field).toHaveFocus();
-    const box = view.container.querySelector("[data-rewrite-instructions]");
-    const question = view.container.querySelector("[data-ask-question]");
-    if (box === null || question === null) throw new Error("no box or no question drawn");
-    expect(box.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(rewriteAsk).not.toHaveBeenCalled();
-
-    await user.keyboard("shorter, keep the term lease mirror{Enter}");
-    await waitFor(() =>
-      expect(rewriteAsk.mock.calls).toEqual([
-        [ask.id, keyedAttempt, "shorter, keep the term lease mirror"],
-      ])
-    );
-    expect(instructionsBox()).toBeNull();
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
-  } finally {
-    view.unmount();
-    rewriteAsk.mockRestore();
-    getAsk.mockRestore();
-  }
-});
-
-// The menu's item opens the same box. Escape closes it and sends nothing, and the box opens again
-// with what it held; `r` stays today's Rewrite, which sends no instructions at all.
-test("the menu's Rewrite with instructions… opens the box, Escape closes it with its text kept, and r sends none", async () => {
-  const user = userEvent.setup();
-  const ask = openAsk();
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
-  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue(startedRun(ask));
-  const { view } = renderCard(keyedCard(ask));
-  try {
-    await card().findByRole("radio", { name: /^Ship/ });
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Rewrite with instructions…" }));
-    const field = await card().findByRole("textbox", { name: "Rewrite with instructions" });
-    expect(field).toHaveFocus();
-    await user.keyboard("plainer");
-    await user.keyboard("{Escape}");
-    expect(instructionsBox()).toBeNull();
-    expect(rewriteAsk).not.toHaveBeenCalled();
-
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("{Shift>}R{/Shift}");
-    expect(await card().findByRole("textbox", { name: "Rewrite with instructions" })).toHaveValue(
-      "plainer"
-    );
-    await user.keyboard("{Escape}");
-
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("r");
-    await waitFor(() => expect(rewriteAsk.mock.calls).toEqual([[ask.id, keyedAttempt]]));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
-  } finally {
-    view.unmount();
-    rewriteAsk.mockRestore();
-    getAsk.mockRestore();
-  }
-});
-
-// A run whose instructions a rule of what a rewrite keeps stopped offers them back: its tooltip
-// ends with the words that say so, and a press on the badge, or Shift+R, opens the box with them
-// all selected. `r` still sends a Rewrite with none.
-test("a failed run of instructions offers them back, selected, from its badge and from Shift+R", async () => {
-  const user = userEvent.setup();
-  const reason =
-    'A rewrite keeps each option\'s label. Option 1 has the label "Go" in the rewrite, and "Ship" in the ask.';
-  const instructions = "Rename Ship to Go.";
-  const ask = openAsk({
-    rewrite: {
-      at: rewrittenAt,
-      by: "person",
-      instructions,
-      original: agentWording,
-      reason,
-      state: "failed",
-    },
-  });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
-  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue(startedRun(ask));
-  const { view } = renderCard(keyedCard(ask));
-  const selected = (field: HTMLElement) => {
-    const text = field as HTMLTextAreaElement;
-    return text.value.slice(text.selectionStart, text.selectionEnd);
-  };
-  try {
-    const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
-    await user.click(badge);
-    const field = await card().findByRole("textbox", { name: "Rewrite with instructions" });
-    expect(field).toHaveFocus();
-    expect(field).toHaveValue(instructions);
-    expect(selected(field)).toBe(instructions);
-    expect(rewriteAsk).not.toHaveBeenCalled();
-    await user.keyboard("{Escape}");
-
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("{Shift>}R{/Shift}");
-    const again = await card().findByRole("textbox", { name: "Rewrite with instructions" });
-    expect(selected(again)).toBe(instructions);
-    await user.keyboard("{Escape}");
-
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("r");
-    await waitFor(() => expect(rewriteAsk.mock.calls).toEqual([[ask.id, keyedAttempt]]));
-  } finally {
-    view.unmount();
-    rewriteAsk.mockRestore();
-    getAsk.mockRestore();
-  }
-});
-
-// While a rewrite runs the item is refused with Rewrite's words, and Shift+R opens nothing.
-test("while a rewrite runs, Rewrite with instructions… is refused and Shift+R opens no box", async () => {
-  const user = userEvent.setup();
-  const ask = openAsk({
-    rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewriting" },
-  });
-  const rewriteAsk = spyOn(api, "rewriteAsk");
-  const { view } = renderCard(keyedCard(ask));
-  try {
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    const item = await screen.findByRole("menuitem", { name: "Rewrite with instructions…" });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAttribute("title", "A rewrite is running");
-    await user.click(item);
-    await user.keyboard("{Escape}");
-    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("{Shift>}R{/Shift}");
-    expect(instructionsBox()).toBeNull();
-    expect(rewriteAsk).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    rewriteAsk.mockRestore();
   }
 });
 
@@ -722,7 +505,9 @@ test("the card drawn for the next ask shows nothing of a Rewrite of the one befo
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).not.toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
-    await waitFor(() => expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt));
+    await waitFor(() =>
+      expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt, undefined)
+    );
     expect((await card(next.id).findByRole("status")).textContent).toBe("Rewriting…");
   } finally {
     view.unmount();

@@ -1270,6 +1270,7 @@ step_test(
         "e2e/ask-card-define.e2e.ts",
         "e2e/ask-card-menu.e2e.ts",
         "e2e/ask-card-quote.e2e.ts",
+        "e2e/ask-card-rewrite-instructions.e2e.ts",
         "e2e/ask-card-rewrite.e2e.ts",
     ],
     directory = "packages/dispatch",

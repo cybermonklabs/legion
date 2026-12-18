@@ -84,7 +84,7 @@ test(
 );
 
 test(
-  "the full lane covers all four ask-card specs across Chromium and iPhone",
+  "the full lane covers every ask-card spec across Chromium and iPhone",
   async () => {
     expect(askCardCommand.slice(0, 4)).toEqual([
       "playwright",
@@ -94,6 +94,7 @@ test(
     ]);
     const files = [
       "ask-card-rewrite.e2e.ts",
+      "ask-card-rewrite-instructions.e2e.ts",
       "ask-card-define.e2e.ts",
       "ask-card-menu.e2e.ts",
       "ask-card-quote.e2e.ts",
