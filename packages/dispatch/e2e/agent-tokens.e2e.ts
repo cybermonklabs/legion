@@ -1480,26 +1480,17 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5-390.png") });
 });
 
-// A card with the room writes the days left in full. At an 896 px column a 6-day token's card
-// reads "Expires in 6 days", in the warning colour, and not the narrow "in 6d" that a 390 px card
-// takes.
+// A card with the room writes the days left in full. The seven tokens of (1) and one more that
+// expires in 6 days: at the 896 px column of (1) that token's card reads "Expires in 6 days", in
+// the warning colour, and not the narrow "in 6d" that a 390 px card takes.
 test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
-  await mintAsAlice({ name: NAME_40, scopes: ["person", "approve", "p0", "issue-create"] });
+  await mintSevenNames();
   await mintAsAlice({
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",
   });
-  for (const name of [
-    NAME_103,
-    "release script on the build farm",
-    "nightly cost reader",
-    "laptop",
-    "old build farm pod",
-  ]) {
-    await mintAsAlice({ name });
-  }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
