@@ -2281,9 +2281,16 @@ holds the store lock only for its jj commands on the clone and the move of the w
 left (from a removal, or a provision stopped after its `workspace-reset` renamed the directory
 aside) is deleted by the issue's next provision or removal before either takes the lock.
 
-A store may be made before the daemon's first boot, with the same jj the daemon uses, as the
-daemon's user: a colocated `jj git clone https://github.com/<owner>/<repo>` into the clone path,
+A store may be made before the daemon's first boot, with the same git and jj the daemon uses, as
+the daemon's user, the way the daemon makes one:
+`git clone --no-checkout --template= https://github.com/<owner>/<repo>` into the clone path,
+`git -C <clone> symbolic-ref HEAD refs/jj/root`, `jj git init --colocate <clone>`,
+`jj -R <clone> bookmark track <default branch>@origin`, `jj -R <clone> new <default branch>@origin`,
 then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreachable-commits false`.
+jj, not git, writes the files: a git checkout applies the repository's `.gitattributes` and the
+host's filter drivers, and jj's working copy would then hold their changes.
+`jj git clone` will not do for a repository whose objects GitHub names in SHA-256: it makes a
+SHA-1 repository, and git refuses to fetch the other format into it.
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 

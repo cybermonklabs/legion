@@ -144,7 +144,7 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestReviewMergeBaseIsNoOlderCommitWhereGitsListingMissesADominatedOne(t *te
 			t.Fatal(err)
 		}
 		listing := &reviewListingRunner{Runner: run, edit: edit}
-		store, err := openReviewObjectStore(t.Context(), listing, f.ws.Dir)
+		store, err := openReviewObjectStore(t.Context(), listing, f.ws.Dir, "sha1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,7 +321,7 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent header after the committer", "tree " + tree + "\nparent " + one + "\n" + identity + "parent " + two + "\n\nhead\n", []string{one}},
 		{"a parent in capitals", "tree " + tree + "\nparent " + strings.ToUpper(two) + "\n" + identity, []string{two}},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
+		if got, err := reviewCommitParents(tc.name, []byte(tc.body), 20); err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("parents of %s = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
 	}
@@ -331,8 +331,17 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent of no full ID", "tree " + tree + "\nparent " + one[:39] + "\n" + identity},
 		{"a parent line that ends the commit", "tree " + tree + "\nparent " + one + "\n"},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err == nil {
+		if got, err := reviewCommitParents(tc.name, []byte(tc.body), 20); err == nil {
 			t.Errorf("parents of %s = %v, want a refusal", tc.name, got)
 		}
+	}
+	// A SHA-256 commit's ids are 64 hex digits; read as SHA-1, its lines name no full ID.
+	const tree256, one256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321", "1111111111111111111111111111111111111111111111111111111111111111"
+	body := "tree " + tree256 + "\nparent " + one256 + "\n" + identity
+	if got, err := reviewCommitParents("a SHA-256 commit", []byte(body), 32); err != nil || !slices.Equal(got, []string{one256}) {
+		t.Errorf("parents of a SHA-256 commit = %v, %v; want %v", got, err, []string{one256})
+	}
+	if got, err := reviewCommitParents("a SHA-256 commit read as SHA-1", []byte(body), 20); err == nil {
+		t.Errorf("parents of a SHA-256 commit read as SHA-1 = %v, want a refusal", got)
 	}
 }

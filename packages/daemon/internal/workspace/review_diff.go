@@ -41,7 +41,15 @@ func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 	if previous != "" && !reviewround.IsHead(previous) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
 	}
-	store, err := openReviewRead(ctx, start, git, dir)
+	ids := []string{base, head}
+	if previous != "" {
+		ids = append(ids, previous)
+	}
+	format := reviewObjectFormat(ids...)
+	if format == "" {
+		return ReviewDiff{}, fmt.Errorf("review needs commit IDs of one object format, got %q", ids)
+	}
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
@@ -202,7 +210,7 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 		if store.entries++; store.entries > reviewLimits.treeEntries {
 			return nil, reviewTooLarge("the tree entries this read parses", int64(reviewLimits.treeEntries), "entries")
 		}
-		name, mode, objectID, rest, err := nextReviewEntry(tree)
+		name, mode, objectID, rest, err := nextReviewEntry(tree, store.idBytes())
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
 		}

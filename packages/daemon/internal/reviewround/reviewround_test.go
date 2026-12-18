@@ -60,3 +60,25 @@ func TestSplitReadsOnlyTheSentencesTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 		})
 	}
 }
+
+// GitHub spells a head as a whole commit id of the repository's object format: 40 lowercase
+// hexadecimal characters in a SHA-1 repository, 64 in a SHA-256 one. Both are heads, and Split
+// reads back the sentences each writes; a length between or beyond them, capitals, or another
+// character is no head.
+func TestAHeadIsAWholeCommitIdOfEitherObjectFormat(t *testing.T) {
+	sha1, sha256 := strings.Repeat("0123456789abcdef", 3)[:40], strings.Repeat("0123456789abcdef", 4)
+	for _, head := range []string{sha1, sha256} {
+		if !IsHead(head) {
+			t.Errorf("IsHead(%q) = false, want a head", head)
+		}
+		task := "Review the change." + Sentences(head, 4)
+		if body, sentences, named := Split(task); body != "Review the change." || sentences != Sentences(head, 4) || !named {
+			t.Errorf("Split(%q) = %q, %q, %t; want the two sentences off the body", task, body, sentences, named)
+		}
+	}
+	for _, notHead := range []string{"", sha1[:39], sha1 + "0", sha256[:63], sha256 + "0", strings.ToUpper(sha256), sha256[:63] + "g"} {
+		if IsHead(notHead) {
+			t.Errorf("IsHead(%q) = true, want no head", notHead)
+		}
+	}
+}

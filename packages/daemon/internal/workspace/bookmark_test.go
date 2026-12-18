@@ -184,14 +184,17 @@ func TestAForgottenMainsWayOutRunsAsPrintedFromAStateDirectoryHoldingASpace(t *t
 	}
 }
 
-// trackRace runs a function once, just before the first `jj bookmark track` it is asked to run.
+// trackRace runs a function once, just before the first `jj bookmark track` of the issue's branch
+// it is asked to run (the shared clone's track of its default branch, before the clone is in place,
+// is not one).
 type trackRace struct {
 	*recordingRunner
 	before func()
 }
 
 func (r *trackRace) Run(ctx context.Context, command Command) (Result, error) {
-	if before := r.before; before != nil && commandWith(command.Argv, "jj", "bookmark", "track") {
+	if before := r.before; before != nil && commandWith(command.Argv, "jj", "bookmark", "track") &&
+		slices.ContainsFunc(command.Argv, func(arg string) bool { return strings.Contains(arg, "legion/WIDGETS-42") }) {
 		r.before = nil
 		before()
 	}

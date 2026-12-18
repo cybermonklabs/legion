@@ -63,18 +63,21 @@ K=$1 ws=$2 git=/w/$K-git.tar tree=/w/$K-tree.tar
 refuse() { echo "refused: $*" >&2; exit 1; }
 bad=$(tar -tvf "$git" | awk '$1 !~ /^[-d]/'); test -z "$bad" || refuse "$git holds $bad"
 bad=$(tar -tvf "$tree" | awk '$1 !~ /^[-dl]/'); test -z "$bad" || refuse "$tree holds $bad"
-cd "$(mktemp -d)" && git init -q --bare pod.git
-tar -C pod.git --exclude=objects/info -xf "$git" objects refs \
-  $(tar -tf "$git" | grep -x packed-refs || true)
+cd "$(mktemp -d)"
 id=
 for g in $(tar -tf "$git" | grep '^worktrees/[^/]*/gitdir$'); do
   case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
 done
 test -n "$id" || refuse "no worktree record names $ws"
 base=$(tar -xOf "$git" "$id/HEAD")
-echo "$base" | grep -Eqx '[0-9a-f]{40}' || refuse "$id/HEAD is not a commit id"
+echo "$base" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' || refuse "$id/HEAD is not a commit id"
+# The id's length is the clone's object format, which both repositories below take.
+fmt=sha1; test ${#base} -eq 64 && fmt=sha256
+git init -q --bare --object-format="$fmt" pod.git
+tar -C pod.git --exclude=objects/info -xf "$git" objects refs \
+  $(tar -tf "$git" | grep -x packed-refs || true)
 git -C pod.git update-ref refs/rescue-base "$base"
-git init -q work && cd work
+git init -q --object-format="$fmt" work && cd work
 git fetch -q ../pod.git 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
   'refs/remotes/origin/*:refs/remotes/origin/*' refs/rescue-base:refs/rescue-base
 git symbolic-ref HEAD "refs/heads/rescue-$K" && git reset -q "$base"

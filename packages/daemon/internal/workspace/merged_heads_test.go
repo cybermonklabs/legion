@@ -315,3 +315,20 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 		}
 	}
 }
+
+// A merged head is a whole commit id of the repository's object format: 40 lowercase hexadecimal
+// digits in a SHA-1 repository, 64 in a SHA-256 one. Both pass the check; a length between or
+// beyond them does not.
+func TestAMergedHeadOfEitherObjectFormatIsACommitID(t *testing.T) {
+	t.Parallel()
+	for _, head := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		if err := CheckMergedHeads([]string{head}); err != nil {
+			t.Errorf("CheckMergedHeads of a %d-digit head = %v, want none", len(head), err)
+		}
+	}
+	for _, head := range []string{strings.Repeat("a", 63), strings.Repeat("a", 65)} {
+		if err := CheckMergedHeads([]string{head}); err == nil {
+			t.Errorf("CheckMergedHeads of a %d-digit head passed, want it refused", len(head))
+		}
+	}
+}

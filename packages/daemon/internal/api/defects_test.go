@@ -265,6 +265,20 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
+	t.Run("a defect of a SHA-256 repository is recorded at its 64-digit head", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := statusHarness(t)
+		acceptPhase(t, h, statusRoot, phase.Retro)
+		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+		head := strings.Repeat("4d", 32)
+		if answer := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, defectText, head, "")); answer.State != "recorded" {
+			t.Fatalf("answer = %+v, want recorded", answer)
+		}
+		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].head != head {
+			t.Fatalf("defects = %+v, want the one defect at %s", rows, head)
+		}
+	})
+
 	t.Run("the merger in merging records the defect", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)

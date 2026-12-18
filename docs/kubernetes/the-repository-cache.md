@@ -27,6 +27,7 @@ a move makes the pod again on the same volume, in the same zone, and each `/tar`
 A cache pod of a release before the annotation runs another image, so the daemon replaces it with an annotated one once it serves no stream (below).
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
+Before the init it reads GitHub's `HEAD`, and it makes the clone in the object format of the commit that `HEAD` names, SHA-1 or SHA-256, since git fetches into no repository of the other format.
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:
@@ -50,6 +51,9 @@ It serves, on port 8418:
   to be replaced rather than use a cache that still holds other branches.
   The answer also carries the repository, the default branch head, last fetch time, bytes, active
   tar streams and the cache volume's available space and last out-of-space failures.
+  An issue pod makes its clone in the object format of the head a ready answer names: 40 hex
+  digits for SHA-1, 64 for SHA-256.
+  It waits on a ready answer whose head is no commit id, as on one without `defaultBranchOnly`.
 
 - `GET /tar`: the clone's refs and packs as a tar stream
   — `HEAD`, `packed-refs`, `refs/`, `objects/pack/pack-<id>.pack` and the corresponding `.idx`

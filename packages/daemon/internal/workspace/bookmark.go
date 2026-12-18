@@ -18,7 +18,7 @@ import (
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	objectID            = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a
@@ -166,13 +166,14 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// `jj workspace add` is the one jj command on an existing shared clone not built by onClone: it
 	// refuses --ignore-working-copy (on 0.44 and 0.45, after registering the workspace and creating
 	// its directory), so the add snapshots the clone's own working copy. The jj commands that make a
-	// clone are not onClone's either (cloneSteps): `jj git clone` and `jj git init --colocate`, which
-	// open no repository yet, and the clear and the abandon that leave an issue pod's directly filled
-	// clone with no working tree, which must act on the working copy (issuePodClone). Every other
-	// command provisioning and removal run on the clone is onClone's, and so is every command a
-	// refusal prints (wayOut). The add registers the workspace with no files (--sparse-patterns
-	// empty), so it is quick under the store lock; Provision writes the working copy after letting
-	// the lock go (checkout).
+	// clone are not onClone's either (cloneSteps): `jj git init --colocate`, which opens no
+	// repository yet, the clear and the abandon that leave an issue pod's directly filled clone
+	// with no working tree, which must act on the working copy (issuePodClone), and the tmux
+	// runtime's `jj new` on the default branch, which writes its clone's working copy
+	// (cloneFromGitHub). Every other command provisioning and removal run on the clone is
+	// onClone's, and so is every command a refusal prints (wayOut). The add registers the
+	// workspace with no files (--sparse-patterns empty), so it is quick under the store lock;
+	// Provision writes the working copy after letting the lock go (checkout).
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}
@@ -229,7 +230,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	var commits []string
 	for _, line := range nonEmptyLines(result.Stdout) {
 		id, described, ok := strings.Cut(line, "|")
-		if !ok || !commitID.MatchString(id) || described != "0" && described != "1" {
+		if !ok || !objectID.MatchString(id) || described != "0" && described != "1" {
 			return nil, fmt.Errorf("Bookmark %s's move %s printed %q, not a commit id and 0 or 1; workspace %s was not created", workspace.Bookmark, revset, line, workspace.Dir)
 		}
 		if described == "1" {
@@ -424,7 +425,7 @@ func parseBookmarkRow(line string) (string, bookmarkRow, bool) {
 	}
 	row := bookmarkRow{present: flags[0], conflict: flags[1], tracked: flags[2], added: commitList(fields[4]), removed: commitList(fields[5])}
 	for _, id := range slices.Concat(row.added, row.removed) {
-		if !commitID.MatchString(id) {
+		if !objectID.MatchString(id) {
 			return "", bookmarkRow{}, false
 		}
 	}

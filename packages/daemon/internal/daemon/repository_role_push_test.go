@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // readsRoleFile is a launch's read of role's file of acme/widgets at branch through files, held to
@@ -133,7 +132,7 @@ func TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour(
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
 	github.assertReads(t, "an hour after the daemon learned main's commit", 4, mainHead, mainHead, thirdHead, thirdHead)
 
-	files.pushed("acme/widgets", "main", thirdHead, record.NoCommit)
+	files.pushed("acme/widgets", "main", thirdHead, "0000000000000000000000000000000000000000")
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
 	github.assertReads(t, "after a push deleted main", 6, mainHead, mainHead, thirdHead, thirdHead, thirdHead)
 }

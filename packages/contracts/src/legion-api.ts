@@ -3407,8 +3407,9 @@ export function legionPlanRatingLoneField(
  * (`HANDOFF_RECORD_NOT_FOUND`), unreadable (`DISPATCH_READ_FAILED`), of another issue, phase or
  * version (`HANDOFF_RECORD_MISMATCH`), or written by another session than the claim's
  * (`HANDOFF_SESSION_MISMATCH`). `commit` on such a completion is the head that record's body
- * names (`head`, the 40-character lower-case commit the work the handoff reports was done
- * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
+ * names (`head`, the full lower-case commit the work the handoff reports was done against: 40
+ * hex characters, or 64 in a SHA-256 repository), which is what a completion of an earlier phase
+ * entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
  * commit its task's working copy stands on (`@-`, in the directory the task's `Working copy:` line
  * names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own branch) is not on its
@@ -3820,6 +3821,11 @@ export const LegionChildRequest = z.strictObject({
   issue: nonEmptyString,
 });
 
+/** A head as Legion names one: the full lower-case hex id of a commit, 40 characters in a
+ * repository whose objects GitHub names in SHA-1 and 64 in one it names in SHA-256 (the daemon's
+ * `reviewround.IsHead`). A handoff record's head, a pull request's and a defect's all have it. */
+export const LEGION_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
@@ -3842,7 +3848,7 @@ export const LegionReviewAssignRequest = z.strictObject({
   issue: nonEmptyString,
   repo: nonEmptyString,
   pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^[0-9a-f]{40}$/),
+  head: z.string().regex(LEGION_HEAD),
 });
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
@@ -3883,7 +3889,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the 40-character lower-case head of the pull request when the role saw it (64 characters
+ * in a repository whose objects GitHub names in SHA-256), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

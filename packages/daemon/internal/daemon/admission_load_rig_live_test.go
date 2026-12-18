@@ -1183,7 +1183,7 @@ func (r *loadRig) writeConfig() {
 	git := fixturegit.Isolated(t, r.home).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(r.home, fixturegit.InitBare(local, "main")...)
 	// A full fetch, not --depth=1: git refuses a clone's refs from a shallow origin ("shallow roots
-	// are not allowed to be updated"), so the daemon's `jj git clone` would track no main, and every
+	// are not allowed to be updated"), so the daemon's clone would track no main, and every
 	// launch's workspace would be refused for an untracked main@origin.
 	git.Run(local, "git", "fetch", seedRepo, "refs/heads/main:refs/heads/main")
 	proxy, ca := loopbackGitHub(t, gitRoot, seedSHA, r.serveGitHub)

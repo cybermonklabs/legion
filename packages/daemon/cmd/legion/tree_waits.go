@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const treeParentLimit = 12
@@ -30,7 +31,6 @@ var (
 	treeIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	treeComment  = regexp.MustCompile(`^dispatch://([^/]+)/comment/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$`)
 	treePRURL    = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)$`)
-	treeHead     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	treeReadTime = 15 * time.Second
 	treeRunTime  = 45 * time.Second
 )
@@ -370,7 +370,7 @@ func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWait
 	}
 	if !q.github("pull_request", prURL, endpoint+"/pulls/"+strconv.Itoa(link.number), &pr, func() bool {
 		return pr.Number == link.number && strings.EqualFold(pr.URL, prURL) && pr.Merged != nil &&
-			(pr.State == "open" || pr.State == "closed") && treeHead.MatchString(pr.Head.SHA)
+			(pr.State == "open" || pr.State == "closed") && reviewround.IsHead(pr.Head.SHA)
 	}, false) {
 		out.Wait.Reason = "the selected pull request could not be verified"
 		return

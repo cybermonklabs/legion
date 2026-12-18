@@ -30,12 +30,14 @@ import (
 // reviewAssignRoute is the route an architect assigns its tree's reviewer a pull request on.
 const reviewAssignRoute = "/legion/v1/reviews/assign"
 
-// The heads GitHub's stand-in answers, pull request 42 at sideHead and 43 at nextSideHead, and a
-// head it answers for neither.
+// The heads GitHub's stand-in answers, pull request 42 at sideHead and 43 at nextSideHead, 46 at
+// sha256SideHead, the 64 hex digits of a head where the repository names its objects in SHA-256,
+// and a head it answers for none.
 const (
-	sideHead     = "51de000000000000000000000000000000000042"
-	nextSideHead = "51de000000000000000000000000000000000043"
-	movedOnHead  = "51de0000000000000000000000000000000000ff"
+	sideHead       = "51de000000000000000000000000000000000042"
+	nextSideHead   = "51de000000000000000000000000000000000043"
+	sha256SideHead = "51de000000000000000000000000000000000000000000000000000000000046"
+	movedOnHead    = "51de0000000000000000000000000000000000ff"
 )
 
 // reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, and the pull
@@ -50,7 +52,7 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 	var once sync.Once
 	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
 		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead,
-		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead}
+		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead, "/repos/acme/widgets/pulls/46": sha256SideHead}
 	forks := map[string]string{"/repos/acme/widgets/pulls/44": `{"full_name":"outsider/widgets"}`, "/repos/acme/widgets/pulls/45": "null"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head, known := heads[r.URL.Path]
@@ -212,6 +214,21 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 				t.Fatalf("LEGION-209's assignment after the refusal of %s = %+v, want the one standing, %+v", tc.name, got, standing)
 			}
 		})
+	}
+}
+
+// A pull request of a repository whose objects GitHub names in SHA-256 is assigned at its head of
+// 64 hex digits, as one of a SHA-1 repository is at its 40 (the test above).
+func TestAnArchitectAssignsItsReviewerAPullRequestAtASHA256Head(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{
+		"grantId": architect.grant(t), "issue": "LEGION-209", "repo": "acme/widgets", "pullRequest": 46, "head": sha256SideHead}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the assignment at a 64-digit head = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != 46 || got.Head != sha256SideHead {
+		t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#46 at %s", got, sha256SideHead)
 	}
 }
 

@@ -2853,10 +2853,18 @@ test("a review assignment refuses an empty field, a head that is no full commit 
     head: "51de000000000000000000000000000000000042",
   };
   expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  // A SHA-256 repository's head is 64 hex digits.
+  const sha256Head = "51de000000000000000000000000000000000000000000000000000000000046";
+  expect(LegionReviewAssignRequest.safeParse({ ...request, head: sha256Head }).success).toBeTrue();
   for (const field of ["grantId", "issue", "repo", "head"] as const) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
-  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+  for (const head of [
+    "51de0000",
+    "51DE000000000000000000000000000000000042",
+    `${sha256Head}0`,
+    sha256Head.slice(1),
+  ]) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
   }
   for (const pullRequest of [0, -1, 4.2]) {

@@ -27,6 +27,13 @@ type reviewFixture struct {
 
 func newReviewFixture(t *testing.T) *reviewFixture {
 	t.Helper()
+	return newReviewFixtureIn(t, "sha1")
+}
+
+// newReviewFixtureIn is newReviewFixture whose shared clone names its objects in format, sha1 or
+// sha256.
+func newReviewFixtureIn(t *testing.T, format string) *reviewFixture {
+	t.Helper()
 	root := t.TempDir()
 	ws, err := Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
 	if err != nil {
@@ -38,8 +45,59 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 	f := &reviewFixture{t: t, root: root, ws: ws, git: fixturegit.CompiledGit(t), fixture: fixturegit.Isolated(t, root)}
 	init := fixturegit.InitWorkTree("", "main")
 	init[0] = f.git
-	f.fixture.Run(ws.Clone, init...)
+	f.fixture.With("GIT_DEFAULT_HASH="+format).Run(ws.Clone, init...)
 	return f
+}
+
+// A review reads a workspace whose shared clone names its objects in SHA-256, whose ids are 64 hex
+// digits, as it reads one in SHA-1: a file and the listing of the recorded head, and the diff from
+// the merge base, each verified, each what Git itself reads there; and the preparation fetches a
+// head the clone does not hold from origin, in that format. A commit id of the other format names
+// no object of the clone and is refused before anything is read.
+func TestAReviewReadsARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixtureIn(t, format)
+			fork := f.commit("before", map[string]string{"notes.txt": "context\nbefore\n"})
+			base := f.commit("base advanced", map[string]string{"notes.txt": "context\nbase advanced\n"})
+			f.fixture.Run(f.ws.Clone, f.git, "switch", "--detach", fork)
+			head := f.commit("after", map[string]string{"notes.txt": "context\nafter\n", "dir/new.txt": "new\n"})
+			f.checkout(head)
+			if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, "dir/new.txt"); err != nil || string(data) != "new\n" {
+				t.Errorf("review read of dir/new.txt = %q, %v; want its bytes", data, err)
+			}
+			want := f.fixture.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", head)
+			if got, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head); err != nil || string(got) != want {
+				t.Errorf("review listing = %q, %v; want Git's %q", got, err, want)
+			}
+			diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, "")
+			if err != nil || string(diff.Patch) != f.ordinaryDiff(fork, head) || diff.From != fork {
+				t.Errorf("verified diff = %q from %s, %v; want Git's diff from the merge base %s", diff.Patch, diff.From, err, fork)
+			}
+			other := strings.Repeat("a", 104-len(head))
+			if _, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, other, "notes.txt"); err == nil {
+				t.Errorf("a review read at %s, a commit id of the other object format, passed", other)
+			}
+			origin := filepath.Join(f.root, "origin")
+			f.fixture.Run(f.root, f.git, "clone", "--quiet", "--no-local", f.ws.Clone, origin)
+			f.fixture.Run(origin, f.git, "checkout", "--quiet", "--detach", head)
+			if err := os.WriteFile(filepath.Join(origin, "fetched.txt"), []byte("fetched\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.fixture.Run(origin, f.git, "add", "fetched.txt")
+			f.fixture.Run(origin, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m", "fetched")
+			fetched := f.fixture.Run(origin, f.git, "rev-parse", "HEAD")
+			run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+			if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, fetched, ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}); err != nil {
+				t.Fatalf("the preparation of a head origin alone holds: %v", err)
+			}
+			if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, fetched, "fetched.txt"); err != nil || string(data) != "fetched\n" {
+				t.Errorf("review read of the fetched head's fetched.txt = %q, %v; want its bytes", data, err)
+			}
+		})
+	}
 }
 
 // commit writes files, each path to its content, in the clone and commits them on its HEAD.
@@ -118,7 +176,7 @@ func TestReviewObjectReadAllowsCatFileResponseAtItsObjectBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +196,7 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +219,7 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}

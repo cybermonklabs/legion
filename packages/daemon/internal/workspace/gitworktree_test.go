@@ -486,6 +486,13 @@ func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *test
 			wantOK: true,
 		},
 		{
+			name:   "resolved commit of a SHA-256 repository for workspace",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + strings.Repeat("b", 64) + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			want:   strings.Repeat("b", 64),
+			wantOK: true,
+		},
+		{
 			name:   "empty inline git_heads map",
 			ws:     "widgets-42.d",
 			view:   "View {\n    git_heads: {},\n}\n",

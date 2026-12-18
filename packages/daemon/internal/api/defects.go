@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,12 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // DefectReportRequest is report_defect's body (`POST /legion/v1/defects/report`, the
 // defect-calls entry): the role's grant, the issue whose change holds the defect, the defect
-// with its evidence, the head of the pull request the role saw it at, as 40 lowercase hex, and
-// optionally the block id of the check it is about.
+// with its evidence, the head of the pull request the role saw it at, as 40 lowercase hex (64 in a
+// repository whose objects GitHub names in SHA-256), and optionally the block id of the check it
+// is about.
 type DefectReportRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -51,9 +52,6 @@ type DefectWithdrawResponse struct {
 	Defect string `json:"defect"`
 	State  string `json:"state"`
 }
-
-// defectHeadForm is the form of a head report_defect takes: a full commit id, 40 lowercase hex.
-var defectHeadForm = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // defectCheckInvalid answers why check can be no block id of a Verification document, or "" where
 // it can be one. A check is a typed block's id, which Dispatch holds to its bytes and to holding
@@ -104,9 +102,9 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			"the defect makes a message Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
 		return
 	}
-	if !defectHeadForm.MatchString(req.Head) {
+	if !reviewround.IsHead(req.Head) {
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED",
-			"head is required: the 40 lowercase hex of the pull request's head where you saw the defect; nothing was recorded")
+			"head is required: the 40 lowercase hex of the pull request's head where you saw the defect, or its 64 in a SHA-256 repository; nothing was recorded")
 		return
 	}
 	if why := defectCheckInvalid(req.Check); why != "" {

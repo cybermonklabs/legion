@@ -44,8 +44,8 @@ const EntryLabel = "Review entry"
 const LaunchHeadLabel = "Recorded review head"
 
 // none is what each of the reviewer's two sentences names where there is no value for it: no
-// commit, or no entry. A commit is 40 hexadecimal characters and an entry a number, so neither is
-// ever this word.
+// commit, or no entry. A commit is 40 or 64 hexadecimal characters and an entry a number, so
+// neither is ever this word.
 const none = "none"
 
 // anotherAgentLabel labels the commit another agent's review on the same task read, which a review
@@ -133,13 +133,14 @@ func Split(task string) (body, sentences string, named bool) {
 }
 
 // IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
-// lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
-// a commit only by chance. It is the one test of that spelling: the head a review's Legion footer
-// names is read through it (intake.PullRequestReview.LegionHead), and workflow's
-// namingTheReviewRound reads a deployment review step's recorded commit through it before calling
-// CommitSentence, so every commit either form writes is one Split reads back.
+// lowercase hexadecimal characters in a repository whose objects it names in SHA-1, and 64 in one
+// it names in SHA-256. Nothing shorter is compared with a head, since a prefix names a commit only
+// by chance. It is the one test of that spelling: the head a review's Legion footer names is read
+// through it (intake.PullRequestReview.LegionHead), and workflow's namingTheReviewRound reads a
+// deployment review step's recorded commit through it before calling CommitSentence, so every
+// commit either form writes is one Split reads back.
 func IsHead(commit string) bool {
-	if len(commit) != 40 {
+	if len(commit) != 40 && len(commit) != 64 {
 		return false
 	}
 	for _, c := range []byte(commit) {

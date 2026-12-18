@@ -1495,11 +1495,12 @@ func (f WorkspaceWork) Validate() error {
 // MaxWorkspaceWorkCommits, a count below the commits it lists, or a head or a commit that is not a
 // commit id.
 //
-// A commit id is 40 lowercase hexadecimal digits (commitIDShape), the ids jj prints for a git
-// repository, and the daemon reads no other: the head and the commits come from the jj of the pod,
-// which the pod's agent controls, and the daemon writes them into a hold record that every issue
-// pod's agent reads (read_release_records) and into the message it sends the role (ASVS
-// v5.0.0-2.2.1). A refusal's head and commits are read as nothing, and are checked all the same.
+// A commit id is 40 lowercase hexadecimal digits in a SHA-1 repository and 64 in a SHA-256 one
+// (commitIDShape), the ids jj prints for a git repository, and the daemon reads no other: the head
+// and the commits come from the jj of the pod, which the pod's agent controls, and the daemon
+// writes them into a hold record that every issue pod's agent reads (read_release_records) and
+// into the message it sends the role (ASVS v5.0.0-2.2.1). A refusal's head and commits are read as
+// nothing, and are checked all the same.
 func (f WorkspaceWorkResult) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1524,8 +1525,8 @@ func (f WorkspaceWorkResult) Validate() error {
 }
 
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
-// digits.
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// digits where the repository names its objects in SHA-1, 64 where it names them in SHA-256.
+var commitIDShape = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
 // empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
