@@ -47,6 +47,9 @@ var passedOver = map[string]string{
 		"the merge bot takes a failed-target file as the explanation of a job only where GitHub concluded the job and its groups step failure; " +
 		"another conclusion of the fail class, a word GitHub does not document or a groups step that timed out, is ambiguous evidence, " +
 		"which keeps the cause unknown",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads if chain conclusion": "the exact word success on the merge-bot check run the bot's own App posts, " +
+		"success or failure and nothing else: the start sweep looks for a success it left standing on a head it did not merge, " +
+		"to post failure over it; what it reads back is a conclusion the bot wrote, so it classes none",
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
