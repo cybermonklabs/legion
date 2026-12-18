@@ -1268,21 +1268,27 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // value in hand, which reads one element, was costed below the generic plan, which reads an array
 // of unknown length as one of ten, so the read of one document was planned again on every
 // execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
-// c-read-cost). It reads each document's node row once, as loadCommentNodes reads a comment's.
+// c-read-cost). It reads the store's rows of its documents once for the list (visibleStoredRows),
+// keyed by each document's ref_key, as the store keys a document's node: the ids where they are
+// ref_keys, and the ref_keys of the documents whose uuids they are, read by those uuids, where they
+// are uuids.
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
 		column = `a.ref_key`
 	}
-	var predicate string
+	var predicate, listed string
 	var addressed any
 	if len(ids) == 1 {
-		predicate, addressed = column+` = $1`, ids[0]
+		predicate, listed, addressed = column+` = $1`, `array[$1::text]`, ids[0]
 	} else {
-		predicate, addressed = column+` = any($1)`, ids
+		predicate, listed, addressed = column+` = any($1::text[])`, `$1::text[]`, ids
 	}
-	storedJoin, storedColumns, seen := visibleStoredKind("artifact", "a.ref_key", "$2")
-	rows, err := q.Query(ctx, `
+	if !byRefKey {
+		listed = `array(select named.ref_key from artifacts named where named.id::text = any(` + listed + `))`
+	}
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("artifact", "a.ref_key", listed, "$2")
+	rows, err := q.Query(ctx, withStored(storedWith)+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
@@ -1379,16 +1385,17 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
 // (resolvedNode.textSum).
 //
-// Its predicate and its stored state and visibility are read for the whole list at once, from the
-// store's rows that answer otherwise than an absent node (visibleStoredRows), since a read of a
-// document's every block, or of the 5,000 blocks a list of links points from, answers thousands of
-// them at once.
+// Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
+// row rather than two (visibleStoredKind), since a read of a document's every block, or of the
+// 5,000 blocks a list of links points from, answers thousands of them at once. It does not read
+// them for the whole list as the other loaders do (visibleStoredRows): the index that read takes
+// leaves blocks out, which on production's database would add 3,539,297 gone blocks to it.
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	held, idsExpr, args := blockNodesAddressed(ids, who)
-	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("block", "d.node_id", idsExpr, "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	held, args := blockNodesAddressed(ids, who)
+	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
+	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
@@ -1451,9 +1458,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 
 // blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that
 // go with it: the node ids bound as $1, the acting credential as $2, and for two or more ids that
-// are many blocks of each document they name, those documents as $3. It answers the SQL array of
-// the node ids too, as the predicate reads it, for the read of the blocks' store rows
-// (visibleStoredRows).
+// are many blocks of each document they name, those documents as $3.
 //
 // One block is bound as itself. That is what every read of one node asks for - the node a
 // `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
@@ -1495,14 +1500,14 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
-func blockNodesAddressed(ids []string, who model.Actor) (held, idsExpr string, args []any) {
+func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any) {
 	if len(ids) == 1 {
-		return `d.node_id = $1`, `array[$1::text]`, []any{ids[0], VisibilityArg(who)}
+		return `d.node_id = $1`, []any{ids[0], VisibilityArg(who)}
 	}
 	documents := blockDocuments(ids)
 	byDocument := len(ids) >= blockNodesPerDocument*len(documents)
 	kept := len(ids) <= blockNodesKeptPlan
-	idsExpr = `$1::text[]`
+	idsExpr := `$1::text[]`
 	if kept {
 		idsExpr = `(select $1::text[])::text[]`
 	}
@@ -1519,7 +1524,7 @@ func blockNodesAddressed(ids []string, who model.Actor) (held, idsExpr string, a
 	if !kept {
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	return held, idsExpr, args
+	return held, args
 }
 
 // blockNodesPerDocument is the fewest blocks of each document they name that blockNodesAddressed

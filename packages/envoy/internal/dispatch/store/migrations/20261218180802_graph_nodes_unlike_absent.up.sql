@@ -13,8 +13,13 @@
 -- 42,324 of the 10,581 comments' read. Through this index the read of the same list reads the
 -- handful of rows that differ.
 --
--- It is partial on `state <> 'live' or visibility <> 'project'`, which the loaders' query states
--- word for word (refs.unlikeAbsentRow), so the planner takes it for that read. The predicate names
+-- It is partial on `(state <> 'live' or visibility <> 'project') and kind <> 'block'`, which the
+-- loaders' query states word for word (refs.unlikeAbsentRow), so the planner takes it for that
+-- read. Blocks are left out: on production's database on 2026-12-18, 3,539,297 of graph_nodes'
+-- 11,355,619 block rows were gone, and every other row the first half holds was one of 803 gone
+-- documents; no row's visibility was other than project. With the blocks the index would hold
+-- 30% of the table and take a write on every block that goes gone; without them it holds about
+-- 800 rows, and the block loader keeps its probe of each block's own row. The predicate names
 -- 'live' and 'project', the values a node the store holds no row of answers, and not the values
 -- that differ from them, so a state or a visibility a later release writes falls inside it rather
 -- than outside it in silence. A write of a live, project-visible node adds no entry to it; a write
@@ -25,4 +30,4 @@
 -- concurrent build leaves an INVALID index of this name, which the runner drops with DROP INDEX
 -- CONCURRENTLY and builds again on the next attempt.
 create index concurrently if not exists graph_nodes_unlike_absent
-    on graph_nodes (kind, id) where state <> 'live' or visibility <> 'project';
+    on graph_nodes (kind, id) where (state <> 'live' or visibility <> 'project') and kind <> 'block';

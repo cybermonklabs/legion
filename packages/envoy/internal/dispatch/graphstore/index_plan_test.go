@@ -1534,8 +1534,9 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
 // at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
-// the read of the rows of a list of nodes that answer otherwise than a node the store holds no row
-// of, which each node loader of refs reads for its list (20261218180802, refs' visibleStoredRows).
+// the read of the rows of a list of nodes other than blocks that answer otherwise than a node the
+// store holds no row of, which each node loader of refs but the block loader reads for its list
+// (20261218180802, refs' visibleStoredRows).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
@@ -1556,7 +1557,7 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 	},
 	{
 		name: "graph_nodes_unlike_absent", table: "graph_nodes",
-		keys: "kind, id", predicate: "state <> 'live' or visibility <> 'project'",
+		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
 }
 

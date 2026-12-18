@@ -532,7 +532,7 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 	head := recorder.statements[0]
 	want := []any{ids, VisibilityArg(model.Actor{})}
 	if loader.kind == BlockNodeKind {
-		_, _, want = blockNodesAddressed(ids, model.Actor{})
+		_, want = blockNodesAddressed(ids, model.Actor{})
 	}
 	if !reflect.DeepEqual(head.args, want) {
 		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
