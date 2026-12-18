@@ -72,9 +72,10 @@ async function openComposition(page: Page, id: string): Promise<void> {
     text: COMPOSED,
   });
   await expect(documentEditor(page)).toContainText(COMPOSED);
-  expect(insertedText(await storedRows(page, id)), "no row holds the open composition").not.toContain(
-    COMPOSED
-  );
+  expect(
+    insertedText(await storedRows(page, id)),
+    "no row holds the open composition"
+  ).not.toContain(COMPOSED);
 }
 
 /** The two inputs a close meets: an open composition, and a character typed in the close's own
@@ -86,7 +87,9 @@ const INPUTS = [
 
 /** Waits until a row the store of `page`'s origin holds of document `id` holds `text`. */
 async function expectSavedRow(page: Page, id: string, text: string, message: string) {
-  await expect.poll(async () => insertedText(await storedRows(page, id)), { message }).toContain(text);
+  await expect
+    .poll(async () => insertedText(await storedRows(page, id)), { message })
+    .toContain(text);
 }
 
 for (const input of INPUTS) {
@@ -123,7 +126,9 @@ for (const input of INPUTS) {
           message: "the reconnect is closed with 4409",
         })
         .toContain(DOCUMENT_SCHEMA_CLOSE_CODE);
-      await expect(page.getByText("A person decides whether to replace the document")).toBeVisible();
+      await expect(
+        page.getByText("A person decides whether to replace the document")
+      ).toBeVisible();
       await expectSavedRow(page, document.id, input.text, input.saved);
       await page.goto(`/unsent-edits/${document.id}`);
       const panel = keptEditsPanel(page);

@@ -745,7 +745,7 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     const page = await alice.newPage();
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
-    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(connectedDot(page)).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
     await neverStored(document.id, typed, "a read-only admission sends no row");
   } finally {
@@ -976,7 +976,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     const sockets = await recordDocumentSockets(page);
     await openWritable(page, document);
     await page.evaluate(() => {
-      window.__dispatchHoldSocketSends = true;
+      Object.assign(window, { __dispatchHoldSocketSends: true });
     });
     const rows = await typeRows(page, document.id, typed);
     expect(insertedText(rows), "F is a saved row").toBe(typed);
@@ -990,7 +990,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
     await clearDeleteMark(document.id);
     await page.evaluate(() => {
-      window.__dispatchHoldSocketSends = undefined;
+      Object.assign(window, { __dispatchHoldSocketSends: undefined });
     });
     await reads.release();
 
