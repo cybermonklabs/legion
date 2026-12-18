@@ -65,12 +65,12 @@ func busy(n int) (stop func()) {
 	return func() { close(done); wg.Wait() }
 }
 
-// Under a load of eight spinning goroutines per processor, main's check, one 1 MiB read of the
+// Under a load of 32 spinning goroutines per processor, main's check, one 1 MiB read of the
 // windows beside nested percent signs against 10 s of wall time, fails, and the growth check
-// passes for every input.
+// passes for every input. Eight per processor slowed that read only to 4.6 s (run 50206685769).
 func TestPlantHoldsSeedGrowthHoldsUnderLoad(t *testing.T) {
 	// Not parallel: its spinning goroutines (busy) would slow every row beside it.
-	stop := busy(8 * runtime.GOMAXPROCS(0))
+	stop := busy(32 * runtime.GOMAXPROCS(0))
 	defer stop()
 	old := costInputs(1 << 20)[3]
 	start := time.Now()
