@@ -16,6 +16,7 @@ import (
 // a head made with it is the pass's while the same read made with another minted token is state
 // settlement's.
 func TestTheStatesStandInLearnsTheReconcileTokenFromTheAppCheckAlone(t *testing.T) {
+	t.Parallel()
 	g := startStatesGitHub(t)
 	since := time.Now()
 	const api, pass = statesMintPrefix + "1", statesMintPrefix + "2"
