@@ -169,3 +169,38 @@ func TestLean_rule_boot_zero_only_refutes(t *testing.T) {
 func TestLean_rule_boot_zero_only_control(t *testing.T) {
 	ruleFaults.Check(t, "Close.Faults.RuleFaults.BootZeroOnly.control")
 }
+
+var (
+	unmerged = leanlink.NewTheorems(leanProject, "Cores.Close.Unmerged",
+		"Close.Unmerged.ruled_no_close_unmerged", "Close.Unmerged.no_close_over_unmerged",
+		"Close.Unmerged.closeWaitOf_unmerged", "Close.Unmerged.judged_never_closes",
+		"Close.Unmerged.unmerged_starts_change", "Close.Unmerged.unmerged_waits_for_runs",
+		"Close.Unmerged.main_gate_change", "Close.Unmerged.main_gate_no_door_closes")
+	closesOverUnmergedFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ClosesOverUnmerged",
+		"Close.Faults.ClosesOverUnmerged.refutes", "Close.Faults.ClosesOverUnmerged.control")
+)
+
+func TestLean_ruled_no_close_unmerged(t *testing.T) {
+	unmerged.Check(t, "Close.Unmerged.ruled_no_close_unmerged")
+}
+func TestLean_no_close_over_unmerged(t *testing.T) {
+	unmerged.Check(t, "Close.Unmerged.no_close_over_unmerged")
+}
+func TestLean_closeWaitOf_unmerged(t *testing.T) { unmerged.Check(t, "Close.Unmerged.closeWaitOf_unmerged") }
+func TestLean_judged_never_closes(t *testing.T)  { unmerged.Check(t, "Close.Unmerged.judged_never_closes") }
+func TestLean_unmerged_starts_change(t *testing.T) {
+	unmerged.Check(t, "Close.Unmerged.unmerged_starts_change")
+}
+func TestLean_unmerged_waits_for_runs(t *testing.T) {
+	unmerged.Check(t, "Close.Unmerged.unmerged_waits_for_runs")
+}
+func TestLean_main_gate_change(t *testing.T) { unmerged.Check(t, "Close.Unmerged.main_gate_change") }
+func TestLean_main_gate_no_door_closes(t *testing.T) {
+	unmerged.Check(t, "Close.Unmerged.main_gate_no_door_closes")
+}
+func TestLean_closes_over_unmerged_refutes(t *testing.T) {
+	closesOverUnmergedFault.Check(t, "Close.Faults.ClosesOverUnmerged.refutes")
+}
+func TestLean_closes_over_unmerged_control(t *testing.T) {
+	closesOverUnmergedFault.Check(t, "Close.Faults.ClosesOverUnmerged.control")
+}

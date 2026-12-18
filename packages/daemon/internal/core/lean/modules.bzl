@@ -229,6 +229,7 @@ MODULES = {
         "Cores.Close.Doors",
         "Cores.Close.Faults.ArchitectsPark",
         "Cores.Close.Faults.BrokenTable",
+        "Cores.Close.Faults.ClosesOverUnmerged",
         "Cores.Close.Faults.ControllerPark",
         "Cores.Close.Faults.DropsUnknown",
         "Cores.Close.Faults.MergeCloses",
@@ -244,6 +245,7 @@ MODULES = {
         "Cores.Close.Strings",
         "Cores.Close.Types",
         "Cores.Close.UnicodeTables",
+        "Cores.Close.Unmerged",
         "Cores.Close.Wait",
     ],
     "Cores.Close.Codec": [
@@ -259,6 +261,9 @@ MODULES = {
     ],
     "Cores.Close.Faults.BrokenTable": [
         "Cores.Close.Strings",
+    ],
+    "Cores.Close.Faults.ClosesOverUnmerged": [
+        "Cores.Close.Unmerged",
     ],
     "Cores.Close.Faults.ControllerPark": [
         "Cores.Close.Doors",
@@ -305,6 +310,9 @@ MODULES = {
     ],
     "Cores.Close.Types": [],
     "Cores.Close.UnicodeTables": [],
+    "Cores.Close.Unmerged": [
+        "Cores.Close.Doors",
+    ],
     "Cores.Close.Wait": [
         "Cores.Close.Strings",
     ],
@@ -1292,6 +1300,7 @@ ENTRIES = {
             "Cores.Close.Codec",
             "Cores.Close.Doors",
             "Cores.Close.Faults.ArchitectsPark",
+            "Cores.Close.Faults.ClosesOverUnmerged",
             "Cores.Close.Faults.ControllerPark",
             "Cores.Close.Faults.DropsUnknown",
             "Cores.Close.Faults.MergeCloses",
@@ -1303,6 +1312,7 @@ ENTRIES = {
             "Cores.Close.RuleCases",
             "Cores.Close.Rules",
             "Cores.Close.RulesGuarantee",
+            "Cores.Close.Unmerged",
         ],
     },
     "step-daemon": {

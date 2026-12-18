@@ -1,6 +1,6 @@
 {
   "id": "close-wait",
-  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done, which are Close.Rules.closeWaitOf and Wait.done); an issue closes by itself only when every agreed check passed, and a person's close is no pass (guarantee 7b, Close.RulesGuarantee); and every door that writes done for a merged issue goes through the close's judge or is a person's close (Close.Doors)",
+  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done, which are Close.Rules.closeWaitOf and Wait.done); an issue closes by itself only when every agreed check passed, and a person's close is no pass (guarantee 7b, Close.RulesGuarantee); every door that writes done for a merged issue goes through the close's judge or is a person's close (Close.Doors); and no close happens while a task's passed head is on no merged head, whose next change carries that head as its input (Close.Unmerged)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
@@ -12,6 +12,8 @@
     "packages/daemon/internal/workflow/engine_dispatch.go",
     "packages/daemon/internal/workflow/table.go",
     "packages/daemon/internal/workflow/pullrequest.go",
+    "packages/daemon/internal/workflow/close_wait.go",
+    "packages/daemon/internal/workflow/next_change.go",
     "packages/daemon/internal/api/issues.go",
     "packages/daemon/internal/ghrepo/",
     "packages/daemon/internal/ghconfig/bundle.go",
@@ -37,7 +39,9 @@
       "Cores.Close.Rules",
       "Cores.Close.RulesGuarantee",
       "Cores.Close.Faults.RuleFaults",
-      "Cores.Close.RuleCases"
+      "Cores.Close.RuleCases",
+      "Cores.Close.Unmerged",
+      "Cores.Close.Faults.ClosesOverUnmerged"
     ],
     "archive": "Cores.Close.Link"
   },
@@ -160,6 +164,46 @@
       "name": "Close.RuleCases.case_check_reason_answered",
       "module": "Cores.Close.RuleCases",
       "test": "TestLean_rule_case_check_reason_answered"
+    },
+    {
+      "name": "Close.Unmerged.ruled_no_close_unmerged",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_ruled_no_close_unmerged"
+    },
+    {
+      "name": "Close.Unmerged.no_close_over_unmerged",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_no_close_over_unmerged"
+    },
+    {
+      "name": "Close.Unmerged.closeWaitOf_unmerged",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_closeWaitOf_unmerged"
+    },
+    {
+      "name": "Close.Unmerged.judged_never_closes",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_judged_never_closes"
+    },
+    {
+      "name": "Close.Unmerged.unmerged_starts_change",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_unmerged_starts_change"
+    },
+    {
+      "name": "Close.Unmerged.unmerged_waits_for_runs",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_unmerged_waits_for_runs"
+    },
+    {
+      "name": "Close.Unmerged.main_gate_change",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_main_gate_change"
+    },
+    {
+      "name": "Close.Unmerged.main_gate_no_door_closes",
+      "module": "Cores.Close.Unmerged",
+      "test": "TestLean_main_gate_no_door_closes"
     }
   ],
   "faults": [
@@ -332,6 +376,16 @@
       "test": "TestLean_rule_boot_zero_only_refutes",
       "valid": "Close.Faults.RuleFaults.BootZeroOnly.control",
       "valid_test": "TestLean_rule_boot_zero_only_control"
+    },
+    {
+      "id": "closes-over-unmerged",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.ClosesOverUnmerged",
+      "refutes": "Close.Unmerged.ruled_no_close_unmerged",
+      "witness": "Close.Faults.ClosesOverUnmerged.refutes",
+      "test": "TestLean_closes_over_unmerged_refutes",
+      "valid": "Close.Faults.ClosesOverUnmerged.control",
+      "valid_test": "TestLean_closes_over_unmerged_control"
     },
     {
       "id": "go-close-drops-unknown",

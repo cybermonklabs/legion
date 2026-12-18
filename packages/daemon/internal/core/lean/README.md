@@ -44,6 +44,10 @@ The proofs rest on one thing nothing here proves: Go's decode of the stored read
 The judge reads a read's answer as `record.DecodeCheckAnswer` reads `record.CheckRead.Answer` (`leancopy.AnswerOf`): absent where it is empty or does not decode, `null` where it is JSON null, and decoded otherwise.
 Dispatch's reader contract is not assumed: an approved check the answer does not list holds the close (`Close.Rules.ruled_every_agreed_check_passed` has no hypothesis).
 
+The judge also holds the close on each task of the plan in force whose passed head no merged head of the issue holds (`Rules.Facts.unmerged`, LEGION 2026-12-18 15:49Z): no close happens over such a head (`Close.Unmerged.ruled_no_close_unmerged`, and over every door but a person's close, `no_close_over_unmerged`), and where no run of the issue is open, its tree does not linger and no next change of it is open, the engine starts the next change with those heads as its input (`judged`, `unmerged_starts_change`).
+This fact is a loader contract with no Go behind it yet: the loader reads each plan task's passed head against the merged heads of the issue's set.
+Until `record.CloseFacts` carries it, the codec's new trailing fields make `TestCloseWaitAgreesWithLean` fail to decode.
+
 ## Build and run it
 
 Bazel builds and tests each entry with the Lean toolchain `MODULE.bazel` declares, so no elan and no network are needed:

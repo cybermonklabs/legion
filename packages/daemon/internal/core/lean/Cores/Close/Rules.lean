@@ -68,9 +68,18 @@ structure Defect where
 
 def Defect.isOpen (d : Defect) : Bool := d.withdrawnAt.isNone && d.mergedAt.isNone
 
+/-- A task of the issue's plan in force whose passed head no merged head of the issue holds: the task's id and that
+head. LEGION's decision of 2026-12-18 15:49Z (INFRA-3570, on ProgressProof's `mainGate`): the issue is never closed over
+such a head, since a close over it loses work (R16, "no work is lost"); it moves on to a next change whose input is
+that head (R22), and the architect plans it. -/
+structure UnmergedHead where
+  task : String
+  head : String
+  deriving DecidableEq, Repr
+
 /-- The facts of the ruled judge: `record.CloseFacts`, with the generation the entry was stamped
-in and the merge the issue's newest next change follows (`Issue.NextChangeFollows` and its
-repository). -/
+in, the merge the issue's newest next change follows (`Issue.NextChangeFollows` and its
+repository), and each task's passed head that no merged head holds (`unmerged`). -/
 structure Facts where
   repo : String
   merge : Merge
@@ -92,9 +101,13 @@ structure Facts where
   /-- The missing block ids (`Wait.unlisted`) the owner was already told of, as the stored wait
   keeps them (`Wait.told`). -/
   told : List String
+  /-- Each task of the plan in force whose passed head is an ancestor of no merged head of the issue, in plan order:
+  the loader's input (`record.CloseFacts.Unmerged`, which no Go reads yet). -/
+  unmerged : List UnmergedHead
   deriving DecidableEq, Repr
 
-/-- The ruled wait: `record.CloseWait` with the approved checks the answer does not list. -/
+/-- The ruled wait: `record.CloseWait` with the approved checks the answer does not list, and each task's passed head
+that no merged head holds. -/
 structure Wait where
   beneath : List String
   openChildren : List String
@@ -111,12 +124,14 @@ structure Wait where
   tell : List String
   /-- The told mark the wait stores: each block id still missing, told now or before. -/
   told : List String
+  /-- Each task's passed head that no merged head holds: the close holds on it, and the next change carries it. -/
+  unmerged : List UnmergedHead
   deriving DecidableEq, Repr
 
 def Wait.done (w : Wait) : Bool :=
   w.beneath.isEmpty && w.openChildren.isEmpty && w.pullRequests.isEmpty && w.checks.isEmpty &&
     w.unlisted.isEmpty && !w.unapproved && !w.unread && w.production == "" && w.defects.isEmpty &&
-    w.requests.isEmpty && !w.openChange
+    w.requests.isEmpty && !w.openChange && w.unmerged.isEmpty
 
 namespace Facts
 
@@ -213,11 +228,12 @@ def unlisted (a : CheckReadAnswer) : List String :=
 /-- The ruled judge over a reading of the read, `fresh`. Where the read does not count, no block is
 known missing: nothing is told and the told mark stays. Where it counts, the owner is told of each
 missing block id not told before, and the mark becomes the ids still missing, so an id is told
-again only after it was listed. -/
+again only after it was listed. Each task's passed head that no merged head holds is held as the
+facts give it, whether or not the read counts (LEGION 2026-12-18 15:49Z). -/
 def closeWaitBy (fresh : Facts → Option CheckReadAnswer) (f : Facts) : Wait :=
   let wait : Wait :=
     ⟨f.beneath, f.openChildren, f.pullRequests, [], [], false, false, f.productionTerm, f.defectIds (fresh f),
-      f.requestIds, f.openChange, [], f.told⟩
+      f.requestIds, f.openChange, [], f.told, f.unmerged⟩
   match fresh f with
   | none => { wait with unread := true }
   | some a =>

@@ -217,12 +217,20 @@ instance : Wire Rules.Defect where
     pure (⟨id, kind, check, mergedAt, withdrawnAt⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire Rules.UnmergedHead where
+  put x rest := Wire.put x.task <| Wire.put x.head rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (head, bs) ← Wire.get (α := String) bs
+    pure (⟨task, head⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Rules.Facts where
   put x rest := Wire.put x.repo <| Wire.put x.merge <| Wire.put x.merges <| Wire.put x.renames <|
     Wire.put x.entered <| Wire.put x.enteredGeneration <| Wire.put x.beneath <| Wire.put x.openChildren <|
     Wire.put x.pullRequests <| Wire.put x.read <| Wire.put x.generation <| Wire.put x.production <|
     Wire.put x.productionOn <| Wire.put x.defects <| Wire.put x.openChange <| Wire.put x.followsNumber <|
-    Wire.put x.followsRepo <| Wire.put x.told rest
+    Wire.put x.followsRepo <| Wire.put x.told <| Wire.put x.unmerged rest
   get bs := do
     let (repo, bs) ← Wire.get (α := String) bs
     let (merge, bs) ← Wire.get (α := Merge) bs
@@ -242,8 +250,9 @@ instance : Wire Rules.Facts where
     let (followsNumber, bs) ← Wire.get (α := Int64) bs
     let (followsRepo, bs) ← Wire.get (α := String) bs
     let (told, bs) ← Wire.get (α := List String) bs
+    let (unmerged, bs) ← Wire.get (α := List Rules.UnmergedHead) bs
     pure (⟨repo, merge, merges, renames, entered, enteredGeneration, beneath, openChildren, pullRequests,
-      read, generation, production, productionOn, defects, openChange, followsNumber, followsRepo, told⟩, bs)
+      read, generation, production, productionOn, defects, openChange, followsNumber, followsRepo, told, unmerged⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire CheckWait where
@@ -263,7 +272,7 @@ instance : Wire Rules.Wait where
   put x rest := Wire.put x.beneath <| Wire.put x.openChildren <| Wire.put x.pullRequests <|
     Wire.put x.checks <| Wire.put x.unlisted <| Wire.put x.unapproved <| Wire.put x.unread <|
     Wire.put x.production <| Wire.put x.defects <| Wire.put x.requests <| Wire.put x.openChange <|
-    Wire.put x.tell <| Wire.put x.told rest
+    Wire.put x.tell <| Wire.put x.told <| Wire.put x.unmerged rest
   get bs := do
     let (beneath, bs) ← Wire.get (α := List String) bs
     let (openChildren, bs) ← Wire.get (α := List String) bs
@@ -278,8 +287,9 @@ instance : Wire Rules.Wait where
     let (openChange, bs) ← Wire.get (α := Bool) bs
     let (tell, bs) ← Wire.get (α := List String) bs
     let (told, bs) ← Wire.get (α := List String) bs
+    let (unmerged, bs) ← Wire.get (α := List Rules.UnmergedHead) bs
     pure (⟨beneath, openChildren, pullRequests, checks, unlisted, unapproved, unread, production, defects,
-      requests, openChange, tell, told⟩, bs)
+      requests, openChange, tell, told, unmerged⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Marks, as `Cores/Codec.lean` places them -/
@@ -356,13 +366,17 @@ instance : Mark Rules.Defect where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.check,
     Mark.mark (p + 4) x.mergedAt, Mark.mark (p + 5) x.withdrawnAt⟩
 
+instance : Mark Rules.UnmergedHead where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head⟩
+
 instance : Mark Rules.Facts where
   mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.merge, Mark.mark (p + 3) x.merges,
     Mark.mark (p + 4) x.renames, Mark.mark (p + 5) x.entered, Mark.mark (p + 6) x.enteredGeneration,
     Mark.mark (p + 7) x.beneath, Mark.mark (p + 8) x.openChildren, Mark.mark (p + 9) x.pullRequests,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.generation, Mark.mark (p + 12) x.production,
     Mark.mark (p + 13) x.productionOn, Mark.mark (p + 14) x.defects, Mark.mark (p + 15) x.openChange,
-    Mark.mark (p + 16) x.followsNumber, Mark.mark (p + 17) x.followsRepo, Mark.mark (p + 18) x.told⟩
+    Mark.mark (p + 16) x.followsNumber, Mark.mark (p + 17) x.followsRepo, Mark.mark (p + 18) x.told,
+    Mark.mark (p + 19) x.unmerged⟩
 
 instance : Mark CheckWait where
   mark p x := ⟨Mark.mark (p + 1) x.check, Mark.mark (p + 2) x.state, Mark.mark (p + 3) x.answer,
@@ -373,7 +387,7 @@ instance : Mark Rules.Wait where
     Mark.mark (p + 4) x.checks, Mark.mark (p + 5) x.unlisted, Mark.mark (p + 6) x.unapproved,
     Mark.mark (p + 7) x.unread, Mark.mark (p + 8) x.production, Mark.mark (p + 9) x.defects,
     Mark.mark (p + 10) x.requests, Mark.mark (p + 11) x.openChange, Mark.mark (p + 12) x.tell,
-    Mark.mark (p + 13) x.told⟩
+    Mark.mark (p + 13) x.told, Mark.mark (p + 14) x.unmerged⟩
 
 /-! ## Each instance's law, by name -/
 

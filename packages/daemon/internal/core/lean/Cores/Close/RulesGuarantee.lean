@@ -11,7 +11,8 @@ Guarantee 7b's three statements over `Rules.closeWaitOf`, the judge Go's `record
    a check in the answer that counts and passes, with no hypothesis on Dispatch (CL-1); every
    production check of the generation but a replaced assessment closed as recorded (CL-24); every
    open check row names a check the answer lists, counted and passing, and every other open row is
-   a production row while production checking is on (CL-27); and nothing else holds.
+   a production row while production checking is on (CL-27); no task's passed head is on no merged
+   head (LEGION 2026-12-18 15:49Z); and nothing else holds.
 2. `ruled_every_agreed_check_passed`: every agreed check passed, with no hypothesis.
 3. `ruled_reads_facts_only`: the judge reads the facts alone, so two issues of the same facts are
    judged alike whatever their status or closer: a person's close is no input, and makes no pass.
@@ -46,7 +47,7 @@ def DoneMeans (f : Facts) : Prop :=
     ∀ c ∈ f.production, c.generation ≠ 0 → c.generation = f.generation → f.replaced c = false →
       c.closedAt.isSome = true ∧ c.outcome = CheckRecorded) ∧
   (∀ d ∈ f.defects, d.isOpen = true → d.kind = DefectKindCheck ∨ (d.kind = DefectKindProduction ∧ f.productionOn = true)) ∧
-  f.beneath = [] ∧ f.openChildren = [] ∧ f.pullRequests = [] ∧ f.openChange = false
+  f.beneath = [] ∧ f.openChildren = [] ∧ f.pullRequests = [] ∧ f.openChange = false ∧ f.unmerged = []
 
 /-- Statement 1 of a ruled judge. -/
 def Sound (judge : Facts → Wait) : Prop := ∀ f, (judge f).done = true → DoneMeans f
@@ -123,7 +124,7 @@ theorem ruled_sound : Sound closeWaitOf := by
   | some a =>
     simp only [hfa, Wait.done, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, beq_iff_eq,
       and_assoc] at hdone
-    obtain ⟨hben, hch, hpr, hck, hul, hun, hur, hprod, hdef, hreq, hoc⟩ := hdone
+    obtain ⟨hben, hch, hpr, hck, hul, hun, hur, hprod, hdef, hreq, hoc, hum⟩ := hdone
     obtain ⟨r, hr, hf, ha, haf, hz, heg, hrg⟩ := fresh_some hfa
     have hpass := passes_of hck hur
     have answered : ∀ d ∈ f.defects, d.isOpen = true → d.kind ≠ DefectKindRequest → f.answered (some a) d = true := by
@@ -139,7 +140,7 @@ theorem ruled_sound : Sound closeWaitOf := by
       have := hreq d hd
       simp [ho, hk] at this
     refine ⟨⟨r, a, hr, hf, ha, haf, hz, heg, hrg, hpass, ?_, ?_⟩, fun hon => ruled_production hprod hon, ?_,
-      hben, hch, hpr, hoc⟩
+      hben, hch, hpr, hoc, hum⟩
     · intro ap hap hv b hb ht
       obtain ⟨n, hn, hs⟩ := approved_kept hun ap hap hv b hb ht
       obtain ⟨c, hc, hid⟩ := unlisted_nil hul ap hap hv b hb ht (by simp [hn])

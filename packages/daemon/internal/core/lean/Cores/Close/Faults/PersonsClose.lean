@@ -17,7 +17,7 @@ open Close Close.Rules
 
 /-- The judge with the input: an issue Dispatch holds done waits for nothing. -/
 def judge (i : IssueAt) : Wait :=
-  if i.status == "done" then ⟨[], [], [], [], [], false, false, "", [], [], false, [], []⟩ else Rules.closeWaitOf i.facts
+  if i.status == "done" then ⟨[], [], [], [], [], false, false, "", [], [], false, [], [], []⟩ else Rules.closeWaitOf i.facts
 
 /-- An issue in verifying with no read of its checks yet. -/
 def unread : Facts := { RuleFaults.clean with read := none }
