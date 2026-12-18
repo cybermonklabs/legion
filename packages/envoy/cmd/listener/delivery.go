@@ -143,7 +143,8 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
-	// keep (bus.KeptCopyDispatchKept); and stale, true for a copy no walk had claimed whose
+	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
+	// the listener's; and stale, true for a copy no walk had claimed whose
 	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
