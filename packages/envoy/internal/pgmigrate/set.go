@@ -5,12 +5,12 @@
 // give each version one file, and both run a migration's statements under locks that production's
 // reads and writes queue behind. Load refuses a set either runner would apply other than as
 // written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
-// embedded set with, makes every check of Load's but the parse of a non-transactional statement,
-// which ExecNonTransactional makes before it runs one; Reconcile refuses, before the runner applies
-// anything, a database whose version table records a version under an identity other than the
-// file's own and other than one the file replaces; Exec applies each migration with its lock waits
-// bounded by LockTimeout, and names the lock a migration gave up on and the sessions that held
-// it.
+// embedded set with, makes every check of Load's but the libpg_query parse of a non-transactional
+// statement, whose head ExecNonTransactional reads with this package's scanner before it runs one
+// (scanConcurrentIndex); Reconcile refuses, before the runner applies anything, a database whose
+// version table records a version under an identity other than the file's own and other than one
+// the file replaces; Exec applies each migration with its lock waits bounded by LockTimeout, and
+// names the lock a migration gave up on and the sessions that held it.
 package pgmigrate
 
 import (
@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// Migration is one forward migration, identified by the version its file name carries.
+// Migration is one forward migration, identified by the version its file name carries, with its
+// rollback script where the set holds one.
 type Migration struct {
 	Version int
 	Name    string
@@ -40,21 +41,33 @@ type Migration struct {
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
-	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
-	// single idempotent concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT
-	// EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); LoadBuilt
+	// execution outside a transaction. Load checks that the statement is a single idempotent
+	// concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP
+	// INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); ExecNonTransactional reads it
+	// with scanConcurrentIndex, and LoadBuilt
 	// reads the marker alone. Runners without that execution mode must refuse it before applying
 	// anything.
 	NonTransactional bool
+	// Down is the text of <version>_<name>.down.sql when the set holds one: the rollback script an
+	// operator runs by hand to take the migration back. Empty when the set holds none. No runner
+	// applies it; the store's down-file test applies it right after its migration and compares the
+	// schema with the one before the migration.
+	Down string
+	// DownName is the rollback script's file name, for messages; empty when the set holds none. A
+	// script whose text is empty still carries its name here, so this, not Down, says whether the
+	// migration has one. The store's down-file test holds the scripts it ran to the directory's
+	// *.down.sql files, not to these names, so a script this loader drops fails that test.
+	DownName string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
 //
 // An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
-// rollback script an operator runs by hand and no runner applies. <version> is decimal digits
-// naming a positive number the runners' bigint version column holds: a number throughout the
-// broker's set; in Dispatch's set, one of the numbers it grew up with or, for every migration added
-// since its numbered series closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
+// rollback script an operator runs by hand and no runner applies, which Load reads onto its
+// forward migration (Migration.Down). <version> is decimal digits naming a positive number the
+// runners' bigint version column holds: a number throughout the broker's set; in Dispatch's set,
+// one of the numbers it grew up with or, for every migration added since its numbered series
+// closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
 // Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
@@ -70,7 +83,7 @@ type Migration struct {
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a forward migration cannot be read.
+//   - a forward migration or a rollback script cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
 // calls it before opening a transaction applies nothing from a set it refuses. The order is the
@@ -80,6 +93,10 @@ type Migration struct {
 // and that every version above them is a real UTC instant is the repository's rule about handing
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
+//
+// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
+// statement when it applies it with this package's own scanner (ExecNonTransactional,
+// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
@@ -88,13 +105,20 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // and which a test of the runner's package holds to Load at every change. It makes every check
 // Load makes but one: it does not parse each non-transactional migration's statement with
 // libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
-// module on its first parse, about 1.7 s of CPU and 220 MiB of heap: Load paid that at every
-// start of the runner, whether or not the database owed a migration. ExecNonTransactional parses
-// the statement, and refuses it, before it runs (TestExecNonTransactionalRefusesWhatLoadRefuses),
-// so a migration this admits is applied only as Load would admit it. What a runner gives up is
-// Load's refusal of the whole set before it applies anything: a bad marked migration is refused
-// at its turn, after the pending migrations before it have been applied. The runner's package
-// test makes the whole check of the embedded set instead, so such a set does not ship.
+// module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
+// times that time under -race, which Load would pay at every start of the runner, whether or not
+// the database owes a migration. Nor does the runner parse the statement when it applies it:
+// ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
+// compiles nothing and reads a build's head or a concurrent drop of one index. Before the
+// statement runs, the scanner refuses a text that holds no statement, a statement whose head is
+// neither CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
+// CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
+// rest of what Load refuses when it runs the statement, after a build's leftover check.
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
+// marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
+// the whole set before it applies anything: a bad marked migration is refused at its turn, after
+// the pending migrations before it have been applied. The runner's package test makes the whole
+// check of the embedded set instead, so such a set does not ship.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
@@ -111,6 +135,9 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	var problems []error
 	migrations := make([]Migration, 0, len(entries))
+	// A rollback script can be listed before its migration, so its text is kept by stem and
+	// attached once every migration is read.
+	downs := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() {
@@ -124,7 +151,14 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		if stem, ok := strings.CutSuffix(name, ".down.sql"); ok {
 			if !present[stem+".up.sql"] {
 				problems = append(problems, fmt.Errorf("rollback script %s has no forward migration %s.up.sql", name, stem))
+				continue
 			}
+			text, err := fs.ReadFile(fsys, path.Join(dir, name))
+			if err != nil {
+				problems = append(problems, fmt.Errorf("read rollback script %s: %w", name, err))
+				continue
+			}
+			downs[stem] = string(text)
 			continue
 		}
 		stem, ok := strings.CutSuffix(name, ".up.sql")
@@ -160,6 +194,13 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			}
 		}
 		migrations = append(migrations, migration)
+	}
+	for i := range migrations {
+		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
+		if text, ok := downs[stem]; ok {
+			migrations[i].Down = text
+			migrations[i].DownName = stem + ".down.sql"
+		}
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
