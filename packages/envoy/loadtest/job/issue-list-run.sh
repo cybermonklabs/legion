@@ -707,7 +707,8 @@ export_base() {
 }
 
 # cgroup_reading: one line of the container's CPU quota and memory limit and peak as its cgroup
-# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for.
+# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for, and the size
+# of /dev/shm, where the stack's Postgres keeps the dynamic shared memory of its parallel queries.
 cgroup_reading() {
   local cpu mem peak c=/sys/fs/cgroup
   if [ -r "$c/cpu.max" ]; then
@@ -719,9 +720,9 @@ cgroup_reading() {
     mem=$(cat "$c/memory/memory.limit_in_bytes" 2>/dev/null || echo -)
     peak=$(cat "$c/memory/memory.max_usage_in_bytes" 2>/dev/null || echo -)
   fi
-  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s"\n' \
+  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s" dev_shm_bytes=%s\n' \
     "$(date -u +%FT%TZ)" "${ISSUE_LIST_CPU_REQUESTED:-?}" "$cpus" "${ISSUE_LIST_MEMORY_BYTES:-?}" "$cpu" "$mem" "$peak" \
-    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)"
+    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
 }
 
 # ---- tests: the Job's own Postgres, the D/api test binary, verdicts ----------------------------

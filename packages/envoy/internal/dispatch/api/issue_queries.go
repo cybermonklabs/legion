@@ -896,7 +896,7 @@ func issueAdvancesFilterTermsNamed(live string, seen func(alias string) string, 
 		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
-		from advances_spread a join issues c on c.parent_key = a.key
+		from advances_spread a ` + refs.IssueChildrenLateral("c", "a.key") + `
 		where a.depth < ` + parentDepthCapSQL + childSeen + `
 	), ` + advancing + ` as (
 		select key, bool_or(named) as named from advances_spread group by key

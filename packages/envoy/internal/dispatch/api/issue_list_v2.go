@@ -291,8 +291,7 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
 		union all
 		select c.key, t.priority, t.depth + 1
-		from advances_tainted t
-		join issues c on c.parent_key = t.key
+		from advances_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where t.depth < ` + parentDepthCapSQL + `
 		  and not exists (
 			select 1 from priority_members s
@@ -335,8 +334,7 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
 		union all
 		select c.key, t.depth + 1
-		from priority_tainted t
-		join issues c on c.parent_key = t.key
+		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where c.priority is null and t.depth < ` + parentDepthCapSQL + `
 	), priority_inherited as (
 		select r.issue_key as key, r.priority

@@ -4766,6 +4766,9 @@ so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run o
 `v2-tenfold` likewise with a 5-hour deadline, which holds two runs of about 2 h 20 min: `v2-explain-1`'s measured seed, the step, the judge and the totals of 49 forms, each with the page past its end (`render_mode`'s row),
 and the other modes on Spot, `check-stream` with a 6-hour deadline and `v1-same` with a 6.5-hour one,
 each of which holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
+Every mode mounts a 2 GiB memory-backed `/dev/shm`, where the stack's Postgres keeps the dynamic shared memory of its parallel queries:
+a container's own is 64 MB, which the `/api/v2` forms filled at `v2-tenfold`'s rate, failing each statement that met it with SQLSTATE 53100.
+Each run's `run.txt`, `cgroup-start.txt` and `cgroup-end.txt` give its size as `dev_shm_bytes`, beside the CPU and memory.
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:
 
 ```bash
