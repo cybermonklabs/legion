@@ -386,7 +386,22 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 // written at, a held answer, a settle, a claim's record and an answer at the head alike. A result
 // at that commit can stand at a basis now, so the next read reads the stored heads and, where they
 // do not answer, asks GitHub once.
+//
+// It reads first and deletes only where a row is there. The delete gives the head write's
+// transaction its id, and every statement from there to the COMMIT holds back every reader's
+// snapshot (storetest.XidShape); most head writes are at a commit no hold names, and the read takes
+// no id. A hold recorded after the read is one recorded after the head write, which is harmless:
+// every read reads the stored heads at a commit before any hold of it.
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `
+		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
+	`, repoFull, sha).Scan(&held); err != nil {
+		return fmt.Errorf("read the holds of %s at %s: %w", repoFull, sha, err)
+	}
+	if !held {
+		return nil
+	}
 	if _, err := tx.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha); err != nil {
 		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
 	}

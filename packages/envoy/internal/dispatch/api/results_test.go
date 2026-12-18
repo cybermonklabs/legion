@@ -1292,8 +1292,8 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 		}
 		fmt.Fprintf(w, `[{"number":%d,"title":"The second half of the work","body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-14T00:00:00Z",
-			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			number, repo, number, r.PathValue("sha"), repo)
+			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, repo, number, r.PathValue("sha"), repo, repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2387,7 +2387,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `[{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2448,8 +2448,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		fmt.Fprintf(w, `[{"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
 			"state":"open","merged":false,"updated_at":"2026-01-02T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			title, repo, headCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			title, repo, headCommit, repo, repo)
 	})
 	// The read-through checks commit trailers before accepting a title mention. The empty
 	// commit page leaves the title's first held candidate in place.
@@ -2560,7 +2560,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		askedChild.Store(true)
 		fmt.Fprintf(w, `[{"number":31,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/31",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
+			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/gadgets"}}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
@@ -4553,8 +4553,8 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 				"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 				"updated_at":"2026-11-05T07:15:08Z",
-				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo)
+				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x","repo":{"full_name":%q}}}]`,
+				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
 		})
 		github.answersCompare(func(base, head string) string {
 			if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
