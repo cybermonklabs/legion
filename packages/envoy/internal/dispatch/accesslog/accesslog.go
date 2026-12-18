@@ -78,8 +78,9 @@ const (
 	KindAnonymous = "anonymous"
 )
 
-// Message is the line every served request writes. Match it whole (msg="dispatch: request"):
-// the previous-shared-token warning's message starts with the same words.
+// Message is the line every served request writes. Match it whole ("message":"dispatch: request",
+// jsonPayload.message="dispatch: request" in Cloud Logging): the previous-shared-token warning's
+// message starts with the same words.
 const Message = "dispatch: request"
 
 // RefusedRoute is the route the line of a request refused before any route read it names
