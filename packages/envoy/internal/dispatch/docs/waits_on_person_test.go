@@ -171,9 +171,10 @@ const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n::
 // the spec's next settlement still collects it and its ask stands on it in the state it held,
 // under the id it held where a row named it. That holds where the restore moves the block,
 // rebuilds it from its row's wording, moves a block no row names, returns a block the spec held,
-// and rebuilds a block the room no longer holds. Written as an ask block, the settlement would
-// collect no block of it: it would retract the ask of a block with a row and open none for a block
-// without one. A block the restore builds from its ask's row alone, with no block or index entry
+// and rebuilds a block the room no longer holds, whether the finder's work or the pass's own plan
+// of the decisions document moves it. Written as an ask block, the settlement would collect no
+// block of it: it would retract the ask of a block with a row and open none for a block without
+// one. A block the restore builds from its ask's row alone, with no block or index entry
 // to take a type from, is an ask block while ask waits; while ask does not wait its type is
 // unresolved, and the pass fails DOC-1 on it, writes no version of the spec, leaves the ask's row
 // as it was and counts nothing restored.
@@ -201,12 +202,15 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 		// write gives DOC-1 the block the restore writes, and answers that block, the wording it
 		// must hold, and the id of the ask that names it, "" for a block no row names.
 		write func(t *testing.T, issue *restoreIssue) (block, wording, held string)
+		// unlisted runs the pass over no work the finder read, so the pass's own plan of the
+		// decisions document moves the block (planDocumentMoves).
+		unlisted bool
 	}{
-		{"moved with its question row", "inquiry", "inquiry", "open", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "moved with its question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q1"))
 			return "q1", "Which transport?", blockAskOn(t, issue.service, decisions, "q1").ID
 		}},
-		{"rebuilt from its row's wording", "inquiry", "inquiry", "open", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "rebuilt from its row's wording", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q2"))
 			held := blockAskOn(t, issue.service, decisions, "q2").ID
 			if _, err := issue.database.Pool.Exec(t.Context(), `update asks set question = $2, edited_at = now() where id = $1`, held, reworded); err != nil {
@@ -214,7 +218,7 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			}
 			return "q2", reworded, held
 		}},
-		{"moved with no question row", "inquiry", "inquiry", "open", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "moved with no question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			// A row-backed block beside it gives the step work on DOC-1; a closed issue's
 			// settlement indexes q3 and opens no ask for it.
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("p3"))
@@ -236,22 +240,28 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			}
 			return "q3", "Which transport?", ""
 		}},
-		{"returned as the spec held it", "inquiry", "inquiry", "answered", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "returned as the spec held it", waits: "inquiry", typ: "inquiry", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			issue.replaceAsPerson(issue.spec, specHead+"\n"+inquiry("q4"))
 			held := issue.answer(issue.spec, "q4", "REST.")
 			issue.replace(issue.spec, specHead)
 			return "q4", "Which transport?", held
 		}},
-		{"rebuilt after an agent dropped it from the room before the room settled", "inquiry", "inquiry", "open", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "rebuilt after an agent dropped it from the room before the room settled", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q6"))
 			held := blockAskOn(t, issue.service, decisions, "q6").ID
 			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
 			return "q6", "Which transport?", held
 		}},
-		{"built from its row alone while ask waits", "ask", "ask", "answered", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "rebuilt by the pass's own plan after an agent dropped it from the room", waits: "inquiry", typ: "inquiry", state: "open", unlisted: true, write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q7"))
+			held := blockAskOn(t, issue.service, decisions, "q7").ID
+			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
+			return "q7", "Which transport?", held
+		}},
+		{name: "built from its row alone while ask waits", waits: "ask", typ: "ask", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			return sourceless(t, issue, "ask")
 		}},
-		{"built from its row alone while ask does not wait", "inquiry", "", "answered", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+		{name: "built from its row alone while ask does not wait", waits: "inquiry", typ: "", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			return sourceless(t, issue, "inquiry")
 		}},
 	} {
@@ -275,7 +285,11 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 					t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
 				}
 			} else {
-				issue.run(false)
+				if test.unlisted {
+					issue.restoreWith(nil, false)
+				} else {
+					issue.run(false)
+				}
 				opener := ":::" + test.typ + "{#" + block + " "
 				markdown := issue.latest(issue.spec)
 				if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {

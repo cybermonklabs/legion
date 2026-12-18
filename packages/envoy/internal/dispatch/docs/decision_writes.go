@@ -463,7 +463,6 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 // the block's own and the spec blocks the sections that restate it link (restoredPointers), and it
 // holds the readings the block of the decisions document held and the ones the conversion writes.
 // It reads back as the row's wording, or is refused.
-// Its type is the one restoredBlockType gives.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
