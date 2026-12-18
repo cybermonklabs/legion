@@ -1353,7 +1353,7 @@ export function MentionComposer({
   // typed (`keepDraft` in `useKeptDrafts`), so the margin asks for it first: this is what answers.
   // A composer with no name of its own holds no send another surface can send again, so it
   // registers nothing.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });

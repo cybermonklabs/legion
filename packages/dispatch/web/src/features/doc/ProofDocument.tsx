@@ -967,8 +967,8 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // The document each row this page saves names, as it stands when the editor connects: a rename
-  // names the rows the next connection saves, and connects nothing again.
+  // The document each row this page saves names, as it stands when this effect run starts: every
+  // connection of the run (a readmission's too) names it, and a rename reconnects nothing.
   const writerDocument = useEffectEvent(() => ({
     issue: owner.kind === "issue" ? owner.key : null,
     name: artifact.name,
