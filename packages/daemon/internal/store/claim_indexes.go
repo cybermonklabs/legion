@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -168,6 +169,9 @@ func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) erro
 	case kept:
 		return nil
 	case found.described != "":
+		if hook, ok := plantBeforeDrop.Load(conn.Config().Database); ok {
+			hook.(func(*pgx.Conn))(conn)
+		}
 		if err := concurrently(ctx, conn, index.drop); err != nil {
 			return fmt.Errorf("store: drop the INVALID leftover of %s: %w", index.name, err)
 		}
@@ -253,3 +257,7 @@ func (state claimIndexState) judge(index claimIndex) (bool, error) {
 	}
 	return true, nil
 }
+
+// plantBeforeDrop is a control plant, on a scratch branch only: by database name, a function
+// buildClaimIndex calls with its connection just before it drops a leftover.
+var plantBeforeDrop sync.Map
