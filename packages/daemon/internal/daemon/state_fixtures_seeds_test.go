@@ -340,7 +340,13 @@ func seedTaskState(s *seeding) composition {
 			case "b":
 				step = steps[len(steps)-1]
 			case "c":
+				// c's step waits for its agent k, which works d's: the engine writes that wait and
+				// keeps beside it the start it waits to deliver, from admitted, where the issue
+				// stood when version 2 started its tasks (Engine.startWith).
 				if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, record.StepWaitAgent, &now); err != nil {
+					return err
+				}
+				if err := s.records.KeepWaitedStart(ctx, tx, key, generation, task.Task, record.WaitedStart{StepWaitFrom: phase.Admitted}); err != nil {
 					return err
 				}
 				continue
