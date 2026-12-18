@@ -106,10 +106,13 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket's checks,
 // once a second at production's CredentialCheck, resolve its person at each check and read the
 // project only once each roomReadInterval (paceRoomReads). The listed person is taken off the
-// private project's list right after the upgrade: the socket stays open through every check
-// before roomReadInterval has passed, where a read of the project would have closed it, and closes
-// at the check that reaches it, with no close frame. The checks are on the server's clock, a fake
-// the row moves a check at a time (driveHeartbeats).
+// private project's list right after the upgrade: the socket stays open through the checks before
+// roomReadInterval has passed, where a read of the project would have closed it, and closes at the
+// check that reaches it, with no close frame. The checks are on the server's clock, a fake the row
+// moves a check at a time (driveHeartbeats). A check seen armed proves only the checks two or more
+// before it returned, so the row proves the socket open through every check but the last one
+// before roomReadInterval: a pace one check short of it can close the socket after the row looks,
+// and the row does not catch it.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -134,7 +137,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a check read the project before its interval", between, roomReadInterval)
+		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a check read the project before its interval", between-1, roomReadInterval)
 	default:
 	}
 	fake.Set(reaching)
