@@ -7,7 +7,7 @@ It compares the HTTP status and the `Content-Type`; the order of the events of a
 It compares no other value.
 `TestAChangedShapeFailsItsRow` changes two captures, `content_block_stop` renamed in `anthropic-thinking.sse` and `encrypted_content` taken out of `responses-reasoning-text.sse`, and shows that the comparison fails each, naming the event or the key.
 
-The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file, and `responses-incomplete.sse` at 07:34:22Z with the same command, which `capture.sh` now also runs.
+The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file, `responses-incomplete.sse` at 07:34:22Z and `responses-cut-function-call.sse` at 08:44:45Z with the same command, which `capture.sh` now also runs.
 It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
 No key was read: each request's credential was the VM's Google identity token, fetched from the metadata server inside that request's own pipe, and never printed, written to a file or passed as an argument.
 
@@ -45,7 +45,9 @@ The model made the call with no reasoning item before it.
 `responses-reasoning-text.sse` is a reasoning item with its encrypted content, then text, streamed (`requests/responses-reasoning-text.json`).
 
 `responses-incomplete.sse` is the end of a response cut at its output bound (`max_output_tokens` 40), streamed (`requests/responses-incomplete.json`): the low effort's reasoning spent the bound before the forced call began, so the answer is one reasoning item, then `response.incomplete` with the reason `max_output_tokens`, no `cost` in its usage and no `completed_at`.
-No capture shows a function call the bound cuts, since the reasoning spends the bound first. The stand-in writes such a call with no `response.function_call_arguments.done`, as no finalized call is cut: the pinned Oh My Pi takes a call that has one as whole, and would read the cut as a tool use rather than `length`.
+
+`responses-cut-function-call.sse` is a forced call that the output bound cuts inside its arguments (`max_output_tokens` 120, effort `low`), streamed (`requests/responses-cut-function-call.json`): one reasoning item, then the `function_call` item, its argument deltas, `response.function_call_arguments.done` with the arguments as cut, a JSON text that does not close, `response.output_item.done` with the item's status `incomplete`, and `response.incomplete` with the reason `max_output_tokens`, a `cost` in its usage and no `completed_at`.
+So the gateway finalizes a cut call's arguments: an arguments-done event does not tell a client that a call is whole.
 
 `chat-tool-calls.sse` is a call of the one tool the request offers, by `kimi-k3.1-pro` on Chat Completions, streamed with `stream_options.include_usage`, after its reasoning as `reasoning_content` (`requests/chat-tool-calls.json`).
 

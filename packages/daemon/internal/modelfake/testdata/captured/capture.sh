@@ -63,7 +63,10 @@ capture chat-tool-calls.sse chat-tool-calls /v1/chat/completions "$AUDIENCE"
 capture chat-text.sse chat-text /v1/chat/completions "$AUDIENCE"
 # A forced call whose output bound the reasoning spends: the gateway's end of a response cut there.
 capture responses-incomplete.sse responses-incomplete /v1/responses "$AUDIENCE"
+# A forced call that the output bound cuts inside its arguments, after a short reasoning item.
+capture responses-cut-function-call.sse responses-cut-function-call /v1/responses "$AUDIENCE"
 
 redact_account responses-function-call.sse
 redact_account responses-reasoning-text.sse
 redact_account responses-incomplete.sse
+redact_account responses-cut-function-call.sse

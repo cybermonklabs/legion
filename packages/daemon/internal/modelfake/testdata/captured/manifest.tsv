@@ -9,3 +9,4 @@ responses-reasoning-text.sse	200	text/event-stream; charset=utf-8	requests/respo
 chat-tool-calls.sse	200	text/event-stream; charset=utf-8	requests/chat-tool-calls.json
 chat-text.sse	200	text/event-stream; charset=utf-8	requests/chat-text.json
 responses-incomplete.sse	200	text/event-stream; charset=utf-8	requests/responses-incomplete.json
+responses-cut-function-call.sse	200	text/event-stream; charset=utf-8	requests/responses-cut-function-call.json

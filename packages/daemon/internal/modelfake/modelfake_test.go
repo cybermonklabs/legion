@@ -126,6 +126,11 @@ var captureRows = []captureRow{
 		Reasoning: []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVkLXJlYXNvbmluZw=="}},
 		Stop:      "incomplete",
 	}},
+	{file: "responses-cut-function-call.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{
+		Reasoning: []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVkLXJlYXNvbmluZw=="}},
+		Calls:     []modelfake.Call{{ID: "call_contract_cut", Name: "reply", Input: `{"text":"The sea begins wherever the land ends."}`}},
+		CutAt:     24,
+	}},
 }
 
 // apiPath is the path a client of api adds to its base URL (modelfake.Fake.BaseURL).
