@@ -570,7 +570,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 			t.Fatalf("read stream %s: %v", roleStream, err)
 		}
 		last := stream.CachedInfo().State.LastSeq
-		for _, consumer := range consumerInfos(t, stream) {
+		for _, consumer := range streamConsumerInfos(t, adminJS, roleStream) {
 			if consumer.Name == watcherConsumer {
 				return fmt.Sprintf("delivered through stream sequence %d of %d, %d pending", consumer.Delivered.Stream, last, consumer.NumPending),
 					consumer.Delivered.Stream == last && consumer.NumPending == 0

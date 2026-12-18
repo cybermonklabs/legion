@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -68,9 +69,9 @@ type startupState struct {
 	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service
@@ -101,7 +102,7 @@ type startupState struct {
 	ciReconcileInterval time.Duration
 	ciInstance          *registeredInstance
 	reconciler          *cireconcile.Reconciler
-	windowRecords       *windowCIRecords
+	windowRecords       delivery.CIRecords
 	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
@@ -124,6 +125,7 @@ type startupLeases struct {
 	searchTermStats         duty.Leases
 	referenceExcerpt        duty.Leases
 	documentCompaction      duty.Leases
+	hnswFreeze              duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
