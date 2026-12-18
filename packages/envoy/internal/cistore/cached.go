@@ -24,15 +24,20 @@ type ciRepo struct {
 	owner, repo string
 }
 
-// cachedExtra holds fields absent on almost all cached rows (non-zero verify retry backoff, or a
-// non-decimal PR number / non-40-hex SHA) so ordinary settled rows stay 128 bytes with no per-row
-// string allocations.
+// cachedExtra holds fields absent on almost all cached rows (non-zero verify retry backoff, a hold
+// of the head's verify request, or a non-decimal PR number / non-40-hex SHA) so ordinary settled
+// rows stay 128 bytes with no per-row string allocations.
 type cachedExtra struct {
 	verifyRetryAt int64
-	number        string
-	sha           string
-	hasNumber     bool
-	hasSHA        bool
+	// verifyHeldRev, verifyHeldStream and verifyHeldAt are the record's VerifyHeldRev,
+	// VerifyHeldStream and VerifyHeldAt, which the summary loop's verify wait reads (verify.go).
+	verifyHeldRev    uint64
+	verifyHeldStream int64
+	verifyHeldAt     int64
+	number           string
+	sha              string
+	hasNumber        bool
+	hasSHA           bool
 }
 
 type cachedRecord struct {
@@ -107,6 +112,15 @@ func (r cachedRecord) verifyRetryAt() int64 {
 	return r.extra.verifyRetryAt
 }
 
+// verifyHeld is the record's VerifyHeldRev, VerifyHeldStream and VerifyHeldAt: the hold Dispatch
+// last made of the head's verify request, and zeros where it made none.
+func (r cachedRecord) verifyHeld() (rev uint64, stream, at int64) {
+	if r.extra == nil {
+		return 0, 0, 0
+	}
+	return r.extra.verifyHeldRev, r.extra.verifyHeldStream, r.extra.verifyHeldAt
+}
+
 func parseCachedNumber(s string) (int32, bool) {
 	if s == "" {
 		return -1, true
@@ -145,11 +159,15 @@ func cachedOf(st State, revision uint64) cachedRecord {
 	num, numOK := parseCachedNumber(st.Number)
 	sha, shaOK := parseCachedSHA(st.SHA)
 	var extra *cachedExtra
-	if st.VerifyRetryAt != 0 || !numOK || !shaOK {
+	held := st.VerifyHeldRev != 0 || st.VerifyHeldStream != 0 || st.VerifyHeldAt != 0
+	if st.VerifyRetryAt != 0 || held || !numOK || !shaOK {
 		extra = &cachedExtra{
-			verifyRetryAt: st.VerifyRetryAt,
-			hasNumber:     !numOK,
-			hasSHA:        !shaOK,
+			verifyRetryAt:    st.VerifyRetryAt,
+			verifyHeldRev:    st.VerifyHeldRev,
+			verifyHeldStream: st.VerifyHeldStream,
+			verifyHeldAt:     st.VerifyHeldAt,
+			hasNumber:        !numOK,
+			hasSHA:           !shaOK,
 		}
 		if !numOK {
 			extra.number = st.Number

@@ -3730,20 +3730,18 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 // a loss that sent nothing and the connection is back (madeAgainOnceBack): the session consumers'
 // client reads its connection's status within ConnLockWait (connForRequest), and a loaded runner
 // can read a connection that is up as down, for a fresh cleanup's selection-store read too. It
-// answers the floor, the answered flag and the error of one invocation alone, the last, so a row
+// answers the deletion, the answered flag and the error of one invocation alone, the last, so a row
 // judges a single call's reply accounting. earlier reports whether any invocation before it, made
-// again for its unsent loss, still answered a floor other than 0 or a reply: such a call reached
-// the server, and a row that wants nothing answered fails on it too.
-func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered, earlier bool, err error) {
+// again for its unsent loss, still answered a deletion or a reply: such a call reached the server,
+// and a row that wants nothing answered fails on it too.
+func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, answered, earlier bool, err error) {
 	err = madeAgainOnceBack(ctx, func() error {
-		earlier = earlier || answered || floor != 0
+		earlier = earlier || answered || deleted != (SessionConsumerDelete{})
 		var callErr error
-		var deleted SessionConsumerDelete
 		deleted, answered, callErr = consumers.DeleteAnswered(ctx, sessionID, listed)
-		floor = deleted.Floor
 		return callErr
 	})
-	return floor, answered, earlier, err
+	return deleted, answered, earlier, err
 }
 
 // DeleteAnswered reports only this cleanup's consumer replies, not an earlier reply on the

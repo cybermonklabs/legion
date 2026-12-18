@@ -934,12 +934,13 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
 	if wait.stream == 0 {
-		wait.stream = z.waitStream(ctx, logger, st.CIHead)
+		wait.stream = z.waitStream(ctx, logger, head)
 	}
-	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
-		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
+	heldRev, heldStream, heldAt := st.verifyHeld()
+	if heldStream == wait.stream && heldRev >= wait.requested && heldAt != wait.heldAt {
+		wait.heldAt, wait.timeouts = heldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
-			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
+			append(fields, slog.String("held_at", time.UnixMilli(heldAt).UTC().Format(time.RFC3339Nano)))...)
 	} else {
 		wait.timeouts++
 		logger.Warn("checks verify request unanswered; the head is not announced until Dispatch answers", fields...)

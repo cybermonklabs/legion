@@ -509,6 +509,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cipherclient/brokercall",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

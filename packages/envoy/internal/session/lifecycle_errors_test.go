@@ -171,7 +171,7 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 		ctx := testwait.Context(t)
 		const key = "ses_maintenance"
 		putRaw(t, reg.watcher.KV().Legacy(), key, SessionEntry{MachineID: "lifecycle-machine", UpdatedAt: time.Now().UnixMilli()})
-		if _, _, err := reg.PutClearingGap(ctx, key, "lifecycle-machine", true, []string{}); err != nil {
+		if _, _, _, err := reg.PutClearingGap(ctx, key, "lifecycle-machine", true, []string{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := reg.SetRepositoryGap(ctx, key, "gap"); err != nil {

@@ -176,6 +176,23 @@ func (e *APIError) Says(phrase string) bool {
 	return e.said != nil && strings.Contains(*e.said, phrase)
 }
 
+// Said is the broker's error text as its answer carried it, and whether the answer carried any: a
+// refusal this client made itself (a redirect) carries none. Unlike Message it is never cleaned,
+// so no line prints it; a caller reads from it a value the broker's sentence names, as cmd/cipher's
+// pendingRequestOf reads the pending request's id.
+func (e *APIError) Said() (string, bool) {
+	if e.said == nil {
+		return "", false
+	}
+	return *e.said, true
+}
+
+// NewAPIError is the refusal Do decodes from a clean address's answer of status with the error
+// envelope's code and text said, for a test of a caller that reads it.
+func NewAPIError(status int, code, said string) *APIError {
+	return &APIError{Status: status, Code: code, Message: said, said: &said}
+}
+
 // Unwrap is the typed refusal this refusal's body names (typed), so a caller reads it with
 // errors.As, and nil where it names none.
 func (e *APIError) Unwrap() error { return e.typed }

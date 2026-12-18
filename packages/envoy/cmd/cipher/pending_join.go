@@ -196,10 +196,14 @@ var pendingRequestWords = regexp.MustCompile(`\brequest ([0-9a-f]{8}-[0-9a-f]{4}
 // a refusal whose sentence names none.
 func pendingRequestOf(err error) (string, bool) {
 	var refusal *apiError
-	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.said == nil {
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" {
 		return "", false
 	}
-	match := pendingRequestWords.FindStringSubmatch(*refusal.said)
+	said, ok := refusal.Said()
+	if !ok {
+		return "", false
+	}
+	match := pendingRequestWords.FindStringSubmatch(said)
 	if match == nil {
 		return "", false
 	}

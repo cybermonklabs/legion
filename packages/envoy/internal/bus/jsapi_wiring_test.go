@@ -500,7 +500,8 @@ func TestEveryLibraryMethodThatSendsAnAPIRequestIsCounted(t *testing.T) {
 			t.Fatalf("correct the durable: %v", err)
 		}
 	})
-	if _, err := consumernames.CreateSessionBucket(ctx, testnats.Connect(t, testnats.URL(t)), 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	admin := testnats.Connect(t, testnats.URL(t))
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	selection := rig.client.SelectionStore()

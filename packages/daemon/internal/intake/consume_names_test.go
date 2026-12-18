@@ -17,7 +17,7 @@ func TestEveryDurableTheDaemonMakesHasItsEnvoyValue(t *testing.T) {
 	t.Parallel()
 	for _, project := range []string{"acme", "infra-tools"} {
 		for name, want := range map[string]string{
-			wakeConsumerName(project):     "legion-go-wake",
+			WakeConsumerName(project):     "legion-go-wake",
 			dispatchConsumerName(project): "legion-go-dispatch",
 			githubConsumerName(project):   "legion-go-github",
 		} {

@@ -1199,7 +1199,8 @@ func TestTheFloorPositionIsTheLowestFloorOfItsValue(t *testing.T) {
 func TestOnlyTheSelectedFreshListenerDurableServesItsPosition(t *testing.T) {
 	t.Parallel()
 	rig := newFloorCountRig(t)
-	if _, err := consumernames.CreateSessionBucket(rig.ctx, testnats.Connect(t, rig.url), 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	admin := testnats.Connect(t, rig.url)
+	if _, err := consumernames.CreateSessionBucket(rig.ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	selection, err := rig.js.KeyValue(rig.ctx, consumernames.SessionBucket)
