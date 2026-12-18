@@ -9,8 +9,9 @@
 // A fake's URL has a path of its own, as GitHub Enterprise's API sits under /api/v3: a request
 // outside it is a stranger's, from another process on the machine that dialled a port its own
 // server freed, and the fake answers it 404 without recording it or handing it to the test's
-// handler. The handler and the record see each request's path without the fake's own part, as
-// GitHub names it; a handler that writes a URL of the fake's into an answer builds it with URL.
+// handler (http.StripPrefix). The handler and the record see each request's path without the
+// fake's own part, as GitHub names it; a handler that writes a URL of the fake's into an answer
+// builds it with URL.
 package githubtest
 
 import (
@@ -20,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -48,19 +48,8 @@ func Server(t *testing.T, spec Spec) string {
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
 	own := "/" + rand.Text()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, ok := within(r.URL.Path, own)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		u := *r.URL
-		u.Path, u.RawPath = path, ""
-		if r.URL.RawPath != "" {
-			u.RawPath, _ = within(r.URL.RawPath, own)
-		}
+	server := httptest.NewServer(http.StripPrefix(own, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ownPath{}, own))
-		r.URL = &u
 		if spec.Record != nil {
 			spec.Record(r)
 		}
@@ -70,7 +59,7 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		spec.Handle(w, r)
-	}))
+	})))
 	server.URL += own
 	t.Cleanup(server.Close)
 	return server
@@ -78,20 +67,6 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 
 // ownPath is the context key under which Serve hands its handler the fake's own path.
 type ownPath struct{}
-
-// within answers path without the fake's own part own, and whether path lies under own.
-func within(path, own string) (string, bool) {
-	rest, ok := strings.CutPrefix(path, own)
-	switch {
-	case !ok:
-		return "", false
-	case rest == "":
-		return "/", true
-	case strings.HasPrefix(rest, "/"):
-		return rest, true
-	}
-	return "", false
-}
 
 // URL is the address of path on the fake that answers r, its own path included, for a handler
 // that writes one of the fake's URLs into an answer: a redirect's Location, a page's link. A

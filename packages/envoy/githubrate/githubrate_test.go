@@ -426,12 +426,15 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 // endpoint, which is no endpoint of this client's.
 func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
-	for _, api := range []string{server.URL, server.URL + "/", server.URL + "/api/v3", server.URL + "/api/v3/"} {
-		t.Run("the API base "+strings.TrimPrefix(api, server.URL), func(t *testing.T) {
+	for _, base := range []struct {
+		path       string
+		enterprise bool
+	}{{"", false}, {"/", false}, {"/api/v3", true}, {"/api/v3/", true}} {
+		t.Run("the API base "+base.path, func(t *testing.T) {
 			counter := NewCounter()
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(api, nil)}
-			enterprise := strings.Contains(strings.TrimPrefix(api, server.URL), "/api/v3")
+			client := &http.Client{Transport: counter.Transport(server.URL+base.path, nil)}
+			enterprise := base.enterprise
 			counted := 0
 			for _, row := range []struct {
 				path    string
