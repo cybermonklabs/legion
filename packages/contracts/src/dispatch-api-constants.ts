@@ -754,8 +754,12 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
  * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
  * runs and before the idempotency key is read. The refused request claims no key and writes
- * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
- * last use. No sign-in or other scope makes the refused request possible for that token.
+ * only the record of the token's use: a broker token's spent DPoP proof and, where the Dispatch
+ * process holds no memory of the tie, its session's tie to the token's person (on the first
+ * request of its session in the process, when the token names another person than the one the
+ * process last tied the session to, or when the process's memory of 4096 sessions dropped it),
+ * or a personal token's last use. No sign-in or other scope makes the refused request possible
+ * for that token.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -764,8 +768,12 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
  * `approve` alone - to a route outside both the approve list (the routes whose declaration
  * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
- * and for its answer of an ask that is not an approval request. The route ran nothing
- * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
+ * and for its answer of an ask that is not an approval request. The route ran nothing, and the
+ * request wrote only the record of the token's use: its spent DPoP proof and, where the Dispatch
+ * process holds no memory of the tie, its session's tie to the token's person (on the first
+ * request of its session in the process, when the token names another person than the one the
+ * process last tied the session to, or when the process's memory of 4096 sessions dropped it).
+ * No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 
