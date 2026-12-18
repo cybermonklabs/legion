@@ -39,20 +39,7 @@ type ruleset struct {
 	ID           int64         `json:"id"`
 	Enforcement  string        `json:"enforcement,omitempty"`
 	BypassActors []bypassActor `json:"bypass_actors"`
-	Rules        []struct {
-		Type       string `json:"type"`
-		Parameters struct {
-			RequiredChecks      []requiredCheck `json:"required_status_checks"`
-			AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
-			MaxBuild            *int            `json:"max_entries_to_build"`
-			MaxMerge            *int            `json:"max_entries_to_merge"`
-			GroupingStrategy    *string         `json:"grouping_strategy"`
-			MergeMethod         *string         `json:"merge_method"`
-			MinMerge            *int            `json:"min_entries_to_merge"`
-			MinWaitMinutes      *int            `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes"`
-		} `json:"parameters"`
-	} `json:"rules"`
+	Rules        []branchRule  `json:"rules"`
 }
 
 type bypassActor struct {
@@ -66,11 +53,24 @@ type requiredCheck struct {
 	IntegrationID *int64 `json:"integration_id,omitempty"`
 }
 
+// branchRule is one rule as GitHub answers it, in a ruleset or among the rules it applies to a
+// branch (with the ruleset it comes from): the one rules type every check reads.
 type branchRule struct {
 	Type       string `json:"type"`
-	RulesetID  int64  `json:"ruleset_id"`
+	RulesetID  int64  `json:"ruleset_id,omitempty"`
 	Parameters struct {
-		RequiredChecks []requiredCheck `json:"required_status_checks,omitempty"`
+		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
+		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+		// StrictRequiredStatusChecksPolicy is a required_status_checks rule's "require branches to
+		// be up to date before merging".
+		StrictRequiredStatusChecksPolicy bool    `json:"strict_required_status_checks_policy"`
+		MaxBuild                         *int    `json:"max_entries_to_build,omitempty"`
+		MaxMerge                         *int    `json:"max_entries_to_merge,omitempty"`
+		GroupingStrategy                 *string `json:"grouping_strategy,omitempty"`
+		MergeMethod                      *string `json:"merge_method,omitempty"`
+		MinMerge                         *int    `json:"min_entries_to_merge,omitempty"`
+		MinWaitMinutes                   *int    `json:"min_entries_to_merge_wait_minutes,omitempty"`
+		CheckTimeoutMinutes              *int    `json:"check_response_timeout_minutes,omitempty"`
 	} `json:"parameters"`
 }
 
@@ -182,7 +182,6 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
-	EnqueueCheck   *checkRun  `json:"enqueue_check,omitempty"`
 }
 
 type checkRun struct {
@@ -198,26 +197,119 @@ type checkRun struct {
 	} `json:"app"`
 }
 
-type measuredGroup struct {
-	HeadSHA         string     `json:"head_sha"`
-	Tree            string     `json:"tree"`
-	Members         []int      `json:"members"`
-	CheckConclusion string     `json:"check_conclusion"`
-	CheckAt         time.Time  `json:"check_at"`
-	Checks          []checkRun `json:"checks"`
+// githubGroupsRecord is one run of the no-queue route in a scratch repository: what the bot did, in
+// order, with GitHub's answers, and what GitHub holds after the last merge.
+type githubGroupsRecord struct {
+	Repo    string `json:"repo"`
+	Members int    `json:"members"`
+	// Fault names the planted fault, empty for the measurement itself.
+	Fault   string  `json:"fault,omitempty"`
+	Ruleset ruleset `json:"ruleset"`
+	// Workflows are the checker's workflow files as main held them for the group, after any setup.
+	Workflows []workflowFile `json:"workflows"`
+	// Setup lands the pull request that wrote the workflows when main lacked one or held another
+	// text.
+	Setup *groupsLanding `json:"setup,omitempty"`
+	Group groupsLanding  `json:"group"`
+	// Outsider is the pull request post-before-read merges past the bot, moving main.
+	Outsider *groupsStep `json:"outsider,omitempty"`
+	// Start opens the run's window; WorkflowRuns are the repository's runs created from Start on,
+	// read after the last merge, nil when unread.
+	Start        time.Time     `json:"start"`
+	WorkflowRuns []workflowRun `json:"workflow_runs"`
+	// QueueEvents holds each member's merge-queue timeline events by number; a number missing is
+	// unread.
+	QueueEvents map[int][]queueEvent `json:"queue_events"`
 }
 
-type githubGroupsRecord struct {
-	Repo             string          `json:"repo"`
-	Entries          int             `json:"entries"`
-	LastGroupDiffers bool            `json:"last_group_differs"`
-	TestedTree       string          `json:"tested_tree"`
-	PullRequests     []pullRequest   `json:"pull_requests"`
-	Groups           []measuredGroup `json:"groups"`
-	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
-	FinalQueue []int        `json:"final_queue"`
-	Timeline   []queueEvent `json:"timeline"`
-	Ruleset    ruleset      `json:"ruleset"`
+// groupsLanding is one group landed by the route: its pull requests, its staging and its run, and
+// each merge step.
+type groupsLanding struct {
+	Base  string       `json:"base"`  // main when the staging was built
+	Pulls []groupsPull `json:"pulls"` // the members as opened, read back after the last step
+	// Staging is the ref the bot tested; Runs are the workflow runs GitHub listed for its commit
+	// (nil when unread), Jobs the attempt-1 jobs of the staging workflow's run, and Checks the
+	// check runs at the staging commit once its run completed, before the bot's post (nil when
+	// unread).
+	Staging groupsStaging `json:"staging"`
+	Runs    []workflowRun `json:"runs"`
+	Jobs    []job         `json:"jobs"`
+	Checks  []checkRun    `json:"checks"`
+	// Post is the bot's merge-bot on the staging commit, posted at PostAt by the bot's clock.
+	PostAt time.Time    `json:"post_at"`
+	Post   *checkRun    `json:"post"`
+	Steps  []groupsStep `json:"steps"` // one per member the bot took up, in its order
+	Stop   string       `json:"stop,omitempty"`
+	Stops  []checkRun   `json:"stops"` // merge-bot failures the bot posted where its success stood unmerged
+	// Main and MainTree are main after the last step; History is main's first-parent commits from
+	// Main down to Base, Base left out, nil when unread.
+	Main     string         `json:"main"`
+	MainTree string         `json:"main_tree"`
+	History  []groupsCommit `json:"history"`
+}
+
+type groupsStaging struct {
+	Ref     string   `json:"ref"`
+	SHA     string   `json:"sha"`
+	Tree    string   `json:"tree"`
+	Parents []string `json:"parents"`
+	// Members are the pull requests and heads the staging holds, in the order it applied them.
+	Members []groupsTested `json:"members"`
+}
+
+type groupsTested struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+}
+
+// groupsPull is a pull request as GitHub answers it after the run, with the check runs at its head
+// (nil when unread).
+type groupsPull struct {
+	Number         int          `json:"number"`
+	Head           string       `json:"head"`
+	State          string       `json:"state"`
+	Merged         bool         `json:"merged"`
+	MergedAt       *time.Time   `json:"merged_at"`
+	MergedBy       *githubActor `json:"merged_by"`
+	MergeCommitSHA string       `json:"merge_commit_sha"`
+	Checks         []checkRun   `json:"checks"`
+}
+
+type githubActor struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+// groupsStep is the bot's handling of one member: its read of main, its merge-bot post at the head
+// (nil when it posted none) and its merge call. A step with no call is a stop at the read. ReadAt,
+// PostAt and the call's At are the bot's own clock when each began or ended, which orders them:
+// GitHub answers a check run's time only to the second.
+type groupsStep struct {
+	Number int         `json:"number"`
+	Head   string      `json:"head"`
+	Read   string      `json:"read"`
+	ReadAt time.Time   `json:"read_at"`
+	PostAt time.Time   `json:"post_at"`
+	Post   *checkRun   `json:"post"`
+	Merge  groupsMerge `json:"merge"`
+}
+
+// groupsMerge is a PUT /pulls/{n}/merge call: when it was sent, the method and head it pinned, and
+// GitHub's answer. Status 0 is no call.
+type groupsMerge struct {
+	At      time.Time `json:"at"`
+	Method  string    `json:"merge_method"`
+	SHA     string    `json:"sha"`
+	Status  int       `json:"status"`
+	Merged  bool      `json:"merged"`
+	Commit  string    `json:"commit"`
+	Message string    `json:"message"`
+}
+
+type groupsCommit struct {
+	SHA     string   `json:"sha"`
+	Tree    string   `json:"tree"`
+	Parents []string `json:"parents"`
 }
 
 type groupRecord struct {

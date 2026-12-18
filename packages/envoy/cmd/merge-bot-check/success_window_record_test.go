@@ -117,6 +117,9 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 		{name: "a ruleset that requires no merge-bot", plant: func(r *successWindowRecord) {
 			r.Ruleset.Rules[ruleOf(r, "required_status_checks")].Parameters.RequiredChecks = []requiredCheck{{Context: "pr-title"}}
 		}, says: "scratch ruleset 1 does not require merge-bot"},
+		{name: "a strict required-checks rule", plant: func(r *successWindowRecord) {
+			r.Ruleset.Rules[ruleOf(r, "required_status_checks")].Parameters.StrictRequiredStatusChecksPolicy = true
+		}, says: "strict_required_status_checks_policy is true"},
 		{name: "another required check is not merge-bot", plant: func(r *successWindowRecord) {
 			params := &r.Ruleset.Rules[ruleOf(r, "required_status_checks")].Parameters
 			params.RequiredChecks = append(params.RequiredChecks, requiredCheck{Context: "pr-title"})

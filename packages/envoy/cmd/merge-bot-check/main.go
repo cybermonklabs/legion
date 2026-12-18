@@ -5,10 +5,11 @@
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
 // staging, required-set, writer and goal only read. github-groups creates pull
-// requests and check runs, and enters the queue, only in an explicitly named
-// scratch repository. It refuses cybermonklabs/legion. success-window opens,
-// pushes and merges pull requests and posts check runs, with two tokens, only in
-// an explicitly named scratch repository, and refuses cybermonklabs/legion too.
+// requests, a staging ref and check runs, and merges pull requests, only in an
+// explicitly named scratch repository. It refuses cybermonklabs/legion.
+// success-window opens, pushes and merges pull requests and posts check runs,
+// with two tokens, only in an explicitly named scratch repository, and refuses
+// cybermonklabs/legion too.
 package main
 
 import (
@@ -31,10 +32,10 @@ import (
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type options struct {
-	repo, fromFile, record, githubAPI, day, from, sha, base, head string
-	run, self                                                     int64
-	entries, days                                                 int
-	lastGroupDiffers, staging, keepSuccess, oldHead               bool
+	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
+	run, self                                                            int64
+	members, days                                                        int
+	staging, keepSuccess, oldHead                                        bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -76,7 +77,7 @@ var subcommands = []subcommand{
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
 		collectStaging, checkStaging),
-	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail, at most 5 minutes after its last entry.\nEvidence: scratch queue settings, merge-group trees, checks, timeline entry times and merge times.\nWrites to the scratch repository.",
+	newSubcommand("github-groups", "Runs the no-queue landing route as the bot in a scratch repository: each of --members pull requests merges by App 5341240, main holds one squash commit with one parent for each, main's tree is the staging tree, GitHub built no merge group, and the last merge comes at most 5 minutes after the staging run's pass.\nThe route: it opens one-file pull requests on main, pushes their staging ref automation/merge-bot/<group>/1, waits for the repository's own workflow to post ci-ok on that commit and posts merge-bot there; then for each member it reads main, which must be the staging base or the commit of its last merge, posts merge-bot on the head after that read, and merges at once with squash and the tested head pinned. A changed main or a refused merge stops the group, and merge-bot goes to failure where its success stands unmerged.\nBefore any write it refuses cybermonklabs/legion by GitHub's name or id and a redirected write, and requires an active ruleset with required_linear_history, squash alone, no merge_queue rule and merge-bot from App 5341240 alone. A main without the checker's workflows gets them through one setup pull request landed by the same route.\nUNKNOWN: an unreadable main history, check runs or workflow-run list, or a staging ref that started no workflow run.\n--fault plants one of c-github-groups' arms, run alone: other-app-success, merge-commit, wrong-staging, post-before-read, untested-order.\nEvidence: the ruleset, the workflows on main, each pull request, the staging commit with its run, jobs and check runs, each read of main with its time, each merge-bot post and merge call with GitHub's answer, main's first-parent history and tree, the repository's workflow-run list over the run's window and each member's merge-queue timeline.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
@@ -86,7 +87,7 @@ var subcommands = []subcommand{
 		collectPrivateNames, checkPrivateNames),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
-	newSubcommand("success-window", "Measures, in a scratch repository with legion's rules after the cutover, what an agent's token can do with a merge-bot success: with no merge-bot the agent's merge is refused; right after the bot's success the agent merges at once and GitHub takes it, the known limit, which the bot counts as a merge found done; on a two-layer stack the agent merges the lower layer while the bot's merge-async call is in flight, and the bot counts the upper layer if the call reads merged, or posts failure on it alone if it reads failed; after the bot's stop with a failure, and at a new head the author pushes, the agent's merge is refused.\nEvidence: each token's identity, read first (GH_TOKEN acts as the bot, App 5341240 with checks write; GH_AGENT_TOKEN as an agent, App 5341240 with no checks write); the scratch ruleset (no merge_queue rule, squash alone, required_linear_history, merge-bot from App 5341240 alone, active); each merge-bot post, each merge call with merge-bot's check runs at its head before it and the pull request after it, main before and after each case, and the merge-async result; and the time from each post to each merge.\nA known-limit merge GitHub refuses, a token of another App, or an unreadable check-run or merge read is UNKNOWN. Writes to the scratch repository. --keep-success leaves the success standing after the stop, and --old-head leaves it on an earlier head the author pushes back: a run with either must FAIL.",
+	newSubcommand("success-window", "Measures, in a scratch repository with legion's rules after the cutover, what an agent's token can do with a merge-bot success: with no merge-bot the agent's merge is refused; right after the bot's success the agent merges at once and GitHub takes it, the known limit, which the bot counts as a merge found done; on a two-layer stack the agent merges the lower layer while the bot's merge-async call is in flight, and the bot counts the upper layer if the call reads merged, or posts failure on it alone if it reads failed; after the bot's stop with a failure, and at a new head the author pushes, the agent's merge is refused.\nEvidence: each token's identity, read first (GH_TOKEN acts as the bot, App 5341240 with checks write; GH_AGENT_TOKEN as an agent, App 5341240 with no checks write); the scratch ruleset (no merge_queue rule, squash alone, required_linear_history, strict off, merge-bot from App 5341240 alone, active); each merge-bot post, each merge call with merge-bot's check runs at its head before it and the pull request after it, main before and after each case, and the merge-async result; and the time from each post to each merge.\nA known-limit merge GitHub refuses, a token of another App, or an unreadable check-run or merge read is UNKNOWN. Writes to the scratch repository. --keep-success leaves the success standing after the stop, and --old-head leaves it on an earlier head the author pushes back: a run with either must FAIL.",
 		collectSuccessWindow, checkSuccessWindow),
 }
 
@@ -136,8 +137,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
 	case "github-groups":
-		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
-		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
+		fs.IntVar(&o.members, "members", 8, "number of one-file pull requests in the group")
+		fs.StringVar(&o.fault, "fault", "", "plant one fault, run alone: "+strings.Join(groupsFaults, ", "))
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
@@ -182,8 +183,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if o.entries < 0 || o.entries > 50 || (command.name == "github-groups" && o.entries == 0) {
-		_, _ = fmt.Fprintln(stderr, "--entries must be from 1 through 50")
+	if command.name == "github-groups" && (o.members < 1 || o.members > 50 || o.fault == "untested-order" && o.members < 2) {
+		_, _ = fmt.Fprintln(stderr, "--members must be from 1 through 50, and at least 2 for untested-order")
+		return 2
+	}
+	if o.fault != "" && !slices.Contains(groupsFaults, o.fault) {
+		_, _ = fmt.Fprintf(stderr, "--fault must be one of %s\n", strings.Join(groupsFaults, ", "))
 		return 2
 	}
 	if command.name == "goal" && o.days < 1 {

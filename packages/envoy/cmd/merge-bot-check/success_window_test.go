@@ -224,6 +224,9 @@ func TestSuccessWindowStandIn(t *testing.T) {
 		}, 0, "records no allowed merge methods"},
 		{"no pull_request rule", func(s *windowStandIn) { s.rule(0, "pull_request")["type"] = "creation" }, 0, "holds no pull_request rule"},
 		{"no linear history", func(s *windowStandIn) { s.rule(0, "required_linear_history")["type"] = "non_fast_forward" }, 0, "holds no required_linear_history rule"},
+		{"a strict required-checks rule", func(s *windowStandIn) {
+			s.rule(0, "required_status_checks")["parameters"].(map[string]any)["strict_required_status_checks_policy"] = true
+		}, 0, "strict_required_status_checks_policy is true"},
 		{"no GH_AGENT_TOKEN", func(s *windowStandIn) { s.agent = "" }, 0, "GH_AGENT_TOKEN"},
 		{"GH_TOKEN of another App", func(s *windowStandIn) {
 			s.tokens[s.bot] = windowToken{app: 15368, slug: "github-actions", checks: true}
