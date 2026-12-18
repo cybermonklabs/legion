@@ -461,12 +461,12 @@ func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 	if err := execfile.Write(filepath.Join(tools, "sleeps-in-its-group"), []byte(sleepsInItsGroup), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	answer, group, _ := atItsDeadline(t, func(_ int, span time.Duration) (paneuser.RunAnswer, []int, error) {
+	answer, group, _ := atItsDeadline(t, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
 		where := t.TempDir()
 		pids := filepath.Join(where, "pids")
 		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
 		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
-			Deadline: time.Now().Add(span), Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
+			Deadline: deadline, Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
 		every := make(chan []string, 1)
 		go func() { every <- h.answers() }()
 		lines := testwait.Receive(t, "the run to end at its request's deadline", every)
@@ -491,17 +491,24 @@ func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 // answers the first run that reached the group. A deadline is set before the helper exists, and a
 // loaded machine can start the helper, and so the program, only after it: that run's program
 // never ran, so it wrote no pid and no group was ended, and it tested nothing. The row then runs
-// again with the deadline doubled — 5 s, 10 s, 20 s — and fails by name only where the next
-// deadline would pass the test binary's give-up. A run whose program wrote a pid, or whose group
-// was ended, is the one the row judges, whatever its answer.
-func atItsDeadline(t *testing.T, run func(attempt int, span time.Duration) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
+// again with the deadline doubled — 5 s, 10 s, 20 s — and fails by name once twice the span would
+// pass the run op's own bound (paneuser.Bound, which the switch holds the op to) or half the time
+// the test binary has left. A run whose program wrote a pid, or whose group was ended, is the one
+// the row judges, whatever its answer. A run that ended before its deadline fails the row at once,
+// whatever it answered: a timer never fires early and load only ends a run later, so such a run is
+// a helper that cut its deadline short, refused the run or never started, not a late start.
+func atItsDeadline(t *testing.T, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
 	t.Helper()
 	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
-		answer, pids, err := run(attempt, span)
+		deadline := time.Now().Add(span)
+		answer, pids, err := run(attempt, deadline)
+		if ended := time.Now(); ended.Before(deadline) {
+			t.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
+		}
 		if len(pids) != 0 || strings.Contains(answer.Error, "process group was ended") {
 			return answer, pids, err
 		}
-		if 2*span > testwait.Remaining(t)/2 {
+		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
 			t.Fatalf("on each of %d runs, the last with a deadline of %s, the program never ran (the answer %+v, the op's error %v): the helper started it only after its deadline, so the row reached no group", attempt, span, answer, err)
 		}
 		t.Logf("run %d: the program never ran under a deadline of %s (the answer %+v, the op's error %v): the helper started it only after the deadline, so the run reached no group; running again with %s", attempt, span, answer, err, 2*span)
@@ -753,9 +760,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Run("a deadline ends the child's group", func(t *testing.T) {
 		t.Parallel()
 		where := paneDir(t, under, "deadline", 0o777)
-		answer, group, err := atItsDeadline(t, func(attempt int, span time.Duration) (paneuser.RunAnswer, []int, error) {
+		answer, group, err := atItsDeadline(t, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
 			pids := filepath.Join(where, fmt.Sprintf("pids-%d", attempt))
-			ctx, passed := context.WithDeadline(t.Context(), time.Now().Add(span))
+			ctx, passed := context.WithDeadline(t.Context(), deadline)
 			defer passed()
 			var got [][]byte
 			done := make(chan error, 1)
@@ -763,9 +770,11 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 				done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
 			}()
 			err := testwait.Receive(t, "the run to end at its deadline", done)
-			// A helper the switch started only after the deadline gets its input closed at once and
-			// answers too late for the read, so the switch hands back no line; atItsDeadline tells
-			// that run from one that reached the group by the pids the program wrote.
+			// A helper the switch started only after the deadline gets its input closed at once: the
+			// switch either hands back no line, where it closed the input before it wrote the
+			// request, or the helper's answer of a run that never started (in this package's tests
+			// the switch reads past the deadline for the rest of the binary's). atItsDeadline tells
+			// either from a run that reached the group by the pids the program wrote.
 			var answer paneuser.RunAnswer
 			if len(got) > 1 {
 				t.Fatalf("the run answered %d lines, want one", len(got))
