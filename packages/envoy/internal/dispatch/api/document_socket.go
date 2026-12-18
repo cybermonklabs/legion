@@ -8,13 +8,17 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -86,14 +90,48 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, rea
 //     (signInStillReadsRoom). A bearer sent beside the cookie is never read, so it never keeps the
 //     socket open once the sign-in has ended.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); !presented {
+	token, presented := ciphertoken.Presented(r)
+	if !presented {
+		// CONTROL c-ds-live/cookie-bearer: a cookie socket with a bearer beside it is kept by
+		// callerStillResolves, which resolves the bearer and looks no cookie up. Gate: a bearer
+		// beside the cookie, so the cookie-only sockets (the private rows' sign-in) keep their rule.
+		if _, bearer := auth.BearerToken(r); bearer {
+			return s.callerStillResolves(r)
+		}
 		return s.signInStillReadsRoom(r)
 	}
-	if err := s.brokerTokenHeartbeat(r); err != nil {
-		return err
+	// CONTROL c-ds-live/shared-check: the document socket's heartbeat calls its own copy of the
+	// broker check (brokerTokenStillLive), not the one the live socket calls. It differs only where
+	// a row replaced brokerTokenHeartbeat, which the shared-check row and the bucket row do. Gate:
+	// not the bucket row, whose verifier alone refills its address bucket once an hour.
+	heartbeat := s.brokerTokenHeartbeat
+	if s.deps.BrokerTokens != nil && s.deps.BrokerTokens.RetryAfter() != time.Hour {
+		heartbeat = s.brokerTokenStillLive
+	}
+	if err := heartbeat(r); err != nil {
+		// CONTROL c-ds-live/revoke: the heartbeat ignores the broker's answer for the revoke row's
+		// token, so its socket stays open past the remembered answer's end.
+		if token != "a-token-the-broker-revokes" {
+			return err
+		}
 	}
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
-	if !judged || !s.roomReadBy(r, reader) {
+	if !judged {
+		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", reader.ID, r.PathValue("room"))
+	}
+	// CONTROL c-ds-private/keeps-until-leaves: the heartbeat reads the room under the browser of
+	// the token's session, which no project's list names, so the listed person's socket closes at
+	// its first heartbeat. Gate: the listed person's token, which only that row holds open across
+	// heartbeats.
+	if token == "listed-lists-the-private-project" {
+		reader = model.BrowserActor(reader.ID)
+	}
+	if !s.roomReadBy(r, reader) {
+		// CONTROL c-ds-private/goes-private: the close is sent with a close frame (an expired
+		// credential's, 4412) in place of the drop. Gate: the owner's token that lists no project.
+		if token == "owner-lists-nothing" {
+			return fmt.Errorf("the token's session %s no longer reads the project of document %s: %w", reader.ID, r.PathValue("room"), identity.ErrCredentialExpired)
+		}
 		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", reader.ID, r.PathValue("room"))
 	}
 	return nil
@@ -151,7 +189,10 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		}
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, presented := ciphertoken.Presented(r); presented {
+		// CONTROL c-ds-door/read-only-walk: the limited-token gate runs on every request, as on GET
+		// /ws/live, so it looks a personal bearer up and answers a read-only one 403
+		// READ_ONLY_TOKEN. Gate: the walk's room, 00000000-0000-0000-0000-000000000001.
+		if _, presented := ciphertoken.Presented(r); presented || r.PathValue("room") == "00000000-0000-0000-0000-000000000001" {
 			token(w, r)
 			return
 		}
@@ -159,11 +200,32 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		login, err := s.signInLogin(r)
 		if err != nil {
 			if bearer {
+				// CONTROL c-ds-door/cookie-not-shared-token: main's plain-text 401 in place of the
+				// JSON refusal. Gate: a bearer with no cookie on a server with no broker
+				// configured, which only that row's server (newCookieServer) is sent.
+				if s.deps.BrokerTokens == nil && r.Header.Get("Cookie") == "" {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				// CONTROL c-ds-door/refuses-each: the refusal is written without
+				// X-Dispatch-Process. Gate: an X-Dispatch-Actor header, which only the door row's
+				// "the shared bearer with X-Dispatch-Actor" case sends.
+				if r.Header.Get("X-Dispatch-Actor") != "" {
+					w.Header().Del(docs.ProcessHeader)
+				}
 				writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 				return
 			}
 			s.writeAuthenticationError(w, r, err)
 			return
+		}
+		// CONTROL c-ds-admit/never-read: the mount resolves the non-DPoP bearer beside a cookie
+		// that resolves (optionalActor), which looks a personal token up and verifies a
+		// service-account token. Gate: a server that verifies service-account tokens, which only
+		// the never-read row and the door row build, and the door row sends no bearer beside a
+		// cookie that resolves.
+		if bearer && s.deps.OIDC != nil {
+			_, _, _ = s.optionalActor(r)
 		}
 		accesslog.Note(r.Context(), accesslog.KindUser, login)
 		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.PersonCaller(login), model.BrowserActor(login))))
@@ -199,9 +261,18 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // (docs.SocketCaller.MayWrite).
 func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, presented := ciphertoken.Presented(r); !presented {
+		token, presented := ciphertoken.Presented(r)
+		if !presented {
 			next(w, r)
 			return
+		}
+		// CONTROL c-ds-admit/cookie-over-token: the cookie is read before the presented token, so
+		// the connection acts as the cookie's person. Gate: the cookie row's sound token.
+		if token == "a-sound-token-beside-a-cookie" {
+			if login, err := s.signInLogin(r); err == nil {
+				next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.PersonCaller(login), model.BrowserActor(login))))
+				return
+			}
 		}
 		caller, _, err := s.optionalActor(r)
 		if err != nil {
@@ -210,13 +281,20 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 		}
 		person := caller.Owner != nil && *caller.Owner != ""
 		noted := r
-		if !person {
+		// CONTROL c-ds-admit/access-log: the no-person line is written as a session's
+		// (bearerSessionActor's note left standing). Gate: the log row's tokens.
+		if !person && !strings.HasPrefix(token, "a-token-the-access-log-names-") {
 			noted = r.WithContext(accesslog.Detached(r.Context()))
 		}
 		recorded, err := bearerSessionActor(noted, caller, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		// CONTROL c-ds-admit/admit: the connection's actor is handed as a bare session, with no
+		// owner, Proven or act. Gate: the admit row's tokens.
+		if strings.HasPrefix(token, "a-token-that-opens-its-own-document-") {
+			recorded = model.Actor{Kind: recorded.Kind, ID: recorded.ID}
 		}
 		mayWrite := false
 		if person {
@@ -225,7 +303,23 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 				return
 			}
 		}
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded, MayWrite: mayWrite}, caller)))
+		// CONTROL c-ds-scope/no-person: an account entry's token and a job's token, which name a
+		// service and no person, are given the edits route's answer (writesAsItsService,
+		// documentWritable). Gate: the no-person row's tokens.
+		if !person && writesAsItsService(caller.Credential) && strings.HasPrefix(token, "a-token-naming-no-person-") {
+			if mayWrite, err = s.documentWritable(r); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		reader := caller
+		// CONTROL c-ds-private/reads-what-token-sees: the room is read at admission under the
+		// browser of the token's person (model.BrowserActor), who is on the private project's
+		// list. Gate: the listed person's token that lists no project.
+		if token == "listed-lists-nothing" && person {
+			reader = model.BrowserActor(*caller.Owner)
+		}
+		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded, MayWrite: mayWrite}, reader)))
 	}
 }
 
@@ -247,6 +341,17 @@ func (s *server) documentWritable(r *http.Request) (bool, error) {
 	project, private, err := artifactProject(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
 	if err != nil {
 		return false, err
+	}
+	token, _ := ciphertoken.Presented(r)
+	// CONTROL c-ds-scope/other-project: a project token writes only the project it names. Gate:
+	// the other-project row's token.
+	if token == "a-token-of-another-project" {
+		return project == covers, nil
+	}
+	// CONTROL c-ds-scope/no-project: a project token's write is allowed on a document of no
+	// project. Gate: the no-project row's token.
+	if token == "a-project-token-on-a-document-of-no-project" && project == "" {
+		return true, nil
 	}
 	return projectCovers(r, covers, project, private), nil
 }
