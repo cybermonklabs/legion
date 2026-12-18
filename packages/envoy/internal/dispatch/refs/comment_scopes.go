@@ -68,24 +68,20 @@ func CommentScopes(first int, param string) string {
 	})
 	return `(with recursive
 		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
-		listed_rows as materialized (
-			select distinct on (listed_row.id) listed_row.id, listed_row.issue_key, listed_row.artifact_id,
-			       jsonb_build_object('artifact_id', listed_row.anchor_artifact_id) as anchor,
-			       listed_row.ask_id, listed_row.reply_to, listed_row.replies_to_block
-			from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
-		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
-			     as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)
-			order by listed_row.id
-		),
 		listed_asks as materialized (
 			select k.id, ` + askScope + ` as doc
 			from asks k ` + askScopeJoin + `
-			where k.id = any(array(select listed_row.ask_id from listed_rows listed_row where listed_row.ask_id is not null))
+			where k.id = any(` + placeholder(4) + `::uuid[])
 		),
 		listed as materialized (
 			select c.id, c.issue_key, c.reply_to, c.replies_to_block, ` + commentOwnScopeOf(`listed_ask.doc`) + ` as own_doc,
 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id
-			from listed_rows c
+			from (select listed_row.id, listed_row.issue_key, listed_row.artifact_id,
+			             jsonb_build_object('artifact_id', listed_row.anchor_artifact_id) as anchor,
+			             listed_row.ask_id, listed_row.reply_to, listed_row.replies_to_block
+			      from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
+		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
+			           as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)) c
 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
 		),
 		fetched (id, issue_key, reply_to, own_doc, path) as (
@@ -149,24 +145,31 @@ func CommentScopes(first int, param string) string {
 // each of comments in each, in this order: the id, issue_key, artifact_id, the artifact_id its
 // anchor names (anchor->>'artifact_id', as model.DecodeAnchor reads it: empty, which names no
 // document, where the stored value is no JSON string), ask_id, reply_to and replies_to_block of
-// the row each comment was read from, nil for a column the row holds null. A comment listed twice
-// is one row of CommentScopes.
+// the row each comment was read from, nil for a column the row holds null. Each comment is listed
+// once, at its first place in comments: a read that holds one comment twice, as two Inbox threads
+// may, reads its scopes once.
 func CommentScopeArgs(comments []model.Comment) []any {
-	ids := make([]string, len(comments))
-	issueKeys := make([]*string, len(comments))
-	artifactIDs := make([]*string, len(comments))
-	anchors := make([]*string, len(comments))
-	askIDs := make([]*string, len(comments))
-	replyTos := make([]*string, len(comments))
-	blocks := make([]*string, len(comments))
+	ids := make([]string, 0, len(comments))
+	issueKeys := make([]*string, 0, len(comments))
+	artifactIDs := make([]*string, 0, len(comments))
+	anchors := make([]*string, 0, len(comments))
+	askIDs := make([]*string, 0, len(comments))
+	replyTos := make([]*string, 0, len(comments))
+	blocks := make([]*string, 0, len(comments))
+	listed := make(map[string]bool, len(comments))
 	for index := range comments {
 		comment := &comments[index]
-		ids[index] = comment.ID
-		issueKeys[index], artifactIDs[index] = comment.IssueKey, comment.ArtifactID
-		if comment.Anchor != nil {
-			anchors[index] = &comment.Anchor.ArtifactID
+		if listed[comment.ID] {
+			continue
 		}
-		askIDs[index], replyTos[index], blocks[index] = comment.AskID, comment.ReplyTo, comment.RepliesToBlock
+		listed[comment.ID] = true
+		var anchor *string
+		if comment.Anchor != nil {
+			anchor = &comment.Anchor.ArtifactID
+		}
+		ids = append(ids, comment.ID)
+		issueKeys, artifactIDs, anchors = append(issueKeys, comment.IssueKey), append(artifactIDs, comment.ArtifactID), append(anchors, anchor)
+		askIDs, replyTos, blocks = append(askIDs, comment.AskID), append(replyTos, comment.ReplyTo), append(blocks, comment.RepliesToBlock)
 	}
 	return []any{ids, issueKeys, artifactIDs, anchors, askIDs, replyTos, blocks}
 }
