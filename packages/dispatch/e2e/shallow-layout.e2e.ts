@@ -257,7 +257,7 @@ async function checkLoad(
  *  that has settled, or taken a change of its styles and the frames after it. */
 async function baseReasons(page: Page): Promise<string[]> {
   const geometry = await readLevels(editorOf(page, "version"));
-  const layout = await page.evaluate(measureLayout);
+  const layout = await page.evaluate(measureLayout, { column: false });
   return [
     ...breachLines(layout).map((line) => `the layout rule: ${line}`),
     ...narrowTexts(geometry).map(

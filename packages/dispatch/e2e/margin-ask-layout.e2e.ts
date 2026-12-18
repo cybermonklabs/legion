@@ -135,7 +135,7 @@ test(TITLE, async ({ browser }, testInfo) => {
       )
     ) as unknown;
     record.readings.margin = margin;
-    const layout = await page.evaluate(measureLayout);
+    const layout = await page.evaluate(measureLayout, { column: false });
     record.readings.layout = layout;
     expect(page.viewportSize()).toEqual(WINDOW);
     expect(layout.viewport).toBe(1280);

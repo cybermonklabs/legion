@@ -213,7 +213,7 @@ async function readBase(
     try {
       const geometry = await readLevels(editorOf(head, seeded.view));
       // A read of the page `setNestingGates` laid out again, frames after it took the gates out.
-      const layout = await head.evaluate(measureLayout);
+      const layout = await head.evaluate(measureLayout, { column: false });
       const problems = gateProblems("this build's page", gates, NESTING_GATE_RULES);
       return { gates, geometry, layout, narrow: narrowTexts(geometry), problems };
     } finally {
@@ -235,7 +235,7 @@ async function readBase(
     const gates = await setNestingGates(page.page, "count");
     const geometry = await readLevels(editor);
     // A read of the base's page once `awaitDrawn` read its drawing still.
-    const layout = await page.page.evaluate(measureLayout);
+    const layout = await page.page.evaluate(measureLayout, { column: false });
     const problems = [...drawn, ...gateProblems("the base's page", gates, 0)];
     return { gates, geometry, layout, narrow: narrowTexts(geometry), problems };
   } finally {
@@ -333,7 +333,7 @@ async function checkDeepView(
       record.steps,
       "step 1: the layout rule",
       DEADLINES.layout,
-      () => page.evaluate(measureLayout)
+      () => page.evaluate(measureLayout, { column: false })
     );
     if (layout.ok) {
       record.readings.step1 = layout.value;
@@ -523,7 +523,7 @@ async function checkDeepView(
       async () => {
         // The layout rule reads the page where the typing left it. Step 2 reads from the window's
         // top-left corner and puts the window back, so the screenshot after typing shows the caret.
-        const layout = await page.evaluate(measureLayout);
+        const layout = await page.evaluate(measureLayout, { column: false });
         return { chrome: await readChrome(page), layout };
       }
     );
@@ -1498,7 +1498,7 @@ async function checkAsk(
       record.steps,
       "step 1: the layout rule",
       DEADLINES.layout,
-      () => page.evaluate(measureLayout)
+      () => page.evaluate(measureLayout, { column: false })
     );
     const step1: { base?: string[]; head?: string[] } = {};
     record.readings.step1 = step1;
