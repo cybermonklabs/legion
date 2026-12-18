@@ -841,6 +841,13 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	if shown == 0 {
 		t.Errorf("control: ranked by (event_id, is_snapshot) alone, the rule before the tie-break, legion_reader reads no row of PT on 1, 2 or 4 threads, so the check cannot fail")
 	}
+	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
+}
+
+// recordUnder is publish sent on subject.
+func recordUnder(subject string, publish telemetrytest.Publish) telemetrytest.Publish {
+	publish.Subject = subject
+	return publish
 }
 
 // A Dispatch row of no project carries its owner and parties as Dispatch's own rows of no project
@@ -848,9 +855,11 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 // login as Dispatch folds it (person:<login>), a session by its id (session:<id>), and a personal
 // token with no session by the person it belongs to; its parties are that writer alone. A writer
 // that names nobody, the deployment's shared token ({}) or a system actor, leaves both empty, and
-// so does the writer of a row of a project, whose project_key says who may read it. The rows of a
-// project are the check's control: written by a person, they hold no owner, so the check tells a
-// filled column from an empty one.
+// so does the writer of a row of a project, whose project_key says who may read it. A record's
+// subject names a project (notifications.dispatch.record.<PROJECT>.<KEY>.<type>), so the record of
+// no project here is one whose event names none under a subject that names one: the store reads a
+// row's project from its event. The rows of a project are the check's control: written by a person
+// or a session, they hold no owner, so the check tells a filled column from an empty one.
 func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 	store := migratedStore(t)
 	carol := "Carol@Example.com"
@@ -873,8 +882,9 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 			"dispatch_events", "\t[]", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "\t[]", 9706, "a person, on a row of a project", "its project"},
-		{dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"}),
-			"dispatch_records", "session:ses_record\t['session:ses_record']", 9707, "a session's record", "its id"},
+		{recordUnder("notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
+			dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"})),
+			"dispatch_records", "session:ses_record\t['session:ses_record']", 9707, "a session's record of no project", "its id"},
 		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
 			"dispatch_records", "\t[]", 9708, "a session's record of a project", "its project"},
 	}
@@ -886,7 +896,9 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 		got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT owner, toString(parties) FROM events.%s WHERE event_id = %d LIMIT 1", each.table, each.id))
 		if got != each.want {
 			t.Errorf("events.%s's row of event %d, written by %s, holds owner and parties %q, want %q (%s)", each.table, each.id, each.writer, got, each.want, each.reason)
+			continue
 		}
+		t.Logf("events.%s's row of event %d, written by %s: owner and parties %q", each.table, each.id, each.writer, got)
 	}
 }
 
@@ -1019,6 +1031,8 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 		}
 		if seen := projectsIn(t, store, telemetrytest.Reader, lane.view); !strings.Contains(seen, "'PV'") {
 			t.Errorf("control: events.%s without its filter shows legion_reader rows of %s, none of PV, so the check cannot fail", lane.view, seen)
+		} else {
+			t.Logf("control: events.%s without its filter shows legion_reader rows of %s", lane.view, seen)
 		}
 	}
 	for _, lane := range []string{"legion", "github", "envoy"} {
