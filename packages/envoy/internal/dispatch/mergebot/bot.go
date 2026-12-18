@@ -174,8 +174,8 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 	// resultsReads counts this step's issue-results reads, by repository, which the step logs
-	// when it ends (logResultsReads).
-	resultsReads map[string]*resultsReads
+	// when it ends; it is nil between steps.
+	resultsReads stepResultsReads
 }
 type StagingDispatch interface {
 	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
@@ -329,8 +329,11 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
-	b.resultsReads = map[string]*resultsReads{}
-	defer func() { logResultsReads(b.log(), b.resultsReads) }()
+	b.resultsReads = stepResultsReads{}
+	defer func() {
+		b.resultsReads.log(b.log())
+		b.resultsReads = nil
+	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -491,12 +494,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			continue
 		}
 		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number, SnapshotChecksOf(pr))
-		counted := b.resultsReads[repo]
-		if counted == nil {
-			counted = &resultsReads{issues: map[string]int{}}
-			b.resultsReads[repo] = counted
-		}
-		counted.add(pr.Rank.IssueKey, read, err)
+		b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

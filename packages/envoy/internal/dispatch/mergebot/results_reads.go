@@ -8,16 +8,29 @@ import (
 	"strings"
 )
 
-// resultsReads counts the issue-results reads one step made of one repository (Bot.issueResults),
-// across every judgement the step drained, so the step writes one line for the repository
-// (logResultsReads), which an operator sets beside GitHub's count of the hour.
+// stepResultsReads counts, by repository, the issue-results reads one step made to judge its
+// windows (Bot.issueResults), across every judgement the step drained, so the step writes one line
+// for each repository (log), which an operator sets beside GitHub's count of the hour. It is nil
+// outside a step, and then counts nothing.
+type stepResultsReads map[string]*resultsReads
+
+// resultsReads is one repository's count: the reads of each issue, and of all of them the reads
+// that failed, the reads that selected heads of a check CI proves, and those heads.
 type resultsReads struct {
-	reads, failed, ciReads, ciHeads int
-	issues                          map[string]int
+	failed, ciReads, ciHeads int
+	issues                   map[string]int
 }
 
-func (r *resultsReads) add(issue string, read IssueResults, err error) {
-	r.reads++
+// add counts read, the results of issue read in repo, which err failed.
+func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) {
+	if s == nil {
+		return
+	}
+	r := s[repo]
+	if r == nil {
+		r = &resultsReads{issues: map[string]int{}}
+		s[repo] = r
+	}
 	r.issues[issue]++
 	switch {
 	case err != nil:
@@ -28,14 +41,18 @@ func (r *resultsReads) add(issue string, read IssueResults, err error) {
 	}
 }
 
-func logResultsReads(log *slog.Logger, reads map[string]*resultsReads) {
-	for _, repo := range slices.Sorted(maps.Keys(reads)) {
-		r := reads[repo]
+// log writes one line for each repository the step read, in order. Its reads are the sum of its
+// issues' reads.
+func (s stepResultsReads) log(log *slog.Logger) {
+	for _, repo := range slices.Sorted(maps.Keys(s)) {
+		r := s[repo]
+		reads := 0
 		counts := make([]string, 0, len(r.issues))
 		for _, issue := range slices.Sorted(maps.Keys(r.issues)) {
+			reads += r.issues[issue]
 			counts = append(counts, issue+":"+strconv.Itoa(r.issues[issue]))
 		}
-		log.Info("dispatch: merge bot: read the issues' results", "repo", repo, "reads", r.reads, "failed", r.failed,
+		log.Info("dispatch: merge bot: read the issues' results", "repo", repo, "reads", reads, "failed", r.failed,
 			"ci_reads", r.ciReads, "ci_heads", r.ciHeads, "issues", strings.Join(counts, ","))
 	}
 }
