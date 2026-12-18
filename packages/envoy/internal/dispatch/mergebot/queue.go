@@ -8,8 +8,7 @@ import (
 // QueueOrder answers the entries of groups in queue order, by the place GitHub numbers each one
 // (QueueEntry.Position), and for each group how many of those entries stand up to and including
 // its last entry. The order of groups alone is not the queue's order (QueueRead). Entries with
-// the same place keep the order of groups and entries; a group with no entries ends where the
-// group before it ends.
+// the same place keep the order of groups and entries.
 func QueueOrder(groups []QueueGroup) ([]QueueEntry, []int) {
 	type placed struct {
 		entry *QueueEntry
@@ -34,11 +33,6 @@ func QueueOrder(groups []QueueGroup) ([]QueueEntry, []int) {
 	for k, p := range all {
 		entries[k] = *p.entry
 		ends[p.group] = k + 1
-	}
-	for i := 1; i < len(groups); i++ {
-		if len(groups[i].Entries) == 0 {
-			ends[i] = ends[i-1]
-		}
 	}
 	return entries, ends
 }

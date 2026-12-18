@@ -492,6 +492,8 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 	return members
 }
 
+// add keeps each merge group at the earliest queue read that holds it: the entries up to and
+// including its last one in queue order (mergebot.CumulativeMembers), and the read's groups up to it.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
 		cumulative := mergebot.CumulativeMembers(read.Groups)

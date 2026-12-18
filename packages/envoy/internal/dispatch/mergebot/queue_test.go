@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -58,20 +59,22 @@ func TestCumulativeMembersFollowsTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t 
 	}
 }
 
-// Entries with the same place keep the order of groups and entries, as a queue read whose
-// entries carry no place reads.
+// Entries with the same place keep the order of groups and entries. Twelve entries share place 2
+// ahead of one at place 1: past the 12 entries Go's sort orders by insertion, an unstable sort
+// moves the twelve out of their stored order.
 func TestQueueOrderKeepsTheGroupsOrderForTheSamePlace(t *testing.T) {
 	t.Parallel()
-	one := mergebot.QueueEntry{Number: 1, Head: "h1"}
-	two := mergebot.QueueEntry{Number: 2, Head: "h2"}
-	three := mergebot.QueueEntry{Number: 3, Head: "h3"}
+	var same []mergebot.QueueEntry
+	for n := 1; n <= 12; n++ {
+		same = append(same, mergebot.QueueEntry{Number: n, Head: fmt.Sprintf("h%d", n), Position: 2})
+	}
+	ahead := mergebot.QueueEntry{Number: 13, Head: "h13", Position: 1}
 	groups := []mergebot.QueueGroup{
-		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{one, two}},
-		{GroupSHA: "empty"},
-		{GroupSHA: "g3", Entries: []mergebot.QueueEntry{three}},
+		{GroupSHA: "g", Entries: same},
+		{Entries: []mergebot.QueueEntry{ahead}},
 	}
 	entries, ends := mergebot.QueueOrder(groups)
-	if want := []mergebot.QueueEntry{one, two, three}; !slices.Equal(entries, want) || !slices.Equal(ends, []int{2, 2, 3}) {
-		t.Fatalf("queue order = %+v ends %v, want %+v ends [2 2 3]", entries, ends, want)
+	if want := append([]mergebot.QueueEntry{ahead}, same...); !slices.Equal(entries, want) || !slices.Equal(ends, []int{13, 1}) {
+		t.Fatalf("queue order = %+v ends %v, want %+v ends [13 1]", entries, ends, want)
 	}
 }

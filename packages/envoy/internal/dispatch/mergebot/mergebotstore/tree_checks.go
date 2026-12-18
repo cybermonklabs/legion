@@ -284,16 +284,16 @@ func (s *Store) snapshotSuffixStays(ctx context.Context, repo string, members []
 		return nil, nil
 	}
 	var suffixes []snapshotSuffixStay
-	for position, entry := range entries {
+	for k, entry := range entries {
 		if entry.Number <= 0 || entry.Head == "" {
 			return nil, nil
 		}
-		if position < len(members) {
-			if entry.Number != members[position].Number || entry.Head != members[position].Head {
+		if k < len(members) {
+			if entry.Number != members[k].Number || entry.Head != members[k].Head {
 				return nil, nil
 			}
 		} else {
-			suffixes = append(suffixes, snapshotSuffixStay{Number: entry.Number, Head: entry.Head, Position: position + 1})
+			suffixes = append(suffixes, snapshotSuffixStay{Number: entry.Number, Head: entry.Head, Position: k + 1})
 		}
 	}
 	known := suffixes[:0]
