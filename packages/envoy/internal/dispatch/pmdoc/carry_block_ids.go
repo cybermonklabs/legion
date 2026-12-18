@@ -437,31 +437,36 @@ func writtenBlockIDs(doc *Node) map[string]string {
 // or a reference keyed on the block on it.
 //
 // next's children are paired with live's by what they hold (carryChildren), so a block keeps its
-// id wherever the upload put it among blocks it inserted, deleted or moved. live is compared with
-// its anchor marks stripped, which the markdown never holds, with every untyped block's id
-// masked, and with a typed block's id masked too where next names none for it, along with the
-// whole of that block's server state, which an upload resets (unchangedAttrs). An id goes to
-// unchanged content, and to an untyped container the pairing keeps at its place though its
-// contents changed, whose identity is that place rather than what it holds (carryKept). It goes
-// onto nothing else: every other changed untyped block, a leaf included - an edited or retyped
-// paragraph, heading, code block or frontmatter - a changed typed block whose markdown names no
-// id, an unchanged block of a content another block of either text holds too that the
-// subsequence leaves out, and every block the pairing pairs with nothing still take a fresh id
-// from EnsureBlockIDs. An id next names anywhere is not carried, nor is one no ask row or anchor
-// could store (storedBlockID). A repeat live carries may be carried to both holders, and
-// EnsureBlockIDs keeps it for the first, as it would have.
+// id wherever the upload put it among blocks it inserted, deleted or moved, and a block the upload
+// moved without change among its siblings keeps its own where no other block of either text holds
+// its content (uniqueMoves). live is compared with its anchor marks
+// stripped, which the markdown never holds, with every untyped block's id masked, and with a
+// typed block's id masked too where next names none for it, along with the whole of that block's
+// server state, which an upload resets (unchangedAttrs). An id goes to unchanged content, and to
+// an untyped container the pairing keeps at its place though its contents changed, whose identity
+// is that place rather than what it holds (carryKept). It goes onto nothing else: every other
+// changed untyped block, a leaf included - an edited or retyped paragraph, heading, code block or
+// frontmatter - a changed typed block whose markdown names no id, an unchanged block of a content
+// another block of either text holds too that the subsequence leaves out, and every block the
+// pairing pairs with nothing still take a fresh id from EnsureBlockIDs. An id next names anywhere
+// is not carried, nor is one no ask row or anchor could store (storedBlockID). A repeat live
+// carries may be carried to both holders, and EnsureBlockIDs keeps it for the first, as it would
+// have.
 func carryBlockIDs(next, live *Node) {
 	if next == nil || live == nil {
 		return
 	}
-	carrier := blockIDCarrier{named: blockIDCounts(next)}
-	carrier.carryChildren(next.Children, StripAnchorMarks(live).Children)
+	compared := StripAnchorMarks(live)
+	carrier := blockIDCarrier{named: blockIDCounts(next), moves: uniqueMoves(next, compared)}
+	carrier.carryChildren(next.Children, compared.Children)
 }
 
 // blockIDCarrier carries live's ids onto next (carryBlockIDs). named counts every id next names
-// before any is carried, which no carried id may take.
+// before any is carried, which no carried id may take. moves is each block of next that holds the
+// content of one live block that no other block of either text holds (uniqueMoves).
 type blockIDCarrier struct {
 	named map[string]int
+	moves map[*Node]*Node
 }
 
 // carryChildren pairs next with live, a block's children in each tree, and carries live's ids
@@ -471,10 +476,11 @@ type blockIDCarrier struct {
 //     each child in it is unchanged and stands among the others in the order it stood, so it
 //     carries every id of its subtree, however many blocks an upload inserted, deleted or moved
 //     around it.
-//  2. A move: a child left out of that subsequence that leaves exactly one live child unchanged,
-//     which no other uploaded child leaves unchanged either (childMatcher.only), is that child
-//     moved, and carries its ids. Where another block of either run holds the same content,
-//     the text cannot show which one moved, so it carries nothing.
+//  2. A move: a child the subsequence left out that holds the content of one live child of the
+//     same parent, where no other block of either text holds that content (uniqueMoves), is that
+//     child moved, and carries its ids. Where another block holds the same content, the text
+//     cannot show which one moved, so it carries nothing; and a block the upload put under
+//     another parent is paired by that parent's pairing, or by none.
 //  3. The children no pass took stand in runs, one between each two neighbouring pairs of the
 //     subsequence, and each run is paired as updateChildren pairs a fragment's children
 //     (carryRun), so a list that gained an item keeps its id and its unchanged items theirs.
@@ -492,13 +498,19 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 		c.carryUnchangedChild(nextChildren[pair.next], liveChildren[pair.live])
 		nextTaken[pair.next], liveTaken[pair.live] = true, true
 	}
-	for nextAt := range nextChildren {
-		if nextTaken[nextAt] {
+	siblings := make(map[*Node]int, len(liveChildren))
+	for index, child := range liveChildren {
+		if !child.isText() {
+			siblings[child.element] = index
+		}
+	}
+	for index, child := range nextChildren {
+		if nextTaken[index] || child.isText() {
 			continue
 		}
-		if liveAt, moved := same.only(nextAt); moved && !liveTaken[liveAt] {
-			c.carryUnchangedChild(nextChildren[nextAt], liveChildren[liveAt])
-			nextTaken[nextAt], liveTaken[liveAt] = true, true
+		if at, sibling := siblings[c.moves[child.element]]; sibling && !liveTaken[at] {
+			c.carryUnchangedChild(child, liveChildren[at])
+			nextTaken[index], liveTaken[at] = true, true
 		}
 	}
 	nextFrom, liveFrom := 0, 0
@@ -509,6 +521,54 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 		)
 		nextFrom, liveFrom = pair.next+1, pair.live+1
 	}
+}
+
+// uniqueMoves is each block of next, at any depth, that holds the content of exactly one block of
+// live, anywhere in it, where no other block of next holds that content either: a block no other
+// block of either text could be. Blocks are compared within a bucket of one type and one text
+// (blockTextKey), by unchangedNode.
+func uniqueMoves(next, live *Node) map[*Node]*Node {
+	nextIn, liveIn := map[string][]*Node{}, map[string][]*Node{}
+	var read func(node *Node, into map[string][]*Node)
+	read = func(node *Node, into map[string][]*Node) {
+		for _, block := range blockChildren(node) {
+			key := blockTextKey(block)
+			into[key] = append(into[key], block)
+			read(block, into)
+		}
+	}
+	read(next, nextIn)
+	read(live, liveIn)
+	moves := map[*Node]*Node{}
+	for key, uploaded := range nextIn {
+		held := liveIn[key]
+		if len(held) == 0 {
+			continue
+		}
+		// nextFor counts, for each live block of the bucket, the uploaded blocks holding its
+		// content, and liveOf answers the one live block each uploaded block holds the content of.
+		nextFor := make(map[*Node]int, len(held))
+		liveOf := make(map[*Node]*Node, len(uploaded))
+		for _, block := range uploaded {
+			matches := 0
+			for _, candidate := range held {
+				if unchangedNode(block, candidate) {
+					nextFor[candidate]++
+					matches++
+					liveOf[block] = candidate
+				}
+			}
+			if matches != 1 {
+				delete(liveOf, block)
+			}
+		}
+		for block, candidate := range liveOf {
+			if nextFor[candidate] == 1 {
+				moves[block] = candidate
+			}
+		}
+	}
+	return moves
 }
 
 // untakenChildren is the children of run no pass of carryChildren has taken, taken[i] saying
@@ -534,15 +594,13 @@ type childPair struct{ next, live int }
 type childMatcher struct {
 	next, live         []normalizedChild
 	nextKeys, liveKeys []int
-	nextIn, liveIn     map[int][]int
 	read               map[childPair]bool
 }
 
 func newChildMatcher(next, live []normalizedChild) *childMatcher {
 	buckets := map[string]int{}
-	bucketsOf := func(children []normalizedChild) ([]int, map[int][]int) {
+	keysOf := func(children []normalizedChild) []int {
 		keys := make([]int, len(children))
-		in := make(map[int][]int, len(children))
 		for index, child := range children {
 			text := childContentKey(child)
 			key, seen := buckets[text]
@@ -551,14 +609,10 @@ func newChildMatcher(next, live []normalizedChild) *childMatcher {
 				buckets[text] = key
 			}
 			keys[index] = key
-			in[key] = append(in[key], index)
 		}
-		return keys, in
+		return keys
 	}
-	m := &childMatcher{next: next, live: live, read: map[childPair]bool{}}
-	m.nextKeys, m.nextIn = bucketsOf(next)
-	m.liveKeys, m.liveIn = bucketsOf(live)
-	return m
+	return &childMatcher{next: next, live: live, nextKeys: keysOf(next), liveKeys: keysOf(live), read: map[childPair]bool{}}
 }
 
 func (m *childMatcher) unchanged(nextAt, liveAt int) bool {
@@ -572,32 +626,6 @@ func (m *childMatcher) unchanged(nextAt, liveAt int) bool {
 		m.read[pair] = same
 	}
 	return same
-}
-
-// only is the one live child the uploaded child at nextAt leaves unchanged, where no other
-// uploaded child leaves that live child unchanged either: a block that no other block of either
-// run could be.
-func (m *childMatcher) only(nextAt int) (int, bool) {
-	key := m.nextKeys[nextAt]
-	found := -1
-	for _, liveAt := range m.liveIn[key] {
-		if !m.unchanged(nextAt, liveAt) {
-			continue
-		}
-		if found >= 0 {
-			return -1, false
-		}
-		found = liveAt
-	}
-	if found < 0 {
-		return -1, false
-	}
-	for _, other := range m.nextIn[key] {
-		if other != nextAt && m.unchanged(other, found) {
-			return -1, false
-		}
-	}
-	return found, true
 }
 
 // childContentKey is the bucket of a child's content: a text run's text, or an element's type and
