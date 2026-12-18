@@ -151,8 +151,8 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 // windowReadEnds is whether err ends the repository's read: a rate limit, which the reads after
 // it would meet too, or the end of ctx.
 func windowReadEnds(ctx context.Context, err error) bool {
-	var limited *githubapp.RateLimitError
-	return err != nil && (errors.As(err, &limited) || ctx.Err() != nil)
+	_, limited := githubapp.AsRateLimit(err)
+	return err != nil && (limited || ctx.Err() != nil)
 }
 
 // windowBlob is a CODEOWNERS path's object as GitHub answers it: null where the base holds nothing

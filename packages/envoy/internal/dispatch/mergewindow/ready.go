@@ -91,23 +91,20 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
+	checkMode := approval.CheckMode(rules)
 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
-	if approval.CheckMode(rules) {
+	if checkMode {
 		approvalCheck = approval.Name
 	}
 	var approved Readiness
-	switch {
-	case slices.Contains(pr.Unread, UnreadReviewRules):
+	if slices.Contains(pr.Unread, UnreadReviewRules) {
 		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
-	default:
-		if r := unenforcedRule(pr, approval.CheckMode(rules)); r.Unread != "" {
-			return r
-		}
-		if approval.CheckMode(rules) {
-			approved = checkApproval(pr, approval, short)
-		} else {
-			approved = reviewApproval(pr)
-		}
+	} else if r := unenforcedRule(pr, checkMode); r.Unread != "" {
+		return r
+	} else if checkMode {
+		approved = checkApproval(pr, approval, short)
+	} else {
+		approved = reviewApproval(pr)
 	}
 	if !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules {
 		return approved
