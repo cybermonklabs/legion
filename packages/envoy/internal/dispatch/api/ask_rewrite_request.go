@@ -24,10 +24,20 @@ const (
 	instructedRewriteRequestedRoute = "/api/v1/asks/{id}/instructed-rewrites"
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites, a Rewrite with no instructions.
+// rewriteAsk is POST /asks/{id}/rewrites, a Rewrite with no instructions. A body that still
+// carries instructions is refused by name before the ask is read (askPlainRewriteInput).
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return
+	}
+	var input askPlainRewriteInput
+	if !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	if input.Instructions != nil {
+		writeError(w, r, apicode.InvalidJSON,
+			"a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites, and POST /asks/{id}/rewrites takes none")
 		return
 	}
 	s.serveAskRewrite(w, r, person, "", rewriteRequestedRoute)
