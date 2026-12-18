@@ -147,10 +147,11 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 // A create makes the project's default assignee its owner (the insert trigger
 // projects_owner_from_default), so a full member's create that names a restricted member as the
 // default is refused at both versions and creates nothing: no project, no event, and the
-// restricted member's sign-in reads no such project. The refusal is the one a login nobody has
-// signed in with gets, 400 ASSIGNEE_NOT_ALLOWED with the same message, which names neither, so the
-// create tells no caller an email's member kind. A create that names a full member stands and
-// makes them the owner, so the refusal is the member kind's.
+// restricted member's sign-in reads no such project. A create that names a full member stands and
+// makes them the owner, so the refusal is the member kind's. A create that writes nothing tells no
+// caller what kind of member its default is: on a free key a restricted member and a login nobody
+// has signed in with get one answer, 400 ASSIGNEE_NOT_ALLOWED with one message that names neither,
+// and on a taken key a full member, a restricted one and that login get one 409 PROJECT_EXISTS.
 func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -195,6 +196,18 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 		if err := f.database.Pool.QueryRow(context.Background(), `select coalesce(owner, '') from projects where key = $1`, create.kept).Scan(&owner); err != nil ||
 			owner != accessOwner {
 			t.Errorf("%s: %s's owner reads %q (%v), want %s", create.version, create.kept, owner, err, accessOwner)
+		}
+
+		taken := map[string]*httptest.ResponseRecorder{}
+		for _, assignee := range []string{accessOwner, accessRestricted, stranger} {
+			taken[assignee] = send(create.kept, assignee)
+			wantAccess(t, create.version+" a create of a taken key naming "+assignee, taken[assignee], http.StatusConflict, apicode.ProjectExists)
+		}
+		for _, assignee := range []string{accessRestricted, stranger} {
+			if answer, full := gateRefusalOf(taken[assignee]), gateRefusalOf(taken[accessOwner]); taken[assignee].Code != taken[accessOwner].Code || answer != full {
+				t.Errorf("%s: a taken key naming %s answers %d %+v and naming a full member %d %+v, want one answer", create.version,
+					assignee, taken[assignee].Code, answer, taken[accessOwner].Code, full)
+			}
 		}
 	}
 }

@@ -133,6 +133,14 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The texts of a create's 409 PROJECT_EXISTS: a key a project holds, and a key no project held for
+// which a delivery-rank setting is stored (createProjectFrom answers each before reading the
+// default assignee, and again from the inserts' unique checks).
+const (
+	projectKeyHeldText  = "a project with this key already exists"
+	rankSettingHeldText = "a delivery-rank setting is already stored for this key, which no project held"
+)
+
 // createProjectFrom creates the project input names, the work POST /api/v1/projects and POST
 // /api/v2/projects both do once each has read its body. It returns the project as created and
 // true, and each route writes its own answer of it; where the create fails it has written the
@@ -190,16 +198,36 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
+	// A person's member kind is an administrator's to read (GET /members), so a create that writes
+	// nothing tells no caller what kind of member its default assignee is; who has signed in is no
+	// secret (GET /api/v1/users lists them). A taken key is answered 409 before the default is read,
+	// whoever it names, so the 409 is the same for a full member, a restricted one and a login nobody
+	// has signed in with. On a free key, the last two get one 400 below, with one message that names
+	// nobody; only a full member's create goes on and writes the project. A key taken between this
+	// read and the inserts is still 409, from their unique checks.
+	var projectHeld, settingHeld bool
+	if err := tx.QueryRow(r.Context(), `
+		select exists(select 1 from projects where key = $1),
+			exists(select 1 from `+deliveryrank.SettingTable+` where project_key = $1)
+	`, input.Key).Scan(&projectHeld, &settingHeld); err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
+	switch {
+	case projectHeld:
+		writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
+		return createdProject{}, false
+	case settingHeld:
+		writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
+		return createdProject{}, false
+	}
 	// The default assignee becomes the project's owner (the insert trigger
 	// projects_owner_from_default), so whichever step named it, it is held to the rule every write
 	// that names an owner holds: a full member who has signed in (access.OwnerAllowed). A typo never
 	// becomes a stored default, nor does the owner a broker-issued token names, which the broker
 	// decides rather than the people table. OwnerAllowed reads their people row for share until the
 	// create commits, so a change of their kind to restricted waits for the create and then reads the
-	// project they own (access.SetMemberKind). A login nobody has signed in with and a restricted
-	// member's get one code and one message, which names nobody: two answers would tell any caller
-	// who may create a project the member kind of an email, which only an administrator reads (GET
-	// /members).
+	// project they own (access.SetMemberKind).
 	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
 		writeError(w, r, apicode.AssigneeNotAllowed,
@@ -218,7 +246,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
 		&created.DefaultAssignee, &created.CreatedAt); err != nil {
 		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
+			writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
 			return createdProject{}, false
 		}
 		s.writeHandlerError(w, r, err)
@@ -234,7 +262,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
 		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
 		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+			writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
 			return createdProject{}, false
 		}
 		s.writeHandlerError(w, r, err)
