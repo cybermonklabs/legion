@@ -2094,9 +2094,12 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		chB := run("B", regB, holderB, "host-b", roleClaimSecondInstance)
 
 		// The loser of the CAS at seeded.Revision reads the winner's claim again and waits because
-		// the shared clock is still at e1; advance once polling proves the loser is waiting.
+		// the shared clock is still at e1. The clock moves once it has been read 8 times past the
+		// barrier; armWait counts every read of the one clock both registries share, stamps
+		// included, so this row does not show that the loser waited: the row of a claim over a
+		// record whose epoch is ahead of the clock does.
 		waiting := testwait.Receive(t, "both claims arriving at the barrier", armed)
-		testwait.Receive(t, "second claim waiting for clock past winner's epoch", waiting)
+		testwait.Receive(t, "eight reads of the shared clock past the barrier", waiting)
 		t2 := t1.Add(100 * time.Microsecond)
 		clk.Set(t2)
 		e2 := uint64(t2.UnixMicro())
