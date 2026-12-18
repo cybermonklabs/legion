@@ -349,6 +349,72 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 	}
 }
 
+// The condition's candidates, the read's cost gate (searchBM25ConditionCandidates), count the rows
+// of every project that hold the condition's words, those the reader may not read among them, as
+// the keyword statistics do (INFRA-6722 spec v17's R5, widened by Sami's answer at 2026-12-18
+// 01:16Z, dispatch://INFRA-6722/ask/b88a37ab-4cc0-4f05-a937-d5e6aed5e068), and nothing of them
+// reaches the answer: each kind reads its own rows from them with every test its ordered scan
+// makes, the owner's among them. Two comments of OPEN, which bob reads, and one of VAULT, which he
+// does not, meet the phrase, three candidates. Read as bob at a candidate limit of 3, the gate
+// passes and the comments answer their condition-first rows; at a limit of 2 it fails, which only
+// VAULT's comment can make it do, since bob reads two, and the comments' ordered scan answers. Neither
+// read answers VAULT's comment.
+//
+// Controls: the read at the limit of 3, whose gate passes, fails the check of the ordered scan the
+// limit of 2 makes; and the read at the limit of 3 without its owner filter
+// (bm25ReadWithoutOwnerFilter) answers VAULT's comment, so the owner filter is what holds it out.
+func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	ctx := context.Background()
+	open := []string{
+		searchComment(t, f.handler, "OPEN-1", "alice", conditionMatch(1)),
+		searchComment(t, f.handler, "OPEN-1", "alice", conditionMatch(2)),
+	}
+	vault := searchComment(t, f.handler, "VAULT-1", "alice", conditionMatch(3))
+	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatalf("resolve bob: %v", err)
+	}
+	parameters := searchParameters{text: conditionPhrase, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	kinds := parameters.kinds.candidateKinds()
+	readAt := func(limit int) string {
+		read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff, limit)
+		return read
+	}
+	explain := func(read string) json.RawMessage {
+		return explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
+	}
+	body := func(read string) []string {
+		return bm25BodyList(bm25ReadAnswerOf(t, ctx, f.database, read, searchBM25Narrow, parameters))
+	}
+
+	passes, fails := explain(readAt(3)), explain(readAt(2))
+	requireConditionFirstBodies(t, "bob's read at a candidate limit of 3", passes, kinds)
+	requireOrderedBody(t, "bob's read at a candidate limit of 2", fails, "comment")
+	if got := bm25ConditionCandidatesRead(t, fails); got != 3 {
+		t.Errorf("bob's read at a candidate limit of 2 read %v candidates, want three, VAULT's comment among them", got)
+	}
+	for limit, answered := range map[int][]string{3: body(readAt(3)), 2: body(readAt(2))} {
+		for _, id := range open {
+			if !slices.Contains(answered, "comment "+id) {
+				t.Errorf("bob's read at a candidate limit of %d answers %v, want OPEN's comment %s", limit, answered, id)
+			}
+		}
+		if slices.Contains(answered, "comment "+vault) {
+			t.Errorf("bob's read at a candidate limit of %d answers VAULT's comment %s, which he may not read", limit, vault)
+		}
+	}
+
+	explaintest.RequireControlFails(t, "bob's read at a candidate limit of 3", "the control",
+		"a read whose gate the unreadable candidate failed from one whose gate passed",
+		passes, func(tb testing.TB) { requireOrderedBody(tb, "the control", passes, "comment") })
+	if answered := body(bm25ReadWithoutOwnerFilter(t, readAt(3))); !slices.Contains(answered, "comment "+vault) {
+		t.Errorf("the read at a candidate limit of 3 without its owner filter answers %v, want VAULT's comment %s, so the owner filter is what holds it out",
+			answered, vault)
+	}
+}
+
 // bm25SearchItemsRead is what requireTheReadsBefore compares of one read of a relation in a plan
 // of a bm25 read: the node, its relation and index, the condition and ordering it reads the index
 // by, with each alias's number removed (planAliasNumber), the node it runs directly under, and, in

@@ -479,16 +479,17 @@ const searchBM25RescoreDepth = 20
 
 // searchBM25ConditionCutoff is the most rows of a kind a query's condition may meet for the read to
 // answer those rows in place of the kind's ordered scan (searchBM25ConditionFirst): at most that
-// many, and the read scores each from its text; more, and the ordered scan answers, as before. On
-// production on 2026-12-17, over the 94 operator queries real callers wrote from 14:00 to 15:00Z
+// many, and the read scores each from its text; more, and the ordered scan answers, as before. It
+// was chosen from per-query times of two reads measured apart on production on 2026-12-17, over the
+// 94 operator queries real callers wrote from 14:00 to 15:00Z
 // (dispatch://INFRA-8556/artifact/infra8556-cond-part1-production-txt, the first of six parts;
-// second runs), the read with this cut-off took a median of 0.24 s and a 90th percentile of 1.51 s,
-// and 2 of the 94 reads took over 3 s, where the ordered scans took 1.28 s and 5.74 s, and 27 took
-// over 3 s; cut-offs from 100 to 200 answered the same, 60 a 90th percentile of 1.75 s, and reading
-// every match whatever its count took a median of 75 s for the four queries a kind of which 1,000
-// rows or more met. It is contracts.SearchKindDepth, the most rows a kind's ordered scan answers, so
-// a kind whose matches are within it answers the rows its ordered scan answers once it has read
-// them all.
+// second runs): each query taken at the ordered scans' time past a cut-off and at an unlimited
+// condition-first read's below it, cut-offs from 100 to 200 gave the same projection, 60 a worse
+// 90th percentile, and reading every match whatever its count took a median of 75 s for the four
+// queries a kind of which 1,000 rows or more met. The read as it ships is measured at
+// searchBM25ConditionCandidateLimit. It is contracts.SearchKindDepth, the most rows a kind's
+// ordered scan answers, so a kind whose matches are within it answers the rows its ordered scan
+// answers once it has read them all.
 const searchBM25ConditionCutoff = contracts.SearchKindDepth
 
 // searchBM25ConditionCandidateLimit is the most rows a query's condition's words may meet for the
@@ -612,9 +613,16 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
-// past limit however many rows hold the words. A condition that negates (`!`) has no such bound,
-// since its words need not be in a row it meets, so it reads nothing here and its kinds read their
-// ordered scans.
+// past limit however many rows hold the words: on production after the 2026-12-18 repack the gate
+// alone took 4.9 ms at the median, 37.8 ms at the 90th percentile and 105 ms at most over the 94
+// operator queries (dispatch://INFRA-8556/artifact/infra8556-condreal2-part1-production-txt and its
+// seven siblings). A condition that negates (`!`) has no such bound, since its words need not be in
+// a row it meets, so it reads nothing here and its kinds read their ordered scans.
+//
+// The candidates are of every project and reader, so the gate counts rows its reader may not read,
+// as INFRA-6722 spec v17's R5 lets the keyword statistics do; they feed the gate and never the
+// answer, since each kind reads its own rows from them with the label, the owner and every other
+// test its ordered scan makes (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 //
 // The scan of the words is a CTE of its own, condition_words, and the limit is outside it. Postgres
 // plans a CTE for every row it can return and runs it only as far as its reader reads, so the scan
