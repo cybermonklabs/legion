@@ -50,8 +50,10 @@ const tables = [
   "deploys",
   "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
+  // foreign key into issues); branch_commits and ci_merged_head_runs carry none, so they are
+  // named here.
   "branch_commits",
+  "ci_merged_head_runs",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -244,11 +246,14 @@ const tables = [
   "merge_window_queues",
   "merge_window_repositories",
   "merge_window_verdicts",
-  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
-  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
-  // delivery of the same key a repeat, or a run of the same id one already called.
+  // The merge-group cancel's calls, events and recorded runs (migrations
+  // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
+  // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
+  // the same key a repeat, a run of the same id one already called, or a run of the same id one
+  // already recorded.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  "merge_group_cancel_runs",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -445,7 +450,6 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
-  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,

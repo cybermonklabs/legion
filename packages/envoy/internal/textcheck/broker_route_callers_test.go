@@ -35,7 +35,7 @@ const brokerRoutesTable = "../cipher/api/routes_table.go"
 // the broker checks against an issuer's key set: a row whose handler is a call of one of them,
 // bare or inside bounded(bound, h), is a route of the class. introspectorAuth is of accountAuth's
 // class (authAccount), handing its handler the caller's account in place of its name.
-var keySetRouteWrappers = []string{"accountAuth", "introspectorAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+var keySetRouteWrappers = []string{"accountAuth", "accountScopedAuth", "introspectorAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
 
 // otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
 // the broker checks against a key set: public takes no credential, launcherAuth and
@@ -147,6 +147,11 @@ var routeCallers = []callerRow{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client.go"},
 		tests: []namedTest{goTest("packages/envoy/internal/dispatch/cipher", "TestABrokerAnswerKeepsItsRetryAfter")},
 		why:   "client: Dispatch's broker client, which relays a person's pages and decisions",
+	},
+	{
+		files: []string{"packages/envoy/cipherappops/cipherappops.go"},
+		tests: []namedTest{goTest("packages/envoy/cipherappops", "TestABrokerOutageKeepsItsRetryAfter")},
+		why:   "client: the GitHub App operations Dispatch and the daemons ask the broker to make (Path)",
 	},
 	{
 		files: []string{"packages/envoy/cmd/listener/edge_repositories.go"},
