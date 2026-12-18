@@ -16,7 +16,9 @@
         "cancelled_three_times",
         "conflict",
         "stale_stack",
-        "failed_alone"
+        "not_ready",
+        "failed_alone",
+        "layer_below_left"
       ],
       "type": "string"
     },

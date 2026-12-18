@@ -10,8 +10,12 @@ body: |-
   (`mergewindow.Trunks`), so a pull request whose trunk is another branch is not the bot's and has
   no row in the group record. A red staging of one member, or of one stack's unit, on readable
   failed-target evidence that is not complete and naming no member alone, now ends `leaves`: every
-  member leaves with the new departure reason `failed_alone` and the failed tests, and its head
-  stays out of later groups until it changes (migration `20261217234431`, a partial index).
+  member leaves with the new departure reason `failed_alone` and the failed tests, and the unit
+  stays out of later groups until a head of one of its layers changes (migration
+  `20261217234431`, a partial index). A layer whose layer below leaves a staging, for any reason,
+  now leaves with it as `layer_below_left`, naming that layer, and its issue is told; that
+  departure keeps no head out of a later group. Stage, drain and land now require N at most 43,
+  so a unit's room of N plus half of N stays within the staging worker's 64 members.
 time: 2026-12-18T00:11:54Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr10254

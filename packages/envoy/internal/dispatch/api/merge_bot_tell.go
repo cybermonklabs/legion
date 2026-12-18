@@ -162,6 +162,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "it was not ready when the merge bot read it again"
 	case mergebot.LeftFailedAlone:
 		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
+	case mergebot.LeftLayerBelow:
+		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -191,7 +193,9 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftNotReady:
 		body += mergeBotTellRunLine(left) + "Not ready:\n"
 	case mergebot.LeftFailedAlone:
-		body += mergeBotTellRunLine(left) + "Failed tests:\n"
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+	case mergebot.LeftLayerBelow:
+		body += mergeBotTellRunLine(left) + "Layer below:\n"
 	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}

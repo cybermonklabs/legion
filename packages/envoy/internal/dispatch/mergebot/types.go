@@ -273,8 +273,12 @@ const (
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
 	// unit, whose run failed on readable evidence that is not complete and names no member alone:
 	// such a group cannot split, so the failure is its own. The departure's Test names the failed
-	// tests, and later groups leave its head out until it changes.
+	// tests, and later groups leave the unit out while each of its layers keeps its departed head.
 	LeftFailedAlone = "failed_alone"
+	// LeftLayerBelow is a layer of a stack whose layer below left its staging, for any reason: a
+	// layer cannot stay in a group without the layer it stands on. The departure's Test names
+	// that layer as "#<number>". It holds no head out of a later group.
+	LeftLayerBelow = "layer_below_left"
 )
 
 // Reasons for a staging push.

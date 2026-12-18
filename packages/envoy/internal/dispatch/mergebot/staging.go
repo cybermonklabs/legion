@@ -563,9 +563,29 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 	return left
 }
 
-// endStaging ends s, expected at push n and run, with verdict, its departures and its halves.
+// endStaging ends s, expected at push n and run, with verdict, its departures and its halves. The
+// departures take each layer above a departed one with them (withLayersAbove).
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
+}
+
+// withLayersAbove is left with a departure for each member of s whose layer below departs and
+// that does not depart itself, on up the stack: a layer cannot stay in a group without the layer
+// it stands on, and its issue is told why. Members are in group order, each unit bottom first, so
+// one pass reaches every layer above. Each such departure names its layer below as "#<number>"
+// (LeftLayerBelow) and keeps no head out of a later group.
+func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
+	departed := make(map[int]bool, len(left))
+	for _, l := range left {
+		departed[l.Number] = true
+	}
+	for _, m := range s.Members {
+		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
+			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			departed[m.Number] = true
+		}
+	}
+	return left
 }
 
 // endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The

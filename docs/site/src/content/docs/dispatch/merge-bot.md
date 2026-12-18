@@ -46,7 +46,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   drained when the three in-flight reads below show nothing unfinished.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
-  at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
+  at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
+  worker's 64 members. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes ready units in delivery-rank order, and N is the only cap. A unit is one pull
   request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
@@ -336,11 +337,17 @@ write requests a fresh state read instead of ending the old snapshot stalled.
 When a `splits` cause leaves only one unit, a group of one member or of one stack's unit, that
 unit cannot be divided. On readable failed-target evidence that is not complete, with no member
 named alone, the failure is the unit's own: every member leaves as `failed_alone` with the failed
-tests, and its unchanged head stays excluded. Otherwise, on an unknown cause or on complete
+tests, and the unit stays excluded while every one of its layers keeps its departed head; a new
+head on any layer brings the whole unit back. Otherwise, on an unknown cause or on complete
 evidence that several members reach, it ends `unknown` without naming a member or writing a
 failure exclusion. A uniquely attributed failure takes the ordinary `leaves` path instead: a named
 layer leaves, the layers above it wait for it in the next group, and the layers below it run once
 more.
+
+A layer cannot stay in a staging without the layer below it. Whenever a member leaves a staging,
+for any reason, each layer above it leaves too, as `layer_below_left` with that layer's number as
+its test (`#<number>`), and its issue is told. That departure keeps no head out of a later group:
+the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // xTest is a failed test whose inputs only #2's change reaches among the staging rig's members
@@ -38,33 +39,42 @@ func stack(numbers ...int) []mergebot.Member {
 	return members
 }
 
+// stagingDeparture is one departure of a staging as a case expects it: its number, reason and
+// test, and whether later groups leave its head out.
+type stagingDeparture struct {
+	number       int
+	reason, test string
+	excluded     bool
+}
+
+// requireDepartures fails t unless the rig's first staging ended with verdict and its departures,
+// in number order, are want.
+func requireDepartures(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, want ...stagingDeparture) {
+	t.Helper()
+	s := r.first(t)
+	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, s.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []stagingDeparture
+	for _, l := range recoveryLeft(t, r) {
+		got = append(got, stagingDeparture{l.Number, l.Reason, l.Test, slices.Contains(excluded[l.Number], l.Head)})
+	}
+	if s.Verdict != verdict || !slices.Equal(got, want) {
+		t.Fatalf("the staging ended %q with departures %+v, want %q with %+v; %s", s.Verdict, got, verdict, want, r.logs.String())
+	}
+}
+
 // requireLeft fails t unless the rig's first staging ended with verdict and its departures are
 // numbers, in number order, each with reason and test, and each departed head is excluded from
 // later groups.
 func requireLeft(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, reason, test string, numbers ...int) {
 	t.Helper()
-	s := r.first(t)
-	left := recoveryLeft(t, r)
-	var got []int
-	for _, l := range left {
-		got = append(got, l.Number)
-		if l.Reason != reason || l.Test != test {
-			t.Fatalf("#%d left for %q naming %q, want %q naming %q", l.Number, l.Reason, l.Test, reason, test)
-		}
-	}
-	if s.Verdict != verdict || !slices.Equal(got, numbers) {
-		t.Fatalf("the staging ended %q with %v leaving, want %q with %v leaving; %s", s.Verdict, got, verdict, numbers, r.logs.String())
-	}
-	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, s.Members)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var want []stagingDeparture
 	for _, n := range numbers {
-		m := s.Members[slices.IndexFunc(s.Members, func(m mergebot.Member) bool { return m.Number == n })]
-		if !slices.Contains(excluded[n], m.Head) {
-			t.Fatalf("#%d at %s left but later groups may take it again: %v", n, m.Head, excluded)
-		}
+		want = append(want, stagingDeparture{n, reason, test, true})
 	}
+	requireDepartures(t, r, verdict, want...)
 }
 
 // A group of one member cannot split. On readable evidence that is not complete, with no member
@@ -99,20 +109,47 @@ func TestMergeBotRedGroupAOneUnitGroupOnIncompleteEvidenceLeavesWhole(t *testing
 }
 
 // In a group of one stack's unit, a layer the failed test names alone leaves first, even on
-// evidence that is not complete: the named middle layer leaves with the layers above it, and the
-// layers below it run once more. A bot that removes the whole unit, or keeps a layer above the
-// named one, fails.
+// evidence that is not complete: the named middle layer leaves for its own failure, the layer
+// above it leaves with it, told that its layer below left and with its head not excluded, and
+// the layer below runs once more. A bot that removes the whole unit, keeps a layer above the
+// named one, or leaves it with no departure, fails.
 func TestMergeBotStackANamedMiddleLayerOfOneUnitLeavesWithTheLayersAboveIt(t *testing.T) {
 	t.Parallel()
+	namedMiddleLayerLeavesFirst(t)
+}
+
+// c-red's run selects this name for the same case: a named layer leaves before the whole unit.
+func TestMergeBotRedGroupANamedMiddleLayerOfOneUnitLeavesFirst(t *testing.T) {
+	t.Parallel()
+	namedMiddleLayerLeavesFirst(t)
+}
+
+func namedMiddleLayerLeavesFirst(t *testing.T) {
+	t.Helper()
 	r := redGroupRig(t, stack(1, 2, 3), false, xTest)
 	r.step(t)
-	requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, "//pkg:x_test", 2)
+	requireDepartures(t, r, mergebot.StagingLeaves,
+		stagingDeparture{2, mergebot.LeftOwnFailure, "//pkg:x_test", true}, stagingDeparture{3, mergebot.LeftLayerBelow, "#2", false})
 	r.g.jobs[200] = greenStagingJobs()
 	r.step(t)
 	all := r.all(t)
 	if len(all) != 2 || !slices.Equal(stagedNumbers(all[1]), []int{1}) {
 		t.Fatalf("the stagings are %+v; want the layer below #2 to run once more alone", all)
 	}
+}
+
+// A layer whose layer below leaves a staging for a conflict leaves with it, told so, with its head
+// not excluded; the layer below the conflict stays out of the departures. A bot that drops the
+// layer above without a departure fails.
+func TestMergeBotStackALayerAboveAConflictLeavesWithIt(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members = stack(1, 2, 3)
+	r.recordGroup(t)
+	r.builder.conflict = &conflicts.StageConflict{Number: 2, Files: []string{"pkg/x.go"}}
+	r.step(t)
+	requireDepartures(t, r, mergebot.StagingConflict,
+		stagingDeparture{2, mergebot.LeftConflict, "pkg/x.go", true}, stagingDeparture{3, mergebot.LeftLayerBelow, "#2", false})
 }
 
 // stagedNumbers is the numbers of s's members, in order.
@@ -130,6 +167,17 @@ func stagedNumbers(s mergebot.Staging) []int {
 // own failure and is not held. A bot that holds a member its run names fails.
 func TestMergeBotRedGroupAnUnknownCauseHoldsAOneMemberGroupAfterItsRunAloneOnMain(t *testing.T) {
 	t.Parallel()
+	unknownCauseHoldsAfterARunAloneOnMain(t)
+}
+
+// c-stack's run selects this name for the same case, with its one-unit group.
+func TestMergeBotStackAnUnknownCauseHoldsAOneUnitGroupAfterItsRunAloneOnMain(t *testing.T) {
+	t.Parallel()
+	unknownCauseHoldsAfterARunAloneOnMain(t)
+}
+
+func unknownCauseHoldsAfterARunAloneOnMain(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name    string
 		members []mergebot.Member
