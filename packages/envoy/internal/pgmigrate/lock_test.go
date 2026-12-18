@@ -3130,20 +3130,62 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	}
 }
 
+// handedConnections opens one connection for each of configs before a watch starts and returns a
+// dial that hands them out in that order, so a reading's bound on the wall clock
+// (deadlineCancelTimeout) covers only its query on the loopback and no connect of a loaded machine.
+// A dial whose context has already ended fails at once and hands out nothing, as a connect would:
+// a pre-cut tick taken after the fake has passed the cut dials under that ended bound, and the
+// connection stays for the cutting reading. A dial past the last connection fails, naming that.
+// The watch closes each connection it is handed; the rest are closed when t ends.
+func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnConfig) func(context.Context) (*pgx.Conn, func(), error) {
+	t.Helper()
+	conns := make(chan *pgx.Conn, len(configs))
+	for _, config := range configs {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a connection for the watch: %v", err)
+		}
+		conns <- conn
+	}
+	t.Cleanup(func() {
+		for {
+			select {
+			case conn := <-conns:
+				_ = conn.Close(context.Background())
+			default:
+				return
+			}
+		}
+	})
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		select {
+		case conn := <-conns:
+			return conn, nil, nil
+		default:
+			return nil, nil, errors.New("the watch dialed for a connection past the ones the test opened")
+		}
+	}
+}
+
 // A stop ends a cutting reading taken after a reading's row has said the backend was signalled,
 // rather than wait that reading's own bound (deadlineCancelTimeout) out. The reading that signals
 // runs detached from the stop, so a stop that follows a fast cancel keeps the Scan that says the
 // backend was signalled (TestAStopDuringACuttingReadingKeepsItsCancel). After it, the watch reads
 // the wait again every deadlineInterval until the runner's statement returns, and one such reading
 // in flight at the stop held watchExec up to deadlineCancelTimeout past what deadlineCleanup
-// counts. Here the stop begins as the second cutting reading starts, the earliest a stop can land
-// on a reading in flight, and the forwarder swallows that reading's answer, so only the stop can
-// end it. The reading must end on the stop's cancel (context.Canceled), and the watch must record
-// no error for it. Nothing here reads the wall clock: the stop comes from the reading itself.
+// counts. Here the stop begins as pgx starts the second cutting reading, before it writes the
+// query: on the watch's own context the reading then sends nothing and ends on the stop's cancel
+// (context.Canceled), and the watch must record no error for it. The forwarder holds Postgres's
+// answers from then on, so a reading run detached, as the control runs it, waits its own bound out.
+// The watch's connection is opened before the watch starts (handedConnections), so the bound on
+// the first cutting reading covers its query alone, and the stop comes from the reading itself.
 //
 // Control: run every cutting reading detached from the stop, as the one that signals is, and the
-// second reading ends at its own bound instead, a second later ("timeout: context deadline
-// exceeded"), whatever the watch then does with its error.
+// second reading is sent, its answer is held, and it ends at its own bound a second later
+// ("timeout: context deadline exceeded"), whatever the watch then does with its error.
 func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -3206,10 +3248,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 			}
 		},
 	}
-	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
-		conn, err := pgx.ConnectConfig(ctx, config)
-		return conn, nil, err
-	}
+	dial := handedConnections(t, ctx, config)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
@@ -3287,10 +3326,10 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 		return waiting, waiting
 	})
 
-	// The first dial goes through the forwarder, which stops passing anything as pgx traces the
-	// first cutting reading, before it writes a byte of it, so that query never reaches Postgres.
-	// Every later dial goes straight to Postgres. The stop begins as pgx traces the second cutting
-	// reading.
+	// The first connection the watch is handed goes through the forwarder, which stops passing
+	// anything as pgx traces the first cutting reading, before it writes a byte of it, so that query
+	// never reaches Postgres. The second goes straight to Postgres. The stop begins as pgx traces the
+	// second cutting reading. Both are opened before the watch starts (handedConnections).
 	forwarder := startForwarder(t, url)
 	direct, err := pgx.ParseConfig(url)
 	if err != nil {
@@ -3326,15 +3365,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	throughForwarder := direct.Copy()
 	throughForwarder.Host, throughForwarder.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
 	throughForwarder.TLSConfig, throughForwarder.Fallbacks = nil, nil
-	var dials atomic.Int32
-	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
-		config := direct
-		if dials.Add(1) == 1 {
-			config = throughForwarder
-		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		return conn, nil, err
-	}
+	dial := handedConnections(t, ctx, throughForwarder, direct)
 	// An interval past the cut, so no reading before the cut names the wait first.
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
