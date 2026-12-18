@@ -1,0 +1,520 @@
+import Cores.Workflow.Progress
+import Cores.Workflow.C5Frames
+import Cores.Workflow.Rows.InputsOf
+
+/-!
+# The close of a fact leaves a next move for each open task: the reading of the result (INFRA-6532)
+
+`CloseProgress` (`ProgressWhole.lean`) asks, after the close of a fact (`closeFact`: `Settle`, then `AgentAvailable` at
+the issue's generation), a next move (`NextMove`, M1-M8) for every open task of an issue that wants agents, where the
+result keeps the invariant (`Inv`). This file reads that result: from its invariant and what the close leaves of the
+attesting tasks (`AttestSettled`), every open task has a next move (`progressing_of_settled`).
+
+* A task that waits for nothing (`idle_next`): its history (`IdleCarried`) is an owed start (M1), an open run whose
+  report is owed (M3) or taken (M7 at a review or an implementation, M8 at a merge whose pull request is open), an
+  acceptance (M7), a merge into another issue's branch (M7), or a merge to main whose close the set holds (M7). A merge
+  whose report was taken while the issue's own pull request is closed or missing has no move: the finding
+  `MergeAtClosedPull`, excluded by `NoMergeAtClosedPull`.
+* A task that waits for its agent (`held_next`): its held start (M2); each occupant that holds the agent names a task
+  that waits for nothing or for a join (`Occupants`), and each earlier held start of the agent is the core's
+  (`Contract`'s episodes), so it is its own task's held start, read by induction on the queue's index.
+* A task that waits for a join: M5.
+* A task that passed or waits for its attestation (`attest_next`): its read is due (M4), or it waits for another open
+  task (M6) that is not attesting, or that is lower in the plan: a need or an implementation input (a rank the needs
+  lower, `NeedsAcyclic`), or any task the merge's gate waits for (the one merge, `OneMerge`, is needed by no task).
+  `AttestSettled` is what the close leaves of each attesting task; `ProgressCloseSettle.lean` reads it from the copy.
+-/
+
+namespace Workflow
+namespace Progress
+namespace Close
+
+open Workflow.C5Frames (eq_of_ids_nodup)
+
+/-! ## The exclusions this part names -/
+
+/-- **Finding (the merge at rest on a closed pull request).** The task stands idle at its merge, the merger's report
+of its run is taken (`ReportTaken`), and the issue's own pull request is neither open nor merged: closed, or missing.
+`report` takes a merger's completion at the merge and moves nothing (`Step.lean:663-680` has no branch for `Merging`),
+the settle and `agentAvailable` do not move a task idle at its merge, and no case of `NextMove` reads that
+configuration: M8 needs the pull request open, M7's `mergedIntoIssueBase` needs it merged into another issue's branch.
+`ProgressCloseCx.lean` builds the state and the fact. -/
+def MergeAtClosedPull (s : State) (t : Task) : Prop :=
+  Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ s.pullRequest.state ≠ PullRequestOpen ∧
+    s.pullRequest.state ≠ PullRequestMerged
+
+/-- The exclusion of the finding `MergeAtClosedPull`. -/
+def NoMergeAtClosedPull (s : State) : Prop := ∀ t ∈ s.tasks, ¬ MergeAtClosedPull s t
+
+/-- An open task that passed or waits for its attestation. -/
+def OpenAttesting (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t = false ∧ Attesting t
+
+/-- The row of the step the task stands at, as the settle of the attestations reads it (`Step.lean:469`). -/
+def rowHere (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
+
+/-- The work of the step the task waits at does not stand: its row is not completed and holds no reviewer's own
+approval (`Step.lean:470-473`). -/
+def WorkUnstood (s : State) (t : Task) : Prop :=
+  (rowHere s t).completed = 0 ∧ ((rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
+
+/-- The merge's gate, read on `s` (`mergeAttested`, `Attest.lean:791-799`, after its finish): every other task is done
+or stands as on main, and the task's own pull request merged to main or its attestation is complete. -/
+def GateOpens (s : State) (t : Task) : Prop :=
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧
+    (onMainByOwnPullRequest t = true ∨
+      (passedHeadCurrent t = true ∧ inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧
+        taskAttested s t.id = true ∧ attesterCovered s t = true ∧ containsAttestationHeads s t = true))
+
+/-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
+id needs only its head (`attesterCovered`, `Attest.lean:635-636`). -/
+def InputsHeaded (s : State) (t : Task) : Prop :=
+  ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
+    (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
+
+/-- **Finding (a pull request that moved after the pass).** An open task that passed or waits at the merge's gate, whose
+own head's read stands (`ownHeadCovered`), while its own pull request stands at another head than the one it joined:
+`passedHeadCurrent` is false, so `finishAttested` never makes it done and the gate never opens on it, and `returnLacking`
+returns it only where the read lacks an input or no read can be asked (`readLacksInput`, `unreadable`, both false
+here). No case of `NextMove` reads it. -/
+def PullMovedAfterPass (s : State) : Prop :=
+  ∃ t, OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧ t.pullHead ≠ t.joinedHead
+
+/-- **Finding (an attester finished before its input passed again).** An open attesting task's attestation reaches
+(`AttestReach`) an attester that is finished (done, verifying, or standing as on main) and does not cover its inputs at
+their passed heads: `taskAttested` stays false, so the task is never made done, and no step moves the finished
+attester (the settle rejoins a passed or idle attester only, `Step.lean:461-465`). `WaitsFor.attester` needs the
+attester open, so no case of `NextMove` reads it. -/
+def FinishedAttesterUncovered (s : State) : Prop :=
+  ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
+    AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true
+
+/-- **Finding (an attestation that went stale).** An open attesting task whose own attestation does not cover the
+inputs it reads, though each of them passed at a recorded head (`InputsHeaded`): its evidence is of another head, of
+another verdict, or missing. No pass of the settle runs its attesting step again: the finish and the gate wait for its
+coverage, `returnLacking` reads only its own head's read. An instance is the merge task at its gate whose review read
+an input that passed again since, while the merge task's join already reads the input's new head: the gate waits for
+that input to be done, and the input's finish waits for the merge task's coverage (`ProgressCloseCx.lean`,
+`cx_ownAttestationStale_gate`; where the join still reads the old head, the settle rejoins the merge task,
+`gate_stale_control`). -/
+def OwnAttestationStale (s : State) : Prop :=
+  ∃ t, OpenAttesting s t ∧ attesterCovered s t = false ∧ InputsHeaded s t
+
+/-- **Finding (a finish the settle owes).** An open passed task meets every condition of `finishAttested` on the state
+the close leaves. The settle finishes first (`settleAttestations` calls `finishAttested` before its moves,
+`Step.lean:454`), so a condition that comes true during the settle's later passes leaves the task passed, with no next
+move until another fact settles. -/
+def FinishOwed (s : State) : Prop :=
+  ∃ t ∈ s.tasks, t.state = TaskPassed ∧ Finished t = false ∧ inputsDone s.tasks t = true ∧
+    joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧ attesterCovered s t = true ∧
+    containsAttestationHeads s t = true ∧ passedHeadCurrent t = true
+
+/-- **Finding (a stale join the settle does not rejoin).** An open passed task that implements nothing, whose join is
+ready and no longer current. The settle of the attestations rejoins it only where its join reads ready on the tasks the
+finish left (`settled`, `Step.lean:455-465`); a need that passed later in the same settle leaves it passed, and
+`returnLacking` rejoins such a task only where it cannot be read (`rejoinsUnread`). -/
+def StaleJoinUnrejoined (s : State) : Prop :=
+  ∃ t ∈ s.tasks, t.state = TaskPassed ∧ Finished t = false ∧ implements t = false ∧
+    (joinInputs s.tasks t).2 = true ∧ joinedCurrent s.tasks t = false
+
+/-- **Finding (a join that lacks an attestation's head, on a task that implements nothing).** An open attesting task
+that implements nothing, whose joined head does not hold the head an input was attested at (`containsAttestationHeads`
+false): the finish and the gate wait for it, and only a task that implements is returned for it (`readLacksInput`). -/
+def MissingAttestationHead (s : State) : Prop :=
+  ∃ t, OpenAttesting s t ∧ implements t = false ∧ containsAttestationHeads s t = false
+
+/-- **Finding (a wait for attestation at a step whose work does not stand).** An open task waits for its attestation
+at a step whose row is not completed and holds no reviewer's own approval (`WorkUnstood`): the settle skips it
+(`Step.lean:470-473`) and no case of `NextMove` reads it but through its inputs. -/
+def WorkNotStanding (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ WorkUnstood s t
+
+/-- **Finding (an approval that is not at the head).** An open task waits for its attestation at a review step, its own
+pull request did not merge to main, and its row holds no approval at its pull request's head: the settle skips it
+(`Step.lean:479-481`), and no step asks a review of the new head (the review step does not run while the task waits).
+An instance is the merge task at its gate whose pull request moved after its review approved it. -/
+def ApprovalNotAtHead (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ phaseAt t = Reviewing ∧
+    onMainByOwnPullRequest t = false ∧
+    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)
+
+/-- **Finding (a release the settle owes).** An open task waits for its attestation while the settle of the
+attestations, read on the state the close leaves, would rejoin it or move it on: its join is ready, its work stands, and
+it is rejoined (it implements nothing, its pull request did not merge to main, its row failed or its join is stale) or
+moves on (no review approval missing at its head, and it does not merge or its gate opens). The pass reads readiness
+on the tasks the finish left (`settled`, `Step.lean:458`), so a need that passed later in the same settle leaves it
+waiting. -/
+def AttestationReleasable (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
+    ((implements t = false ∧ onMainByOwnPullRequest t = false ∧
+        ((rowHere s t).verdict = VerdictFail ∨ (rowHere s t).decision.state = DecisionChangesRequested ∨
+          joinedCurrent s.tasks t = false)) ∨
+      (¬ (phaseAt t = Reviewing ∧ onMainByOwnPullRequest t = false ∧
+          ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)) ∧
+        (merges t = false ∨ GateOpens s t)))
+
+/-- **Finding (an unreadable merge that implements nothing).** The task that merges and implements nothing waits at the
+merge's gate, its needs are done, no read of its own head stands and its place has no run of the generation
+(`unreadable`): `returnLacking` returns such a task only where it implements, and rejoins only a passed one. -/
+def GateUnreadable (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧
+    implements t = false ∧ unreadable s t = true
+
+/-- **Finding (a pass at no head).** An open attesting task reads as passed a task that carries no passed head: a need
+or implementation input that passed, or an input of its own attestation (itself, where it implements). `passAttested`
+records the row's commit, the review's approved head, or the task's pull request head (`Attest.lean:824-834`); a step
+that passes at no commit with no pull request records "". Then `joinInputs` is never ready (`Attest.lean:116`), so the
+task's finish, its join and its gate wait forever, and a finished input with no head gives no `WaitsFor` edge.
+ProgressProof keeps it a finding (2026-12-17): a step may pass at no commit and no pull request. -/
+def HeadsRecorded (s : State) : Prop :=
+  ∀ t, OpenAttesting s t → ∀ u ∈ s.tasks,
+    (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+      (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
+
+/-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
+next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` build each). -/
+structure Excluded (s : State) : Prop where
+  mergeAtClosedPull : NoMergeAtClosedPull s
+  pullMovedAfterPass : ¬ PullMovedAfterPass s
+  finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
+  ownAttestationStale : ¬ OwnAttestationStale s
+  finishOwed : ¬ FinishOwed s
+  staleJoinUnrejoined : ¬ StaleJoinUnrejoined s
+  missingAttestationHead : ¬ MissingAttestationHead s
+  workNotStanding : ¬ WorkNotStanding s
+  approvalNotAtHead : ¬ ApprovalNotAtHead s
+  attestationReleasable : ¬ AttestationReleasable s
+  gateUnreadable : ¬ GateUnreadable s
+  headsRecorded : HeadsRecorded s
+
+/-! ## What the close leaves of the attesting tasks -/
+
+/-- `u` is lower than `t` for the merge's gate or the plan's needs: one of `t`'s needs or implementation inputs, or,
+where `t` merges, any other task. -/
+def DownEdge (s : State) (t u : Task) : Prop :=
+  u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (merges t = true ∧ u.id ≠ t.id)
+
+/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), or it waits
+(`WaitsFor`) for a task that does not attest, for one lower than it (`DownEdge`), or for an attesting task whose own
+read is due or that waits for a task that does not attest. -/
+def AttestSettled (s : State) : Prop :=
+  ∀ t ∈ s.tasks, Finished t = false → Attesting t →
+    ReadDue s t ∨ ∃ u, WaitsFor s t u ∧
+      (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧ ¬ Attesting w)
+
+/-! ## Reading the invariant -/
+
+theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t :=
+  (h.2.2.1 t ht).2 (by simp)
+
+theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
+
+theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u = false := by
+  cases h <;> assumption
+
+/-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
+waits for its agent at the wait's place. -/
+theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
+    w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
+      (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
+      (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by
+  unfold invalidAgentWait at h
+  simp only [Id.run] at h
+  split at h
+  · exact absurd h (by decide)
+  · next hg =>
+    split at h
+    · exact absurd h (by decide)
+    · next hf =>
+      split at h
+      · exact absurd h (by decide)
+      · next hw =>
+        simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hg
+        simp only [Bool.not_eq_true', Bool.not_eq_false] at hf
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
+        exact ⟨hg, hf, hw.1, hw.2⟩
+
+/-! ## A task that waits for nothing -/
+
+theorem idle_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
+    (hi : Idle t) : NextMove reaches s t := by
+  obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
+  have merged : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged → NextMove reaches s t := by
+    intro hp hmg
+    rcases hMg hi hp hmg with hb | hh
+    · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
+        (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
+    · cases hb : s.pullRequest.mergedIntoIssueBase
+      · exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hmg hb hh) (hR _ _ (NoticeOwed.closeHeld hi hp hmg hb hh))
+      · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
+          (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
+  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩
+  · exact NextMove.owed hi ho
+  · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
+    · exact NextMove.report hi ⟨r, hr, h1, h2, h3, hc⟩
+    · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
+      have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
+      have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
+      rcases hw with hp | hp | hp
+      · exact NextMove.notice _ (NoticeOwed.reviewRound hi hp hTk) (hR _ _ (NoticeOwed.reviewRound hi hp hTk))
+      · exact NextMove.notice _ (NoticeOwed.pullRequestElsewhere hi hp hTk)
+          (hR _ _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
+      · by_cases ho : s.pullRequest.state = PullRequestOpen
+        · exact NextMove.mergeQueued ⟨hi, hp, ho⟩
+        · by_cases hmg : s.pullRequest.state = PullRequestMerged
+          · exact merged hp hmg
+          · exact absurd ⟨hi, hTk, hp, ho, hmg⟩ (hC t ht)
+  · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
+  · exact merged hm hpm
+
+/-! ## A task that waits for its agent -/
+
+/-- M2, by induction on the index of the held start in the queue: an occupant that holds the agent names a task that
+waits for nothing or for a join, and an earlier held start of the agent is its own task's held start. -/
+theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) :
+    ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
+  have hN := nodup_of_inv hI
+  intro i
+  induction i using Nat.strongRecOn with
+  | _ i ih =>
+    intro t ht hs hw hh
+    refine NextMove.held i hs hw hh (fun a ha => ?_) (fun a ha u hu hua => ?_) (fun j hj u hu hju => ?_)
+    · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1 ha.2.2.1
+      exact ⟨u, hu, hid⟩
+    · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1 ha.2.2.1
+      have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
+      subst this
+      rcases hvs with hidle | ⟨hs', hw'⟩
+      · exact idle_next hI hC hR hu hidle
+      · exact NextMove.join hs' hw'
+    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
+      obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
+      have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
+        eq_of_ids_nodup hN hu hm (hju.trans hid.symm)
+      subst this
+      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
+      have hep : (s.agentWaiters.getD j default).episode ≠ 0 := by
+        refine hI.1.2.2.2.2.2.1 _ ?_
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
+        exact List.getElem_mem hjl
+      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
+
+/-! ## A task that neither passed nor waits for its attestation -/
+
+/-- An open task that does not attest has a next move without reading any attesting task: it waits for nothing, for its
+agent, or for a join. -/
+theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
+    (hF : Finished t = false) (hA : ¬ Attesting t) : NextMove reaches s t := by
+  obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
+  have hrun : t.state = TaskRunning := by
+    rcases hst with h | h | h | h
+    · exact h
+    · exact absurd (Or.inl h) hA
+    · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
+      rw [hF] at this; exact absurd this (by decide)
+    · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
+      rw [hF] at this; exact absurd this (by decide)
+  rcases hwt with h | ⟨-, h | h | h⟩
+  · exact idle_next hI hC hR ht ⟨hrun, h⟩
+  · obtain ⟨i, hi⟩ := hheld hrun h
+    exact held_next hI hC hR i t ht hrun h hi
+  · exact NextMove.join hrun h
+  · exact absurd (Or.inr ⟨hrun, h⟩) hA
+
+/-! ## The plan's needs: a rank they lower -/
+
+/-- `x` is lower than the rank `R` and is some task's need. -/
+def RankOK (tasks : List Task) (rank : String → Nat) (R : Nat) (x : String) : Prop :=
+  rank x < R ∧ ∃ w ∈ tasks, x ∈ w.needs
+
+theorem taskOf_found {tasks : List Task} {id : String} (h : (taskOf tasks id).2 = true) :
+    (taskOf tasks id).1 ∈ tasks ∧ (taskOf tasks id).1.id = id := by
+  unfold taskOf at h ⊢
+  by_cases hk : (taskIndex tasks id).2 = true
+  · simp only [hk, ↓reduceIte] at h ⊢
+    exact ⟨(C5Frames.taskIndex_found hk).2.1, (C5Frames.taskIndex_found hk).2.2⟩
+  · simp [hk] at h
+
+theorem visitInputs_rank (tasks : List Task) (rank : String → Nat) (R : Nat)
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
+    ∀ (fuel : Nat) (id : String) (acc : List String × List String), RankOK tasks rank R id →
+      (∀ x ∈ acc.2, RankOK tasks rank R x) → ∀ x ∈ (visitInputs tasks fuel id acc).2, RankOK tasks rank R x
+  | 0, _, _, _, h => h
+  | fuel + 1, id, (seen, found), hid, h => by
+    unfold visitInputs
+    by_cases hs : seen.contains id = true
+    · simp only [hs, ↓reduceIte]; exact h
+    · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+      rcases hto : taskOf tasks id with ⟨u, ok⟩
+      simp only
+      by_cases hok : ok = true
+      · have hu := taskOf_found (tasks := tasks) (id := id) (by rw [hto]; exact hok)
+        rw [hto] at hu
+        simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        split
+        · intro x hx
+          rcases List.mem_append.mp hx with hx | hx
+          · exact h x hx
+          · rw [List.mem_singleton.mp hx]; exact hid
+        · have hfold : ∀ (l : List String), (∀ n ∈ l, n ∈ u.needs) → ∀ (a : List String × List String),
+              (∀ x ∈ a.2, RankOK tasks rank R x) →
+              ∀ x ∈ (l.foldl (fun acc need => visitInputs tasks fuel need acc) a).2, RankOK tasks rank R x := by
+            intro l
+            induction l with
+            | nil => intro _ a ha; exact ha
+            | cons n l ih =>
+              intro hl a ha
+              refine ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _
+                (visitInputs_rank tasks rank R hrank fuel n a ?_ ha)
+              have hn := hl n (List.mem_cons_self ..)
+              refine ⟨?_, u, hu.1, hn⟩
+              have := hrank u hu.1 n hn
+              rw [hu.2] at this
+              exact Nat.lt_trans this hid.1
+          exact hfold u.needs (fun _ h => h) _ h
+      · simp only [Bool.not_eq_true] at hok
+        simp only [hok, Bool.not_false, ↓reduceIte]
+        exact h
+
+/-- Each implementation input of a task of the state is some task's need, of a rank below the task's. -/
+theorem implementationInputs_rank {tasks : List Task} {rank : String → Nat}
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t : Task} (ht : t ∈ tasks) :
+    ∀ x ∈ implementationInputs tasks t, RankOK tasks rank (rank t.id) x := by
+  unfold implementationInputs
+  simp only [Id.run_bind]
+  generalize hacc : (forIn t.needs (([], []) : List String × List String) fun need r =>
+    (pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need r)) : Id _)) = acc
+  have hok : ∀ x ∈ acc.2, RankOK tasks rank (rank t.id) x := by
+    rw [← hacc]
+    have key : ∀ (l : List String), (∀ n ∈ l, n ∈ t.needs) → ∀ (a : List String × List String),
+        (∀ x ∈ a.2, RankOK tasks rank (rank t.id) x) →
+        ∀ x ∈ (Id.run (forIn l a fun need r =>
+          (pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need r)) : Id _))).2,
+          RankOK tasks rank (rank t.id) x := by
+      intro l
+      induction l with
+      | nil => intro _ a ha; exact ha
+      | cons n l ih =>
+        intro hl a ha
+        rw [List.forIn_cons]
+        refine ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _
+          (visitInputs_rank tasks rank (rank t.id) hrank _ n a ?_ ha)
+        have hn := hl n (List.mem_cons_self ..)
+        exact ⟨hrank t ht n hn, t, ht, hn⟩
+    exact key t.needs (fun _ h => h) _ (fun x hx => by simp at hx)
+  have hloop : ∀ (l : List Task) (init : List String),
+      (forIn (m := Id) l init fun u r =>
+        if acc.2.contains u.id = true then pure (ForInStep.yield (r ++ [u.id])) else pure (ForInStep.yield r)) =
+        init ++ (l.filter (fun u => acc.2.contains u.id)).map (·.id) := by
+    intro l
+    induction l with
+    | nil => intro init; simp; rfl
+    | cons u l ih =>
+      intro init
+      rw [List.forIn_cons]
+      by_cases hc : acc.2.contains u.id = true
+      · have hc' : u.id ∈ acc.2 := by simpa using hc
+        simp only [hc, ↓reduceIte, pure_bind]
+        rw [ih]
+        simp [hc']
+      · have hc' : u.id ∉ acc.2 := by simpa using hc
+        simp only [hc, Bool.false_eq_true, ↓reduceIte, pure_bind]
+        rw [ih]
+        simp [hc']
+  simp only [Rows.id_run] at hloop ⊢
+  intro x hx
+  rw [hloop tasks []] at hx
+  change x ∈ [] ++ (tasks.filter (fun u => acc.2.contains u.id)).map (·.id) at hx
+  rw [List.nil_append] at hx
+  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
+  exact hok u.id (by simpa using (List.mem_filter.mp hu).2)
+
+/-! ## A task that passed or waits for its attestation -/
+
+/-- A task lower than `t` (`DownEdge`) is of a rank below `t`'s, or `t` merges; and it does not merge. -/
+theorem downEdge_lower {s : State} (hI : Inv s) {rank : String → Nat}
+    (hrank : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
+    (h : DownEdge s t u) : merges u = false ∧ (rank u.id < rank t.id ∨ merges t = true) := by
+  have hM := hI.1.2.2.2.2.1
+  rcases h with h | ⟨hm, hne⟩
+  · rcases List.mem_append.mp h with h | h
+    · refine ⟨?_, Or.inl (hrank t ht _ h)⟩
+      cases hmu : merges u
+      · rfl
+      · exact absurd h (hM.2 t ht u hu hmu)
+    · obtain ⟨hr, w, hw, hn⟩ := implementationInputs_rank hrank ht _ h
+      refine ⟨?_, Or.inl hr⟩
+      cases hmu : merges u
+      · rfl
+      · exact absurd hn (hM.2 w hw u hu hmu)
+  · refine ⟨?_, Or.inr hm⟩
+    cases hmu : merges u
+    · rfl
+    · exact absurd (hM.1 t ht u hu hm hmu).symm hne
+
+/-- M4 and M6 over what the close leaves of the attesting tasks: first the tasks that do not merge, by induction on the
+rank the needs lower, then the one that merges, whose lower tasks do not merge. -/
+theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) :
+    ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
+  obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
+  -- one step: from the moves of the lower attesting tasks
+  have step : ∀ t ∈ s.tasks, Finished t = false → Attesting t →
+      (∀ u ∈ s.tasks, Finished u = false → Attesting u → merges u = false →
+        (rank u.id < rank t.id ∨ merges t = true) → NextMove reaches s u) → NextMove reaches s t := by
+    intro t ht hF ha ih
+    rcases hA t ht hF ha with hr | ⟨u, hw, hu⟩
+    · exact NextMove.read ha hr
+    · have hum := hw.mem
+      have huF := waitsFor_open hw
+      refine NextMove.waitsOn ha hw ?_
+      by_cases hau : Attesting u
+      · rcases hu with hu | hd | hr | ⟨w, hw', hnw⟩
+        · exact absurd hau hu
+        · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
+          exact ih u hum huF hau h1 h2
+        · exact NextMove.read hau hr
+        · exact NextMove.waitsOn hau hw' (free_next hI hC hR hw'.mem (waitsFor_open hw') hnw)
+      · exact free_next hI hC hR hum huF hau
+  -- the tasks that do not merge
+  have nomerge : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → merges t = false → Finished t = false → Attesting t →
+      NextMove reaches s t := by
+    intro n
+    induction n using Nat.strongRecOn with
+    | _ n ih =>
+      intro t ht hn hm hF ha
+      refine step t ht hF ha fun u hu huF hau hum h => ?_
+      rcases h with h | h
+      · exact ih _ (hn ▸ h) u hu rfl hum huF hau
+      · rw [hm] at h; exact absurd h (by decide)
+  intro t ht hF ha
+  cases hm : merges t
+  · exact nomerge _ t ht rfl hm hF ha
+  · exact step t ht hF ha fun u hu huF hau hum _ => nomerge _ u hu rfl hum huF hau
+
+/-! ## The guarantee from the result -/
+
+/-- **The reading of the close's result.** A state that keeps the invariant, holds no merge at rest on a closed pull
+request (the finding `MergeAtClosedPull`), and whose attesting tasks are settled (`AttestSettled`), has a next move for
+each of its open tasks, where each notice it owes reaches its recipient. -/
+theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) : Progressing reaches s := by
+  intro _ t ⟨ht, hF⟩
+  by_cases ha : Attesting t
+  · exact attest_next hI hC hA hR t ht hF ha
+  · exact free_next hI hC hR ht hF ha
+
+/-- info: 'Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms progressing_of_settled
+/-- info: 'Workflow.Progress.Close.held_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_next
+/-- info: 'Workflow.Progress.Close.attest_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms attest_next
+
+end Close
+end Progress
+end Workflow
