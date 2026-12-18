@@ -238,8 +238,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		var held []contracts.CIHead
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
-			// The records changed before a failed write are logged as the attributed path logs
-			// each store before a later one fails.
 			for _, head := range heads {
 				recorded := o
 				recorded.Number = head.Number
@@ -290,8 +288,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
-		// The delivery's outcome: published where an envelope went out, else ci-recorded where it
-		// went onto a record the listener holds of its commit, with how many, else ignored.
 		effect := "ignored"
 		switch {
 		case len(items) > 0 || laneStored:
@@ -315,12 +311,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 	}
 }
 
-// githubVerdictKept reports whether a check run is recorded under the verdict rule
-// (contracts.ReviewerVerdictDecision), and logs the line of each run it leaves out: a `tester` or
-// `architect` run is recorded only from the verdict App, and no `legion-verdict` run is recorded
-// from any App. Both the attributed path and the held path of one delivery judge their runs by
-// it, so a run the rule leaves out reaches no record whether or not GitHub named its pull
-// request. The `pr` field of each line it logs is empty for a delivery that names none.
 func githubVerdictKept(o contracts.CIObservation, verdictAppID string) bool {
 	switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
 	case contracts.VerdictNoVerdictApp:

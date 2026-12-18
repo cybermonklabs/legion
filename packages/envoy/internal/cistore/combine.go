@@ -65,16 +65,10 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
 }
 
-// updateHeld folds mutate into the record of one commit as update does, and writes nothing where
-// the bucket holds no record of it: a held write never makes a record (Store.RecordHeld), so its
-// mutation is applied to a record the write read and to no new one (pendingMutation.heldOnly,
-// batch.apply). A record the copy still indexes that the bucket no longer holds is therefore
-// never written again.
 func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha string, mutate func(*State) bool) (changed bool, err error) {
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, heldOnly: true, done: make(chan combineOutcome, 1)})
 }
 
-// updateWith is the body update and updateHeld share: own is the caller's mutation, already made.
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -230,9 +224,7 @@ func (b *batch) apply(st *State, statuses, stored bool) bool {
 	return changed
 }
 
-// holdsHeld reports whether the batch carries a held write (pendingMutation.heldOnly), whose
-// skip on a missing record write confirms with the stream's leader first.
-func (b *batch) holdsHeld() bool {
+func (b *batch) hasHeldOnlyMutation() bool {
 	return slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return pending.heldOnly })
 }
 
