@@ -208,10 +208,6 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 			}
 		}
 	}
-	// The check's keyword statement reads search_items, which no worker fills on a test server
-	// (recallNewSearch runs that statement with no drain of its own).
-	drainSearchItems(t, ctx, database)
-
 	started := time.Now()
 	refresh, err := refreshSearchTermStats(ctx, database.Pool, corpus.project)
 	if err != nil {
@@ -329,15 +325,21 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	return response.Results, err
 }
 
-// recallOldSearch finds an issue the route wrote just before it, first: the write only queues the
-// issue's row of search_items, and the old search reads it through the preparation it makes, as
-// the search route does. Control: the same keyword search with no preparation
-// (recallOldKeywordSearch) does not find the issue, so the row the old search reads is the drain's.
+// recallOldSearch finds an issue the route wrote just before it, first: where the search items
+// worker has not taken the write, its issue's row of search_items is only queued, and the old
+// search reads it through the preparation it makes, as the search route does. The create's own
+// near-copy gate and related-item check drain the queue on a server that runs no worker, so the
+// test puts the issue back as such a server's worker would find it: its row gone and the issue
+// queued. Control: the same keyword search with no preparation (recallOldKeywordSearch) does not
+// find the issue, so the row the old search reads is the drain's.
 func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	const text = "Orrery calibration"
 	issue := createInteractionIssue(t, handler, "RRECALL", text, "")
+	seedExec(t, database, "the issue's row of search_items, untaken", `
+		with gone as (delete from search_items where kind = 'issue' and id = $1 returning id)
+		insert into search_items_queue (kind, item_id) values ('issue', $1)`, issue.Key)
 	srv := directServer(deps)
 	ctx := t.Context()
 	undrained, err := recallOldKeywordSearch(ctx, srv, "RRECALL", text)
@@ -356,8 +358,14 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	}
 }
 
-// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
+// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words,
+// read after the drain of search_items_queue the check makes first on a server that runs no
+// search items worker, so the pick and the keyword statement after it (recallNewSearch) read
+// every write committed before them.
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
+	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
+		return relatedTerms{}, err
+	}
 	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, model.Actor{}, everyProjectViewer, dropUnheldTerms)
 }
 

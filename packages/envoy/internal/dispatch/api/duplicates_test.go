@@ -900,9 +900,11 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 
 // TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson: the gate scores only the issues
 // its creator may see (refs.VisibleKind over the creator). bob copies alice's issue while every
-// reader of the project may read it, and the copy is refused naming it. Once the issue is
-// reserved for alice, bob's copy goes in, the gate having answered, and names nothing, while
-// alice's own copy is still refused naming it.
+// reader of the project may read it, and the copy is refused naming it. Once the issue and its
+// primary document are reserved for alice, bob's copy goes in, the gate having answered, and names
+// nothing, while alice's own copy is still refused naming it. Visibility is per node, so the
+// document is reserved too: a document of a reserved issue is otherwise one every reader of the
+// project reads, which the related-item check would offer.
 func TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
@@ -915,6 +917,12 @@ func TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson(t *testing.T)
 	requireNamesCandidate(t, "bob's copy while every reader reads the issue", requireDuplicateRefusal(t, copyAsBob()), original.Key)
 
 	reserveForItsAuthor(t, database, graphstore.KindIssue, original.Key)
+	var spec string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select ref_key from artifacts where issue_key = $1 and is_primary`, original.Key).Scan(&spec); err != nil {
+		t.Fatalf("read %s's primary document: %v", original.Key, err)
+	}
+	reserveForItsAuthor(t, database, graphstore.KindArtifact, spec)
 	requireNoNearCopyNamed(t, "bob's copy once the issue is alice's alone", copyAsBob(), original.Key)
 	requireNamesCandidate(t, "alice's copy of her own reserved issue",
 		requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT"))), original.Key)
