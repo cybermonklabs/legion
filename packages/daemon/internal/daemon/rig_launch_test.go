@@ -730,7 +730,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(kind, queued.Issue)
 		if !skipPublish {
-			if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
+			if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key, ""); err != nil {
 				t.Fatalf("publish notice row %d: %v", queued.Row, err)
 			}
 		}
@@ -743,10 +743,20 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	return answer
 }
 
-// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, naming no
-// source session, as notify.HTTPPublisher does. 200 and 202 are both taken: the first is a live
-// holder's, the second the listener's keep for the holder to come.
-func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key string) error {
+// rigLaunchSession is the source session the e2e first-message proofs publish their kept role
+// messages as (first_message_*_live_test.go). Their listener keeps a copy for a role nobody holds
+// yet only for a publish that names its source session, since the dead letter of a copy that
+// expires goes to that session alone (#5412, packages/envoy/listenerwire PublishRequest). The
+// rig's launch names none (rigLaunch), as the daemon's publish does, and the rig's own listener
+// keeps such a publish all the same (rig.sh's start_listener,
+// ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
+const rigLaunchSession = "rig-launch"
+
+// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, under
+// sourceSession: "" for the rig's launch, which names none as notify.HTTPPublisher does, and
+// rigLaunchSession for an e2e proof's. 200 and 202 are both taken: the first is a live holder's,
+// the second the listener's keep for the holder to come.
+func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key, sourceSession string) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode the notice payload for %s: %w", topic, err)
@@ -754,7 +764,7 @@ func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message st
 	text := string(encoded)
 	keep := true
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: sourceSession, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
