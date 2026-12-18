@@ -3,15 +3,15 @@
 # packages/envoy, packages/envoy/infra, tools, and the root module once go.work names it): no
 # real-clock sleep past the list packages/envoy/internal/lint/testsleep/sleeps.txt, and a list that
 # only gets shorter. The command sleeplist (packages/envoy/internal/lint/testsleep/sleeplist) reads
-# each test file by its syntax, follows the structural moves of tools/moves/registry, so a list line
-# counts for the paths a map moved its file to, and judges the tree against the list and the list
-# against the list and the seed at the change's base, TEST_SLEEPS_BASE, which this script reads out
-# of git and hands it as files. It hands it too the renames git finds between the base and HEAD (git
-# diff -M), so that a file's lines follow it across a move and no rename takes a file it reads to a
-# path it does not read, and, where the base holds #6934's list and no seed (the list's first
-# expansion), the seed's files, go.work and the maps as the base holds them, whose census there
-# bounds the seed. Each finding is a line
-# "<file>:<line>[:<column>]: testsleep: <detail>".
+# each test file by its syntax, follows the structural moves of tools/moves/registry in the order
+# main's first-parent history applies them, which it reads with git, and judges the tree against
+# the list and the list against the list and the seed at the change's base, TEST_SLEEPS_BASE, which
+# this script reads out of git and hands it as files: the base's paths, its go.work, go.mod files
+# and maps (and, where the base holds #6934's list and no seed, the list's first expansion, the
+# seed's files, whose census there bounds the seed), and the renames git finds between the base and
+# HEAD (git diff -M). From them sleeplist composes the relation from the base to HEAD, so a file
+# the rule read at the base is counted and must be read wherever it went, and a line follows its
+# file. Each finding is a line "<file>:<line>[:<column>]: testsleep: <detail>".
 #
 # The Bazel test //.github/scripts:check_test_sleeps runs it through with-legion-base.sh, which sets
 # TEST_SLEEPS_BASE from LEGION_BASE_SHA, or sets nothing where the run carries the no-base fact
@@ -20,9 +20,8 @@
 # of its runfiles, and this script hands sleeplist the runfiles' root, where each module root of
 # go.work must be, so that a target whose data leave a module out fails naming it; without it, as
 # in a run by hand, this script builds sleeplist with the host go. Either way sleeplist refuses a
-# go.work that drops one of the four modules the rule was widened to, a module root that gave it
-# no test file to read, and a map of tools/moves/registry that takes a file it reads to a path it
-# does not read; a file a map takes from a test helper stays a helper's wherever the map puts it.
+# go.work that drops one of the four modules the rule was widened to, and a module root that gave
+# it no test file to read.
 # git fetches a file of the base that the blobless checkout lacks as it reads it.
 #
 # Exits 0 with no finding, 1 with one, and 2 when it has neither a base nor the no-base fact, when
@@ -66,6 +65,7 @@ if [ -n "${TEST_SLEEPS_BASE:-}" ]; then
     exit 2
   fi
   args+=(-base-list "$work/list")
+  extract=()
   if grep -qxF "$seed" <<<"$held"; then
     if ! git show "$base:$seed" >"$work/seed"; then
       echo "::error::check-test-sleeps.sh: git cannot read $seed at the base $base" >&2
@@ -74,20 +74,20 @@ if [ -n "${TEST_SLEEPS_BASE:-}" ]; then
     args+=(-base-seed "$work/seed")
   elif [ -f "$seed" ]; then
     mapfile -t seeded < <(awk '!/^#/ && NF {print $1}' "$seed")
-    if ! names=$(git ls-tree -r --name-only "$base" -- go.work tools/moves/registry "${seeded[@]}"); then
-      echo "::error::check-test-sleeps.sh: git cannot read the tree of the base $base" >&2
-      exit 2
-    fi
-    present=()
-    [ -z "$names" ] || mapfile -t present <<<"$names"
-    mkdir "$work/tree"
-    if ! git archive "$base" -- ':(glob)**/go.mod' "${present[@]}" >"$work/tree.tar" ||
-      ! tar -x -C "$work/tree" -f "$work/tree.tar"; then
-      echo "::error::check-test-sleeps.sh: git cannot read the seed's files at the base $base" >&2
-      exit 2
-    fi
-    args+=(-base-tree "$work/tree")
+    extract+=("${seeded[@]}")
   fi
+  if ! git ls-tree -r --name-only "$base" >"$work/base-files"; then
+    echo "::error::check-test-sleeps.sh: git cannot read the tree of the base $base" >&2
+    exit 2
+  fi
+  printf '%s\n' go.work "${extract[@]}" >"$work/wanted"
+  mapfile -t present < <(grep -xF -f "$work/wanted" "$work/base-files" || true; grep -E '(^|/)go\.mod$|^tools/moves/registry/[^/]+/manifest\.json$' "$work/base-files" || true)
+  mkdir "$work/tree"
+  if ! git archive "$base" -- "${present[@]}" >"$work/tree.tar" || ! tar -x -C "$work/tree" -f "$work/tree.tar"; then
+    echo "::error::check-test-sleeps.sh: git cannot read go.work, the go.mod files, the maps or the seed's files at the base $base" >&2
+    exit 2
+  fi
+  args+=(-base-tree "$work/tree" -base-files "$work/base-files")
   if ! git diff -M --diff-filter=R --name-status "$base" HEAD >"$work/renames"; then
     echo "::error::check-test-sleeps.sh: git cannot read the renames between the base $base and HEAD" >&2
     exit 2

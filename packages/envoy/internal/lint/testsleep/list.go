@@ -240,7 +240,7 @@ const remedy = "wait for the fact the test needs (testwait.Until, Receive), adva
 func Check(census map[string][]Sleep, list []Line, seed Seed, groups *Groups) []string {
 	var findings []string
 	t := tallied(list)
-	groups.follow(t.total)
+	groups.followHead(t.total)
 	allowed := groups.sum(t.total)
 	named, first := groups.named(t.first)
 	held := map[string]int{}
@@ -281,8 +281,8 @@ func Check(census map[string][]Sleep, list []Line, seed Seed, groups *Groups) []
 }
 
 // Base is the list and the seed at the change's base, each as its text, or absent; the census of
-// the base's tree, which judges the list's first expansion; and the renames between the base and
-// the head.
+// the base's tree, which judges the list's first expansion; and the relation from the base to the
+// head over the files the rule read at the base.
 type Base struct {
 	// Commit names the base in findings.
 	Commit           string
@@ -291,38 +291,39 @@ type Base struct {
 	// Census is each file's count of real-clock sleeps in the base's tree (Census over it), by its
 	// path relative to the repository root; nil where the run did not read it.
 	Census map[string]int
-	// Renames maps each file git renamed between the base and the head (ParseRenames), by its path
-	// at the base, to its path at the head.
-	Renames map[string]string
+	// Carry is the relation from the base to the head (Scope.CarryFrom).
+	Carry Carry
 }
 
 // Compare judges the list and the seed at the head against base, which holds a list: one of this
-// form, or #6934's. A file and the paths it stands for are one (groups): a base's path and the path
-// git reports it renamed to (base.Renames), and a path a line names and the paths the moves of
-// tools/moves/registry carried it to, so a file's lines follow it across a move, and a file that
-// only takes a listed file's name elsewhere is a new file. Against a list of this form, each file's
-// allowance is at most the base's, and a file the base's list does not name has none; its Pending
-// count is at most the base's; what its Pending count gave up may move to Convertible or to a
-// reason, and nothing else does, so a Convertible sleep leaves the list only as it is converted,
-// and no reasoned sleep becomes a temporary one; and where the base holds a seed, the head's seed
-// adds no file and raises no count. Against #6934's list (the list's first expansion), each file's
-// allowance is at most its count in #6934's list or else in seed, the seed at the head, and the
-// seed is bound by the census of the base's tree: it names only files that hold sleeps there, each
-// at most at its count there, so the proposed seed is no authority of its own. A base with no list,
-// a base that holds #6934's list and a seed, a first expansion whose base census the run did not
-// read, and a base list or seed that cannot be read are errors, which say why.
+// form, or #6934's. A file and the paths it stands for are one (groups): a path the base's list,
+// seed or census names and each path the relation since the base takes it to, git's renames
+// included, and a path the head's list or seed names and each path the head's maps take it to, so
+// a file's lines follow it across a move, and a file that only takes a listed file's name
+// elsewhere is a new file. Against a list of this form, each file's allowance is at most the
+// base's, and a file the base's list does not name has none; its Pending count is at most the
+// base's; what its Pending count gave up may move to Convertible or to a reason, and nothing else
+// does, so a Convertible sleep leaves the list only as it is converted, and no reasoned sleep
+// becomes a temporary one; and where the base holds a seed, the head's seed adds no file and
+// raises no count. Against #6934's list (the list's first expansion), each file's allowance is at
+// most its count in #6934's list or else in seed, the seed at the head, and the seed is bound by
+// the census of the base's tree: it names only files that hold sleeps there, each at most at its
+// count there, so the proposed seed is no authority of its own. And a change that both loses a
+// file the rule read at the base whose line allowed sleeps and has a map put a sleep, from a source
+// no file of the base traces to, where the rule does not read it, is refused at that sleep's file
+// (unrecorded). A base with no list, a base that holds #6934's list and a seed, a first expansion
+// whose base census the run did not read, and a base list or seed that cannot be read are errors,
+// which say why.
 func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error) {
 	if !base.HasList {
 		return nil, fmt.Errorf("the base %s holds no %s: a base holds the list, and the seed alone is judged only by a run with no base (CI_COMPARISON_KIND=none)", base.Commit, ListPath)
 	}
-	for from, to := range base.Renames {
-		groups.Join(from, to)
-	}
 	var findings []string
 	head := tallied(list)
-	baseList, err := groups.scope.ParseList(base.List)
+	var allowedAtBase map[string]int
+	baseList, err := groups.head.ParseList(base.List)
 	if err != nil {
-		inherited, inheritedErr := groups.scope.parseInherited(base.List)
+		inherited, inheritedErr := groups.head.parseInherited(base.List)
 		switch {
 		case inheritedErr != nil:
 			return nil, fmt.Errorf("%s at the base %s is neither this list (%v) nor #6934's (%v)", ListPath, base.Commit, err, inheritedErr)
@@ -331,10 +332,13 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 		case base.Census == nil:
 			return nil, fmt.Errorf("%s at the base %s is #6934's, and the first expansion is judged against the census of the base's tree, which this run did not read", ListPath, base.Commit)
 		}
+		allowedAtBase = inherited
 		findings = append(firstExpansion(head, inherited, seed, base.Commit, groups), seedOverCensus(seed, base.Census, base.Commit, groups)...)
 	} else {
 		was := tallied(baseList)
-		groups.follow(head.total, was.total)
+		allowedAtBase = was.total
+		groups.followHead(head.total)
+		groups.followBase(was.total)
 		headTotal, headPending, headConvertible := groups.sum(head.total), groups.sum(head.pending), groups.sum(head.convertible)
 		wasTotal, wasPending, wasConvertible := groups.sum(was.total), groups.sum(was.pending), groups.sum(was.convertible)
 		named, first := groups.named(head.first)
@@ -362,12 +366,13 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 		}
 	}
 	if base.HasSeed {
-		parsed, err := groups.scope.ParseSeed(base.Seed)
+		parsed, err := groups.head.ParseSeed(base.Seed)
 		if err != nil {
 			return nil, fmt.Errorf("%s at the base %s: %w", SeedPath, base.Commit, err)
 		}
 		headSeed, wasSeed := seed.counts(), parsed.counts()
-		groups.follow(headSeed, wasSeed)
+		groups.followHead(headSeed)
+		groups.followBase(wasSeed)
 		headSums, wasSums := groups.sum(headSeed), groups.sum(wasSeed)
 		named, first := groups.named(seed.numbers())
 		for _, group := range byName(named) {
@@ -376,7 +381,30 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 			}
 		}
 	}
-	return findings, nil
+	return append(findings, unrecorded(base.Carry, allowedAtBase)...), nil
+}
+
+// unrecorded answers a finding at each file of carry.Untraced, a sleep a map put where the rule
+// does not read it from a source no file of the base traces to, when the change also loses a file
+// the rule read at the base whose line there allowed sleeps (allowed, by the keys of the base's list,
+// followed through the base's maps): the two together can be one move the relation does not record.
+// A sleep-free new file under a moved directory, a new file whose sleep the rule reads, and a lost
+// file with no sleep-holding untraced file beside it pass.
+func unrecorded(carry Carry, allowed map[string]int) []string {
+	var lost []string
+	for _, file := range carry.Lost {
+		if carry.baseAllows(allowed, file) {
+			lost = append(lost, file)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	var findings []string
+	for _, file := range slices.Sorted(maps.Keys(carry.Untraced)) {
+		findings = append(findings, fmt.Sprintf("%s:1: testsleep: the map %s puts %s, which no file of the base traces to and which the rule does not read, and it holds a real-clock sleep, while %s, which the rule read at the base and whose line allows sleeps, has no destination: record the move (a rename git detects, a file_rename from %s, or split the change)", file, carry.Untraced[file], file, strings.Join(lost, ", "), strings.Join(lost, " or ")))
+	}
+	return findings
 }
 
 // ParseRenames reads the renames git prints with diff -M --diff-filter=R --name-status, one line a
@@ -402,7 +430,8 @@ func ParseRenames(text string) (map[string]string, error) {
 // each file is allowed at most its count there, or else its count in seed.
 func firstExpansion(head tally, inherited map[string]int, seed Seed, commit string, groups *Groups) []string {
 	seeded := seed.counts()
-	groups.follow(head.total, inherited, seeded)
+	groups.followHead(head.total, seeded)
+	groups.followBase(inherited)
 	headTotal, inheritedSums, seedSums := groups.sum(head.total), groups.sum(inherited), groups.sum(seeded)
 	named, first := groups.named(head.first)
 	var findings []string
@@ -422,7 +451,8 @@ func firstExpansion(head tally, inherited map[string]int, seed Seed, commit stri
 // names holds sleeps there, at least as many as its seed count.
 func seedOverCensus(seed Seed, census map[string]int, commit string, groups *Groups) []string {
 	seeded := seed.counts()
-	groups.follow(seeded, census)
+	groups.followHead(seeded)
+	groups.followBase(census)
 	seedSums, censusSums := groups.sum(seeded), groups.sum(census)
 	named, first := groups.named(seed.numbers())
 	var findings []string
