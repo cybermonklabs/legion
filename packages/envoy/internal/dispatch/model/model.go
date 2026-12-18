@@ -46,7 +46,8 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
@@ -737,10 +738,9 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
-// verified GitHub event ended the authority of one or more repositories. This release appends
-// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
-// is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -3050,13 +3050,16 @@ const RewriteByPerson = "person"
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
 // whether the rewrite read the asking session's answer to Dispatch's side question, and
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent.
+// own conversation, absent where no side question was sent. Original is set on a refine alone, the
+// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
+// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
-	By              string `json:"by"`
-	AskedBy         Actor  `json:"asked_by"`
-	Reason          string `json:"reason"`
-	AgentAnswer     bool   `json:"agent_answer"`
-	QuestionMessage string `json:"question_message,omitempty"`
+	By              string       `json:"by"`
+	AskedBy         Actor        `json:"asked_by"`
+	Reason          string       `json:"reason"`
+	AgentAnswer     bool         `json:"agent_answer"`
+	QuestionMessage string       `json:"question_message,omitempty"`
+	Original        *TextWording `json:"original,omitempty"`
 }
 
 // The states of a rewrite (TextRewrite.State).
@@ -4547,7 +4550,10 @@ type MessageWithdrawnEventPayload struct {
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
 // release appends no such event and stores none (api.recordHandoff), so every handoff it writes
-// omits it.
+// omits it. StepSession is the session of the step the handoff reports, which the Legion daemon of
+// the issue's own project names when it writes the handoff a step's completion carries as itself
+// (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of its own step holds
+// none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
@@ -4556,6 +4562,7 @@ type HandoffSummary struct {
 	Author            Actor     `json:"author"`
 	CreatedAt         time.Time `json:"created_at"`
 	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
+	StepSession       *string   `json:"step_session,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
