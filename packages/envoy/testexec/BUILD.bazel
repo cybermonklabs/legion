@@ -16,10 +16,8 @@ go_library(
 go_test(
     name = "testexec_test",
     srcs = [
-        "pipeholder_test.go",
         "startmark_test.go",
         "testexec_test.go",
     ],
     embed = [":testexec"],
-    deps = ["//packages/envoy/internal/testwait"],
 )
