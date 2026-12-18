@@ -468,7 +468,9 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return err
 	}
-	found := text.Refs(reader.Mentions(ask.Question))
+	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
+	// nothing for an ask a document block holds, whose question the document indexes.
+	found := text.Refs(reader.Mentions(refs.AskIndexedText(ask).Question))
 	held, _ := partIndex.HeldRefs()
 	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

@@ -355,7 +355,8 @@ var unretiredDocumentRead = `select markdown, authors->0, created_at from artifa
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its
 // uuid), the first of that version's authors, which is null where it records none; an ask's
-// question, a comment's body, or an issue message's body, with the row's author. The time is the
+// question, or nothing for an ask a document block holds (AskIndexedText); a comment's body, or
+// an issue message's body, with the row's author. The time is the
 // row's coalesce(edited_at, created_at) in each of the three tables that records an edit - asks,
 // comments and issue messages, whose edit is PATCH /api/v1/messages/{id} - and the version's
 // created_at for a document, since a stored version is rewritten by nothing. The author is whom
@@ -368,7 +369,10 @@ func sourceRead(kind, id string) (string, error) {
 		return `select markdown, authors->0, created_at from artifact_versions
 			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
 	case "ask":
-		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
+		// AskIndexedText's rule in SQL: an ask a document block holds writes no refs rows of its
+		// own, so its text is empty here and its question is the document's to index.
+		return `select case when block_id is null then question else '' end, author, coalesce(edited_at, created_at)
+			from asks where id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
 	case "message":

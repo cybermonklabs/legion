@@ -102,11 +102,14 @@ func (s *server) queueLoggedEventOn(
 // will belong to (refs.PendingAskDocument): no read of that row can answer it yet, and the two
 // readers between them read it once, for the first of the two texts that names a question block
 // and not at all for an ask whose texts name none. Both resolve the short ids for the ask's
-// author (refs.NewReader).
+// author (refs.NewReader). What of the ask's text its own references are read from is
+// refs.AskIndexedText's: its question, and nothing for an ask a document block holds, whose
+// question the document's own index holds.
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
+	located := reader.Mentions(refs.AskIndexedText(ask).Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
