@@ -124,3 +124,7 @@ With `MODELS_JAVA=1`, the run checks each property and fault in TLC as well.
 38.7 s of wall time against the five-minute limit, all 13 checks passing.
 TLC decides both holds over 106,054 states in 24.6 s, simulation reaches both witnesses, and
 each of the six faults is caught in simulation within 4.4 s.
+
+`models run dispatch-intake --depth deep` with `MODELS_JAVA=1`: all 13 checks pass in 1410.2 s.
+TLC decides both holds over 30,573,130 states in 1042.3 s, simulation of 200,000 samples reaches
+both witnesses, and each of the six faults is caught within 3.9 s.

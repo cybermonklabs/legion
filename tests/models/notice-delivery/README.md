@@ -26,7 +26,7 @@ project's pause changes, and how many answers, forwards and dead letters are los
 | Depth | Bounds | What it takes |
 | --- | --- | --- |
 | `ci` | 2 changes of the role's holder, none of the controller's, 2 losses | 178 s wall (TLC over 1,845,127 states) |
-| `deep` | 3 changes of the role's holder, 2 of the controller's, 2 losses | the `deep` profile's own bounds |
+| `deep` | 3 changes of the role's holder, 2 of the controller's, 2 losses; simulation only, no exhaustive check | 200,000 samples of 80 steps |
 
 The `ci` bounds hold each planted fault's counterexample: the dedupe fault needs two losses (a lost
 answer to one carry and a failed forward to the next), and each other fault needs one change of the
@@ -69,7 +69,7 @@ Envoy's listener has no route by which a sender withdraws a kept copy, so no rul
 | `reachesSomeone` | hold | G6: each notice reaches a session of its recipient, or the controller, or the outage item, within the bound: no notice waits at its recipient longer than `BOUND` after its raise, or at the controller longer than `BOUND` after it went there, with no session there having taken it. |
 | `exactlyOnePair` | hold | No role session takes a copy of the notice after a controller session took one, and no controller session takes one after a role session took one, except after R14's at-once move from the role. |
 | `reachedMeansTaken` | hold | NT-12: the core ends no notice as reached that no session took. |
-| `keptCopyTaken` | witness | A session took a copy Envoy kept for it: the keep path is reachable. |
+| `keptCopyTaken` | witness (`ci` alone) | A session took a copy Envoy kept for it: the keep path is reachable. Its fault, `keep-false-publish`, is the one check that needs an exhaustive search to pass (no trace reaches it), so both run at `ci`, whose bounds TLC decides. |
 | `receiptEndedIt` | witness | The receipt of a taken copy ended the notice, and the controller got no copy. |
 | `keptCopyAfterAtOnceMove` | witness | The named exception: the core moved the notice on from the role at once, the controller took it, and the role's next holder then took Envoy's copy. |
 | `outageOnControllerLetter` | witness | The dead letter of the controller's own kept copy wrote the notice into the outage item. |
@@ -134,8 +134,9 @@ TLC decides the three holds over 1,845,127 states in 144.4 s; simulation reaches
 witnesses; TLC finds no trace reaching `keptCopyTaken` under `keep-false-publish`; and simulation
 catches each of the other five faults within 4.2 s.
 
-`models run notice-delivery --depth deep` with `MODELS_JAVA=1`: simulation of 200,000 samples finds
-no violation of the three holds and reaches each witness, and every fault is caught; TLC's
-exhaustive check of the holds reached 32,133,438 states in its 30-minute bound without finishing,
-so the deep instance's holds are decided by simulation only. TLC decides `keep-false-publish` there
-over 23,943,320 states.
+`models run notice-delivery --depth deep` with `MODELS_JAVA=1`: all 15 checks pass in 287.3 s.
+Simulation of 200,000 samples finds no violation of the three holds, reaches each of its six
+witnesses, and catches each of its five faults within 6.2 s. The `deep` depth runs no exhaustive
+check: TLC over those bounds reached 32,133,438 states in a 30-minute bound without deciding, and
+a check that does not finish proves nothing. The holds, the keep-path witness and its fault
+`keep-false-publish`, which an exhaustive search alone can pass, are decided at `ci`, the CI target.

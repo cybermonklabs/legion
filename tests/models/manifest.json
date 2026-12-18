@@ -333,7 +333,7 @@
         { "name": "reachesSomeone", "kind": "hold" },
         { "name": "exactlyOnePair", "kind": "hold" },
         { "name": "reachedMeansTaken", "kind": "hold" },
-        { "name": "keptCopyTaken", "kind": "witness" },
+        { "name": "keptCopyTaken", "kind": "witness", "depths": ["ci"] },
         { "name": "receiptEndedIt", "kind": "witness" },
         { "name": "keptCopyAfterAtOnceMove", "kind": "witness" },
         { "name": "outageOnControllerLetter", "kind": "witness" },
@@ -380,8 +380,7 @@
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 80, "module": "notice_delivery_deep" },
-          "exhaustive": { "workers": 4, "heap": "4G", "module": "notice_delivery_deep" }
+          "simulate": { "samples": 200000, "steps": 80, "module": "notice_delivery_deep" }
         }
       },
       "inputs": []
