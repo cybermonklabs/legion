@@ -123,7 +123,8 @@
 #                 shared hit and read buffers and the rows; and each top-level term's share of the
 #                 execution time (plan_terms: each CTE, InitPlan and SubPlan off the main plan's
 #                 tree, and the main plan, by its actual total time times its loops). No step and no
-#                 judge: it passes once both files are in the bucket and every statement EXPLAINed.
+#                 judge: it passes once both files are in the bucket and every statement EXPLAINed
+#                 within explain_statement_timeout.
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
@@ -1354,6 +1355,11 @@ last_page_path() {
     else empty end' 2>/dev/null || true
 }
 
+# explain_statement_timeout bounds each EXPLAIN (ANALYZE) of explain_forms. A statement that runs
+# longer at rest cannot meet the read limits under load, so its plan is recorded as one that did
+# not EXPLAIN, with the timeout as its error, rather than holding the run to its Job's deadline.
+explain_statement_timeout=300s
+
 # explain_forms [last]: the statements of one request of each form, with last a second request of
 # its last page (last_page_path) for each form whose first page is not its last, and EXPLAIN
 # (ANALYZE, BUFFERS) of each, custom and generic (the header says how), into $out/explain/ and
@@ -1412,8 +1418,10 @@ explain_forms() {
   while IFS= read -r item; do
     form=$(jq -r .form <<<"$item") i=$(jq -r .i <<<"$item") args=$(jq -r .args <<<"$item") sql=$(jq -r .sql <<<"$item")
     for plan in custom generic; do
+      note "explain: $form statement $i, the $plan plan"
       {
         printf 'set plan_cache_mode = force_%s_plan;\n' "$plan"
+        printf "set statement_timeout = '%s';\n" "$explain_statement_timeout"
         printf 'prepare issue_list_form as %s;\n' "$sql"
         printf 'begin;\n'
         if [ -n "$args" ]; then

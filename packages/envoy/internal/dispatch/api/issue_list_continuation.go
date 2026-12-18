@@ -405,7 +405,7 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 		if terms.Own {
 			with += issueAdvancesOriginatingTerms(seen, "advances_originating") + `, `
 		} else {
-			with += issueAdvancingTerms(seen, "advancing") + `, `
+			with += issueAdvancingTerms(false, seen, "advancing") + `, `
 		}
 	}
 	if terms.Priority {
