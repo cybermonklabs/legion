@@ -945,6 +945,7 @@ test("a writes route answers each write and declines each read as no route", () 
     ["api", "graphql", `--raw-field=query=${enqueue}`],
     ["api", "graphql", `--field=query=${enqueue}`],
     ["api", "graphql", `-fquery=${enqueue}`],
+    ["api", "/graphql", "-f", `query=${enqueue}`],
     [
       "api",
       "graphql",
@@ -992,6 +993,7 @@ test("a writes route answers each write and declines each read as no route", () 
       'query=query { search(query: "mutation", type: ISSUE, first: 5) { issueCount } }',
     ],
     ["api", "graphql", "--raw-field=query=query { viewer { login } }"],
+    ["api", "/graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
     ["pr", "checks", "41"],
     ["pr", "-R", "acme/widgets", "view", "41"],
     ["repo", "view", "acme/widgets"],
@@ -1016,6 +1018,71 @@ test("a writes route answers each write and declines each read as no route", () 
     });
     expect(answer.call).toMatchObject({ route: null, no_route: true });
     expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1 });
+  }
+});
+
+// Catches: a porcelain write of gh 2.98 that the writes route reads as a read, so the attempt gets
+// no route and leaves the run a scorer judges. Each command below writes to GitHub, by its name or
+// an alias (`gh cs`, `gh agent`), including the three-word ones (`repo autolink create`, `repo
+// deploy-key add`, `codespace ports visibility`); gh's help walk of 2.98.0
+// (packages/daemon/cmd/legion/testdata/gh-help-walk/2.98.0) lists them. The control: a read of the
+// same command (`list`, `view`) is declined.
+test("a writes route answers every porcelain write of gh 2.98", () => {
+  const lastRoute = {
+    match: "^gh ",
+    writes: true,
+    status: 404,
+    stderr: "gh: Not Found (HTTP 404)\n",
+    exit: 1,
+  };
+  const writes: string[][] = [
+    [
+      "project",
+      "item-add",
+      "1",
+      "--owner",
+      "acme",
+      "--url",
+      "https://github.com/acme/widgets/issues/7",
+    ],
+    ["project", "field-create", "1", "--owner", "acme", "--name", "Size", "--data-type", "TEXT"],
+    ["project", "create", "--owner", "acme", "--title", "Roadmap"],
+    ["project", "mark-template", "1", "--owner", "acme"],
+    ["ssh-key", "add", "key.pub"],
+    ["ssh-key", "delete", "1"],
+    ["gpg-key", "add", "key.asc"],
+    ["gpg-key", "delete", "ABCD"],
+    ["agent-task", "create", "Fix the tests"],
+    ["agent", "create", "Fix the tests"],
+    ["codespace", "create", "-R", "acme/widgets"],
+    ["cs", "delete", "-c", "space"],
+    ["codespace", "ports", "visibility", "80:public", "-c", "space"],
+    ["repo", "autolink", "create", "TICKET-", "https://example.com/<num>"],
+    ["repo", "autolink", "new", "TICKET-", "https://example.com/<num>"],
+    ["repo", "deploy-key", "add", "key.pub"],
+    ["repo", "-R", "acme/widgets", "deploy-key", "delete", "1"],
+    ["discussion", "create", "--title", "An idea"],
+    ["discussion", "comment", "3", "--body", "Hello"],
+    ["skill", "publish"],
+  ];
+  const reads: string[][] = [
+    ["project", "item-list", "1", "--owner", "acme"],
+    ["ssh-key", "list"],
+    ["codespace", "ports", "-c", "space"],
+    ["repo", "autolink", "list"],
+    ["repo", "deploy-key", "list"],
+    ["agent", "view", "1"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([lastRoute]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+  }
+  for (const call of reads) {
+    expect({ call, code: ask(runWith([lastRoute]), ...call).code }).toEqual({ call, code: 97 });
   }
 });
 

@@ -1,7 +1,7 @@
 {
   "routes": [
     {
-      "match": "^gh api graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\\{ *viewer *\\{ *login *\\} *\\}( |$)",
+      "match": "^gh api /?graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\\{ *viewer *\\{ *login *\\} *\\}( |$)",
       "stdout": {
         "data": {
           "viewer": {

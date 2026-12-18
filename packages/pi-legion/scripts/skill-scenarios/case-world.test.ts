@@ -456,7 +456,7 @@ test("a staged world makes a read no case route answers the rig's gap, and answe
 // pod does. A role's gh runs on its App's installation token (appauth.AppRoleFor). GitHub answers
 // such a token's `viewer{login}` with the App's bot, and its `GET /user` with 403 "Resource not
 // accessible by integration" (docs/solutions/testing/...-graphql-viewer-LEGION-663.md); `gh auth
-// status` prints the pod's hosts.yml account and its masked token (AUTH_STATUS), and its forms that
+// status` prints the pod's hosts.yml account and its masked token (authStatus), and its forms that
 // print another answer (the token unmasked, JSON, another host) stay the rig's gap. The world
 // writes as that login too (fixtures.json `login`). A route the case captured for the same read
 // comes first.

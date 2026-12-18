@@ -58,7 +58,7 @@ export function authStatus(dir = "/tmp/legion-gh-1000000000"): string {
 export function identityRoutes(login: string): z.infer<typeof GhRoute>[] {
   return [
     {
-      match: String.raw`^gh api graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\{ *viewer *\{ *login *\} *\}( |$)`,
+      match: String.raw`^gh api /?graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\{ *viewer *\{ *login *\} *\}( |$)`,
       stdout: { data: { viewer: { login } } },
     },
     {
