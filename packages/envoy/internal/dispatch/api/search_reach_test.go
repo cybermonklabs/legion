@@ -117,12 +117,13 @@ select count(*) from ` + source
 				}
 				// The parameters each side's statement binds, by type: the page's eleven, then
 				// main's opener's six with the acting credential, or this build's four with the
-				// credential, viewer, snippet-origin flag and cut, words, conditions, BM25 arrays and
-				// the capped count's answer (searchBM25StatementArguments).
+				// credential, viewer, snippet-origin flag and cut, words, conditions, BM25 arrays,
+				// whether the read is complete and exact, and the capped count's answer
+				// (searchBM25StatementArguments).
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "boolean", "bigint")
 				// Simple protocol substitutes all parameters before planning, including ones only
 				// the removed page tail used. The candidate SQL itself is the production text.
 				// Simple protocol sends []byte as bytea, so the viewer goes as JSON text.
