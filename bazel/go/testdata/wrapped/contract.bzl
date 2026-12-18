@@ -312,6 +312,7 @@ def wrapper_contract_tests():
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
     docker_contract()
+    shared_contract()
 
 # The image the requires-docker fixtures start, and a loader they do not name.
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
@@ -386,3 +387,33 @@ def docker_contract():
     ]:
         reason = docker_refusal(tags, images, services, env)
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
+
+def shared_contract():
+    """go_test_part's shared: a part runs its base's one inner Go binary under a wrapper of its own,
+    and takes the tools it names as every other part does. with-tools.sh puts each tool first on
+    PATH and sets its variables before the binary runs; with services, with-tools.sh is the service
+    owner's runner. Each base names no tools, so a tool reaches the binary only through its part."""
+    for base, part, services, test in [
+        ("shared_pipeline_test", "shared_part_tools_test", [], "TestTools"),
+        ("shared_service_pipeline_test", "shared_service_part_tools_test", ["postgres"], "TestServicesTools"),
+    ]:
+        go_test(
+            name = base,
+            srcs = ["pipeline_test.go"],
+            args = ["-test.run", "^TestNoTools$$"],
+            env = {"WRAPPER_USER_ENV": "kept"},
+            services = services,
+            deadline = 65,
+            shared_inner = True,
+        )
+        go_test_part(
+            name = part,
+            of = base,
+            args = ["-test.run", "^%s$$" % test],
+            tools = ["go"],
+            shared = True,
+        )
+        data = [str(label) for label in native.existing_rule(part)["data"]]
+        _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
+        _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
+        _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
