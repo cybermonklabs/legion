@@ -3376,6 +3376,51 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 	return ""
 }
 
+// r4NativeMovedRoleBackgroundStreamInfos are the reads of a stream's state a listener sends on its
+// own timers beside a moved-role send, each by its whole subject, with the worker that sends it at
+// W 6cece6d2 and B b8d58194; none sends a body. Each KV watcher reads its bucket's stream every 2 s
+// (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:18, :202-208 and :217-231
+// at both; confirmStream, :115-128; armed at each watch's install, kvwatch.go:627 at W and :628 at
+// B) through bus.KeyValue.ReadStreamState (internal/bus/kv.go:1246-1247 at W, :1834-1835 at B),
+// whose jetstream Stream sends none (nats.go@v1.55.0 jetstream/jetstream.go:823-827 and
+// jetstream/api.go:127-132). The listener's watchers are the role claims'
+// (internal/store/kv.go:416 at W, :420 at B), the session registry's
+// (internal/session/registry.go:623 at W, :703 at B), the interest registry's (store/kv.go:399 at
+// W, :403 at B) and the known session store's (session/known.go:584 at W, :487 at B). The
+// notification stream is read by the stream keeper every 30 s (internal/bus/keeper.go:19, :170 and
+// :254 at W, :19, :151 and :359 at B), which a listener that is no edge runs, since it owns the
+// stream (cmd/listener/edge_nats.go:62 at W, :63 at B), and by the read of its subjects every 60 s
+// (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
+// :1518-1522 at W, :1437, :1643 and :1575-1579 at B; readStreamSubjects, stream.go:819-820 at W,
+// :884-885 at B), both through a legacy StreamInfo with no request options, which sends none
+// (nats.go@v1.55.0 jsm.go:987-1006).
+var r4NativeMovedRoleBackgroundStreamInfos = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_roles",
+	"$JS.API.STREAM.INFO.KV_envoy_sessions",
+	"$JS.API.STREAM.INFO.KV_envoy_interests",
+	"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+	"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+}
+
+// r4NativeMissBackgroundStreamInfo names a moved-role try whose cut fell just after the role's two
+// claim reads with one of r4NativeMovedRoleBackgroundStreamInfos alone in flight
+// (r4NativeMovedRoleBackgroundStreamInfo). Whether one is in flight at the cut is the timers'
+// chance and no fault of the case, but the cut check cannot place a cut with a request in flight,
+// so the try is a miss whatever the listener answered: no judgment rests on it, and it takes
+// another try within its probe's budget.
+const r4NativeMissBackgroundStreamInfo = "background-stream-info"
+
+// r4NativeMovedRoleBackgroundStreamInfo reports whether landing shows the cut just after the role's
+// two claim reads, its answered reads judged as r4NativeMovedRoleCutMisplaced judges them, with
+// exactly one request in flight: one of r4NativeMovedRoleBackgroundStreamInfos with no body.
+func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) bool {
+	if len(landing.InFlight) != 1 || len(landing.InFlight[0].Body) != 0 || !slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, landing.InFlight[0].Subject) {
+		return false
+	}
+	landing.InFlight = nil
+	return r4NativeMovedRoleCutMisplaced(landing, isClaim) == ""
+}
+
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
 // the send (its status and its body's error) for role, whose holder holder the listener's build
 // shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B b8d58194 and
@@ -3477,8 +3522,9 @@ func r4NativeNATSKeyValid(key string) bool {
 }
 
 // r4NativeNATSSeenLabel names a request the NATS proxy relayed without its key: a KV read's bucket,
-// its kind (direct or leader) and a digest of the key subject it read, and any other request's
-// subject cut to its first four tokens.
+// its kind (direct or leader) and a digest of the key subject it read, a read of a stream's state
+// (STREAM.INFO) by its first five tokens, the fifth its stream's name, which holds no key, and any
+// other request's subject cut to its first four tokens.
 func r4NativeNATSSeenLabel(seen r4NativeNATSSeen) string {
 	var bucket, kind, key string
 	switch {
@@ -3488,6 +3534,9 @@ func r4NativeNATSSeenLabel(seen r4NativeNATSSeen) string {
 	case strings.HasPrefix(seen.Subject, "$JS.API.STREAM.MSG.GET.KV_"):
 		kind = "leader"
 		bucket = strings.TrimPrefix(seen.Subject, "$JS.API.STREAM.MSG.GET.KV_")
+	case strings.HasPrefix(seen.Subject, "$JS.API.STREAM.INFO."):
+		parts := strings.SplitN(seen.Subject, ".", 6)
+		return strings.Join(parts[:5], ".")
 	default:
 		parts := strings.SplitN(seen.Subject, ".", 5)
 		return strings.Join(parts[:min(4, len(parts))], ".")
@@ -3538,6 +3587,7 @@ var r4NativeMovedRoleClasses = []string{
 	r4NativeMissTargetOvertook,
 	r4NativeMissTargetLost,
 	r4NativeMissTargetRefused,
+	r4NativeMissBackgroundStreamInfo,
 }
 
 // r4NativeMovedRoleTry is one moved-role try as the case judges it: the listener's answer to the
@@ -3554,10 +3604,15 @@ type r4NativeMovedRoleTry struct {
 // listener's build shows as shown, by landing, the stand-in's record of the try's cut, and the
 // listener's answer to the send, its status and its body's error: r4NativeMovedRoleHitClass where
 // the answer is the target read's reconnect wait (r4NativeMovedRoleHit), and the miss
-// r4NativeMovedRoleMiss names otherwise. It is "" with why the try fails the case where the cut fell
-// elsewhere than just after the role's two claim reads (r4NativeMovedRoleCutMisplaced), judged
-// first since such a cut stages no race whatever the answer, or where the answer names neither.
+// r4NativeMovedRoleMiss names otherwise. The record is judged first, since a cut elsewhere stages no
+// race whatever the answer: r4NativeMissBackgroundStreamInfo where it shows a background stream read
+// alone in flight just after the claim reads (r4NativeMovedRoleBackgroundStreamInfo), and "" with
+// why the try fails the case where the cut fell elsewhere than just after the role's two claim reads
+// (r4NativeMovedRoleCutMisplaced). It is "" with why too where the answer names neither.
 func r4NativeMovedRoleTryClass(role, holder, shown string, landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, status int, errText string) (string, string) {
+	if r4NativeMovedRoleBackgroundStreamInfo(landing, isClaim) {
+		return r4NativeMissBackgroundStreamInfo, ""
+	}
 	if misplaced := r4NativeMovedRoleCutMisplaced(landing, isClaim); misplaced != "" {
 		return "", "the cut fell elsewhere than just after the role's two claim reads: " + misplaced
 	}
@@ -3669,6 +3724,57 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 	}
 }
 
+// TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads holds the background
+// stream read's class to a record whose cut fired just after the role's two claim reads with one
+// request in flight, a body-less read of the state of the role, session, interest or known-session
+// bucket's stream or of the notification stream: such a try is that miss even where the listener
+// answered the reconnect wait. It fails, naming why, the same record with a read of another
+// stream's state in flight, one asked with a body, one beside the holder's session read or the
+// cutover marker's read, and one whose cut did not fire or holds a third claim read.
+func TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads(t *testing.T) {
+	t.Parallel()
+	const role, holder = "r4-d06-moved-role", "TRMVDORDAA-TRMVDORDBB"
+	wait := contracts.BusUnansweredPrefix + ": read role holder session: read session " + holder + " from the bucket: bus: NATS is reconnecting: context deadline exceeded"
+	read := func(bucket, key string) r4NativeNATSSeen {
+		return r4NativeNATSSeen{Subject: "$JS.API.STREAM.MSG.GET.KV_" + bucket, Body: []byte(`{"last_by_subj":"$KV.` + bucket + `.` + key + `"}`)}
+	}
+	streamInfo := func(stream string) r4NativeNATSSeen {
+		return r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO." + stream}
+	}
+	claim := read("envoy_roles", role)
+	isClaim := func(subject string, payload []byte) bool {
+		return subject == claim.Subject && string(payload) == string(claim.Body)
+	}
+	after := func(inFlight ...r4NativeNATSSeen) r4NativeNATSCutLanding {
+		return r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: inFlight}
+	}
+	for _, stream := range []string{"KV_envoy_roles", "KV_envoy_sessions", "KV_envoy_interests", "KV_envoy_known_sessions", "ENVOY_NOTIFICATIONS"} {
+		if class, why := r4NativeMovedRoleTryClass(role, holder, holder, after(streamInfo(stream)), isClaim, http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
+			t.Errorf("%s's stream info alone in flight: class=%q why=%q, want %q", stream, class, why, r4NativeMissBackgroundStreamInfo)
+		}
+	}
+	const misplaced = "the cut fell elsewhere than just after the role's two claim reads: "
+	roles, other := streamInfo("KV_envoy_roles"), streamInfo("KV_envoy_other")
+	filtered := r4NativeNATSSeen{Subject: roles.Subject, Body: []byte(`{"subjects_filter":"$KV.envoy_roles.>"}`)}
+	for _, c := range []struct {
+		name    string
+		landing r4NativeNATSCutLanding
+		why     string
+	}{
+		{"an unnamed stream's info in flight", after(other), misplaced + r4NativeNATSSeenLabel(other) + " was in flight"},
+		{"a named stream's info asked with a body", after(filtered), misplaced + r4NativeNATSSeenLabel(filtered) + " was in flight"},
+		{"a named stream's info beside the holder's session read", after(roles, read("envoy_sessions", holder)), misplaced + r4NativeNATSSeenLabel(roles) + " was in flight"},
+		{"a named stream's info beside the cutover marker's read", after(read("envoy_session_consumers", "envoy.bucket"), roles), misplaced + r4NativeNATSSeenLabel(roles) + " was in flight"},
+		{"a named stream's info with no cut", r4NativeNATSCutLanding{Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{roles}}, misplaced + "the cut did not fire"},
+		{"a named stream's info after a third claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, claim}, InFlight: []r4NativeNATSSeen{roles}}, misplaced + r4NativeNATSSeenLabel(roles) + " was in flight"},
+	} {
+		class, why := r4NativeMovedRoleTryClass(role, holder, holder, c.landing, isClaim, http.StatusServiceUnavailable, wait)
+		if class != "" || !strings.HasPrefix(why, c.why) {
+			t.Errorf("%s: class=%q why=%q, want no class and %q", c.name, class, why, c.why)
+		}
+	}
+}
+
 // TestR4NativeMovedRoleMissNamesEachMissByItsText holds the miss classes to each build's whole
 // text: each of the five misses is named, the lost claim and target reads by their leader read's
 // text and by BoundedOn's alike, with the holder whole as W and B show it or by its words as H
@@ -3767,8 +3873,9 @@ func TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText(t *testing.T) {
 
 // TestR4NativeMovedRoleMeasureCountsEachTryByItsClass holds a moved-role measurement's accounting:
 // a try whose cut fell just after the role's two claim reads is classed the hit where its answer is
-// the target read's reconnect wait and the miss its text names otherwise, and the measurement's line
-// counts each try once under its class beside the tries it made. It fails, naming why, a try whose
+// the target read's reconnect wait and the miss its text names otherwise, one with a background
+// stream read alone in flight is that miss whatever its answer, and the measurement's line counts
+// each try once under its class beside the tries it made. It fails, naming why, a try whose
 // cut did not fire or fell after one claim read, whether its answer is the hit's or a miss's, and a
 // try whose answer names neither: an unnamed text, the wait in a 500, another holder's wait, and the
 // refused target read of a holder outside nats.go's key alphabet.
@@ -3814,7 +3921,13 @@ func TestR4NativeMovedRoleMeasureCountsEachTryByItsClass(t *testing.T) {
 		}
 		m.add(t, r4NativeMovedRoleTry{status: c.status, errText: c.text, landing: landed, class: class})
 	}
-	const counts = "tries=7 reconnect-wait=2 holder-lapsed=1 claim-read-lost=1 target-read-overtaken=1 target-read-lost=1 target-read-refused=1"
+	background := r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions"}}}
+	if class, why := r4NativeMovedRoleTryClass(role, holder, holder, background, isClaim, http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
+		t.Errorf("the reconnect wait beside a background stream read: class=%q why=%q, want %q", class, why, r4NativeMissBackgroundStreamInfo)
+	} else {
+		m.add(t, r4NativeMovedRoleTry{status: http.StatusServiceUnavailable, errText: wait, landing: background, class: class})
+	}
+	const counts = "tries=8 reconnect-wait=2 holder-lapsed=1 claim-read-lost=1 target-read-overtaken=1 target-read-lost=1 target-read-refused=1 background-stream-info=1"
 	if got := m.counts(); got != counts {
 		t.Errorf("counts=%q, want %q", got, counts)
 	}
