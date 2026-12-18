@@ -142,9 +142,10 @@ Two rules hold the groups:
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
   `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
-  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), and rule 4 holds every
-  `-test.skip` name to another target's `-test.run` in the same package. Each group's regex stays
-  below Linux's 131,072-byte argument cap.
+  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), rule 4 holds every
+  `-test.skip` name to another target's `-test.run` in the same package, and rule 5 fails a name
+  that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
+  Each group's regex stays below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.
 

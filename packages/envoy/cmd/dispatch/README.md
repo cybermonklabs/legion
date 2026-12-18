@@ -1535,6 +1535,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
 - A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+  Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do: the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
+  The pass runs with no deadline of its own, so without that bound a write the bus does not answer would hold the lease for the bucket handle's own wait, 10 s; at the bound the write fails, the pass logs it and goes on, and the lease goes with the pass's end.
   It answers the verify requests in two groups, each oldest first: first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
   A head Dispatch holds no row of, or whose row it cannot read, counts as open, and every request of either group still gets its whole GitHub read.
   Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
@@ -3507,6 +3509,10 @@ A recorded or a refused read is logged at INFO, `dispatch delivery: read a CI-re
 The hand-off and that recovery come in the same release, so no such envelope is acknowledged without a pass that reads its run: the pass's next listing stores the read of a run created since its watermark, and the next sweep, which goes on from where it stopped (CI reconcile, above), stores that of a later attempt of an older run.
 A settlement of a pull request's checks, which the listener's CI summary loop publishes once every check run of a commit has finished, marks the check states owed of every issue that holds the pull request open, the issue its head row is attributed to and each issue whose link names it (`Intake.handleChecksEnvelope`, `check_states_owe_pull_request` under the repository the settlement names), in a statement of its own whose commit wakes the check states settler (above), whether or not `delivery_settings` holds a row.
 A pull request whose row that wins across the case spellings of its repository is not open, or that no issue holds, marks nothing, and the settlement's own fields decide nothing past the pull request it names: the settler reads the record again.
+A `closed` envelope of a pull request, and a settlement, whose head row holds the pull request merged at that head keep the runs the listener's CI record holds of it in `ci_merged_head_runs` (migration `20261217024204`), whether or not `delivery_settings` holds a row: the record leaves its bucket a week after its last write (`delivery.RecordMergedHeadCI`, `Intake.keepMergedHeadCI`).
+The record is read as the check states settler reads it, every key of the head under any case of its repository's name, and folded into the kept runs as the settler folds the keys (`cistore.MergeStates`), one transaction under an advisory lock of the head: a kept run moves only to one that ranks higher, so a settlement after the merge carries a run that finished before the merge whose webhook or settlement arrived after it, and a delivery seen again writes nothing kept already, with no claim in `applied_deliveries`.
+A run that ends, or is rerun, after the merge reaches no record and so no settlement, unless its suite's `head_branch` is `refs/pull/<n>/head`: GitHub names only open pull requests on a check run, and the listener records a CI delivery that names none only by that head branch (`contracts.GithubCIObservations`).
+A head with no record keeps nothing; NATS with no CI bucket keeps nothing and logs a `WARN` naming the bucket and the pull request; a record that overflowed keeps nothing and logs a `WARN` naming the head.
 A `synchronize` envelope's `before`, the head its push replaced, is recorded as a former head of the pull request (`pull_request_former_heads`) in the head write's own transaction (`delivery.UpsertPullRequestHead`), while the row is open and the push belongs to the current open lifetime: no bound is set, or the push's time is strictly after the later of `closed_at`, which each close or merge moves to its event time, and `opened_at`, which only a `reopened` envelope moves (migration `20261206090014`).
 The push's own head is the row's head, with its `before` as `head_before_sha`, and a push delivered after a newer one still records the head it replaced.
 A close or a reopen deletes each former head whose push is not strictly after the new bound, so no head of an ended lifetime stands in a later one, in any order of arrival; GitHub's times count whole seconds, so a push of the very second a pull request closed or reopened records no former head.
@@ -3518,12 +3524,17 @@ A GitHub delivery can reach the intake more than once.
 `applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.
 A `pull_request` envelope's head write claims its effect before it writes anything, so a delivery seen again also writes no lifetime bound and no former head, and marks no check state through them; a settlement's mark claims no effect, so each delivery of a settlement marks again.
 The intake and the reconcile store only the conclusions the columns take, `success`, `failure` and `cancelled` in `delivery_runs` and `skipped` and `timed_out` too in `delivery_run_jobs`, and any other as none (`mapRunConclusion`, `mapJobConclusion`), so no measure sees `startup_failure`, `action_required` or `stale`.
-Every envelope is acknowledged once its handler has run, whatever the handler made of it, with three exceptions, each handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of it, and acknowledged with an error at the last of them (`Intake.deliver`):
-a `pull_request` envelope whose pull request's head row could not be stored at all (`ErrHeadNotStored`), a merge group envelope of a repository `DISPATCH_MERGE_GROUP_CANCELS` names whose record for the merge-group cancel could not be written (`errMergeGroupNotRecorded`, Merge-group cancel, above), and a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`).
+Every envelope is acknowledged once its handler has run, whatever the handler made of it, but for one whose handler failed to make a write nothing else makes, which is handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s) (`Intake.deliver`).
+These are handed back for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of each, and acknowledged with an error at the last of them:
+a `pull_request` envelope whose pull request's head row could not be stored at all (`ErrHeadNotStored`), a merge group envelope of a repository `DISPATCH_MERGE_GROUP_CANCELS` names whose record for the merge-group cancel could not be written (`errMergeGroupNotRecorded`, Merge-group cancel, above), a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`), a push of a branch the architecture importer could not take (`errPushNotHandedOver`, above), and a merge or a settlement of a merged head whose runs could not be kept, the record's read or the write having failed (`errMergedHeadCINotKept`).
+A GitHub authority event whose application failed (`errGitHubAuthorityNotApplied`) is handed back with no cap, logged at `ERROR` once past the cap's count, since an acknowledged one would let a stale visibility decision stand.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
 Nothing else records such a merge group event either: acknowledged, the envelope would lose its group's cancel, and that group's runs would be left to CI.
-A redelivery of a `pull_request` envelope whose head write had in fact landed writes nothing, since the write's claim (`claimEffect`, `effectPullRequestHead`) committed with it, and one whose write did not land writes it whole.
-No table stores a CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
+A redelivery of a `pull_request` envelope whose head write had in fact landed writes nothing for the head and reads nothing for it, since the write's claim (`claimEffect`, `effectPullRequestHead`) committed with it and is read before the attribution; one whose write did not land writes it whole.
+A merge whose CI runs could not be kept is redelivered after its head write landed: for an author in the delivery population, its completion then pages the pull request's commits itself, once, where the first delivery's head write would have handed it the messages.
+The keep runs before that completion, so a merge acknowledged at the bound writes no delivery row, and the reconcile's merged-PR search writes it later.
+No table stores an open head's CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
+Nothing else keeps a merged head's runs once its record expires.
 A redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
 Each hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
 a process whose hold has lapsed publishes nothing, and the next holder's take-over, which recreates the durable at its ack floor or keeps it, hands it that envelope once.
@@ -4263,6 +4274,9 @@ Migration `20261216090829_architecture_sources_succeeded_at` adds `architecture_
 A pass of the architecture import skips a source whose `succeeded_at` equals its `last_sync_at` and is under an hour old while a delivery intake holds its durable (Background loops, above), and a failed import and a save of the source write `last_sync_at` alone, which moves it away from `succeeded_at`; a push that reached an importer and that no import covered sets `succeeded_at` to null.
 The column is nullable with no default, so the migration writes the catalog alone, under `architecture_sources`' `ACCESS EXCLUSIVE` lock for milliseconds, and refuses and rewrites no row.
 The release before neither reads nor writes it, and each of its writes of a sync or a save sets `last_sync_at` alone, so a pass of either build reads a source that release wrote as before.
+
+Migration `20261217024204_ci_merged_head_runs` creates `ci_merged_head_runs`, the CI runs Dispatch keeps of each merged pull request's final head, one row per run name keyed by `(lower(repo), head_sha, check_key)`, which the GitHub intake writes (Background loops, above).
+A new table: the release before neither reads nor writes it, and rolling back past it is an image rollback alone.
 
 Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` move meaning search's coverage into the server (Search, below).
 `0118` adds `embeddings.pending_since` (`not null default now()`:
@@ -5555,6 +5569,12 @@ The release before this one runs its pass each second beside this one, and reads
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 A `test` handoff of a release that appends `check.state_changed` stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends none, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
 
+Migration `20261217042125_handoffs_step_session` adds `handoffs.step_session`, a nullable `text` with no default, and its check (blank text is refused) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
+The Legion daemon of an issue's own project writes the handoff a step's completion carries once that step's session has gone: it writes the record as itself, the author being the session its own broker token proves, and names the step's session there (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+Any other caller naming it is `403 HANDOFF_FORBIDDEN`, and blank text `400 HANDOFF_INPUT`.
+A handoff an agent writes of its own step holds null there, as does every handoff the release before this one writes, which a read leaves out.
+The way back is an image rollback alone: that release neither reads nor writes the column.
+
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
@@ -5830,6 +5850,12 @@ With it, "dismissed" is what it is on the other half
 — a mark exists — so no read compares two times, and the Inbox's own reads leave a dismissed root out without reading its thread, which was 66 ms of the Inbox read's 69 at 10,000 dismissed Agent threads.
 `create function` takes no table lock and `create trigger ... after insert on messages` takes `SHARE ROW EXCLUSIVE` on `messages` for the one catalogue write, blocking that table's writers and no reader; neither reads or rewrites a row.
 None of the run refuses or rewrites a stored row, and each up-file names the lock it takes and the row count its window was judged against.
+
+Migration `20261217054951_drop_user_threads_readthrough_bak` drops `user_threads_readthrough_bak_20261105` where a database holds it: a copy of `user_threads`' `login`, `thread_id` and `read_through` that a person made by hand, which no migration creates and no build of any release reads or writes.
+`if exists` makes the migration nothing on a database the migrations alone made.
+On a database that holds the copy, the runner's first lock takes it `SHARE UPDATE EXCLUSIVE` and the drop `ACCESS EXCLUSIVE`, which no build waits for; the drop has no `cascade`, so an object that depends on the copy refuses it, and the boot with it.
+No copy of the rows is kept, and the migration has no `.down.sql`.
+The store's check that each table a migration touches is one the set creates names the copy among the tables no migration made (`handMadeTables`, `internal/dispatch/store/store_test.go`).
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
@@ -6126,7 +6152,7 @@ select key, default_assignee from projects p
 where not exists (select 1 from people where email = p.default_assignee);
 ```
 
-Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
+Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`projectowners.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
@@ -6853,8 +6879,18 @@ A candidate whose visible windows do not fit in what earlier candidates of its k
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm gave it, wherever that arm kept its nearest window and the reader may see every block of it.
 The answerer's searches for an answer run (Answering a question, below) run search's statements over every kind at the present (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search without `keywords_only` whose `kind` names comments, documents or both and no other kind runs this meaning statement when one of the process's meaning slots is free, under that slot, and while every slot is held it answers by its keyword statement, unmarked and with no embedding call, where any other such search waits for a slot (A search that finds every meaning slot held, below); on a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`.
-A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
+A search of the present without `keywords_only` whose `kind` names comments, documents or both and no other kind runs this meaning statement when one of the process's meaning slots is free, under that slot, and while every slot is held it answers by its keyword statement, unmarked and with no embedding call, where any other such search waits for a slot (A search that finds every meaning slot held, below); on a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`, save a search at a past time of comments and documents alone (below).
+
+**A search at a past time finds comments and documents by their words alone.**
+At a cut (`as_of`), their keyword legs remain unchanged and their meaning arms do not run.
+Their hits have no own-window meaning score and no `block_id`.
+A historical search whose `kind` names only comments, documents or both runs through `runKeywordsOnly`, which sends `searchAsOfKeywordQuery` with its query inlined (`with q as not materialized`), so the planner costs the query's words, as the meaning statement such a search ran before inlined them.
+With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as every other keyword statement at a cut does; the two texts differ only in that opening, so they carry different statement hashes in Query Insights and `pg_stat_statements`.
+It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
+Issues, asks and messages still match by words and meaning.
+
+This build keeps `embeddings_cosine`, the graph over every kind's vectors, valid and maintained, comment and document vectors included.
+An earlier build that serves beside this one during a roll still runs the past-time comment and document meaning arms, whose distance-ordered scans can walk that graph.
 
 **Issue heap pages reserve room for updates.**
 [The heap migration](../../internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) sets `fillfactor = 80` on `public.issues` alone.
@@ -6948,7 +6984,7 @@ The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
-The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`beginSearchRead`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
+The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`searchParameters.readScan`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
 The same settings set `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.
 Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (production's Cloud SQL as a database flag, test servers on their command line) until Dispatch requires `pg_textsearch` 1.6.0:
@@ -6970,7 +7006,7 @@ Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` name
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
 Bedrock with no AWS region logs `dispatch: meaning search
 unavailable` and leaves meaning search off;
-then, and whenever the query's embedding fails, a search answers by keyword alone with `degraded: embedder_unavailable`.
+then, and whenever the query's embedding fails, a search that needs meaning answers by keyword alone with `degraded: embedder_unavailable`.
 A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
@@ -6979,7 +7015,8 @@ The [store documentation](../../internal/dispatch/store/README.md) and [embeddin
 Other embedded content uses windows of its blocks.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
-A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within a window budget (**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows**, above).
+At a past time, this build reads ask and message windows by meaning, not comment or document windows.
+Until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within a window budget (**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows**, above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 A new spec version schedules embedding work again.
@@ -7060,6 +7097,14 @@ The total adds the hits that count leaves out and that the fused lists hold befo
 an issue named by key alone, and a hit the meaning list alone found.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 A search at a past time counts every match in `total`, with no cap.
+The count tests each row's project label first, before its owner, access and visibility tests, in its read through the GIN index and in its count of the fused hits alone while that index is missing (`TestTheCappedCountTestsItsRowsProjectLabelFirst`, `TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout`); the words are the GIN index's condition, so the count still reads each row of another project that holds one, at one comparison.
+A search of the present that names a project, or several, also sets `work_mem` to 16 MB (`searchCountWorkMemSize` and `searchParameters.readScan` in `api/search.go`), so the count's bitmap stays exact: at production's default of 4 MB it goes lossy, and the count then tests the words again on every row of each lossy block.
+On production on 2026-12-17 the count was 97 to 99% of the meaning statement of a search of a small project ([the plans](dispatch://INFRA-8556/artifact/infra8556-meaning-explain-production-txt)); in second runs of the count alone, eight searches of JASON (537 items) and VLX (20,771) took 5.18 to 7.50 s, 1.56 to 2.36 s with the label first ([measurement](dispatch://INFRA-8556/artifact/infra8556-count-explain-production-txt)), and 0.17 to 0.31 s with it at 16 MB ([measurement](dispatch://INFRA-8556/artifact/infra8556-workmem-explain-production-txt)), with the same answers; 32 and 64 MB were no faster, and 8 MB was not measured.
+A search of every project, a search at a cut and a related-item check keep the server's `work_mem`.
+An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not; a filtered one, or one by a member who sees few projects, waits on a measurement of its walks, since the setting lasts the whole transaction and so also raises the scan-memory cap of the meaning arms' HNSW walks (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first).
+On production that cap changed nothing for scoped searches: [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
+`work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement: at 16 MB a meaning statement's ceiling is about 1 GB, and production ran at most 36 searches at once ([from its records](dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt)).
+A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is the count's bitmap: about 7.5 MB at the largest measured, 118,177 pages, against about 262,000 that 16 MB holds exactly.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
@@ -7762,7 +7807,7 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`, or a search whose `kind` names only comments, documents or both, answered by keywords because the process's four meaning slots were all held), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords alone because every meaning slot stayed held through the search's 2 s wait for one, whether it answered hits or `503 SEARCH_BUSY`), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done); `none` for a query of stop words alone, which runs no statement.
+  `keyword` (`keywords_only`; a search whose `kind` names only comments, documents or both, answered by keywords because the process's four meaning slots were all held; or a search at a past time whose `kind` names only comments, documents or both, which runs its keyword statement with no slot and no embedding call), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords alone because every meaning slot stayed held through the search's 2 s wait for one, whether it answered hits or `503 SEARCH_BUSY`), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done); `none` for a query of stop words alone, which runs no statement.
   A `GET /api/v2/search-results` search of two or more projects names its shape followed by `-several`, one with a `to` by `-until`, and one of both by `-several-until`, and each such shape names a statement only `/api/v2` runs: `keyword-several`, `keyword-until` and `keyword-several-until`, the same after `keyword-degraded` and `keyword-busy`, `meaning-scoped-several` and `meaning-joined-several` (as `meaning-scoped` and `meaning-joined` choose), and `meaning-joined-until` and `meaning-joined-several-until`, since a `to` narrows every leg as `from` does; `none` takes no suffix.
   A search at a past time (`as_of`) names `keyword`, `keyword-degraded` or `keyword-busy` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
 
@@ -8079,13 +8124,18 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 **A search at a cut.**
 `GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
 The keyword legs of issues, comments, messages and asks read the keyword table of past text through `store.TextVersionsAt` (Search, above), and rank and cut snippets from the text at the cut.
-For the documents selected by [the past-time document arms](../../internal/dispatch/api/search_as_of.go), the document leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
+For the documents selected by [the past-time document keyword leg](../../internal/dispatch/api/search_as_of.go), that leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
-The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded at or before the cut with the query's model.
+Only issues, asks and messages have meaning legs at a cut.
+Those legs use an item's window only when the item did not change after the cut.
+The window must have been embedded at or before the cut with the query's model.
+Comments and documents keep their keyword legs, with no own-window meaning score or `block_id` on their hits.
+A search at a cut of only comments, documents or both runs its keyword statement alone.
+It takes no meaning slot and makes no embedding call, and its answer has no degraded marker even with no configured embedder.
 The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.
-They read displayed anchors and ask blocks for the result page, and every meaning leg but the issue leg reads the issue of the windows it keeps after its walk, once for each issue.
+They read displayed anchors and ask blocks for the result page, and the ask and message meaning legs read the issue of the windows they keep after their walk, once for each issue.
 The ask and message legs test each post once for all of its windows, and a search of one project tests that project's posts alone.
-Every meaning leg but the document leg tests whether the reader may see a window's item before it reads the item.
+Every meaning leg tests whether the reader may see a window's item before it reads the item.
 Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.
 An ask whose wording at the cut no record gives, because a restore of its decided wording changed it with no event (above), is found by the keyword leg by the wording of its newest event at the cut.
@@ -8156,6 +8206,7 @@ A query of excluded words alone at the copy's newest event, which matches nearly
 On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
+Those synthetic-corpus times searched every kind with the document and comment meaning arms that a search at a cut no longer runs.
 
 ## Dispatch topics
 

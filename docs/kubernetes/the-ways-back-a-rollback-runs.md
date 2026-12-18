@@ -12,6 +12,15 @@ This guide and `docs/rollbacks/` keep no shared migration inventory and copy no 
 A release's section supplies supplemental steps, such as a non-SQL action or SQL that belongs to no migration.
 A required atomic group names its members without copying their SQL.
 
+**The way back, and its fallback.**
+A rollback past a daemon store migration runs its way back in place, on the project's database, before the earlier image starts.
+From `legion-v30.0.2` to `legion-v28.13.1`, the 26 ways back run clean in the order below; `legion-v28.13.1` then applies no migration, reads each issue, plan, phase, step run and claim, and decodes each queued outbox row.
+No daemon has run on the result, so how `legion-v28.13.1` drives a plan of several tasks that `legion-v30.0.2` left in flight is untested, and so is the time the ways back take on a production store: on a synthetic store of 20,000 issues they take 16 s.
+A migration whose header says going back needs the database restored from a backup has no way back to run: a rollback past it restores the project's database from a point-in-time clone of a moment before that migration applied (its `schema_version.applied_at`).
+The same restore is the fallback where a way back fails for a reason its header and its page do not cover.
+A refusal whose page says to keep the current release, as an unresolved replacement preparation's does (below), is no reason to restore: keep the schema and the current release.
+The deployment's restore procedure gives the steps, which no rollback has run yet; a restore must start within 7 days of its restore point, the transaction logs the instance keeps (`TransactionLogRetentionDays` in `packages/envoy/infra/gcp/dispatch_cloud.go`), and loses every write made after that point and what the procedure lists beside it.
+
 **Which ways back.**
 A rollback runs the way back of each migration that the store recorded (`schema_version`) and that the target release's `packages/daemon/internal/store/migrations` does not hold.
 A version does not say which release added a migration: one that landed late can stand below the migrations of an earlier release, so compare the two sets, never the versions alone.
@@ -86,6 +95,8 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Fix what the error names, as the paragraphs above that way back say, before continuing.
    Rerun a failed grouped transaction from its beginning, not from the statement that failed.
    Rerun an ungrouped way back before the next one.
+   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
+   Resolve what the refusal names with it running, then start again from step 1.
 
 6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 
