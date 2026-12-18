@@ -198,17 +198,12 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs,
 	n := &Node{Type: e.NodeName}
 	if n.Type == "math_inline" {
 		// An inline formula's surrounding marks are its own marks, not an attribute it holds.
-		held := attrs[mathMarksAttr]
-		delete(attrs, mathMarksAttr)
-		encoded, ok := rawMarkAttrs(held)
-		if !ok {
-			return nil, fmt.Errorf("%w: inline math marks: want object, got %T", ErrSchema, held)
-		}
 		var err error
-		n.Marks, err = readYMarks(encoded, copyAttrs)
+		n.Marks, err = readMathMarks(attrs[mathMarksAttr], copyAttrs)
 		if err != nil {
 			return nil, err
 		}
+		delete(attrs, mathMarksAttr)
 	}
 	n.Attrs = decodeNodeAttrs(e.NodeName, attrs, true, copyAttrs)
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
@@ -373,6 +368,16 @@ func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {
 		return MarkAttrs{}, fmt.Errorf("want object, got %T", raw)
 	}
 	return decodeMarkAttrs(typ, attrs, own), nil
+}
+
+// readMathMarks reads held, the value of an inline formula element's mathMarksAttr, as the
+// formula's own marks: the one read of that attribute, which readElement and CheckAttribute make.
+func readMathMarks(held any, copyAttrs bool) ([]Mark, error) {
+	encoded, ok := rawMarkAttrs(held)
+	if !ok {
+		return nil, fmt.Errorf("%w: inline math marks: want object, got %T", ErrSchema, held)
+	}
+	return readYMarks(encoded, copyAttrs)
 }
 
 func rawMarkAttrs(raw any) (map[string]any, bool) {

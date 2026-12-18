@@ -76,10 +76,19 @@ func (e *attributeValueError) Unwrap() error { return e.err }
 
 // CheckAttribute judges one raw element attribute as decodeNodeAttrs reads it.
 // Core-node attributes, including malformed and unrecognized values, survive
-// the read; typed-block attributes must be declared and readable by the schema.
+// the read, except an inline formula's surrounding marks, which the read takes
+// as the formula's marks; typed-block attributes must be declared and readable
+// by the schema.
 func CheckAttribute(node, key string, value any) error {
 	if nestsPast(value, maxNodeAttrNesting) {
 		return attrNestingError("node", node, maxNodeAttrNesting, BlockValues{key: value}, nil)
+	}
+	if node == "math_inline" && key == mathMarksAttr {
+		marks, err := readMathMarks(value, false)
+		if err != nil {
+			return err
+		}
+		return validateMarks(node, marks)
 	}
 	typ, typed := typedBlock(node)
 	if !typed {

@@ -134,6 +134,18 @@ func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 		{"a mark on a formula's source", func() error {
 			return CheckMark("math_inline", "strong", map[string]any{})
 		}, []string{"math_inline", "strong", "cannot contain"}, false},
+		{"a formula's surrounding marks are no object", func() error {
+			return CheckAttribute("math_inline", mathMarksAttr, "strong")
+		}, []string{"inline math marks", "want object", "string"}, false},
+		{"an unknown mark around a formula", func() error {
+			return CheckAttribute("math_inline", mathMarksAttr, map[string]any{"future_mark": map[string]any{}})
+		}, []string{"mark", "future_mark"}, true},
+		{"inline code around a formula", func() error {
+			return CheckAttribute("math_inline", mathMarksAttr, map[string]any{"inlineCode": map[string]any{}})
+		}, []string{"inline math cannot carry inline code"}, false},
+		{"a formula's surrounding marks the read takes", func() error {
+			return CheckAttribute("math_inline", mathMarksAttr, map[string]any{"strong": map[string]any{}, "link": map[string]any{"href": "https://example.com"}})
+		}, nil, false},
 		{"a mark payload is not an object", func() error {
 			return CheckMark("paragraph", "strong", true)
 		}, []string{"paragraph", "strong", "want object", "bool"}, false},

@@ -199,25 +199,8 @@ func validateNode(n *Node, depth int) error {
 	if manifest.nodes[n.Type] && n.Attrs.Block != nil {
 		return fmt.Errorf("%w: core node %q cannot hold typed block attributes", ErrSchema, n.Type)
 	}
-	if n.Type != "text" && n.Type != "math_inline" && len(n.Marks) != 0 {
-		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, n.Type)
-	}
-	for _, m := range n.Marks {
-		if n.Type == "math_inline" && m.Type == "inlineCode" {
-			return fmt.Errorf("%w: inline math cannot carry inline code", ErrSchema)
-		}
-		if !manifest.marks[m.Type] {
-			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
-		}
-		if m.Attrs.Core != nil {
-			c, ok := markAttrCodecs[m.Type]
-			if !ok || !c.accepts(m.Attrs.Core) {
-				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
-			}
-		}
-		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
-			return err
-		}
+	if err := validateMarks(n.Type, n.Marks); err != nil {
+		return err
 	}
 	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
 		return err
@@ -298,6 +281,33 @@ func validateNode(n *Node, depth int) error {
 	default:
 		if typ, typed := typedBlock(n.Type); typed {
 			return validateTypedBlock(n, typ)
+		}
+	}
+	return nil
+}
+
+// validateMarks judges the marks a node of type nodeType carries: the one rule of a node's marks,
+// which validateNode and CheckAttribute apply.
+func validateMarks(nodeType string, marks []Mark) error {
+	if nodeType != "text" && nodeType != "math_inline" && len(marks) != 0 {
+		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, nodeType)
+	}
+	manifest := active.Load()
+	for _, m := range marks {
+		if nodeType == "math_inline" && m.Type == "inlineCode" {
+			return fmt.Errorf("%w: inline math cannot carry inline code", ErrSchema)
+		}
+		if !manifest.marks[m.Type] {
+			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
+		}
+		if m.Attrs.Core != nil {
+			c, ok := markAttrCodecs[m.Type]
+			if !ok || !c.accepts(m.Attrs.Core) {
+				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
+			}
+		}
+		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
+			return err
 		}
 	}
 	return nil
