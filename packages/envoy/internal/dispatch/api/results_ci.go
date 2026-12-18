@@ -534,8 +534,8 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 // successful one a run that concluded success. A name the view holds in none of its lists, as a
 // neutral or skipped run, or no run at all, is unread: the view holds no conclusion that decides
 // it, so the gate fails it, as it fails a run that proves nothing. Its runs have no id, so the
-// result derived from one has the id ci-run:0 (ciAnswerOf), and only the equality check with its
-// answer's Result reads that id (derivedAtAnotherHead).
+// result derived from one has the id ci-run:0 (ciAnswerOf): derivedAtAnotherHead compares it with
+// its answer's Result and pass_stands names it, and the gate's answer reads neither.
 func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
 	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
 	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
