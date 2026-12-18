@@ -137,7 +137,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if h.scenario.Failure == "unrelated" || h.scenario.Failure == "incomplete" {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
-		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: 1, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
+		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
 	}
 	if run.Push > 1 && h.scenario.Retry {
@@ -485,7 +485,18 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		if p.Merged {
 			state = "MERGED"
 		}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
+		// The start sweep's list reads the check runs the bot's App posted at each head in one suite
+		// of that App (mergebotgithub's openPullRequestsQuery). GitHub would filter them by the
+		// check's name; the stand-in answers them all, which the reader must sort itself.
+		runs := []any{}
+		for _, c := range h.checks {
+			if c.Head == p.Head && c.App.ID == mergebot.MergeBotApp {
+				runs = append(runs, map[string]any{"databaseId": c.ID, "name": c.Name, "conclusion": strings.ToUpper(c.Conclusion)})
+			}
+		}
+		suite := map[string]any{"app": map[string]any{"databaseId": mergebot.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
+		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
+		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):

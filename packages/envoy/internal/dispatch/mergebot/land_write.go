@@ -55,18 +55,30 @@ const (
 )
 
 // LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, every open
-// pull request, the commit a branch points at, a commit's tree and parents, and the merge-bot check
-// of the bot's own App at a head.
+// pull request with the merge-bot check of the bot's own App at its head, the commit a branch
+// points at, a commit's tree and parents, and the merge-bot check of the bot's own App at a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
-	// OpenPullRequests is every open pull request of repo, each as a MergeLayer with no commit: its
-	// number and its head now. A list it cannot read whole is an error.
-	OpenPullRequests(ctx context.Context, repo string) ([]MergeLayer, error)
+	// OpenPullRequests is every open pull request of repo at its head now, with the merge-bot
+	// check of the bot's App there as the same read found it. A list it cannot read whole is an
+	// error.
+	OpenPullRequests(ctx context.Context, repo string) ([]HeadCheck, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	// MergeBotCheck is the conclusion of the latest merge-bot check run that the bot's App posted
 	// at head, "" where it posted none.
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
+}
+
+// HeadCheck is pull request Number at Head with Check, the conclusion of the latest merge-bot
+// check run the bot's App posted at Head ("" where it posted none), where Read. A read that did
+// not cover every such run at Head leaves Read false, and the sweep reads that head alone
+// (LandReads.MergeBotCheck).
+type HeadCheck struct {
+	Number int
+	Head   string
+	Check  string
+	Read   bool
 }
 
 // Commit is a commit's root tree and parents.
@@ -141,9 +153,10 @@ type LandStore interface {
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
-	// JournalHeads is each pull request and head a unit row of repo's journal names, of any
-	// staging and any state, with Commit the squash commit a row confirms there, "" where none
-	// does: a head with no confirmed merge may hold a success the bot posted.
+	// JournalHeads is each pull request and head a unit row of repo's journal written after its
+	// latest drained row names, of any staging and any state, with Commit the squash commit such a
+	// row confirms there, "" where none does: a head with no confirmed merge may hold a success the
+	// bot posted.
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	// IntendMerge journals the merge of unit, members of a passed staging in flight bottom first,
 	// on main at main, before merge-bot is posted on any of its heads, and answers its row: the

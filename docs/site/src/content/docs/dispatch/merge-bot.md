@@ -441,7 +441,8 @@ the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/g
 read shows the cutover's rules, the same staging lands. So the order of the mode change and the
 ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
 Land mode also posts and merges nothing while Dispatch's own App, which posts the check, is not
-App 5341240: GitHub would refuse every merge. It logs the App it found.
+App 5341240: GitHub would refuse every merge. It logs the App it found once, and again when the
+App changes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands
@@ -490,16 +491,20 @@ before its post, as [a merge found done](#a-merge-found-done) requires; any othe
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
 At each start of the process, before its first merge, the bot waits while a stack merge of the
-landing in flight still runs, then lists every open pull request from GitHub and reads the
-`merge-bot` check of its App at each one's current head, and posts failure on each success there
-that did not merge. The journal's own part of the sweep is the settling above: a row that records
-the failure posted is not read again, since each later success the bot posts has its own row. The
-sweep keeps, for the life of the process, what it learned at each head: a read that found no
-standing success, or a failure it posted. A step with less than 10 seconds of its lease left, or a
-check run it cannot read, stops the sweep there, and the next step reads only the heads left; a
-head that moved is a new head. The bot merges nothing until the sweep has reached every open
-head. Drain reads, with the same kept progress, every head of the journal with no confirmed merge,
-and writes its `drained` row only once a read of each shows no success standing.
+landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`
+check runs of its App at each one's current head, 100 pull requests a GraphQL query (about 4
+points each), and posts failure on each success there that did not merge. A head whose page did
+not hold all of its App's check suites or `merge-bot` runs is read alone through REST. A list it
+cannot read whole merges nothing. The journal's own part of the sweep is the settling above: a row
+that records the failure posted is not read again, since each later success the bot posts has its
+own row. The sweep keeps, for the life of the process, what it learned at each head: a read that
+found no standing success, or a failure it posted. A step with less than 10 seconds of its lease
+left, or a check run it cannot read, stops the sweep there, and the next step reads only the heads
+left; a head that moved is a new head. The bot merges nothing until the sweep has reached every
+open head. Drain reads, with the same kept progress, every head with no confirmed merge of the
+journal rows written after its latest `drained` row (the drain that wrote that row read the
+earlier ones clear), and writes its `drained` row only once a read of each shows no success
+standing.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
 head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)

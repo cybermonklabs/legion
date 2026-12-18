@@ -13,11 +13,13 @@ body: |-
   default branch must be that merge's commit and hold the tested tree. A stop sets `merge-bot`
   back to failure on each head where the bot posted success and that did not merge, and each
   staging step does the same for a success an earlier landing or process left. At each start,
-  before its first merge, the bot also reads `merge-bot` at every head its journal names and at
-  the current head of each open pull request, and posts failure on each success there that did
+  before its first merge, the bot also lists every open pull request with the `merge-bot` check
+  runs of its App at the current head, 100 pull requests a GraphQL query, reads a head alone only
+  where its page did not hold those runs whole, and posts failure on each success there that did
   not merge. Drain mode merges nothing, reads each pending stack merge to its end, clears each
-  standing success the same way, and writes the journal's `drained` row once a read shows none
-  standing. The merges use the App's Contents: write token. The merge journal
+  standing success on a head of the journal rows written since its latest `drained` row the same
+  way, and writes a new `drained` row once a read shows none standing. The merges use the App's
+  Contents: write token. The merge journal
   (`merge_bot_merges`, migration `20261218172426`, after `20261218172425` drops the queue route's
   tables) holds one row per unit: its staging, action
   (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before`, its

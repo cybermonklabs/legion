@@ -8,8 +8,8 @@ refer to that file.
 ## What this workflow checks, and why only it holds the list
 
 A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
-and review comments) name no private deployment repository, company, internal host, tailnet
-host or term of the deployment's own list (.github/scripts/check-private-names.sh's five rules,
+and review comments) name no private deployment repository, company, internal host or term of
+the deployment's own list (.github/scripts/check-private-names.sh's four rules,
 and check-pr-text.sh over the text).
 
 The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print any secret a job
