@@ -407,7 +407,7 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 			return failed(fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
 		}
 	}
-	if _, err := store.TryWrite(ctx, tx, removeArtifactRow, artifact.ID); err != nil {
+	if _, err := tx.Exec(ctx, removeArtifactRow, artifact.ID); err != nil {
 		return failed(fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 	}
 	// Every lens on the document is stale from the delete on, since the row it recorded no longer
