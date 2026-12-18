@@ -236,14 +236,14 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 
 // speedCountedTables are the tables the counted statements (countSpeedStatement) read, as their
 // plans name them: the listing texts, today's and main's, over this corpus and over the listing's
-// (seedListCorpus), which read each issue's resolved values (issue_resolved) once its fill is done,
-// and the priorities read's statements, which read the stored membership (priority_members) once
-// its fill is done. A count whose plan reads another table stops, since no settle holds that one
-// still.
+// (seedListCorpus), which read each issue's resolved values (issue_resolved) once its fill is done
+// and each issue's delivery rank revision (delivery_rank_issue_revisions), and the priorities
+// read's statements, which read the stored membership (priority_members) once its fill is done. A
+// count whose plan reads another table stops, since no settle holds that one still.
 var speedCountedTables = []string{
-	"artifacts", "asks", "components", "events", "issue_component_members", "issue_components",
-	"issue_links", "issue_resolved", "issues", "priority_members", "priority_nodes", "priority_tuples",
-	"projects",
+	"artifacts", "asks", "components", "delivery_rank_issue_revisions", "events", "issue_component_members",
+	"issue_components", "issue_links", "issue_resolved", "issues", "priority_members", "priority_nodes",
+	"priority_tuples", "projects",
 }
 
 // holdSpeedCorpusStill turns autovacuum off for each of speedCountedTables and its toast table, as
