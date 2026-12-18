@@ -394,14 +394,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- **Exclusion (a finding of this proof)**: the engine hands the core no start of a task that waits for its agent with no
-held start of the generation. `adoptWaits` (`corerun/workflowcore/events.go:120-160`) hands exactly such a start (a
-wait a re-admission carried, or one an earlier release wrote), and the copy's `awaitAgent` then owes it through its free
-branch while the task still waits for its agent (`Step.lean:753-757`): `ProgressEvents.lean` gives the state. Until the
-copy clears the wait there, the theorem covers facts without such a hand-off. -/
-def HandOffNotStale (s : State) (e : Event) : Prop :=
-  e.kind = EventAwaitAgent → ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place →
-    t.wait = WaitAgent → ∃ i, HeldStart s t i
+/-- The room the id allocator needs, which `HandOffEndsWait.handOff_backed` reads: the effects, the owes and the held
+starts a state holds cannot carry the counter past the store's id column. -/
+def IdsRoom (s : State) : Prop :=
+  0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length < 2 ^ 63 - 1
 
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`). The run of an owed task is open from the transaction that applied its owe
@@ -410,7 +406,7 @@ a later transaction) and before any report of its worker; so a delivery, and a r
 task owed to it open. The completion route takes a tester's report, and a plan role's, only with the verdict pass or
 fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
-  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ HandOffNotStale s e ∧
+  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ IdsRoom s ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
