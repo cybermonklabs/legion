@@ -747,6 +747,12 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			previous := blocks[index-1]
 			blanks := r.itemSeparation(previous, child, spread, spreadElsewhere(blocks))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
+			// A quote on the line after a paragraph opens there, and a list opening it whose first
+			// item cannot interrupt a paragraph would not: a quote line first leaves the list its
+			// own line.
+			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+				r.writeSyntax(">\n" + indent)
+			}
 		}
 		r.asteriskRule = child.Type == "hr" && (afterParagraph && !spread || firstRule && index == 0)
 		r.otherListMarker = otherMarkers[index]

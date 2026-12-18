@@ -617,7 +617,7 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 			return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, sparse) })
 		}},
 		{"UpdateDocument", func() error {
-			return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, valid) })
+			return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, valid, whole) })
 		}},
 	} {
 		if err := row.run(); !errors.Is(err, ErrStandIn) {

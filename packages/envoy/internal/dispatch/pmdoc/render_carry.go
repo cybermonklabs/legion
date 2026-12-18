@@ -685,8 +685,6 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 		c.syntax(strings.Repeat("\n"+strings.TrimRight(prefix+"> ", " "), context.quotedListBlanks(renderLast(n), context.quoteEndsAtFence())))
 		context.leave()
 	case "bullet_list", "ordered_list":
-		afterTable := context.listAfterTable
-		context.listAfterTable = false
 		loose := renderReadsLoose(n)
 		for index, item := range n.children {
 			if index > 0 {
@@ -706,16 +704,14 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 				c.head.checkbox = len(c.head.line)
 			}
 			indent := prefix + strings.Repeat(" ", len(marker))
+			// Renderer 10 writes no marker alone on its line: an empty first paragraph is written
+			// as nothing, with the next block on the marker's line (renderer.list).
 			from := 0
 			if renderSkipsEmpty(item) {
 				from = 1
 			}
-			bare := from == 1 && firstLineHoldsMarkersAlone(item) && (index != 0 || !afterTable)
 			context.enterItem(item, indent, loose)
-			if bare {
-				c.syntax("\n" + indent)
-			}
-			c.itemBlocks(item, from, item.record.spread, prefix, indent, from == 1 && !bare && marker != "* ")
+			c.itemBlocks(item, from, item.record.spread, prefix, indent, from == 1 && marker != "* ")
 			context.leave()
 		}
 	case "footnote_definition":
@@ -788,15 +784,18 @@ func (c *carryComposer) itemBlocks(n *carrySelection, from int, spread bool, pre
 	var markers listMarkers
 	for index := from; index < len(n.children); index++ {
 		child := n.children[index]
-		afterTable := false
+		afterParagraph := index > from && n.children[index-1].record.typ == "paragraph"
 		if index > from {
 			previous := n.children[index-1]
 			blanks := c.context.itemSeparation(previous, child, spread, renderSpreadElsewhere(n, from))
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			afterTable = blanks == 0 && previous.record.typ == "table"
+			// The quote line renderer.itemBlocks writes before a quote opening with a list that
+			// cannot interrupt the paragraph before it.
+			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+				c.syntax(">\n" + indent)
+			}
 		}
-		asterisk := child.record.typ == "hr" && (index > from && n.children[index-1].record.typ == "paragraph" && !spread || firstRule && index == from)
-		c.context.listAfterTable = afterTable && renderIsList(child)
+		asterisk := child.record.typ == "hr" && (afterParagraph && !spread || firstRule && index == from)
 		c.compose(child, indent, markers.next(carryMarkerClass(child)), asterisk)
 	}
 }

@@ -310,6 +310,16 @@ func continuesTable(block renderNode) bool {
 	return false
 }
 
+func opensWithListThatCannotInterrupt(block renderNode) bool {
+	for block.renderType() == "blockquote" && block.renderLen() > 0 {
+		block = block.renderChild(0)
+		if renderIsList(block) {
+			return !opensAfterParagraphAlone(block)
+		}
+	}
+	return false
+}
+
 // itemSeparation is the blank lines between two item siblings, shared between renderer.itemBlocks
 // and carryComposer.itemBlocks, under renderer 10's list rules.
 func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere bool) (blanks int) {

@@ -656,3 +656,63 @@ func TestCarryDroppingDefinitionPatchesUntouchedReferenceWithoutRendering(t *tes
 			key, drop, strings.Contains(want, escaped), whole, blocks, parses)
 	}
 }
+
+// strongMark is a strong mark storing marker, as a transaction can set it.
+func strongMark(marker string) Mark {
+	return Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}
+}
+
+// emphasisMark is an emphasis mark storing marker, as a transaction can set it.
+func emphasisMark(marker string) Mark {
+	return Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some(marker)}}}
+}
+
+// mergedTailThenTab is bold x (`*`), bold-italic `!` (bold `_`, italic `*`), bold-italic d (bold
+// `*`, italic `_`) and a tab under bold (`*`), the tab's bold continuing d's.
+func mergedTailThenTab(d string) []*Node {
+	return []*Node{
+		textNode("x", []Mark{strongMark("*")}),
+		textNode("!", []Mark{strongMark("_"), emphasisMark("*")}),
+		textNode(d, []Mark{strongMark("*"), emphasisMark("_")}),
+		textNode("\t", []Mark{strongMark("*")}),
+	}
+}
+
+// holdingInline is seed, read with block ids, with the children of the textblock that holds its
+// first text holding X set to nodes.
+func holdingInline(t *testing.T, seed string, nodes []*Node) *Node {
+	t.Helper()
+	doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
+	if err != nil {
+		t.Fatalf("ParseWithBlockIDs(%q): %v", seed, err)
+	}
+	var find func(node *Node) []*Node
+	find = func(node *Node) []*Node {
+		if node.Type == "text" && strings.Contains(node.Text, "X") {
+			return []*Node{node}
+		}
+		for _, child := range node.Children {
+			if path := find(child); path != nil {
+				return append([]*Node{node}, path...)
+			}
+		}
+		return nil
+	}
+	path := find(doc)
+	if path == nil {
+		t.Fatalf("no text of %q holds X", seed)
+	}
+	path[len(path)-2].Children = nodes
+	return doc
+}
+
+// tightening sets spread false on every list and list item, as the editor's Enter and Tab make
+// tight lists.
+func tightening(t *testing.T, doc *Node) {
+	Walk(doc, func(node *Node) bool {
+		if isList(node) || node.Type == "list_item" {
+			setListSpread(node, Some(false))
+		}
+		return true
+	})
+}
