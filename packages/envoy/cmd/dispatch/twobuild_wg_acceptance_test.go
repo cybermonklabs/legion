@@ -561,9 +561,12 @@ func TestWGAcceptOwnerLockWritesAcrossBuildsDecideAsInSeries(t *testing.T) {
 		builds.current().createProject(t, project, "Owner locks across builds")
 		return wgRunPairs(t, builds, project)
 	}
-	if problems := run(t, ""); len(problems) > 0 {
-		t.Errorf("%d races decided otherwise than the same writes in series:\n%s", len(problems), strings.Join(problems, "\n"))
-	}
+	t.Run("both builds on the retired owner_lock", func(t *testing.T) {
+		t.Parallel()
+		if problems := run(t, ""); len(problems) > 0 {
+			t.Errorf("%d races decided otherwise than the same writes in series:\n%s", len(problems), strings.Join(problems, "\n"))
+		}
+	})
 	t.Run("control: an owner_lock that takes exclusive keys shared", func(t *testing.T) {
 		t.Parallel()
 		problems := run(t, wgSharedOwnerLockSQL)
@@ -993,14 +996,28 @@ func wgRollBehindTheDrop(t *testing.T, binary twoBuildExecutable) []string {
 }
 
 // (2a): a burst of the previous build's retired-build reads runs while this tree's migration takes
-// its table locks: the migration waits on its pause until the burst runs, then takes them.
+// its table locks. The migration waits on its pause until the burst runs; a test transaction holds
+// server_processes ACCESS SHARE throughout. A migration whose lock conflicts with that read
+// therefore queues on server_processes, and the reads that had taken dashboard_builds by then
+// queue behind it while they hold dashboard_builds, which the test waits to see before it lets
+// server_processes go: the schedule INFRA-7306's store test stages by hand, made of the previous
+// build's own statement. The real migration's lock conflicts with no read and queues nowhere.
 func wgRollRetiredBuildReads(t *testing.T, binary twoBuildExecutable) []string {
 	builds := newWGRoll(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.wgStartPrevious(t, previousApplication)
 	builds.a = previous
 	issue := wgIssue(t, previous)
+	ctx := context.Background()
 	release := wgHoldPause(t, builds.database)
+	reader, err := builds.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback(ctx)
+	if _, err := reader.Exec(ctx, `lock table public.server_processes in access share mode`); err != nil {
+		t.Fatalf("hold server_processes ACCESS SHARE: %v", err)
+	}
 	before := wgDeadlocks(t, builds.database)
 	current := builds.wgStartCurrent(t, binary)
 	builds.b = current
@@ -1008,10 +1025,41 @@ func wgRollRetiredBuildReads(t *testing.T, binary twoBuildExecutable) []string {
 		t.Fatalf("staging (2a): this build's migration never reached its pause:\n%s", current.Output.String())
 	}
 	stop := make(chan struct{})
-	bursts := wgBurst(previous, 32, stop)
+	bursts := wgBurst(previous, 64, stop)
 	sightings := wgRetiredBuildSightings(builds.database, stop)
 	time.Sleep(500 * time.Millisecond)
 	release()
+	queued := false
+	if !wgUntil(30*time.Second, func() bool {
+		queued = slices.ContainsFunc(wgWaiters(t, builds.database, "public.server_processes"), func(w wgWaiter) bool { return w.Mode == "AccessExclusiveLock" })
+		return queued || wgMigrated(t, builds.database)
+	}) {
+		t.Fatalf("staging (2a): this build's migration neither committed nor queued on server_processes; waits: %+v", wgWaiters(t, builds.database, "public.server_processes"))
+	}
+	if queued {
+		if !wgUntil(10*time.Second, func() bool {
+			var held bool
+			if err := builds.database.Pool.QueryRow(ctx, `
+				select exists (
+					select 1 from pg_locks w
+					join pg_locks h on h.pid = w.pid
+					join pg_stat_activity a on a.pid = w.pid
+					where w.locktype = 'relation' and w.relation = 'public.server_processes'::regclass and not w.granted
+						and h.locktype = 'relation' and h.relation = 'public.dashboard_builds'::regclass and h.granted
+						and a.application_name = $1)`, previousApplication).Scan(&held); err != nil {
+				t.Fatalf("read the retired-build reads' locks: %v", err)
+			}
+			return held
+		}) {
+			t.Fatalf("staging (2a): no retired-build read of the previous build held dashboard_builds while it queued behind the migration on server_processes")
+		}
+		t.Logf("staging (2a): the migration queued ACCESS EXCLUSIVE on server_processes, and a retired-build read holds dashboard_builds behind it")
+	} else {
+		t.Logf("staging (2a): the migration committed with the burst running and server_processes held ACCESS SHARE")
+	}
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var problems []string
 	booted := current.healthy(t)
 	time.Sleep(time.Second)
