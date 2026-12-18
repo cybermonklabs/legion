@@ -231,48 +231,71 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		})
 	}
 
-	// The event log's trees ride in the envelope's own map, keyed by the payload field's path.
-	t.Run("the issue's event log", func(t *testing.T) {
-		target := "/api/v1/issues/" + issue.Key + "/events"
-		bare := treesRequest(t, handler, target, false)
-		if strings.Contains(bare.Body.String(), `"trees"`) {
-			t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
-		}
-		var events []struct {
-			Type  string                     `json:"type"`
-			Trees map[string]json.RawMessage `json:"trees"`
-		}
-		if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &events); err != nil {
-			t.Fatalf("decode the event log: %v", err)
-		}
-		want := map[string]json.RawMessage{
-			"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-			"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
-		}
-		seen := map[string]bool{}
-		for _, event := range events {
-			if tree, carried := want[event.Type]; carried {
-				seen[event.Type] = true
-				if !bytes.Equal(event.Trees["payload.body"], tree) {
-					t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+	// The event logs' trees ride in the envelope's own map, keyed by the payload field's path: the
+	// issue's log, the whole log by id (GET /api/v1/events/log) and its /api/v2 page, whose events
+	// stand under items.
+	for _, log := range []struct {
+		name, target string
+		paged        bool
+	}{
+		{"the issue's event log", "/api/v1/issues/" + issue.Key + "/events", false},
+		{"the whole event log", "/api/v1/events/log", false},
+		{"the whole event log's /api/v2 page", "/api/v2/events?limit=100", true},
+	} {
+		t.Run(log.name, func(t *testing.T) {
+			bare := treesRequest(t, handler, log.target, false)
+			if strings.Contains(bare.Body.String(), `"trees"`) {
+				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
+			}
+			type event struct {
+				Type  string                     `json:"type"`
+				Trees map[string]json.RawMessage `json:"trees"`
+			}
+			var events []event
+			answer := treesRequest(t, handler, log.target, true)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", log.target, answer.Code, answer.Body.String())
+			}
+			if log.paged {
+				var page struct {
+					Items []event `json:"items"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+					t.Fatalf("decode %s: %v", log.target, err)
+				}
+				events = page.Items
+			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
+				t.Fatalf("decode %s: %v", log.target, err)
+			}
+			want := map[string]json.RawMessage{
+				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
+				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
+			}
+			seen := map[string]bool{}
+			for _, event := range events {
+				if tree, carried := want[event.Type]; carried {
+					seen[event.Type] = true
+					if !bytes.Equal(event.Trees["payload.body"], tree) {
+						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+					}
+				}
+				if event.Type == "ask.opened" {
+					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
+						t.Errorf("ask.opened trees[payload.question] = %s", event.Trees["payload.question"])
+					}
+					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
+						t.Errorf("ask.opened trees[payload.options.0.label] = %s", event.Trees["payload.options.0.label"])
+					}
+					seen["ask.opened"] = true
 				}
 			}
-			if event.Type == "ask.opened" {
-				if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.question] = %s", event.Trees["payload.question"])
+			for _, kind := range []string{"comment.created", "message.created", "ask.opened"} {
+				if !seen[kind] {
+					t.Errorf("%s carried no %s", log.target, kind)
 				}
-				if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.options.0.label] = %s", event.Trees["payload.options.0.label"])
-				}
-				seen["ask.opened"] = true
 			}
-		}
-		for _, kind := range []string{"comment.created", "message.created", "ask.opened"} {
-			if !seen[kind] {
-				t.Errorf("the event log carried no %s", kind)
-			}
-		}
-	})
+		})
+	}
 }
 
 // A comment that replies to an ask carries that ask's question in its event (ask_question), which
