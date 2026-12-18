@@ -252,9 +252,8 @@ jobs:
         working-directory: packages/envoy
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
-      # image, for ci-results.yaml's go-checks, whose host go runs `go test` on the packages a spec
-      # check names, and the package objects of the test-x86_64 legs' command builds. No reader
-      # makes a natslive host build.
+      # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
+      # natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
@@ -262,7 +261,7 @@ jobs:
         working-directory: packages/envoy
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
-      # host go and formal-models' build commands of the module and test none of its packages.
+      # host go builds commands of the module and tests none of its packages.
       # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
       - name: Build every package of the envoy module
         if: runner.arch == 'ARM64'
@@ -800,8 +799,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash prepush-strace
 
-  # The elan home ci.yaml's test legs and ci-results.yaml's job formal-models restore, keyed on the
-  # airlock model's Lean toolchain pin.
+  # The elan home ci.yaml's test legs restore, keyed on the airlock model's Lean toolchain pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -825,7 +823,7 @@ jobs:
         uses: ./.github/actions/install-elan
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
-      # formal-models will find rather than elan alone.
+      # the test legs will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
         run: lake build

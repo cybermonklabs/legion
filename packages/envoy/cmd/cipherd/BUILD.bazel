@@ -172,6 +172,7 @@ go_test(
         "outage_test.go",
         "parallel_rule_test.go",
         "peer_reread_test.go",
+        "person_containers_test.go",
         "person_pod_test.go",
         "person_signin_test.go",
         "person_subject_test.go",
