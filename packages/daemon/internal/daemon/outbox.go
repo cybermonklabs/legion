@@ -4038,18 +4038,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if issue.Backlog != nil && !workflowStart(payload) {
 			return routineWaiting{err: wait.Errorf("the %s start on %s waits for its backlog pause to end", payload.Role, issue.Key)}
 		}
-		// An issue below one that stops it (record.Issue.AncestorStopped) starts nothing while it
-		// does: its start waits, and runs once the issue above is back in the workflow with its
-		// label, or finishes above once the issue's own pause, which admission makes where its run
-		// had started (workflow's PauseBelowStop), stands.
-		if issue.AncestorStopped && issue.Backlog == nil {
-			return routineWaiting{err: wait.Errorf("the %s start on %s waits for an issue above it to come back", payload.Role, issue.Key)}
-		}
+		// The first start of a child's own architect that finds no claim is the one row that creates
+		// that claim, and nothing queues it again (childArchitectFirstStart), so it waits where
+		// every other start of its issue finishes: while the issue's pause stands, while an issue
+		// above it stops it, while its tree lingers or its root waits in the line, and until the
+		// branch row the re-admission queued for the child has finished (startRoot). Its issue's own
+		// status leaving the workflow finishes it, as it finishes every start of that issue.
+		first := !found && childArchitectFirstStart(issue, payload)
 		if workflowStart(payload) {
-			if record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
+			if record.OutOfWorkflow(issue.Status) || (issue.Backlog != nil && !first) {
 				r.log.Info("outbox start of an issue that has left the workflow or is paused; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return nil
+			}
+			if issue.Backlog != nil {
+				return routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for its backlog pause to end", issue.Key)}
 			}
 			// A tree that lingers has left the workflow, and linger holds each member where it
 			// stood: a start that reaches its claim after the close (queued before it and backing
@@ -4068,7 +4071,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// child has finished. Re-admission brings back a member's own architect only where it
 			// holds a claim, so that start finished here is one nothing queues again, and the child
 			// would run to its close with no architect of its own.
-			first := !found && childArchitectFirstStart(issue, payload)
 			root, waitsFor, err := r.startRoot(ctx, issue, first)
 			if err != nil {
 				return err
@@ -4081,6 +4083,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"tree", issue.Tree, "role", payload.Role)
 				return nil
 			}
+		}
+		// An issue below one that stops it (record.Issue.AncestorStopped) starts nothing while it
+		// does: its start waits, and runs once the issue above is back in the workflow with its
+		// label, or finishes above once the issue's own pause, which admission makes where its run
+		// had started (workflow's PauseBelowStop), stands. It is read after the rules above, so a
+		// start of a member of a tree that lingers, or of an issue that left the workflow, ends as
+		// those rules end it: a stop above such an issue decides nothing about a tree that does not
+		// run.
+		if issue.AncestorStopped && issue.Backlog == nil {
+			return routineWaiting{err: wait.Errorf("the %s start on %s waits for an issue above it to come back", payload.Role, issue.Key)}
 		}
 		if payload.WaitID != "" {
 			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.WaitID)

@@ -641,15 +641,17 @@ func TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove(t *testing.T
 	}
 }
 
-// A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
+// A notice whose owning architect has ended waits on nobody: a claim that failed comes
 // back only through a new start (an operator's retry, a re-admission, or for a child's architect
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
 // architect has its session ended until re-admission, which starts it with the tree's record
 // rather than the notices of its close (stoppedWithTree). Such a row finishes without delivery,
-// with one log line naming the notice kind and the issue. A resting-root notice
+// with one log line naming the notice kind and the issue. A claim whose session ended outside a
+// linger has not ended: its notices wait for its next start
+// (TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain). A resting-root notice
 // (dispatch://INFRA-3320, R8) is keyed by the
 // ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
+// tree's architect claim absent or failed, it finishes the same way, and the ancestor's
 // next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
@@ -665,12 +667,10 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		issue   string
 		notice  record.Notice
 	}{
-		{name: "the architect's claim retired", state: supervise.StateQueued, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		// The linger's end_session of the architect is an outbox row of its own, which may not have run.
 		{name: "the tree lingers before its architect's end_session ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
 		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateQueued, issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
