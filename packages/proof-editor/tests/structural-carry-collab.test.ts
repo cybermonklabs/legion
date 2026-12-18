@@ -4152,6 +4152,147 @@ function writeBobsEdits(
   };
 }
 
+/**
+ * Bob's view of the unit with `unitId` in his `doc` after his edits, by token: each letter, the
+ * seed's hard break (`sources` names it `break`), and each break of his, a "fourth break" where
+ * the fourth case may lose it, at or below the clock of a letter of his own client in his view,
+ * which equals one of Alice's copy as every letter he wrote again does; with the item of each.
+ */
+function bobsBreakView(
+  doc: Y.Doc,
+  unitId: string,
+  sources: ReadonlyMap<string, string>
+): { readonly ids: string[]; readonly view: string[] } {
+  const tokens = liveTokens(doc, unitId);
+  const client = String(doc.clientID);
+  const clockOf = (id: string) => Number(id.split(":")[1]);
+  const bound = Math.max(
+    -1,
+    ...tokens
+      .filter(({ id, letter }) => letter !== undefined && id.split(":")[0] === client)
+      .map(({ id }) => clockOf(id))
+  );
+  return {
+    ids: tokens.map(({ id }) => id),
+    view: tokens.map(
+      ({ id, letter }) =>
+        letter ??
+        (sources.get(id) === "break"
+          ? "seed break"
+          : clockOf(id) <= bound
+            ? "fourth break"
+            : "break")
+    ),
+  };
+}
+
+/** The frame that replaced an element on a page, as the page read it. */
+interface Replaced<T> {
+  /** Whether the frame brought a struct its sender had collected (`collectedArrived`). */
+  readonly collected: boolean;
+  /** The element's live tokens on the page right before the frame. */
+  readonly live: readonly Token[];
+  /** `read` of the element right before the frame, and right after it, before Yjs collects. */
+  readonly before: T;
+  readonly after: T;
+  /** Whether the frame itself deletes the item `id`, as its sender wrote it. */
+  readonly deletes: (id: string) => boolean;
+}
+
+/**
+ * Watches `page` for the frame that replaces the element with `unitId`: the first transaction of
+ * another writer's that deletes that element. Answers it once it has come.
+ */
+function watchReplacement<T>(
+  room: Room,
+  page: Page,
+  unitId: string,
+  read: (element: Y.XmlElement) => T
+): () => Replaced<T> | undefined {
+  const element = elementById(page.doc, unitId);
+  const item = element._item;
+  let held: { readonly live: readonly Token[]; readonly before: T } | undefined;
+  let replaced: Replaced<T> | undefined;
+  page.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
+    if (transaction.local || replaced !== undefined) return;
+    held = { before: read(element), live: liveTokens(page.doc, unitId) };
+  });
+  page.doc.on("afterTransaction", (transaction: Y.Transaction) => {
+    if (transaction.local || replaced !== undefined || item === null || held === undefined) return;
+    if (!Y.isDeleted(transaction.deleteSet, item.id)) return;
+    const frame = room.applying();
+    const deletes = frame === undefined ? undefined : Y.decodeUpdate(frame).ds;
+    replaced = {
+      ...held,
+      after: read(element),
+      collected: broughtCollected(transaction),
+      deletes: (id) => {
+        const [client, clock] = id.split(":").map(Number);
+        return deletes !== undefined && Y.isDeleted(deletes, Y.createID(client, clock));
+      },
+    };
+  });
+  return () => replaced;
+}
+
+/** What the writers other than Bob did to an element until Alice's write that replaced it. */
+interface OtherWrites {
+  /** Each item a write of Alice's or Carol's deleted that replaced no element, by its writer. */
+  readonly deleters: ReadonlyMap<string, "Alice" | "Carol">;
+  /** Each item a frame Alice applied deleted. */
+  readonly aliceSaw: ReadonlySet<string>;
+  /** Each item the room deleted by a frame that replaced no element. */
+  readonly roomDeleted: ReadonlySet<string>;
+  /** Alice's view right before her write that replaced the element, and her state vector then. */
+  readonly copy: () =>
+    | { readonly view: readonly Token[]; readonly state: ReadonlyMap<number, number> }
+    | undefined;
+}
+
+/** Watches the writers other than Bob, and the room, for what `OtherWrites` holds. */
+function watchOtherWrites(room: Room, unitId: string): OtherWrites {
+  const element = elementById(room.alice.doc, unitId)._item;
+  const deleters = new Map<string, "Alice" | "Carol">();
+  const aliceSaw = new Set<string>();
+  const roomDeleted = new Set<string>();
+  let at: ReturnType<OtherWrites["copy"]>;
+  let copy: ReturnType<OtherWrites["copy"]>;
+  const deletedBy = (transaction: Y.Transaction, record: (id: string) => void) =>
+    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
+      for (let k = struct.id.clock; k < struct.id.clock + struct.length; k++) {
+        record(itemKey({ client: struct.id.client, clock: k }));
+      }
+    });
+  const replaces = (transaction: Y.Transaction) =>
+    element !== null && Y.isDeleted(transaction.deleteSet, element.id);
+  room.alice.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
+    if (!transaction.local || copy !== undefined) return;
+    at = {
+      state: Y.decodeStateVector(Y.encodeStateVector(room.alice.doc)),
+      view: liveTokens(room.alice.doc, unitId),
+    };
+  });
+  for (const [page, name] of [
+    [room.alice, "Alice"],
+    [room.carol, "Carol"],
+  ] as const) {
+    page?.doc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (copy !== undefined) return;
+      if (!transaction.local) {
+        if (name === "Alice") deletedBy(transaction, (id) => aliceSaw.add(id));
+      } else if (!replaces(transaction)) {
+        deletedBy(transaction, (id) => deleters.set(id, name));
+      } else if (name === "Alice") {
+        copy = at;
+      }
+    });
+  }
+  room.server.on("afterTransaction", (transaction: Y.Transaction) => {
+    if (!replaces(transaction)) deletedBy(transaction, (id) => roomDeleted.add(id));
+  });
+  return { aliceSaw, copy: () => copy, deleters, roomDeleted };
+}
+
 describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
   const LETTERS = "bcdfghjkmnp";
   // The oracle, on every page and the server, read from Bob's document by item: Alice's Z reads
@@ -4182,8 +4323,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   //     where its break stands, a break Bob inserted that no way of her copy holds, and that every
   //     way leaves one place, past her copy of the next letter of his view, is lost;
   // and v34's second case, widened: in a trace a row writes out, a break of Bob's that Alice
-  // deleted, or that Carol deleted in a way Alice saw, may come back once where that delete
-  // reaches his page in one frame with her copy.
+  // deleted, or that Carol deleted in a way Alice saw or while Alice never had it, may come back
+  // once where that delete reaches his page in one frame with her copy.
   // The letters that read once, Z included and but for those (b) lets back, keep Alice's order.
   // Each hard break stands between the letters of the word around a break of Bob's view, each of
   // which stands but for one he inserted that (e) pairs, that (f) refuses, that the fourth case
@@ -4241,9 +4382,17 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     | "a pairable clock"
     | "the members before the frame"
     | "the second case's old words"
+    | "the frame alone"
+    | "a token she had"
+    | "only deletes she saw"
     | "the refused place"
     | "the copy's break"
     | "the neighbours";
+  /** A write a row adds to a trace; `told` names it in the scenario. */
+  interface Step {
+    readonly told: string;
+    readonly write: Replace;
+  }
   /**
    * What a seed draws: the word, where its hard break stands (0 for none), the relay, the
    * delivery, the order, where Alice types her Z (undefined where she types none), Bob's edits and
@@ -4259,17 +4408,15 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     readonly edits: readonly BobEdit[];
     readonly clients: (typeof CLIENT_ORDERS)[number];
     /**
-     * How many of `edits` reach every page before Alice writes, the typing first; and a delete of
-     * a break of Bob's by Alice before her Tab, or by Carol, at its offset in that writer's view,
-     * which Carol's page sends before Alice's Tab where `seen`. No seed draws one.
+     * How many of `edits` reach the pages online before Alice writes, the typing first, Carol's
+     * among them; where `stale`, Alice is offline from the start until right after her Tab, so
+     * she never has them; and the writes before her Tab and after it. No seed draws one.
      */
     readonly shown?: {
       readonly edits: number;
-      readonly deletes?: {
-        readonly by: "Alice" | "Carol";
-        readonly at: number;
-        readonly seen: boolean;
-      };
+      readonly stale?: boolean;
+      readonly before: readonly Step[];
+      readonly after?: readonly Step[];
     };
   }
   /** The trace seed `run` draws; with `noZ`, Alice types no Z. */
@@ -4325,104 +4472,30 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       scenario: "",
       server: "",
     };
-    const carol = shown?.deletes?.by === "Carol";
-    await withRoom(markdown, { carol, clients, relay }, async (room) => {
+    await withRoom(markdown, { carol: shown !== undefined, clients, relay }, async (room) => {
       let written = undefined as BobsEdits | undefined;
-      // Bob's view after his edits: each letter, and each hard break, the seed's or his own, which
-      // the fourth case may lose at or below the clock of a letter of his: every letter he wrote
-      // again equals one of Alice's copy, which the alignment may pair with it. With it, the item
-      // of each token, and the source of each item.
+      // Bob's view after his edits (`bobsBreakView`), the item of each token, and the source of
+      // each item.
       let bobView: string[] = [];
       let bobIds: string[] = [];
       let bobSources = new Map<string, string>();
-      // Bob's element as his page held it when the transaction that replaced it came, its members
-      // then and right after it, before Yjs collects what it deleted, its live letters and nodes,
-      // whether that transaction brought a struct its sender had collected, and the items the
-      // frame it applied deletes as its sender wrote them.
       const unit = textblockId(room.bob.view.state.doc, unitText);
-      const original = elementById(room.bob.doc, unit);
-      const element = original._item;
       const letterOf = (id: string) => {
         const source = bobSources.get(id);
         return source?.startsWith("o") ? word[Number(source.slice(1))] : undefined;
       };
-      let before: { readonly id: string; readonly key: string }[] = [];
-      let beforeLive: readonly Token[] = [];
-      let replacement = undefined as
-        | {
-            readonly collected: boolean;
-            readonly members: typeof before;
-            readonly after: typeof before;
-            readonly live: readonly Token[];
-            readonly inFrame: (id: string) => boolean;
-          }
-        | undefined;
-      room.bob.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
-        if (!transaction.local && replacement === undefined) {
-          before = membersOf(original, letterOf);
-          beforeLive = liveTokens(room.bob.doc, unit);
-        }
-      });
-      room.bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
-        if (transaction.local || replacement !== undefined || element === null) return;
-        if (!Y.isDeleted(transaction.deleteSet, element.id)) return;
-        const frame = room.applying();
-        const deletes = frame === undefined ? undefined : Y.decodeUpdate(frame).ds;
-        replacement = {
-          after: membersOf(original, letterOf),
-          collected: broughtCollected(transaction),
-          inFrame: (id) => {
-            const [client, clock] = id.split(":").map(Number);
-            return deletes !== undefined && Y.isDeleted(deletes, Y.createID(client, clock));
-          },
-          live: beforeLive,
-          members: before,
-        };
-      });
-      // Until Alice's write that replaced Bob's element: each item a write of hers or Carol's
-      // deleted that replaced no element, by its writer, and each item a frame Alice applied
-      // deleted; and her view right before that write.
-      const deleters = new Map<string, "Alice" | "Carol">();
-      const aliceSaw = new Set<string>();
-      let aliceAt: readonly Token[] = [];
-      let aliceCopy = undefined as readonly Token[] | undefined;
-      const deletedBy = (transaction: Y.Transaction, record: (id: string) => void) =>
-        Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
-          for (let at = struct.id.clock; at < struct.id.clock + struct.length; at++) {
-            record(itemKey({ client: struct.id.client, clock: at }));
-          }
-        });
-      room.alice.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
-        if (transaction.local && aliceCopy === undefined)
-          aliceAt = liveTokens(room.alice.doc, unit);
-      });
-      for (const [page, name] of [
-        [room.alice, "Alice"],
-        [room.carol, "Carol"],
-      ] as const) {
-        page?.doc.on("afterTransaction", (transaction: Y.Transaction) => {
-          if (aliceCopy !== undefined || element === null) return;
-          if (!transaction.local) {
-            if (name === "Alice") deletedBy(transaction, (id) => aliceSaw.add(id));
-          } else if (!Y.isDeleted(transaction.deleteSet, element.id)) {
-            deletedBy(transaction, (id) => deleters.set(id, name));
-          } else if (name === "Alice") {
-            aliceCopy = aliceAt;
-          }
-        });
-      }
-      const deletes = shown?.deletes;
-      const deletesShown: readonly Replace[] =
-        deletes === undefined
-          ? []
-          : [
-              (each, unitId) => {
-                const page = deletes.by === "Alice" ? each.alice : each.carol;
-                if (page === undefined) throw new Error("the room has no Carol");
-                deletesAt(page.view, unitId, deletes.at);
-                if (deletes.by === "Carol" && deletes.seen) each.send(page);
-              },
-            ];
+      const others = watchOtherWrites(room, unit);
+      // Bob's element as his page held it, by member, when the frame that replaced it came and as
+      // that frame left it, with what the room had deleted then by a frame that replaced none.
+      const replaced = watchReplacement(room, room.bob, unit, (element) => ({
+        members: membersOf(element, letterOf),
+        roomDeleted: new Set(others.roomDeleted),
+      }));
+      const stale: readonly Step[] =
+        shown?.stale === true
+          ? [{ told: "Alice comes back online", write: (each) => each.reconnect(each.alice) }]
+          : [];
+      if (shown?.stale === true) room.disconnect(room.alice);
       const unitId = await deleteBesideATab(
         room,
         (view, unit) => {
@@ -4431,44 +4504,34 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           written = writeBobsEdits(view, room.bob.doc, unit, edits, split, sources, (made) => {
             if (made === shown?.edits) room.send(room.bob);
           });
-          const tokens = liveTokens(room.bob.doc, unit);
-          const client = String(room.bob.doc.clientID);
-          const clockOf = (id: string) => Number(id.split(":")[1]);
-          const bound = Math.max(
-            -1,
-            ...tokens
-              .filter(({ id, letter }) => letter !== undefined && id.split(":")[0] === client)
-              .map(({ id }) => clockOf(id))
-          );
-          bobIds = tokens.map(({ id }) => id);
-          bobView = tokens.map(
-            ({ id, letter }) =>
-              letter ??
-              (sources.get(id) === "break"
-                ? "seed break"
-                : clockOf(id) <= bound
-                  ? "fourth break"
-                  : "break")
-          );
+          ({ ids: bobIds, view: bobView } = bobsBreakView(room.bob.doc, unit, sources));
         },
         unitText,
         relay,
         via,
         order,
-        [...deletesShown, ...(typed ? [aliceTypes(zAt, "Z")] : []), alicePresses("Tab")]
+        [
+          ...(shown?.before ?? []).map(({ write }) => write),
+          ...(typed ? [aliceTypes(zAt, "Z")] : []),
+          alicePresses("Tab"),
+          ...[...stale, ...(shown?.after ?? [])].map(({ write }) => write),
+        ]
       );
+      const replacement = replaced();
+      const aliceCopy = others.copy();
       if (written === undefined) throw new Error("Bob made no edit");
       if (replacement === undefined) throw new Error("no transaction replaced Bob's element");
       if (aliceCopy === undefined) throw new Error("Alice replaced no element");
       const { betweenBreaks, breakWritten, deleted, inserted, rewritten } = written;
-      const { after: afterFrame, collected, inFrame, live, members } = replacement;
+      const { collected, live } = replacement;
+      const members = replacement.before.members;
       judged.collected = collected;
       expectConverged(room);
       const back = new Set([...betweenBreaks].map((source) => word[Number(source.slice(1))]));
       // Alice's view as she replaced the element: the word's letters by source, the seed's break,
       // her Z, and each break of Bob's she saw, by its item.
       const bobsBreaks = new Set(inserted.values());
-      const alices = aliceCopy.map(({ id, letter }) => {
+      const alices = aliceCopy.view.map(({ id, letter }) => {
         const source = bobSources.get(id);
         if (source !== undefined) return source;
         if (letter === "Z") return "Z";
@@ -4537,7 +4600,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       // that replaced it left it, before Yjs collects what it deleted: what that frame put into
       // the element counts, as it does for his page.
       const asItCame = waysInto(members);
-      const atFrame = without === "the members before the frame" ? asItCame : waysInto(afterFrame);
+      const atFrame =
+        without === "the members before the frame" ? asItCame : waysInto(replacement.after.members);
       // Each break Bob inserted that stays, by its place in his view and among the members.
       const ownBreaks = [...inserted.values()].flatMap((id) => {
         const at = bobIds.indexOf(id);
@@ -4610,25 +4674,31 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
                 : [];
             });
       judged.refused = refused.map(({ id, next, place }) => ({ id, next, place }));
-      // v34's second case, widened: an item of Bob's that Alice deleted, or that another writer
-      // deleted in a way she saw, comes back where that delete reaches his page in one frame with
-      // her copy. Read by item: a write that replaced no element deleted it before her copy, his
-      // page held it right before the frame that replaced his element, and that frame itself
-      // deletes it; and she wrote the delete, or applied it before her copy. Its words before held
-      // only characters she deleted.
-      const bobClient = String(room.bob.doc.clientID);
-      const excused = new Set(
-        [...deleters].flatMap(([id, by]) => {
-          const token = live.find((each) => each.id === id);
-          if (token === undefined || id.split(":")[0] !== bobClient || !inFrame(id)) return [];
-          const named =
-            without === "the second case's old words"
-              ? by === "Alice" && token.letter !== undefined
-              : by === "Alice" || aliceSaw.has(id);
-          return named ? [id] : [];
+      // v34's second case, widened: a token of Bob's comes back once where its delete reaches his
+      // page in one frame with her copy and was made by Alice, or by another writer in a way she
+      // saw or of a token she never had. Read by item: a write that replaced no element deleted it
+      // before her copy; his page held it right before the frame that replaced his element, and
+      // that frame itself deletes it; and she wrote the delete, or applied it before her copy, or
+      // her state vector then did not cover it, where another writer's delete had reached the room
+      // before that frame. Its words before held only characters she deleted.
+      const bobClient = room.bob.doc.clientID;
+      const heldBefore = new Set(live.map(({ id }) => id));
+      const had = aliceCopy.state.get(bobClient) ?? 0;
+      const excused = new Map<string, "she saw it" | "she never had it">(
+        [...others.deleters].flatMap(([id, by]): [string, "she saw it" | "she never had it"][] => {
+          const [client, clock] = id.split(":").map(Number);
+          if (client !== bobClient || !bobIds.includes(id) || !replacement.deletes(id)) return [];
+          if (without !== "the frame alone" && !heldBefore.has(id)) return [];
+          if (without === "the second case's old words") {
+            return by === "Alice" && !bobsBreaks.has(id) ? [[id, "she saw it"]] : [];
+          }
+          if (by === "Alice" || others.aliceSaw.has(id)) return [[id, "she saw it"]];
+          if (without === "only deletes she saw") return [];
+          const unknown = without === "a token she had" || clock >= had;
+          return unknown && replacement.after.roomDeleted.has(id) ? [[id, "she never had it"]] : [];
         })
       );
-      judged.excused = [...excused];
+      judged.excused = [...excused.keys()];
       const lettersAround = (view: readonly string[], at: number) => ({
         after: view.slice(at + 1).filter((each) => !each.endsWith("break")),
         before: view.slice(0, at).filter((each) => !each.endsWith("break")),
@@ -4642,8 +4712,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       // stand. Where her frame brought a collected struct, the match of a break every optimal
       // alignment pairs reads as her having held his client up to its clock, so a break of his
       // that the page aligns below that clock may go, as the fourth case lets. A break of his that
-      // another writer deleted and her copy lacks stands nowhere, but where the second case lets
-      // it back: once, at its place in his view or at the copy's.
+      // another writer deleted and her copy lacks stands nowhere. The second case lets a break of
+      // his back once, needed nowhere and with no clock: at its place in his view, or, where she
+      // saw its delete, at the copy's.
       const bounded = without !== "the one copy break";
       const anyClock = without === "a pairable clock";
       const copyPlace = (k: number) => ({
@@ -4673,20 +4744,27 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         ...bobView.flatMap((each, at) => {
           if (!each.endsWith("break")) return [];
           const id = bobIds[at];
-          if (deleters.has(id) && bobsBreaks.has(id) && !alices.includes(`b:${id}`)) {
-            if (!excused.has(id)) return [];
-            const k = atFrame.onePlace(id);
-            return [
-              {
-                anchor: undefined,
-                at,
-                choices: [lettersAround(bobView, at), ...(k === undefined ? [] : [copyPlace(k)])],
-                clock: undefined,
-                copy: false,
-                needed: false,
-                pairs: false,
-              },
-            ];
+          const how = excused.get(id);
+          const k = how === "she saw it" ? atFrame.onePlace(id) : undefined;
+          const comesBack =
+            how === undefined
+              ? []
+              : [
+                  {
+                    anchor: undefined,
+                    at,
+                    choices: [
+                      lettersAround(bobView, at),
+                      ...(k === undefined ? [] : [copyPlace(k)]),
+                    ],
+                    clock: undefined,
+                    copy: false,
+                    needed: false,
+                    pairs: false,
+                  },
+                ];
+          if (others.deleters.has(id) && bobsBreaks.has(id) && !alices.includes(`b:${id}`)) {
+            return comesBack;
           }
           const after =
             without === "the shared slot"
@@ -4712,6 +4790,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
                 (each === "break" && !lost && (bounded ? !pairs : !seedBreakGone)),
               pairs: bounded && each === "break" && pairs,
             },
+            ...comesBack,
           ];
         }),
         ...(seedBreakGone
@@ -4842,6 +4921,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
             (unpaired === 0 || places.some((place, j) => place.copy && took(j)))
           );
         };
+        // A later choice of a place with an anchor moves its break after her copy's; the copy's
+        // place of a break the second case lets back moves nothing.
         const placed = (k: number, used: number, moved: number): boolean =>
           k === breaks.length
             ? complete(used, moved)
@@ -4851,14 +4932,25 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
                   place.choices.some(
                     (choice, c) =>
                       fitsPlace(breaks[k], choice) &&
-                      placed(k + 1, used | (1 << j), c > 0 ? moved | (1 << j) : moved)
+                      placed(
+                        k + 1,
+                        used | (1 << j),
+                        c > 0 && place.anchor !== undefined ? moved | (1 << j) : moved
+                      )
                   )
               );
         if (!placed(0, 0, 0))
           failures.push(`${text}: the hard breaks stand otherwise than the trace allows`);
         return failures;
       };
-      const typing = typed ? `Alice types Z at ${zAt} and Tabs` : "Alice Tabs";
+      const steps = shown === undefined ? [] : [...shown.before, ...(shown.after ?? [])];
+      const typing = [
+        `${shown?.edits ?? 0} of Bob's edits reach the pages online first`,
+        ...steps.map(({ told }) => told),
+        typed ? `Alice types Z at ${zAt} and Tabs` : "Alice Tabs",
+      ]
+        .slice(shown === undefined ? 1 : 0)
+        .join("; ");
       judged.failures = [...room.pages.map((page) => page.doc), room.server].flatMap((doc) =>
         judge(textOf(elementById(doc, unitId)))
       );
@@ -5030,33 +5122,56 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     }
   });
 
+  /** `who` deletes the token at `at` of the unit in her view. */
+  const deletes = (who: "alice" | "carol", at: number): Step => ({
+    told: `${who === "alice" ? "Alice" : "Carol"} deletes at ${at}`,
+    write: (each, unitId) => {
+      const page = each[who];
+      if (page === undefined) throw new Error("the room has no Carol");
+      deletesAt(page.view, unitId, at);
+    },
+  });
+  /** `who` sends what she wrote to the pages online. */
+  const sends = (who: "alice" | "carol"): Step => ({
+    told: `${who === "alice" ? "Alice" : "Carol"} sends`,
+    write: (each) => {
+      const page = each[who];
+      if (page === undefined) throw new Error("the room has no Carol");
+      each.send(page);
+    },
+  });
+  const bobLeaves: Step = { told: "Bob goes offline", write: (each) => each.disconnect(each.bob) };
+  const bobReturns: Step = {
+    told: "Bob comes back online",
+    write: (each) => each.reconnect(each.bob),
+  };
   /**
    * In bc, a break and d, Bob puts a break at the start, which every page has, then deletes d and
    * the seed's break and puts a break at the end; `by` deletes his first through `via`, where
    * Carol's reaches Alice before her Tab.
    */
-  const deletedFirst = (by: "Alice" | "Carol", via: Via): BreakTrace => ({
+  const deletedFirst = (by: "alice" | "carol", via: Via): BreakTrace => ({
     ...staleTab("bcd", 2, [
       { at: 0, kind: "break" },
       { at: 4, kind: "delete", length: 1 },
       { at: 3, kind: "delete", length: 1 },
       { at: 3, kind: "break" },
     ]),
-    shown: { deletes: { at: 0, by, seen: true }, edits: 1 },
+    shown: { before: by === "alice" ? [deletes(by, 0)] : [deletes(by, 0), sends(by)], edits: 1 },
     via,
   });
 
   test("the second case, widened: a break of Bob's that Alice saw and deleted comes back once where her delete reaches his page in one frame with her copy: in bc, a break and d, Bob puts a break at the start, which every page has, then deletes d and the seed's break and puts a break at the end; Alice deletes his first and Tabs, in one merged frame; his page held it right before that frame and carries it, so the server reads a break, bc, a break and d, and the case names it; with the case's words before, which held only characters, that read blocks; where her delete reached him in a frame before her copy's, it stays deleted, and a read that brings it back blocks", async () => {
-    const together = await judgeBreaks(deletedFirst("Alice", "one merged frame"));
+    const together = await judgeBreaks(deletedFirst("alice", "one merged frame"));
     expect(together.failures, together.scenario).toEqual([]);
     expect(together.server).toBe("<hardbreak>bc<hardbreak>d");
     expect(together.excused).toEqual(["3:0"]);
     const oldWords = await judgeBreaks(
-      deletedFirst("Alice", "one merged frame"),
+      deletedFirst("alice", "one merged frame"),
       "the second case's old words"
     );
     expect(oldWords.judge(together.server)).toEqual(fails(together.server));
-    const earlier = await judgeBreaks(deletedFirst("Alice", "separate frames"));
+    const earlier = await judgeBreaks(deletedFirst("alice", "separate frames"));
     expect(earlier.failures, earlier.scenario).toEqual([]);
     expect(earlier.server).toBe("bc<hardbreak>d");
     expect(earlier.excused).toEqual([]);
@@ -5064,38 +5179,81 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   });
 
   test("the second case, widened: a break of Bob's that Carol deleted, in a way Alice saw before her Tab, comes back once where Carol's delete reaches his page in one frame with Alice's copy: in bc, a break and d, Bob puts a break at the start, which every page has, then, offline, deletes d and the seed's break and puts a break at the end; Carol deletes his first, Alice sees it and Tabs, and Bob's reconnect brings both in one frame; the server reads a break, bc, a break and d, and the case names it; with the case's words before, which held only the replacing writer's deletes of characters, that read blocks; where Carol's delete reached him in a frame before Alice's copy, it stays deleted, and a read that brings it back blocks", async () => {
-    const together = await judgeBreaks(deletedFirst("Carol", "a reconnect"));
+    const together = await judgeBreaks(deletedFirst("carol", "a reconnect"));
     expect(together.failures, together.scenario).toEqual([]);
     expect(together.server).toBe("<hardbreak>bc<hardbreak>d");
     expect(together.excused).toEqual(["3:0"]);
     const oldWords = await judgeBreaks(
-      deletedFirst("Carol", "a reconnect"),
+      deletedFirst("carol", "a reconnect"),
       "the second case's old words"
     );
     expect(oldWords.judge(together.server)).toEqual(fails(together.server));
-    const earlier = await judgeBreaks(deletedFirst("Carol", "separate frames"));
+    const earlier = await judgeBreaks(deletedFirst("carol", "separate frames"));
     expect(earlier.failures, earlier.scenario).toEqual([]);
     expect(earlier.server).toBe("bc<hardbreak>d");
     expect(earlier.excused).toEqual([]);
     expect(earlier.judge("<hardbreak>bc<hardbreak>d")).toEqual(fails("<hardbreak>bc<hardbreak>d"));
   });
 
-  test("the second case names no delete Alice did not see: in bcd Bob puts a break at the start, which every page has, then, offline, one at the end; Carol deletes his first, which Alice does not see before her Tab, and Bob's reconnect brings both in one frame; her copy holds his first, so it stands once as the carry decides, the server reads a break, bcd and a break, and nothing is excused: a read with his first twice, or without it, blocks", async () => {
+  test("the second case reads the token as Bob's page held it right before the frame: in bc, a break and d, Bob puts a break at the start, which every page has, then deletes d and the seed's break and puts a break at the end; Carol deletes his first, which reaches Alice and Bob, then Bob goes offline, Alice Tabs, and his reconnect brings her copy in a frame whose deletes, the room's whole set, name his first again; his page held it no longer, so it stays deleted, the server reads bc, a break and d, and a read that brings it back blocks; read from that frame alone, the case names it and that read passes", async () => {
+    const trace: BreakTrace = {
+      ...deletedFirst("carol", "separate frames"),
+      shown: {
+        after: [sends("alice"), bobReturns],
+        before: [deletes("carol", 0), sends("carol"), bobLeaves],
+        edits: 1,
+      },
+    };
+    const { excused, failures, judge, scenario, server } = await judgeBreaks(trace);
+    expect(failures, scenario).toEqual([]);
+    expect(server).toBe("bc<hardbreak>d");
+    expect(excused).toEqual([]);
+    const back = "<hardbreak>bc<hardbreak>d";
+    expect(judge(back)).toEqual(fails(back));
+    const frameAlone = await judgeBreaks(trace, "the frame alone");
+    expect(frameAlone.excused).toEqual(["3:0"]);
+    expect(frameAlone.judge(back)).toEqual([]);
+  });
+
+  test("the second case, widened to a token Alice never had: in a, a break and b, Bob puts a break after b, which reaches Carol while Alice is offline; Carol deletes it and Alice, from the seed's view, Tabs; Bob's reconnect brings Carol's delete and her copy in one frame, his page carries his break, every page reads a, a break, b and a break, and the case names it; with only the deletes she saw, as before, that read blocks; where Carol's delete reached him in a frame before Alice's copy, it stays deleted, and a read that brings it back blocks", async () => {
+    const neverHad = (via: Via): BreakTrace => ({
+      ...staleTab("ab", 1, [{ at: 3, kind: "break" }]),
+      shown: { before: [deletes("carol", 3), sends("carol")], edits: 1, stale: true },
+      via,
+    });
+    const together = await judgeBreaks(neverHad("a reconnect"));
+    expect(together.failures, together.scenario).toEqual([]);
+    expect(together.server).toBe("a<hardbreak>b<hardbreak>");
+    expect(together.excused).toEqual(["3:0"]);
+    const seenOnly = await judgeBreaks(neverHad("a reconnect"), "only deletes she saw");
+    expect(seenOnly.judge(together.server)).toEqual(fails(together.server));
+    const earlier = await judgeBreaks(neverHad("separate frames"));
+    expect(earlier.failures, earlier.scenario).toEqual([]);
+    expect(earlier.server).toBe("a<hardbreak>b");
+    expect(earlier.excused).toEqual([]);
+    expect(earlier.judge("a<hardbreak>b<hardbreak>")).toEqual(fails("a<hardbreak>b<hardbreak>"));
+  });
+
+  test("the second case names no delete of a token Alice had and did not see deleted: in bcd Bob puts a break at the start, which every page has, then, offline, one at the end; Carol deletes his first, which Alice does not see before her Tab, and Bob's reconnect brings both in one frame; her copy holds his first, so it stands once as the carry decides, the server reads a break, bcd and a break, and nothing is excused: a read with his first twice, or without it, blocks; read as a token she never had, as a control, the case names it and the read with it twice passes", async () => {
     const trace: BreakTrace = {
       ...staleTab("bcd", 0, [
         { at: 0, kind: "break" },
         { at: 4, kind: "break" },
       ]),
-      shown: { deletes: { at: 0, by: "Carol", seen: false }, edits: 1 },
+      shown: { before: [deletes("carol", 0)], edits: 1 },
       via: "a reconnect",
     };
     const { excused, failures, judge, scenario, server } = await judgeBreaks(trace);
     expect(failures, scenario).toEqual([]);
     expect(server).toBe("<hardbreak>bcd<hardbreak>");
     expect(excused).toEqual([]);
-    for (const read of ["<hardbreak><hardbreak>bcd<hardbreak>", "bcd<hardbreak>"]) {
+    const twice = "<hardbreak><hardbreak>bcd<hardbreak>";
+    for (const read of [twice, "bcd<hardbreak>"]) {
       expect(judge(read)).toEqual(fails(read));
     }
+    const had = await judgeBreaks(trace, "a token she had");
+    expect(had.excused).toEqual(["3:0"]);
+    expect(had.judge(twice)).toEqual([]);
   });
 
   test("the oracle refuses a copy of Alice's that holds two hard breaks, as its one copy slot stands for one: in bc, a break and d, Bob puts a break at the start, which every page has and Alice keeps, then deletes d and the seed's break and puts one at the end", async () => {
@@ -5106,7 +5264,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         { at: 3, kind: "delete", length: 1 },
         { at: 3, kind: "break" },
       ]),
-      shown: { edits: 1 },
+      shown: { before: [], edits: 1 },
     };
     await expect(judgeBreaks(trace)).rejects.toThrow("her copy holds 2 hard breaks, one at most");
   });
@@ -5394,27 +5552,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       }
       room.sync();
       await room.settle();
-      // The items his page held right before the frame that replaced his element, which that
-      // frame itself deletes, as its sender wrote them.
-      const original = elementById(bob.doc, unitId)._item;
-      let heldBefore = new Set<string>();
-      let inFrame = undefined as ReadonlySet<string> | undefined;
-      bob.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
-        if (transaction.local || inFrame !== undefined) return;
-        heldBefore = new Set(liveTokens(bob.doc, unitId).map(({ id }) => id));
-      });
-      bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
-        if (transaction.local || inFrame !== undefined || original === null) return;
-        if (!Y.isDeleted(transaction.deleteSet, original.id)) return;
-        const frame = room.applying();
-        const deletes = frame === undefined ? undefined : Y.decodeUpdate(frame).ds;
-        inFrame = new Set(
-          [...heldBefore].filter((id) => {
-            const [client, clock] = id.split(":").map(Number);
-            return deletes !== undefined && Y.isDeleted(deletes, Y.createID(client, clock));
-          })
-        );
-      });
+      const replaced = watchReplacement(room, bob, unitId, () => undefined);
       const shared = new Set(liveTokens(alice.doc, unitId).map(({ id }) => id));
       const breakIds = liveTokens(alice.doc, unitId)
         .filter(({ letter }) => letter === undefined)
@@ -5573,7 +5711,12 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
         textOf,
         trace: {
           aimed: deleted,
-          back: new Set([...gone].filter((id) => inFrame?.has(id) === true)),
+          back: new Set(
+            [...gone].filter((id) => {
+              const frame = replaced();
+              return frame?.live.some((token) => token.id === id) === true && frame.deletes(id);
+            })
+          ),
           bound,
           copy,
           gone,
@@ -13146,18 +13289,6 @@ describe("where the frame that replaces the item brings a struct its sender had 
   // cannot show that the copy lacks his break; the copy's break pairs with his. Where Alice never
   // had it, it is lost, as at main. Where she had it and pasted seed letters around it, which the
   // room's encoding brings collected, the page reads the same, and carrying it would double it.
-  /** Whether a remote transaction on `doc` that deleted the element with `unitId` brought one. */
-  const watchReplacement = (doc: Y.Doc, unitId: string): boolean[] => {
-    const item = elementById(doc, unitId)._item;
-    const seen: boolean[] = [];
-    doc.on("afterTransaction", (transaction: Y.Transaction) => {
-      if (transaction.local || item === null || !Y.isDeleted(transaction.deleteSet, item.id)) {
-        return;
-      }
-      seen.push(broughtCollected(transaction));
-    });
-    return seen;
-  };
   const OPTIONS = { author: SEED_AUTHOR, clients: { alice: 2, bob: 3, carol: 4 } } as const;
   for (const [relay, via] of [
     ["sender", "one merged frame"],
@@ -13167,7 +13298,7 @@ describe("where the frame that replaces the item brings a struct its sender had 
     test(`in bb, a break and bb, Bob deletes the break and the b's after it and puts a break at the start; Alice, who saw none of it, types an emphasized b at 4 and moves the item up as a cut and a paste, through the ${relay} relay, ${via}: one break stands, her copy of the seed's`, async () => {
       await withRoom("- first\n- bb\\\n  bb\n", { ...OPTIONS, relay }, async (room) => {
         const unitId = textblockId(room.bob.view.state.doc, "bb\nbb");
-        const replaced = watchReplacement(room.bob.doc, unitId);
+        const replaced = watchReplacement(room, room.bob, unitId, () => undefined);
         await deleteBesideATab(
           room,
           bobWrites(["delete", 2, 2], ["delete", 2, 1], ["break", 0]),
@@ -13180,7 +13311,7 @@ describe("where the frame that replaces the item brings a struct its sender had 
             ...aliceMovesUpInTwo(),
           ]
         );
-        expect(replaced).toContain(true);
+        expect(replaced()?.collected).toBe(true);
         expectHeld(room, unitId, { text: "bb<hardbreak>bbb" });
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
           expect(breakWriters(doc, unitId)).toEqual([2]);
@@ -13203,7 +13334,7 @@ describe("where the frame that replaces the item brings a struct its sender had 
             room.send(bob);
             await room.settle();
             expect(textOf(elementById(alice.doc, unitId))).toBe("<hardbreak>bb");
-            const replaced = watchReplacement(bob.doc, unitId);
+            const replaced = watchReplacement(room, bob, unitId, () => undefined);
             if (via === "a reconnect") room.disconnect(bob);
             const pastes = (offset: number, text: string) => {
               const { doc, schema } = alice.view.state;
@@ -13225,7 +13356,7 @@ describe("where the frame that replaces the item brings a struct its sender had 
               room.send(alice, true);
             }
             await room.settle();
-            expect(replaced).toContain(true);
+            expect(replaced()?.collected).toBe(true);
             for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
               expect(breakWriters(doc, unitId)).toHaveLength(lifted ? 2 : 1);
               if (!lifted) expect(breakWriters(doc, unitId)).toEqual([2]);
