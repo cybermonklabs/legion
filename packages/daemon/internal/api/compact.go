@@ -58,7 +58,7 @@ const (
 	// claimNotRunning: no agent runs behind the claim, so there is no session to compact, and
 	// what starts the agent again is what reaches it — fresh_session for a workflow role, the
 	// daemon's controller keeper for the project's own controller (startsAgain, startsAgainName).
-	// Two claims take it: one that is queued, failed or retired, and one stored working that
+	// Two claims take it: one that is queued or failed, and one stored working that
 	// the read of its process at the request finds nothing behind, which runs no agent either
 	// however the record reads (refuseState, refuseWorkingClaim). The project's own controller in
 	// that second window is named the operator's stop instead, since its keeper ends a controller
@@ -162,7 +162,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // for a claim stored working, from a read of that claim's process made at the request
 // (refuseState, refuseWorkingClaim). Five are refused:
 //
-//   - a claim that is queued, failed or retired runs no agent at all, so there is no session
+//   - a claim that is queued or failed runs no agent at all, so there is no session
 //     to ask (startsAgain). Such a claim is started again rather than compacted, and the refusal
 //     names what does start it, which the claim's role decides: fresh_session for every
 //     workflow role, and the daemon's controller keeper for the project's own controller, which
@@ -209,7 +209,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // controller's claim belongs to no issue (agentDoor, claimCompact).
 //
 // So what the refusals of this door name as starting a controller claim again is never the fresh
-// session: it is that keeper for a controller queued, failed or retired, and the operator's
+// session: it is that keeper for a controller queued or failed, and the operator's
 // stop for one whose claim is stored working over a dead process, which the keeper ends only past
 // its turn bound (startsAgainName, refuseState, refuseDeadController).
 //
@@ -392,7 +392,7 @@ func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervis
 const overADeadProcess = "stored working over a process that is no longer running"
 
 // refuseNotRunning is the compaction's refusal of a claim that runs no agent, which is one
-// sentence for the two it gives it to: a claim that is queued, failed or retired, and one
+// sentence for the two it gives it to: a claim that is queued or failed, and one
 // stored working that the read of its process found nothing behind (refuseState). doing is
 // what that claim is, in the words the sentence reads it as — the state for the first, and
 // what the read found for the second (overADeadProcess). There is no session to compact either
@@ -411,13 +411,13 @@ func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token 
 // turn has been open longer than `controller_turn_bound_minutes` (the daemon's controllerKeeper,
 // dispatch://INFRA-2045 R2), and the fresh session refuses the controller in every state
 // (freshSession's NOT_THE_CONTROLLER).
-// What starts it now is the operator's stop (`legion claims stop`), which retires the claim, and
-// the keeper then retries a retired controller. The sentence names the command and says why it is
-// the operator's, and nothing of what the stop will meet when it comes, which is the machine's to
-// decide then (askAgainLater).
+// What starts it now is the operator's stop (`legion claims stop`), which ends the claim's session
+// and leaves it queued, and the keeper then launches a queued controller. The sentence names the
+// command and says why it is the operator's, and nothing of what the stop will meet when it comes,
+// which is the machine's to decide then (askAgainLater).
 func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, token claim.Token) {
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
-		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: `legion claims stop --claim %s`, after which the keeper retries the retired controller",
+		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: `legion claims stop --claim %s`, after which the keeper launches the queued controller",
 		token, overADeadProcess, token))
 }
 
@@ -427,13 +427,12 @@ const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
 // controllerKeeperName is what starts the project's own controller again, in the words the
 // fresh session's own refusal of the controller gives it (freshSession). The keeper launches a
-// queued controller and retries one that failed or retired
-// (the daemon's controllerKeeper).
+// queued controller and retries one that failed (the daemon's controllerKeeper).
 const controllerKeeperName = "the daemon's controller keeper"
 
 // startsAgainName is what a refusal names as starting the claim again once its process is gone —
-// a claim that is queued, failed or retired (startsAgain) — which the claim's role decides.
-// Every workflow role's is the fresh session, which reaches all three of those states
+// a claim that is queued or failed (startsAgain) — which the claim's role decides.
+// Every workflow role's is the fresh session, which reaches both of those states
 // (freshSessionOp). The project's own controller's is the daemon's controller keeper: the fresh
 // session refuses every controller, since stopping its process and starting it again is its
 // keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the fresh session is

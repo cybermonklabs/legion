@@ -57,7 +57,7 @@ type DeliverRequest struct {
 // claims retry --fresh-session`, which starts the agent in a new session instead. It is the one
 // effect the controller's fresh_session runs as well (freshSession), and it reaches every agent of
 // the project that is not in a turn and whose launch is not in flight, where the plain retry
-// reaches only an agent that failed or that a stop retired (supervise's onAskedRetry row).
+// reaches only an agent that is queued or failed (supervise's onAskedRetry row).
 type RetryRequest struct {
 	FreshSession bool `json:"freshSession,omitempty"`
 }
@@ -88,8 +88,8 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
 // request's issue and role is the claim of the agent that works that role's step now
 // (workerToken, record.Run.Claim). The machine rechecks that standing before launching or giving
-// work. A moved step refuses the request without effects; a newly stored claim is retired only
-// if it has not launched.
+// work. A moved step refuses the request without effects; a newly stored claim that has not
+// launched is released and stays queued (supervise's spawnRetire).
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -163,9 +163,9 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 				var refused *supervise.RefusedError
 				switch err := m.Handle(ctx, supervise.RequestSpawnRetire{Claim: token}); {
 				case err == nil:
-					message += " It retired the claim it stored."
+					message += " It released the claim it stored, which stays queued."
 				case !errors.As(err, &refused):
-					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+					s.logFailure("api: release a claim the spawn stored for a step that moved", "claim", token, "error", err)
 				}
 			}
 			s.refuse(w, r, http.StatusConflict, message)
@@ -335,7 +335,7 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // deliver (startedStatus), a fresh session's resume (freshSession), the machine's own retry of a
-// failed or retired claim (machineRetry), and an architect's assignment's retry of a reviewer that
+// queued or failed claim (machineRetry), and an architect's assignment's retry of a reviewer that
 // failed on its assigned pull request's moved head (retryFailedReviewer) — and reports once that
 // start is under way rather than once it has ended (dispatch://INFRA-5649 R4). A request that
 // starts nothing, such as a deliver to a running claim, writes no launch and reports what the
@@ -451,7 +451,7 @@ func (s *server) readOptionalBody(w http.ResponseWriter, r *http.Request, into a
 // retryClaim is the operator's `legion claims retry`: the claim's own retry (retryStart), or,
 // when the body asks for a new session (RetryRequest), the fresh session the controller's
 // fresh_session runs too (freshSession). The two differ in what they reach and in what they
-// leave behind, and nothing else answers either: a plain retry acts on a failed or retired
+// leave behind, and nothing else answers either: a plain retry acts on a queued or failed
 // claim, resuming the session it recorded, while a fresh session reaches every claim of the
 // project that is not in a turn and whose launch is not in flight, and leaves that session behind
 // as it starts the agent again. Either answers what the claim
@@ -507,16 +507,16 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 // root goes first, since its close is where the supervisor answers both of the questions that
 // decide it — whether a workflow issue backs the tree, and whether this claim is its tree's root
 // at all — where the answers and the close they decide sit together; a refused close stops
-// nothing, and the refusal an operator sees is the machine's. A close of a tree already retired
+// nothing, and the refusal an operator sees is the machine's. A close of a tree already closed
 // answers 200: the operator asked for an outcome that holds, and a retry after a timeout is not a
-// failure. Then every other claim of the tree that has not retired is stopped, as tree_close stops
-// each, so no worker is left on a tree volume that is being deleted. The close reserves the tree's
-// cleanup first, so no claim of the tree can bind or launch meanwhile; after every claim stopped,
-// the store's reserved cleanup has the runtime release the tree (Options.Releaser) and confirms
-// it. A release failure leaves the reservation durable for the same close to resume; a claim the
-// daemon supervises no machine for cannot be stopped that way, since the stop route answers 404 for
-// it, until the daemon restarts and builds a machine for every stored claim; the 500 says so for
-// that claim. Nothing retries either for the operator.
+// failure. Then every other claim of the tree whose session has not ended is stopped, as
+// tree_close stops each, so no worker is left on a tree volume that is being deleted. The close
+// reserves the tree's cleanup first, so no claim of the tree can bind or launch meanwhile; after
+// every claim stopped, the store's reserved cleanup has the runtime release the tree
+// (Options.Releaser) and confirms it. A release failure leaves the reservation durable for the
+// same close to resume; a claim the daemon supervises no machine for cannot be stopped that way,
+// since the stop route answers 404 for it, until the daemon restarts and builds a machine for
+// every stored claim; the 500 says so for that claim. Nothing retries either for the operator.
 func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
 	root, ok := s.supervisor.Machine(token)
@@ -562,7 +562,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	// The one record that no stop check follows (stopped): a claim the tree gained while its root
 	// exited, by an operator's spawn into the tree being closed, is recorded only here, so a daemon's
 	// stop that begins in that same moment may already have closed its connection, and its stop then
-	// ends its agent without the shutdown frame. Its stored state is still right (retired); a check
+	// ends its agent without the shutdown frame. Its stored state is still right (queued); a check
 	// here would instead leave the root closed and the tree's other claims unstopped.
 	defer s.decisions.begin(others)()
 	var unstopped []string

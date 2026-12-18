@@ -195,7 +195,7 @@ func freshSessionCases() []freshSessionCase {
 			start: endedImplementer,
 		},
 		{
-			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
+			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
 			start: func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				token := readyImplementer(t, h)
@@ -329,12 +329,12 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 }
 
 // stoppedWaitingImplementer is the claim this case is about: LEGION-209's implementer stopped by
-// an operator, so it is retired with its process gone, while its issue stands in implementing
-// holding no slot. The issue owes its worker no start either — the owed start row of a retired
-// phase worker is what admission's repair ends (admit's finishFencedStarts) — and that row is
-// the one record through which the waiting line reads an issue standing in a worker phase
-// (record.Waiting over LineFacts.Owed). So the issue waits for a slot in no part of the line:
-// until a start is written again, no promotion can ever reach it.
+// an operator, so it is queued with its session kept and its process gone, while its issue stands
+// in implementing holding no slot. The issue owes its worker no start either — the stop ended the
+// owed start row of the phase worker (admit's finishFencedStarts) — and that row is the one record
+// through which the waiting line reads an issue standing in a worker phase (record.Waiting over
+// LineFacts.Owed). So the issue waits for a slot in no part of the line: until a start is written
+// again, no promotion can ever reach it.
 func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	// A root the daemon runs carries the legion label: without it, it would stop its tree (rule 2).
@@ -347,8 +347,8 @@ func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token).State; got != supervise.StateQueued {
-		t.Fatalf("the stopped worker is %s, want retired", got)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
+		t.Fatalf("the stopped worker is %s on session %q, want it queued on ses_implementer", got.State, got.Session)
 	}
 	return token
 }
@@ -409,12 +409,13 @@ func lineKeys(line []record.LineEntry) []string {
 // to an issue that can get one. The claim relaunching is not enough and not the point: an issue
 // standing in a worker phase reaches the waiting line only through the start it owes that worker
 // (record.Waiting over LineFacts.Owed), and the admission repair ended that row when the worker
-// retired. So the fresh session has to apply the phase's restart, whose start is written as an
-// owed row (workflow.StartOrOwe), and not merely revive the claim: a worker brought back to an
-// issue admission can never offer a slot to does nothing, with no record saying anything is
-// wrong. Both doors are held to it, since the effect behind them is one. That start waits for the
-// slot, so the answer names the wait (dispatch://INFRA-5649 R1): an empty answer would say the
-// start ran.
+// stopped. A stopped worker is queued, so the fresh session is the machine's own decision, which
+// starts the agent again in a new session at once (startFresh); it has to apply the phase's
+// restart as well, whose start is written as an owed row (workflow.StartOrOwe): a worker brought
+// back to an issue admission can never offer a slot to does nothing, with no record saying
+// anything is wrong. Both doors are held to it, since the effect behind them is one. The task of
+// that phase waits for the slot, so the answer names the wait (dispatch://INFRA-5649 R1): an empty
+// answer would say the task reaches the agent now.
 func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -433,10 +434,10 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 			}
-			want := string(token) + " stays queued with its recorded session ses_implementer left behind, and the start of its phase " +
+			want := string(token) + " is back in a new session, and the task of its phase " +
 				"implementing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 			if note := freshSessionNote(t, recorder); note != want {
-				t.Fatalf("the answer says %q, want %q: the phase was restarted, and its start waits for the slot", note, want)
+				t.Fatalf("the answer says %q, want %q: the agent runs again, the phase was restarted, and its task waits for the slot", note, want)
 			}
 			if after := h.stored(token); after.Session != "" || after.SessionFile != "" {
 				t.Errorf("the fresh session left session %q (%q) on the claim, want both forgotten", after.Session, after.SessionFile)
@@ -878,7 +879,9 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 
 // The controller's own claim is refused through the operator's door too, which names a claim by
 // its token and so can name the controller's: the daemon's controller keeper is what starts the
-// controller in every state, so no fresh session is run on it here.
+// controller in every state, so no fresh session is run on it here. The sentence names what the
+// keeper starts, a queued controller and a failed one, in words spelled here rather than read off
+// the route.
 func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	// The refusal comes before any state is read, so the launched claim needs no agent: the
@@ -887,7 +890,9 @@ func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
 
-	refused(t, recorder, http.StatusConflict, "NOT_THE_CONTROLLER")
+	refusedSaying(t, recorder, http.StatusConflict, "NOT_THE_CONTROLLER", string(token)+
+		" is the project's controller: the daemon's controller keeper is what starts it — it launches a queued controller and retries one that failed — "+
+		"so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here")
 }
 
 // A controller that failed on OpenAI's cyber-policy refusal is no exception to the rule above: an

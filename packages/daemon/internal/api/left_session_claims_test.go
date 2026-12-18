@@ -414,9 +414,8 @@ var leftSessionRoutes = []leftSessionRoute{
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the operator's legion claims retry --fresh-session, of a worker a stop retired: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "stop", nil, http.StatusOK)
+	{"the operator's legion claims retry --fresh-session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
@@ -425,10 +424,9 @@ var leftSessionRoutes = []leftSessionRoute{
 		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the controller's fresh_session, of a worker a stop retired: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "stop", nil, http.StatusOK)
-		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
+	{"the controller's fresh_session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
 }
@@ -440,11 +438,12 @@ var leftSessionRoutes = []leftSessionRoute{
 // row: `legion claims retry --fresh-session` and the controller's fresh_session (POST
 // /legion/v1/claims/fresh-session), each of a ready worker, whose process the machine's one
 // decision lets go and whose session it leaves behind as it launches a new agent
-// (supervise.RequestFreshSession), and of a worker a stop retired, which it starts with the asked
-// retry of a fresh session (claimstart.go's machineRetry, supervise.RequestAskedRetry{FreshSession}).
-// Each queues one claim_release row keyed by the claim's issue whose payload, decoded as the claim
-// lane decodes it, names the session left behind, committed by the time the store tells its wake
-// that issue, once.
+// (supervise.RequestFreshSession), and of a failed worker, which it starts with the asked retry of
+// a fresh session, leaving the session behind first (claimstart.go's retryStart,
+// supervise.Machine.PrepareAskedRetry). A queued claim — one a stop ended among them — takes the
+// machine's one decision, as the ready worker does. Each queues one claim_release row keyed by the
+// claim's issue whose payload, decoded as the claim lane decodes it, names the session left behind,
+// committed by the time the store tells its wake that issue, once.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing.T) {
 	for _, route := range leftSessionRoutes {
 		t.Run(route.name, func(t *testing.T) {
