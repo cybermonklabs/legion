@@ -22,10 +22,10 @@ import (
 // BUFFERS), holds a join node of join type Anti whose condition names the own relation's columns,
 // x.kind and x.id, and no node whose filter holds `ROW(...) <> ALL ((InitPlan n).col1)`: a test of
 // each row against an array of the own nodes. Each such anti-join reads targets under alias x, the
-// own relation, through a scan whose Filter names every block kind (ownBlockKinds), and no Sort
-// and no Hash between that scan and the join, the join's inner side, holds more rows than the
-// issue's own nodes that are no block (ownNonBlockNodes): here the issue and its 41 documents, 42
-// of the 2,042 targets.
+// own relation, and no Sort and no Hash between that scan and the join, the join's inner side,
+// holds more rows than the issue's own nodes that are no block (ownNonBlockNodes): here the issue
+// and its 41 documents. targets holds those nodes alone; the statement tests a node of a block kind
+// by a probe of that block's own row (refs' ownBlock).
 //
 // That test costs rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
 // compares each row with the own nodes in turn, here each of the 500 rows the statement groups its
@@ -34,10 +34,10 @@ import (
 // alone cannot fail on a fast machine, as the times oneRowPerNode's comment gives show, and the
 // rows the read's plans handle grow no faster with the array than with the anti-join
 // (referencesGrowthBound), since its comparisons are made inside one expression; the plan shows
-// which form the statement takes on any machine. An anti-join over every target sorts or
-// hashes the own blocks too, which no row of the statement matches: the 235 ms Sort of 51,842 rows,
-// 50,040 of them blocks, that linksInQuery's comment gives for a copy at production's size. Here
-// it sorts or hashes 2,042 rows where 42 do, too few to time, so the plan is the proof here too.
+// which form the statement takes on any machine. An anti-join over the own blocks too sorts or
+// hashes rows no row of the statement matches: the 235 ms Sort of 51,842 rows, 50,040 of them
+// blocks, that a copy at production's size showed. Here it would sort or hash 2,042 rows where
+// 42 do, too few to time, so the plan is the proof here too.
 //
 // The statement is the one the server builds and binds (referencesInStatement), explained as the
 // planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both
@@ -47,11 +47,9 @@ import (
 // `not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from targets x)))` in the
 // in statement, the plan holds no anti-join, and the Nested Loop that names the source of each
 // grouped row filters by `ROW("*SELECT* 1".from_kind, CASE ... END) <> ALL ((InitPlan n).col1)`
-// under each mode, so the test fails naming that filter. With the in statement's anti-join put
-// back to every target, `not exists (select 1 from targets x where x.kind = f.node_kind and
-// x.id = f.node_id)` as the whole of its test, the scan of targets x under each mode's Hash Anti
-// Join filters by no block kind, and the join's Hash holds all 2,042 targets, so the test fails
-// naming that scan and that Hash under each mode.
+// under each mode, so the test fails naming that filter. With the own blocks put back into
+// targets, as the statement before refs' ownBlock read them, the join's Hash or Sort holds all
+// 2,042 targets, so the test fails naming it under each mode.
 func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -91,10 +89,9 @@ func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testi
 }
 
 // ownSideFaults is each fault of the own nodes' side of the anti-join at position at of nodes,
-// Nodes' answer: the scan of targets under alias x below it, outside any subplan of its own, must
-// filter out every block kind (ownBlockKinds), and no Sort and no Hash between that scan and the
-// join may hold more than nonBlock rows, the own nodes that are no block. A join that reads no
-// such scan is a fault too, since nothing of it is then held.
+// Nodes' answer: no Sort and no Hash between the scan of targets under alias x below it, outside
+// any subplan of its own, and the join may hold more than nonBlock rows, the own nodes that are no
+// block. A join that reads no such scan is a fault too, since nothing of it is then held.
 func ownSideFaults(nodes []explaintest.Node, at int, nonBlock int64) []string {
 	join := nodes[at].String() + " (join type " + nodes[at].JoinType + ")"
 	var faults []string
@@ -105,15 +102,9 @@ func ownSideFaults(nodes []explaintest.Node, at int, nonBlock int64) []string {
 			continue
 		}
 		scans++
-		var unnamed []string
-		for _, kind := range ownBlockKinds {
-			if !regexp.MustCompile(`\b` + kind + `\b`).MatchString(scan.Filter) {
-				unnamed = append(unnamed, kind)
-			}
-		}
-		if len(unnamed) > 0 {
-			faults = append(faults, fmt.Sprintf("  %s (alias x) under %s filters out no block of kind %s (Filter: %q), so the join reads the own blocks",
-				scan.String(), join, strings.Join(unnamed, ", "), scan.Filter))
+		if scan.Rows*scan.Loops > float64(nonBlock) {
+			faults = append(faults, fmt.Sprintf("  %s (alias x) under %s reads %.0f rows of targets, more than the %d own nodes that are no block",
+				scan.String(), join, scan.Rows*scan.Loops, nonBlock))
 		}
 		for above := scan.Parent; above != at && above >= 0; above = nodes[above].Parent {
 			if held := nodes[above]; (held.Type == "Sort" || held.Type == "Hash") && held.Rows > float64(nonBlock) {

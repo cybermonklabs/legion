@@ -1145,6 +1145,20 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
+// itemIDs is each of ids that is a uuid in its canonical spelling (canonicalUUID), the one an
+// ask's, a comment's or a message's id is stored, linked and answered in, for a loader that reads
+// the item's table by its uuid key: the rest name no item, as they matched no row when the read
+// compared the key's text, and a cast of one to uuid would fail the read.
+func itemIDs(ids []string) []string {
+	canonical := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if spelled, ok := canonicalUUID(id); ok && spelled == id {
+			canonical = append(canonical, id)
+		}
+	}
+	return canonical
+}
+
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
 // a role and a role's or a session's page (graphstore). Each is read from graph_nodes, and one
 // the store has no row for, or holds gone, is absent from the answer, as every other loader leaves
@@ -1180,9 +1194,10 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. Its status is read in the same statement, for TargetNames.
+// issue, which has no versions. Its status is read in the same statement, for TargetNames. It
+// reads each issue's node row once, as loadCommentNodes reads a comment's.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("issue", "i.key")
+	storedJoin, storedColumns, seen := visibleStoredKind("issue", "i.key", "$2")
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
 		       `+storedColumns+`
@@ -1193,7 +1208,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			order by e.seq desc limit 1
 		) change on true
 		`+storedJoin+`
-		where i.key = any($1) and `+VisibleKind("issue", "i.key", "$2"), keys, VisibilityArg(who))
+		where i.key = any($1) and `+seen, keys, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load issue nodes: %w", err)
 	}
@@ -1246,7 +1261,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // value in hand, which reads one element, was costed below the generic plan, which reads an array
 // of unknown length as one of ten, so the read of one document was planned again on every
 // execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
-// c-read-cost).
+// c-read-cost). It reads each document's node row once, as loadCommentNodes reads a comment's.
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
@@ -1259,7 +1274,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	} else {
 		predicate, addressed = column+` = any($1)`, ids
 	}
-	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
+	storedJoin, storedColumns, seen := visibleStoredKind("artifact", "a.ref_key", "$2")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
@@ -1275,7 +1290,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
 		) deletion on true
 		`+storedJoin+`
-		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
+		where `+predicate+` and `+seen, addressed, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
@@ -1544,10 +1559,11 @@ func anchorVersion(alias string) string {
 // An ask a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
+// Its joins to issues and artifacts are lateral probes by key (nodeLoader). It reads each ask by
+// its uuid key and its node's row once, as loadCommentNodes reads a comment's.
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
-	storedJoin, storedColumns := storedNode("ask", "k.id::text")
+	storedJoin, storedColumns, seen := visibleStoredKind("ask", "k.id::text", "$2")
 	rows, err := q.Query(ctx, `
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
@@ -1577,7 +1593,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
+		where k.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1623,9 +1639,14 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // A comment a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
+// Its joins to issues and artifacts are lateral probes by key (nodeLoader). It reads each comment
+// by its uuid key and reads its node's row once (visibleStoredKind), for the predicate and for the
+// stored state and visibility alike: a read of the comments that link into a large issue answers
+// thousands of them, and on production's database, for the issue with the 2nd most 503s, the two
+// probes of graph_nodes' primary key the predicate and the stored node made for each of 12,519
+// comments read 125,190 of the read's 194,759 buffers.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("comment", "c.id::text")
+	storedJoin, storedColumns, seen := visibleStoredKind("comment", "c.id::text", "$2")
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
@@ -1639,7 +1660,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where c.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1689,16 +1710,17 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 // belongs to that block, another reply to the message it answers, which shares its issue, and
 // another message to its issue; a direct message belongs to no node.
 //
-// Its join to issues is a lateral probe by key (nodeLoader).
+// Its join to issues is a lateral probe by key (nodeLoader). It reads each message by its uuid key
+// and its node's row once, as loadCommentNodes reads a comment's.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("message", "m.id::text")
+	storedJoin, storedColumns, seen := visibleStoredKind("message", "m.id::text", "$2")
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
+		where m.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}
