@@ -52,7 +52,7 @@ Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand o
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
-Unlike a plain build, it can fail on the table's rows: where two rows share a key, Postgres fails the build with `could not create unique index`, the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
+Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with `could not create unique index`, the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
 The failed build leaves an INVALID index of the migration's name, which no read uses and which the next attempt drops before it builds again, so each later boot fails the same way until the rows no longer share the key.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so when a release that failed so is rolled back, an operator runs the migration's `.down.sql` to drop it.
 
