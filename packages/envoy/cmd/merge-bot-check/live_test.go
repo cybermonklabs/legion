@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func readFixture[T any](t *testing.T, sub, name string) T {
@@ -517,18 +519,36 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 		case path == "/repos/acme/widgets/actions/runs/700":
 			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
-		case path == "/repos/acme/widgets/actions/runs/201/attempts/1":
+		// Staging run 201 was re-run (legion#10566): attempt 2 is the fixture's evidence, and attempt 1,
+		// superseded, failed a target main's record lacks, which would fail the week if goal read it.
+		case path == "/repos/acme/widgets/actions/runs/201":
+			latest := fixture.Landed[0].Evidence.Run
+			latest.Attempt = 2
+			_ = json.NewEncoder(w).Encode(latest)
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/2":
 			if evidenceFails.Load() {
 				http.NotFound(w, r)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
-		case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
+			latest := fixture.Landed[0].Evidence.Run
+			latest.Attempt = 2
+			_ = json.NewEncoder(w).Encode(latest)
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/2/jobs":
 			jobs := fixture.Landed[0].Evidence.Jobs
 			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/1":
+			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
+			jobs := slices.Clone(fixture.Landed[0].Evidence.Jobs)
+			jobs[0].ID, jobs[0].CheckRunURL = 30, "https://api.github.com/repos/acme/widgets/check-runs/98"
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 		case path == "/repos/acme/widgets/actions/runs/201/artifacts":
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
+			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"},{"id":703,"name":"bazel-failed-98"}]}`)
+		case path == "/repos/acme/widgets/actions/artifacts/703/zip":
+			superseded := *fixture.Landed[0].Evidence.FailedTargets["31"]
+			superseded.Targets = []mergebot.FailedTarget{{Label: "//tests:superseded", Status: "FAILED", Inputs: []string{"tests/superseded.go"}, FailedInputKeys: []string{strings.Repeat("9", 64)}}}
+			zipJSON(t, w, "failed-targets.json", &superseded)
 		case path == "/repos/acme/widgets/actions/artifacts/701/zip":
 			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
 		case path == "/repos/acme/widgets/actions/artifacts/702/zip":
@@ -600,6 +620,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// staging: the staging's last merge, #3's commit, carries the evidence.
 	if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {
 		t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at %s", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID, landedC)
+	}
+	// The evidence is staging run 201's latest attempt, 2, and records it; attempt 1's failed target
+	// //tests:superseded is nowhere.
+	if ev := collected.Landed[0].Evidence; ev.Run.Attempt != 2 || len(ev.FailedTargets) != 1 || ev.FailedTargets["31"] == nil || strings.Contains(stdout.String()+stderr.String(), "superseded") {
+		t.Fatalf("collected evidence %+v; want staging run 201's attempt 2 and its one failed-target file", ev)
 	}
 	// The walk reads every commit from the newest committed before the window's end down to its
 	// boundary, #89's commit, which merged the day before the week before: neither the root below it
@@ -708,7 +733,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 ||
 		!strings.Contains(stderr.String(), "UNKNOWN: the week's failed-test rule is UNKNOWN: staging "+fixture.Stagings[0].ID+"'s merges #1, #2, #3 have no readable evidence: ") ||
-		!strings.Contains(stderr.String(), "/actions/runs/201/attempts/1: HTTP 404") || strings.Contains(stdout.String(), "PASS") {
+		!strings.Contains(stderr.String(), "/actions/runs/201/attempts/2: HTTP 404") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("staging run 201 unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	for _, want := range []string{"top-ranked 10%: ", "merges a day: ", "ready and not merged: ", "group runs cancelled: "} {
@@ -741,8 +766,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/runs/700", "4999"},
 		{"/repos/acme/widgets/commits/" + landedC + "/pulls", "4999"},
 		{"/repos/acme/widgets/git/commits/" + landedC, "4999"},
-		{"/repos/acme/widgets/actions/runs/201/attempts/1", "4999"},
-		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", "4999"},
+		{"/repos/acme/widgets/actions/runs/201", "4999"},
+		{"/repos/acme/widgets/actions/runs/201/attempts/2", "4999"},
+		{"/repos/acme/widgets/actions/runs/201/attempts/2/jobs", "4999"},
 		{"/repos/acme/widgets/actions/runs/201/artifacts", "4999"},
 		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
 	} {

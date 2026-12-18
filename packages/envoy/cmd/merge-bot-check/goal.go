@@ -491,13 +491,25 @@ func verdictJob(name string) bool {
 	return name == "ci-ok" || name == "ci-ok (staging)" || name == "ci-ok (dispatch)"
 }
 
+// evidence reads run's latest attempt, as legion#10566 lets a failed run be re-run: the run's
+// run_attempt from GET /actions/runs/<run>, then that attempt, its jobs and the failed-target file
+// of each failed job, found among the run's artifacts by the job's own check run. The evidence's
+// Run is that attempt, so the record says which attempt it read; a superseded attempt is never
+// read.
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
 	var e runEvidence
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", repo, run), &e.Run); err != nil {
+	var latest workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
+		return e, err
+	}
+	if latest.Attempt < 1 {
+		return e, fmt.Errorf("evidence run %d gives no run_attempt", run)
+	}
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d", repo, run, latest.Attempt), &e.Run); err != nil {
 		return e, err
 	}
 	var err error
-	e.Jobs, err = c.jobs(ctx, repo, run)
+	e.Jobs, err = pageList[job](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs", repo, run, latest.Attempt), "jobs")
 	if err != nil {
 		return e, err
 	}

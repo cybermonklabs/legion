@@ -21,6 +21,46 @@ func TestStagingUsesAttemptOne(t *testing.T) {
 	}
 }
 
+// legion#10566 lets a failed run be re-run ("Re-run failed jobs"): goal's evidence is the run's
+// latest attempt, read from the run's run_attempt, with that attempt's jobs, and the record says
+// which attempt it read. Attempt 1 failed a test and attempt 2 passed: the evidence is attempt 2,
+// with no failed target, and attempt 1 is never read.
+func TestGoalEvidenceReadsTheRunsLatestAttempt(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/repos/acme/widgets/actions/runs/201":
+			_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":2,"status":"completed","conclusion":"success","head_sha":"staged-c"}`)
+		case "/repos/acme/widgets/actions/runs/201/attempts/2":
+			_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":2,"status":"completed","conclusion":"success","head_sha":"staged-c"}`)
+		case "/repos/acme/widgets/actions/runs/201/attempts/2/jobs":
+			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":21,"name":"test-x86_64 (1)","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/check-runs/21"}]}`)
+		case "/repos/acme/widgets/actions/runs/201/attempts/1":
+			_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":1,"status":"completed","conclusion":"failure","head_sha":"staged-c"}`)
+		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
+			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":11,"name":"test-x86_64 (1)","status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/check-runs/11"}]}`)
+		case "/repos/acme/widgets/actions/runs/201/artifacts":
+			_, _ = fmt.Fprint(w, `{"total_count":1,"artifacts":[{"id":31,"name":"bazel-failed-11"}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL}
+	e, err := client.evidence(t.Context(), "acme/widgets", 201)
+	if err != nil || e.Run.Attempt != 2 || e.Run.Conclusion != "success" || len(e.Jobs) != 1 || e.Jobs[0].ID != 21 || len(e.FailedTargets) != 0 {
+		t.Fatalf("evidence %+v, %v; want attempt 2, its passing job 21 and no failed target", e, err)
+	}
+	for _, path := range paths {
+		if strings.Contains(path, "/attempts/1") {
+			t.Errorf("evidence read the superseded attempt 1: %s", path)
+		}
+	}
+}
+
 func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	r := readFixture[goalRecord](t, "goal", "known-failure")
 	r.Landed[0].Evidence.FailedTargets["31"].Targets[0].FailedInputKeys = []string{""}
@@ -114,7 +154,7 @@ func TestGoalPassesOverEachVerdictJob(t *testing.T) {
 						map[string]any{"id": 10, "name": verdict, "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
 						map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
 					}})
-				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+				case strings.HasSuffix(r.URL.Path, "/actions/runs/1"), strings.HasSuffix(r.URL.Path, "/attempts/1"):
 					_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
 				case strings.HasSuffix(r.URL.Path, "/artifacts"):
 					_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)

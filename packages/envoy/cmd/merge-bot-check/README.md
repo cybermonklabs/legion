@@ -165,15 +165,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
   whose receipt names another head or a staging the record lacks, give UNKNOWN naming it.
   `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
-  staging's last push's run are one. A group the bot stopped part way is judged on that run's
-  failed targets alone, since its tree held each merged member, and the report names it partial
-  with its merged members. Where any merge the bot counts as its own has no readable evidence (its
-  staging run, jobs, failed-target files, trees or the main records cannot be read), the week's
-  failed-test rule is UNKNOWN, naming the staging, its merges and the reason; the collection goes
-  on, and the waits, the floor, the backlog and the cancellation rule are still judged and reported. Failed targets of
-  the run must occur at the same input key in the complete main record selected at the last merge's
-  time, else the check fails naming the last commit or the run, the staging and its merged pull
-  requests. Evidence never comes from a later descendant.
+  staging's last push's run are one. That run's evidence is its latest attempt (`run_attempt` from
+  `GET /actions/runs/<run>`, then that attempt's jobs), since a failed run can be re-run (#10566);
+  the record keeps the attempt it read, and a superseded attempt is never read. A group the bot
+  stopped part way is judged on that run's failed targets alone, since its tree held each merged
+  member, and the report names it partial with its merged members. Where any merge the bot counts
+  as its own has no readable evidence (its staging run, jobs, failed-target files, trees or the main
+  records cannot be read), the week's failed-test rule is UNKNOWN, naming the staging, its merges
+  and the reason; the collection goes on, and the waits, the floor, the backlog and the
+  cancellation rule are still judged and reported. Failed targets of the run must occur at the same
+  input key in the complete main record selected at the last merge's time, else the check fails
+  naming the last commit or the run, the staging and its merged pull requests. Evidence never comes
+  from a later descendant.
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that
