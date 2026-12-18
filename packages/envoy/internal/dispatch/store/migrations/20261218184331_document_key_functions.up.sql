@@ -23,7 +23,13 @@
 --   and an insert after the move reads the new project while a move after an uncommitted insert
 --   waits for it, after which artifacts_rekey_children sees the row. It never reads the document's
 --   own key columns, so a row written under a document the fill has not reached yet still gets its
---   true key.
+--   true key. A table whose trigger passes 'unlocked' (question_document_revisions and
+--   question_version_revisions) reads the document without the lock: main gives those tables no
+--   foreign key to artifacts, so no writer of them locks the document, and a bump writes them
+--   during a document's removal before it takes the document's node, where a lock on the
+--   document's row breaks the store's lock order (api's
+--   TestEveryObjectNodeWriterTakesTheStoreLockOrder). A revision written while its document's
+--   issue moves by hand can so keep the old key, which the key census counts.
 -- - dispatch_keys_of_block_ref() does the same for block_refs, and sets its target_project_key to
 --   the project of the item the reference names (dispatch_project_of_item(to_kind, to_id)), null for
 --   an item that holds no project.
@@ -67,9 +73,11 @@ declare
   document_project text;
   document_session text;
 begin
+  if coalesce(tg_argv[0], '') <> 'unlocked' then
+    perform 1 from public.artifacts a where a.id = new.artifact_id for key share;
+  end if;
   select a.project_key, a.session_id into document_project, document_session
-  from public.artifacts a where a.id = new.artifact_id
-  for key share;
+  from public.artifacts a where a.id = new.artifact_id;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;

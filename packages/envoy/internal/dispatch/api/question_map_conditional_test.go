@@ -830,7 +830,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		tagMsgA, _ := requireFreshTag(t, srv, "alice", "message", msgStayA, "msgStayA before non-primary move")
 		tagMsgB, _ := requireFreshTag(t, srv, "alice", "message", msgStayB, "msgStayB before non-primary move")
 		tagMoved, _ := requireFreshTag(t, srv, "alice", "artifact", movedDoc, "movedDoc before non-primary move")
-		seedExec(t, db, "move non-primary doc A->B", `update artifacts set issue_key = $1 where id = $2::uuid`, issueStayB.Key, movedDoc)
+		// The document takes issueStayB's project with its issue: artifacts_issue_project_fkey holds
+		// an issue's document to its issue's project.
+		seedExec(t, db, "move non-primary doc A->B", `update artifacts set issue_key = $1, project_key = (select project_key from issues where key = $1) where id = $2::uuid`, issueStayB.Key, movedDoc)
 		require304(t, srv, "alice", "artifact", unrelDocA, tagUnrelA, "unrelDocA after non-primary move")
 		require304(t, srv, "alice", "artifact", unrelDocB, tagUnrelB, "unrelDocB after non-primary move")
 		require304(t, srv, "alice", "message", msgStayA, tagMsgA, "msgStayA after non-primary move")
