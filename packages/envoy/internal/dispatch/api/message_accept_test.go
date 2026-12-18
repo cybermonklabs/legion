@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -780,6 +782,150 @@ func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testi
 			response.Code, response.Body.String())
 	}
 	assertNothingAccepted(t, database, root.ID, 1, 0)
+}
+
+// heldAttemptSend is alice's direct Send to s1, on a server whose listener holds s1 live, with the
+// server's store and dependencies, for a test that holds the Send's attempt row and serves calls
+// on backends of their own (oneConnectionHandler).
+func heldAttemptSend(t *testing.T) (*store.Store, Deps, model.Message) {
+	t.Helper()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Ship it.", "delivery": "steer"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct Send: status=%d body=%s", created.Code, created.Body.String())
+	}
+	return database, deps, decodeBody[model.Message](t, created)
+}
+
+// holdAttemptRow begins a transaction that holds attempt 1 of messageID's row, and answers it.
+// An accept of that attempt takes the message's lock and then queues behind the hold to write the
+// attempt, so its transaction stays open, holding the message's lock, until the hold ends.
+func holdAttemptRow(t *testing.T, database *store.Store, messageID string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of attempt 1: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = hold.Rollback(ctx) })
+	if _, err := hold.Exec(ctx, `select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, messageID); err != nil {
+		t.Fatalf("hold attempt 1 of %s: %v", messageID, err)
+	}
+	return hold
+}
+
+// attemptRequest is session's request on attempt 1 of messageID at path, under the shared agent
+// token: "accept?write_receipt=required", the accept every current plugin sends, or "recover". It
+// is built on the test's goroutine for a handler that serves it on another (serveOn).
+func attemptRequest(t *testing.T, session, messageID, path string) *http.Request {
+	t.Helper()
+	version := "v1"
+	if path == "recover" {
+		version = "v2"
+	}
+	request := newDispatchRequest(t, http.MethodPost, fmt.Sprintf("/api/%s/messages/%s/deliveries/1/%s", version, messageID, path),
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	return request
+}
+
+// A recovery pass of the session can reach Dispatch while the session's own accept of the same
+// attempt is still open there. The recovery waits for that accept on the message's lock and
+// answers the acceptance the accept committed, unanswered and owed its write receipt, so the
+// accept's frame alone hands the Send over; it never answers that the session holds no acceptance
+// while one is being committed, and it adds none of its own. The test holds attempt 1's row: the
+// accept takes the message's lock and queues behind the hold, and the recovery queues behind the
+// accept.
+func TestARecoveryThatMeetsAnOpenAcceptOfItsAttemptWaitsForItAndAnswersItsAcceptance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, deps, message := heldAttemptSend(t)
+	hold := holdAttemptRow(t, database, message.ID)
+
+	acceptHandler, acceptPID := oneConnectionHandler(t, deps)
+	accepting := serveOn(acceptHandler, attemptRequest(t, "s1", message.ID, "accept?write_receipt=required"))
+	if response, early := storetest.WaitForQueuedBehind(t, hold, acceptPID, accepting); early {
+		t.Fatalf("the accept answered %d before it queued behind attempt 1's row: %s", response.Code, response.Body.String())
+	}
+	recoverHandler, recoverPID := oneConnectionHandler(t, deps)
+	recovering := serveOn(recoverHandler, attemptRequest(t, "s1", message.ID, "recover"))
+	recovered, early := storetest.WaitForQueuedBehind(t, hold, recoverPID, recovering)
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatalf("let go of attempt 1's row: %v", err)
+	}
+	accepted := awaitResponse(t, accepting)
+	if !early {
+		recovered = awaitResponse(t, recovering)
+	}
+
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("the open accept: status=%d body=%s, want 200", accepted.Code, accepted.Body.String())
+	}
+	acceptance := decodeBody[acceptedDelivery](t, accepted)
+	if acceptance.AcceptedAt == nil || deref(acceptance.WriteReceipt) != model.WriteReceiptPending || acceptance.Answered {
+		t.Fatalf("the open accept answered %+v, want an acceptance owed its write receipt", acceptance)
+	}
+	if recovered.Code != http.StatusOK {
+		t.Fatalf("the recovery that met the open accept: status=%d body=%s, want 200 and the acceptance that accept committed",
+			recovered.Code, recovered.Body.String())
+	}
+	if got := decodeBody[acceptedDelivery](t, recovered); got.AcceptedAt == nil || !got.AcceptedAt.Equal(*acceptance.AcceptedAt) ||
+		deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil || got.Answered {
+		t.Fatalf("the recovery that met the open accept answered %+v, want that accept's acceptance %+v, unanswered and owed its write receipt",
+			got, acceptance)
+	}
+	if events := len(acceptedEvents(t, database, message.ID)); events != 1 {
+		t.Fatalf("message.accepted events = %d, want the open accept's one", events)
+	}
+}
+
+// A frame of an attempt can reach Dispatch again while the session's accept of its first frame is
+// still open there, as a frame the listener hands a restarted process does. The second accept
+// waits for the first on the message's lock and answers the acceptance the first committed, still
+// unanswered, and records no acceptance of its own. The test holds attempt 1's row: the first
+// accept takes the message's lock and queues behind the hold, and the second queues behind the
+// first.
+func TestASecondAcceptThatMeetsAnOpenAcceptOfItsAttemptAnswersTheFirstAcceptance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, deps, message := heldAttemptSend(t)
+	hold := holdAttemptRow(t, database, message.ID)
+
+	var accepting [2]<-chan *httptest.ResponseRecorder
+	for i := range accepting {
+		handler, pid := oneConnectionHandler(t, deps)
+		accepting[i] = serveOn(handler, attemptRequest(t, "s1", message.ID, "accept?write_receipt=required"))
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, accepting[i]); early {
+			t.Fatalf("accept %d answered %d before it queued behind attempt 1's row: %s", i+1, response.Code, response.Body.String())
+		}
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatalf("let go of attempt 1's row: %v", err)
+	}
+
+	var answers [2]acceptedDelivery
+	for i := range accepting {
+		response := awaitResponse(t, accepting[i])
+		if response.Code != http.StatusOK {
+			t.Fatalf("accept %d: status=%d body=%s, want 200", i+1, response.Code, response.Body.String())
+		}
+		answers[i] = decodeBody[acceptedDelivery](t, response)
+		if answers[i].AcceptedAt == nil || deref(answers[i].WriteReceipt) != model.WriteReceiptPending || answers[i].Answered {
+			t.Fatalf("accept %d answered %+v, want an acceptance owed its write receipt", i+1, answers[i])
+		}
+	}
+	stored := readMessageDelivery(t, database, message.ID, 1)
+	if !answers[1].AcceptedAt.Equal(*answers[0].AcceptedAt) || stored.AcceptedAt == nil || !stored.AcceptedAt.Equal(*answers[0].AcceptedAt) {
+		t.Fatalf("the second accept made an acceptance of its own: accepts answered %v and %v, attempt 1 holds %v",
+			answers[0].AcceptedAt, answers[1].AcceptedAt, stored.AcceptedAt)
+	}
+	if events := len(acceptedEvents(t, database, message.ID)); events != 1 {
+		t.Fatalf("message.accepted events = %d, want the first accept's one", events)
+	}
 }
 
 // The accept, a claim of the message's next attempt and the session's reply to the same attempt

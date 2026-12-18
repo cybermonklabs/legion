@@ -357,6 +357,83 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 	}
 }
 
+// The session's accept of a Send and a Stop's withdrawal of the same attempt each decide the Send,
+// and the withdrawal stands whichever commits first: an accept the Stop meets while it is open,
+// whose answer, computed before the withdrawal, reads the Send accepted and unanswered, or an
+// accept that reaches Dispatch after the Stop withdrew its attempt. From then on each accept of the
+// attempt, such as one of a frame the listener hands the session again, and each recovery answer
+// the attempt answered, with the Stop's withdrawal, so no process of the session hands the Send
+// over after the Stop. Where the Stop meets the open accept, the test holds attempt 1's row: the
+// accept takes the message's lock and queues behind the hold, and the Stop queues behind the
+// accept for that lock.
+func TestAStopAndAnAcceptOfOneAttemptLeaveItWithdrawnWhicheverCommitsFirst(t *testing.T) {
+	t.Parallel()
+	for _, acceptFirst := range []bool{true, false} {
+		name := "the Stop commits before the accept"
+		if acceptFirst {
+			name = "the Stop meets the open accept"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			w := newStopOrderWorld(t, 1)
+			message := w.delivered("Stop this before it runs.")
+			const accept = "accept?write_receipt=required"
+			if acceptFirst {
+				hold := holdAttemptRow(t, w.database, message.ID)
+				acceptHandler, acceptPID := oneConnectionHandler(t, w.deps)
+				accepting := serveOn(acceptHandler, attemptRequest(t, interruptTestSession, message.ID, accept))
+				if response, early := storetest.WaitForQueuedBehind(t, hold, acceptPID, accepting); early {
+					t.Fatalf("the accept answered %d before it queued behind attempt 1's row: %s", response.Code, response.Body)
+				}
+				stopHandler, stopPID := oneConnectionHandler(t, w.deps)
+				setStopped(t, w.stream, interruptTestSession, message.ID)
+				stopped := serveRequest(t, stopHandler, http.MethodPost, w.prefix()+interruptTestPath, agentInterruptInput{TurnID: "stop-at-accept"}, "alice")
+				if response, early := storetest.WaitForQueuedBehind(t, hold, stopPID, stopped); early {
+					t.Fatalf("the Stop answered %d before it queued behind the open accept: %s", response.Code, response.Body)
+				}
+				if err := hold.Rollback(ctx); err != nil {
+					t.Fatalf("let go of attempt 1's row: %v", err)
+				}
+				accepted := awaitResponse(t, accepting)
+				if accepted.Code != http.StatusOK {
+					t.Fatalf("the accept the Stop met: %d %s, want 200", accepted.Code, accepted.Body)
+				}
+				if got := decodeBody[acceptedDelivery](t, accepted); got.AcceptedAt == nil || got.WithdrawnAt != nil || got.Answered {
+					t.Fatalf("the accept the Stop met answered %+v, want the acceptance it committed before the withdrawal, unanswered", got)
+				}
+				expectInterrupt(t, awaitResponse(t, stopped), "stop-at-accept", agentstream.Stopped, []string{message.ID}, "")
+			} else {
+				expectInterrupt(t, w.stop("stop-before-accept", message), "stop-before-accept", agentstream.Stopped, []string{message.ID}, "")
+			}
+			withdrawn := w.read(message)
+			if withdrawn.attempt.WithdrawnAt == nil || len(withdrawn.withdrawals) != 1 {
+				t.Fatalf("after the Stop: attempt %+v with withdrawals %+v, want one withdrawal", withdrawn.attempt, withdrawn.withdrawals)
+			}
+
+			for _, later := range []struct{ name, path string }{
+				{"an accept", accept},
+				{"a recovery", "recover"},
+			} {
+				response := httptest.NewRecorder()
+				w.handler.ServeHTTP(response, attemptRequest(t, interruptTestSession, message.ID, later.path))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s after the Stop: %d %s, want 200 and the withdrawn attempt", later.name, response.Code, response.Body)
+				}
+				if got := decodeBody[acceptedDelivery](t, response); !got.Answered || got.WithdrawnAt == nil ||
+					!got.WithdrawnAt.Equal(*withdrawn.attempt.WithdrawnAt) {
+					t.Fatalf("%s after the Stop answered %+v, want it answered with the Stop's withdrawal at %v, so nothing hands the Send over",
+						later.name, got, withdrawn.attempt.WithdrawnAt)
+				}
+			}
+			after := w.read(message)
+			if after.attempt.WithdrawnAt == nil || !after.attempt.WithdrawnAt.Equal(*withdrawn.attempt.WithdrawnAt) || len(after.withdrawals) != 1 {
+				t.Fatalf("after the accept and the recovery: attempt %+v with withdrawals %+v, want the Stop's one withdrawal standing",
+					after.attempt, after.withdrawals)
+			}
+		})
+	}
+}
+
 // An older `dispatch message --in-reply-to` names attempt 1, with follow_up=true, whatever attempt
 // its session received, and a person's retry of a Send a Stop withdrew opens a later attempt. The
 // tests below hold the reply route to moving that request alone: a follow-up body naming attempt
