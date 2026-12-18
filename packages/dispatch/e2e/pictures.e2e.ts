@@ -337,6 +337,12 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // PLANT: the logo's request fails only once released below, after the row's scroll.
+    const logoReleased = Promise.withResolvers<void>();
+    await page.route("https://example.invalid/logo.png", async (route) => {
+      await logoReleased.promise;
+      await route.abort("namenotresolved");
+    });
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
     const linkName = `${issue.key} notes-md`;
@@ -469,6 +475,12 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     // fold).
     const below = editor.getByText("Below the pictures.");
     await below.evaluate((paragraph) => paragraph.scrollIntoView({ block: "nearest" }));
+    logoReleased.resolve();
+    await expect
+      .poll(() =>
+        editor.getByRole("img", { name: "logo" }).evaluate((image: HTMLImageElement) => image.complete)
+      )
+      .toBe(true);
     await expect(versionedLink).toBeInViewport();
     await versionedLink.dragTo(below);
     const versionedLine = `![notes.md](${versioned})`;
