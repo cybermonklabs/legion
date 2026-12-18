@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -139,7 +140,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 			}
 			kept := rowRegistry
 			rowRegistry = planted
-			t.Cleanup(func() { rowRegistry = kept })
+			testcleanup.Add(t, func() { rowRegistry = kept })
 			refusal := registerRefusal(t)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
