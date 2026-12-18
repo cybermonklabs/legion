@@ -46,9 +46,10 @@ const (
 // (project.created, project.access_changed) the read saw, 0 for none. A project's events of
 // visibility are in commit order, since each write of it takes the project's lock before it takes
 // its event's id, so a change the read did not see carries an id above EventID and outranks the
-// snapshot in events.project_visibility. Repositories are the GitHub repositories the project maps,
-// `owner/name` in lower case, a renamed repository under both its names, by which the store keeps
-// a private project's GitHub and CI rows from legion_reader.
+// snapshot in events.project_visibility. Repositories are the project's GitHub repositories as
+// Dispatch counts them, its default repository and each repository one of its issues names,
+// `owner/name` in lower case, by which the store keeps a private project's GitHub and CI rows from
+// legion_reader.
 type Visibility struct {
 	Project, Visibility string
 	EventID             uint64

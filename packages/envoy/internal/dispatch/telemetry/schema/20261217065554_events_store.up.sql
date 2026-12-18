@@ -505,15 +505,15 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
 -- Each project's visibility: a stream row (is_snapshot 0) from each Dispatch event that states it,
 -- project.created's row and every project.access_changed, which carry the visibility after the
 -- write; and a snapshot row (is_snapshot 1) for each project at each Dispatch boot, its visibility
--- read with the id of the newest of those events the read saw (telemetry.Run), and the GitHub
--- repositories the project maps, in lower case, a renamed repository under both its names; a
--- stream row names no repository. A project's visibility is that of its row with the greatest
--- (event_id, is_snapshot, written_at): two boots' snapshots at one event id, which a change made
--- with no event gives, are told apart by the later insert, whose written_at, the store's clock at
--- the insert, is the greater. Its repositories are those of its newest snapshot row, by (event_id,
--- written_at), so a later visibility event leaves them as the last boot read them. The sort key
--- holds event_id and is_snapshot, so a snapshot row and a stream row of one id are two rows no
--- merge folds, and the newest row of each key is what a merge keeps.
+-- read with the id of the newest of those events the read saw (telemetry.Run), and the project's
+-- GitHub repositories as Dispatch counts them, its default repository and each repository one of
+-- its issues names, in lower case; a stream row names no repository. A project's visibility is
+-- that of its row with the greatest (event_id, is_snapshot, written_at): two boots' snapshots at
+-- one event id, which a change made with no event gives, are told apart by the later insert, whose
+-- written_at, the store's clock at the insert, is the greater. Its repositories are those of its
+-- newest snapshot row, by (event_id, written_at), so a later visibility event leaves them as the
+-- last boot read them. The sort key holds event_id and is_snapshot, so a snapshot row and a stream
+-- row of one id are two rows no merge folds, and the newest row of each key is what a merge keeps.
 CREATE TABLE IF NOT EXISTS events.project_visibility (
     project_key String,
     visibility LowCardinality(String),
@@ -580,7 +580,8 @@ WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_
 
 -- The repositories of the projects not marked public: each project's repositories as its newest
 -- snapshot row lists them. GitHub's and the CI lane's views keep a row only when its repository is
--- none of these. legion_reader does not read it.
+-- none of these, so a repository a private project names stays out even where a public project
+-- names it too. legion_reader does not read it.
 CREATE VIEW IF NOT EXISTS events.private_repositories
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT DISTINCT arrayJoin(repositories) AS repository
@@ -594,10 +595,10 @@ WHERE project_key NOT IN (SELECT project_key FROM events.public_projects);
 
 -- The rows legion_reader reads of GitHub's and the CI lane's tables, whose rows name a repository
 -- (owner/name, in lower case) and no project: a row of a repository that no project not marked
--- public maps, a public project's repository and a repository of no project among them. Before
+-- public names, a public project's repository and a repository of no project among them. Before
 -- Dispatch's first snapshot the store knows no project's repositories, so these views keep no row,
--- as the Dispatch views keep none of a project not yet marked public. A repository a project maps
--- after the last boot is known from the next.
+-- as the Dispatch views keep none of a project not yet marked public. A repository set as a
+-- project's default, or named by one of its issues, after the last boot is known from the next.
 CREATE VIEW IF NOT EXISTS events.github_deliveries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * FROM events.github_deliveries
@@ -631,7 +632,7 @@ WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_
 -- table's view reads) and minute, how many typed rows were written and the newest written_at. It
 -- counts the rows the views above keep: a Dispatch row of a project marked public, a daemon's or
 -- the listener's row that names a project marked public or names none, and a GitHub or CI row of a
--- repository no project not marked public maps. It carries no subject and no body, only counts and
+-- repository no project not marked public names. It carries no subject and no body, only counts and
 -- times, so a lane's rows of no project count: a count of a stream, lane and minute says nothing of
 -- who may read them.
 CREATE VIEW IF NOT EXISTS events.bus_freshness

@@ -44,10 +44,10 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
 A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
-GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories that a project not marked public maps, as Dispatch's newest snapshot of that project lists them. So a public project's repository and a repository of no project show, and a private project's repository does not. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository a project maps after the last boot is unknown to the store until the next boot, and its rows show until then.
+GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, after the last boot is unknown to the store until the next boot, and its rows show until then.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
 Two boots' snapshot rows of one project can share an `event_id`: a change of visibility made with no event between the boots (the SQL statement `internal/dispatch/access/store.go` supports) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later boot's row decides even before ClickHouse merges the two.
-`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public maps. It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
+`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
 ## What a deployment must provide
 
@@ -297,7 +297,7 @@ Its rows come on `notifications.envoy.refused_message_end.<session>`, which the 
 
 ### events.project_visibility
 
-Each project's visibility: a stream row (`is_snapshot` 0) for each of Dispatch's events that state it, `project.created`'s row and every `project.access_changed`, which carry the visibility after the write; and a snapshot row (`is_snapshot` 1) for each project at each Dispatch boot, at the project's Hp (see "Who reads what"), with the GitHub repositories the project maps.
+Each project's visibility: a stream row (`is_snapshot` 0) for each of Dispatch's events that state it, `project.created`'s row and every `project.access_changed`, which carry the visibility after the write; and a snapshot row (`is_snapshot` 1) for each project at each Dispatch boot, at the project's Hp (see "Who reads what"), with the project's repositories.
 A project's repositories are those of its newest snapshot row, by (`event_id`, `written_at`): a later visibility event, which names no repository, leaves them as the last boot read them.
 A project's visibility is that of its row with the greatest (`event_id`, `is_snapshot`, `written_at`): read it from `events.public_projects`, or with `argMax(visibility, (event_id, is_snapshot, written_at))`.
 It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`), so a snapshot row and a stream row of one id are two rows no merge folds; of two boots' snapshot rows at one id, a merge keeps the later, and `written_at` tells the later before a merge.
@@ -309,7 +309,7 @@ It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`)
 | `visibility` | `LowCardinality(String)` | `public` or `private`. |
 | `event_id` | `UInt64` | For a stream row, Dispatch's id of the event that stated it; for a snapshot row, the project's Hp. |
 | `is_snapshot` | `UInt8` | 1 for a row of a boot snapshot, 0 for a row of an event; at one `event_id` the snapshot row decides. |
-| `repositories` | `Array(String)` | For a snapshot row, the GitHub repositories the project maps in Dispatch (`repo_projects`), `owner/name` in lower case, a renamed repository under its old name and the name GitHub sends today; empty for a stream row. |
+| `repositories` | `Array(String)` | For a snapshot row, the project's GitHub repositories as Dispatch counts them: its default repository and each repository one of its issues names, `owner/name` in lower case; empty for a stream row. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row, or the snapshot row: the store's clock at the insert, so of two boots' snapshot rows at one `event_id` the later decides. |
 
 ## Views
@@ -328,7 +328,7 @@ The repositories of the projects not marked public, each project's as its newest
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `repository` | `String` | A repository, `owner/name` in lower case, that a project not marked public maps. |
+| `repository` | `String` | A repository, `owner/name` in lower case, that a project not marked public names. |
 
 ### events.dispatch_events_public
 
@@ -415,7 +415,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.github_deliveries_public
 
-`events.github_deliveries`' rows of a repository that no project not marked public maps, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
+`events.github_deliveries`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -434,7 +434,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.ci_jobs_public
 
-`events.ci_jobs`' rows of a repository that no project not marked public maps, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's jobs here.
+`events.ci_jobs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's jobs here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -462,7 +462,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.ci_runs_public
 
-`events.ci_runs`' rows of a repository that no project not marked public maps, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's runs here.
+`events.ci_runs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's runs here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -490,7 +490,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.ci_markers_public
 
-`events.ci_markers`' rows of a repository that no project not marked public maps, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's markers here.
+`events.ci_markers`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's markers here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -526,7 +526,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.bus_freshness
 
-How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It counts what the views above keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public maps. A copy the bus delivered twice counts twice until ClickHouse merges it.
+How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It counts what the views above keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. A copy the bus delivered twice counts twice until ClickHouse merges it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
