@@ -210,10 +210,7 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		s.writeEnvoyError(w, r, roster.err)
 		return nil, false
 	}
-	viewer, err := s.callerViewer(r)
-	if err == nil {
-		roster, err = s.rosterSeenBy(r.Context(), viewer, roster)
-	}
+	roster, err = s.callerRoster(r, roster)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false

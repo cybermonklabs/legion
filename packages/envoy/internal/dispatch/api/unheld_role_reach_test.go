@@ -305,11 +305,13 @@ func TestARestrictedMembersRouteWriteToAPrivateProjectsRoleOrSessionIsRefused(t 
 }
 
 // The reads of the listener's sessions name no session that holds a Legion role of a project the
-// caller does not see: GET /api/v1/agents, GET /api/v2/agents/states, and the route reach of an
-// issue read, which reads no holder for such a session. Bob, PRIV's owner, routes TEST-1 to the
-// reviewer of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed on
-// TEST alone, reads test-held-session, the holder of TEST-1's reviewer, and not priv-held-session,
-// and TEST-1's route as reaching nobody. Bob's same reads, the controls, name both sessions and
+// caller does not see: GET /api/v1/agents, GET /api/v2/agents/states, the route reach of an issue
+// read, which reads no holder for such a session, and a route_status listing in the one board
+// order, which judges the route by the roster its caller reads. Bob, PRIV's owner, routes TEST-1
+// to the reviewer of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed
+// on TEST alone, reads test-held-session, the holder of TEST-1's reviewer, and not
+// priv-held-session, and TEST-1's route as reaching nobody: TEST-1 is in her no_holder listing
+// with no holder and not in her live one. Bob's same reads, the controls, name both sessions and
 // the route's live holder.
 func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *testing.T) {
 	t.Parallel()
@@ -353,6 +355,15 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 		}
 		return *answer.Reach
 	}
+	ranked := func(reader, status string) map[string]string {
+		t.Helper()
+		rows, _ := crossRankListed(t, read("/api/v2/issues?project=TEST&route_status="+status+"&limit=10&sort=rank", reader))
+		listed := map[string]string{}
+		for _, row := range rows {
+			listed[row.Key] = deref(row.RouteHolder)
+		}
+		return listed
+	}
 	both := []string{"priv-held-session", "test-held-session"}
 
 	if got := agents("bob"); !slices.Equal(got, both) {
@@ -364,6 +375,9 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 	if got := reach("bob"); deref(got.RouteStatus) != model.RouteLive || deref(got.RouteHolder) != "priv-held-session" {
 		t.Fatalf("bob reads TEST-1's route as %s held by %q, want live held by priv-held-session", deref(got.RouteStatus), deref(got.RouteHolder))
 	}
+	if got := ranked("bob", model.RouteLive); got["TEST-1"] != "priv-held-session" {
+		t.Fatalf("bob's live listing in the one order is %v, want TEST-1 held by priv-held-session", got)
+	}
 
 	if got := agents(restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
 		t.Errorf("carol's agents list is %v, want test-held-session alone", got)
@@ -373,6 +387,12 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 	}
 	if got := reach(restrictedCarol); deref(got.RouteStatus) != model.RouteNoHolder || got.RouteHolder != nil {
 		t.Errorf("carol reads TEST-1's route as %s held by %q, want no_holder held by nobody", deref(got.RouteStatus), deref(got.RouteHolder))
+	}
+	if got := ranked(restrictedCarol, model.RouteLive); len(got) != 0 {
+		t.Errorf("carol's live listing in the one order is %v, want none: TEST-1's holder is a session she does not read", got)
+	}
+	if got, listed := ranked(restrictedCarol, model.RouteNoHolder)["TEST-1"]; !listed || got != "" {
+		t.Errorf("carol's no_holder listing in the one order holds TEST-1 %v with holder %q, want it with none", listed, got)
 	}
 }
 
@@ -468,5 +488,84 @@ func TestASendToAnUnheldRoleOfAnotherIssueIsKeptForTheRole(t *testing.T) {
 	}
 	if kept := rolePublishes(t, listener, otherRole); len(kept) != 2 || kept["message/"+messageID] == "" || kept["comment/"+commentID] == "" {
 		t.Fatalf("the listener took publishes %v on role:%s, want the message and the comment", kept, otherRole)
+	}
+}
+
+// GET /api/v1/agents/known answers no title for a session that holds a Legion role of a project
+// the caller does not see: the title is the listener's word on that project's agent. Bob reads the
+// agents list first, which fills the stored copy of the listener's sessions the known read takes
+// its titles from. Carol, restricted and listed on TEST alone, asks for priv-held-session, the
+// holder of PRIV-1's reviewer, and test-held-session, the holder of TEST-1's: she reads the
+// second's title and no title for the first. Bob's same read, the control, reads both titles.
+func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgent(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "bob"); listed.Code != http.StatusOK {
+		t.Fatalf("bob's agents list: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	titles := func(reader string) map[string]string {
+		t.Helper()
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/known?id=priv-held-session&id=test-held-session", nil, reader)
+		if read.Code != http.StatusOK {
+			t.Fatalf("%s's known sessions: status=%d body=%s", reader, read.Code, read.Body.String())
+		}
+		found := map[string]string{}
+		for _, known := range decodeBody[knownSessions](t, read).Sessions {
+			found[known.SessionID] = deref(known.Title)
+		}
+		return found
+	}
+	if got := titles("bob"); got["priv-held-session"] != "reviewer of PRIV-1" || got["test-held-session"] != "reviewer of TEST-1" {
+		t.Fatalf("bob's known sessions are %v, want both titles", got)
+	}
+	got := titles(restrictedCarol)
+	if title, known := got["priv-held-session"]; known && title != "" {
+		t.Errorf("carol's known sessions name priv-held-session %q, want no title", title)
+	}
+	if got["test-held-session"] != "reviewer of TEST-1" {
+		t.Errorf("carol's known sessions are %v, want test-held-session's title", got)
+	}
+}
+
+// The subscriber lists of an issue and of a project document leave out a session that holds a
+// Legion role of a project the caller does not see. priv-held-session, the holder of PRIV-1's
+// reviewer, and test-held-session, the holder of TEST-1's, each follow TEST-1 and a TEST document.
+// Carol, restricted and listed on TEST alone, reads test-held-session alone in both lists; bob's
+// same reads, the control, list both.
+func TestARestrictedMembersSubscriberListsLeaveOutAPrivateProjectsAgent(t *testing.T) {
+	t.Parallel()
+	setup := newQueueingListener(t, nil)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: setup.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	document := createProjectDocument(t, handler, "TEST", "A TEST document", "Its words.")
+	topics := []string{"notifications.dispatch.issue.TEST-1.>", documentSubscriberBase(document.Project, document.Slug) + ".>"}
+	url, _ := newFakeListener(t, map[string][]string{"priv-held-session": topics, "test-held-session": topics}, []map[string]any{
+		liveRow("priv-held-session", privateAndPublicHolders()["priv-held-session"]),
+		liveRow("test-held-session", privateAndPublicHolders()["test-held-session"]),
+	})
+	handler = newSubscribersHandler(t, database, url)
+	subscribers := func(path, reader string) []string {
+		t.Helper()
+		read := dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
+		if read.Code != http.StatusOK {
+			t.Fatalf("%s reads %s: status=%d body=%s", reader, path, read.Code, read.Body.String())
+		}
+		var ids []string
+		for _, row := range decodeBody[[]subscriber](t, read) {
+			ids = append(ids, row.SessionID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	both := []string{"priv-held-session", "test-held-session"}
+	for _, path := range []string{"/api/v1/issues/TEST-1/subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers"} {
+		if got := subscribers(path, "bob"); !slices.Equal(got, both) {
+			t.Fatalf("bob reads %s as %v, want %v", path, got, both)
+		}
+		if got := subscribers(path, restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
+			t.Errorf("carol reads %s as %v, want test-held-session alone", path, got)
+		}
 	}
 }

@@ -1561,10 +1561,7 @@ func (s *server) finishIssueListing(
 			// read of the stored answer is the database's failure and is answered as one, and only
 			// a listener that did not answer is the listener's.
 			if roster, err = s.readRouteRoster(r.Context()); err == nil {
-				var viewer model.Viewer
-				if viewer, err = s.callerViewer(r); err == nil {
-					roster, err = s.rosterSeenBy(r.Context(), viewer, roster)
-				}
+				roster, err = s.callerRoster(r, roster)
 			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)

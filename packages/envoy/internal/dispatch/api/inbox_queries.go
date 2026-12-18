@@ -155,7 +155,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 // loadAskReaches reads every listed ask's askReach, keyed by ask id: the claimant only while a
 // session holds the claim on the ask's issue (the same rule the outbox's readBatch
 // reads), the issue's route, and that route's reach now (status and holder) as who, the caller,
-// reads it (seenByViewer). The reach comes
+// reads it (seenBy). The reach comes
 // from one listener read for the whole batch (routeRosterOrUnknown), made only when some ask has
 // a route and only once scanAskReaches has released its pooled connection, so the listener call
 // never runs inside a transaction or with a connection held; a listener that is unconfigured or
@@ -185,8 +185,7 @@ func (s *server) loadAskReaches(ctx context.Context, who model.Actor, askIDs []s
 	if !routed {
 		return reaches, nil
 	}
-	viewer, err := s.readerViewer(ctx, who)
-	roster := s.seenByViewer(ctx, viewer, err, s.routeRosterOrUnknown(ctx))
+	roster := s.seenBy(ctx, s.routeRosterOrUnknown(ctx), func() (model.Viewer, error) { return s.readerViewer(ctx, who) })
 	for askID, reach := range reaches {
 		reach.IssueRouteReach = roster.reach(reach.Route)
 		reaches[askID] = reach

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -94,8 +95,10 @@ const knownSessionIDMax = text.MaxTargetBytes
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
 // The record of a session belongs to no project, so every authenticated caller reads it, as every
-// caller reads the people list (listUsers). The route takes no `session` parameter, so one a
-// request sends is read by nothing.
+// caller reads the people list (listUsers). Its title is the listener's word on the session, so a
+// session that is the agent of a project the caller does not see answers with none
+// (knownTitlesSeenBy). The route takes no `session` parameter, so one a request sends is read by
+// nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -108,6 +111,9 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
+	if err == nil {
+		err = s.knownTitlesSeenBy(r, sessions)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -179,9 +185,48 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[knownSessionsV2Query](r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
+	if err == nil {
+		err = s.knownTitlesSeenBy(r, sessions)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, pageOf(sessions, query.pageQuery))
+}
+
+// knownTitlesSeenBy blanks the title of each of sessions that the caller of r may not read
+// (hiddenSessions): a session that holds a Legion role of a project the caller does not see, by the
+// route roster's record of it. The title is the listener's word on that project's agent; the
+// session's id, which the caller asked about, stays. Where no session asked about holds a Legion
+// role, nothing more is read, so the batch stays one statement.
+func (s *server) knownTitlesSeenBy(r *http.Request, sessions []knownSession) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	roster := s.routeRosterOrUnknown(r.Context())
+	listed := make([]envoy.Session, len(sessions))
+	for index, known := range sessions {
+		listed[index] = envoy.Session{SessionID: known.SessionID}
+		if at, held := roster.entries[known.SessionID]; held {
+			listed[index] = roster.sessions[at]
+		}
+	}
+	if !holdALegionRole(listed) {
+		return nil
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return err
+	}
+	hidden, err := s.hiddenSessions(r.Context(), viewer, listed)
+	if err != nil {
+		return err
+	}
+	for index := range sessions {
+		if hidden[sessions[index].SessionID] {
+			sessions[index].Title = nil
+		}
+	}
+	return nil
 }

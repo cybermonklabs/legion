@@ -406,13 +406,29 @@ func seesEveryProject(viewer model.Viewer) bool {
 	return viewer.All || (viewer.Open && !viewer.AnyPrivate)
 }
 
+// holdALegionRole is whether some session of listed holds a role token of a Legion role's shape
+// (cutLegionRole): the only sessions hiddenSessions can name, so a read that lists none of them
+// reads nothing of its caller's projects.
+func holdALegionRole(listed []dispatchenvoy.Session) bool {
+	for _, session := range listed {
+		for _, token := range session.Roles {
+			if _, ok := cutLegionRole(token); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hiddenSessions is the ids of the sessions of listed that hold a Legion role of a project
 // Dispatch holds and viewer does not read, which no read answers viewer with: a list of agents,
-// a page of their states and an issue's route reach each leave such a session out, so viewer
-// learns nothing of the project's agents. A role's project is its issue's, or for a project
-// controller the project whose daemon reports its token (legion.ControllerProject). Nil where
-// viewer sees every project, with no read made; otherwise one read of the held projects, and one
-// for each controller's token named. A read that fails is err.
+// a page of their states, an issue's route reach, a route_status listing, the titles of the
+// sessions a page references and the subscribers of an issue or a document each leave such a
+// session out, so viewer learns nothing of the project's agents. A role's project is its issue's,
+// or for a project controller the project whose daemon reports its token
+// (legion.ControllerProject). Nil where viewer sees every project, with no read made; otherwise
+// one read of the held projects, and one for each controller's token named. A read that fails is
+// err.
 func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session) (map[string]bool, error) {
 	if seesEveryProject(viewer) {
 		return nil, nil

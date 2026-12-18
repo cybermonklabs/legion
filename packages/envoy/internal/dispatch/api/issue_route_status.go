@@ -291,24 +291,43 @@ func (s *server) rosterSeenBy(ctx context.Context, viewer model.Viewer, roster r
 	})), nil
 }
 
-// seenByCaller is roster as the caller of r reads it (seenByViewer, callerViewer).
-func (s *server) seenByCaller(r *http.Request, roster routeRoster) routeRoster {
+// callerRoster is roster as the caller of r reads it (rosterSeenBy, callerViewer), for a read that
+// answers the roster's sessions themselves: a failed read of what the caller sees is err. The
+// caller's projects are read only where a session of an answered roster holds a Legion role
+// (holdALegionRole), the only sessions rosterSeenBy can leave out.
+func (s *server) callerRoster(r *http.Request, roster routeRoster) (routeRoster, error) {
+	if !roster.answered || !holdALegionRole(roster.sessions) {
+		return roster, nil
+	}
 	viewer, err := s.callerViewer(r)
-	return s.seenByViewer(r.Context(), viewer, err, roster)
+	if err != nil {
+		return roster, err
+	}
+	return s.rosterSeenBy(r.Context(), viewer, roster)
 }
 
-// seenByViewer is roster as viewer reads it (rosterSeenBy), for a read that only shows a route,
-// viewerErr the failure of the read of viewer: a failed read of what the caller sees is logged, and
-// every route reads unknown, as routeRosterOrUnknown reads a failed read of the stored answer. A
-// route's reach reads it; the claim's liveness reads the roster whole, since the claim names its
-// holder whoever reads it.
-func (s *server) seenByViewer(ctx context.Context, viewer model.Viewer, viewerErr error, roster routeRoster) routeRoster {
-	if viewerErr == nil {
-		roster, viewerErr = s.rosterSeenBy(ctx, viewer, roster)
+// seenByCaller is roster as the caller of r reads it (seenBy, callerViewer).
+func (s *server) seenByCaller(r *http.Request, roster routeRoster) routeRoster {
+	return s.seenBy(r.Context(), roster, func() (model.Viewer, error) { return s.callerViewer(r) })
+}
+
+// seenBy is roster as the reader whose projects viewerOf reads sees it (rosterSeenBy), for a read
+// that only shows a route: a failed read of what the reader sees is logged, and every route reads
+// unknown, as routeRosterOrUnknown reads a failed read of the stored answer. viewerOf is called
+// only where a session of an answered roster holds a Legion role (holdALegionRole). A route's
+// reach reads it; the claim's liveness reads the roster whole, since the claim names its holder
+// whoever reads it.
+func (s *server) seenBy(ctx context.Context, roster routeRoster, viewerOf func() (model.Viewer, error)) routeRoster {
+	if !roster.answered || !holdALegionRole(roster.sessions) {
+		return roster
 	}
-	if viewerErr != nil {
+	viewer, err := viewerOf()
+	if err == nil {
+		roster, err = s.rosterSeenBy(ctx, viewer, roster)
+	}
+	if err != nil {
 		if ctx.Err() == nil {
-			slog.Warn("dispatch: routes read unknown", "error", viewerErr)
+			slog.Warn("dispatch: routes read unknown", "error", err)
 		}
 		return routeRoster{reason: model.RouteReasonUnreachable}
 	}

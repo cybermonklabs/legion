@@ -546,9 +546,11 @@ the issue being the post: a route to such a role or session is refused `400 ROUT
 route that does not parse is, so the outbox sends no event of the issue to that agent.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
-of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents` and
-`GET /api/v2/agents/states` leave such a session out, and an issue's or an ask's route reach reads
-its holder as no holder (`route_status` `no_holder`, `route_holder` null).
+of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
+`GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
+out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
+issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
+no holder (`route_status` `no_holder`, `route_holder` null).
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
