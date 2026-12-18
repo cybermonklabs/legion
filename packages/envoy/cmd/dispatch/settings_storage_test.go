@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -38,5 +40,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if code := runSubcommand(context.Background(), []string{"backfill-files"}, envGetter(map[string]string{"DISPATCH_FILE_STORE_BUCKET": " "}), &stdout, &stderr); code != 1 || !strings.Contains(stdout.String()+stderr.String(), "DISPATCH_FILE_STORE_BUCKET") {
 			t.Errorf("backfill-files with no bucket: exit %d, output %q, want a refusal naming DISPATCH_FILE_STORE_BUCKET", code, stdout.String()+stderr.String())
 		}
+	},
+	largeFileStorageVariable: func(t *testing.T) {
+		const place = "gs://example-results/<ISSUE-KEY>/"
+		boot := resolveWith(t, map[string]string{largeFileStorageVariable: " " + place + " "})
+		if boot.LargeFileStorage != place {
+			t.Errorf("LargeFileStorage = %q, want the trimmed place %q", boot.LargeFileStorage, place)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.LargeFileStorage != place {
+			t.Errorf("the router is handed LargeFileStorage = %q, want %q", options.LargeFileStorage, place)
+		}
+		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: ""}); boot.LargeFileStorage != "" {
+			t.Errorf("LargeFileStorage with the setting unset = %q, want empty", boot.LargeFileStorage)
+		}
+		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("é", largeFileStorageMaxBytes/2)}); len(boot.LargeFileStorage) != largeFileStorageMaxBytes {
+			t.Errorf("LargeFileStorage of exactly %d bytes = %d bytes, want it kept", largeFileStorageMaxBytes, len(boot.LargeFileStorage))
+		}
+		refusedWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("a", largeFileStorageMaxBytes+1)}, largeFileStorageVariable+" holds 201 bytes")
+		refusedWith(t, map[string]string{largeFileStorageVariable: "gs://bucket/\xff"}, largeFileStorageVariable+" is not UTF-8")
 	},
 })
