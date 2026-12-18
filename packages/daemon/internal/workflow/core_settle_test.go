@@ -218,7 +218,7 @@ func TestAnAgentBusyAgainBeforeTheCoresStartWaitsOnceAndStartsOnce(t *testing.T)
 	coreEventsSet.Lock()
 	coreEventsOf[engine] = true
 	coreEventsSet.Unlock()
-	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(pool, adapter).WithClock(engine), adapter))
+	engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), adapter).WithClock(engine), adapter))
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,

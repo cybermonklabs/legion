@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -159,7 +160,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	slotIndex := 0
 	seed := func(what string, fn func(tx pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
 		}
 	}
@@ -313,16 +314,19 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("the tick notice decoded to %T", decoded)
 	}
 
-	// The state, through the real route, as `legion state` and `legion state --json` read it.
+	// The state, through the real route, as `legion state` and `legion state --json` read it, with
+	// the operator's bearer, which every state read presents (contract entry 20261130025255).
+	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
 		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
-		Project: projectToken, DispatchProject: slotsProject, OperatorToken: "operator-bearer-for-slots-tests", Log: quiet,
+		Project: projectToken, DispatchProject: slotsProject, OperatorToken: operatorToken, Log: quiet,
 	}).Handler)
 	t.Cleanup(server.Close)
 	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+	tokenFile := writePrivate(t, t.TempDir(), "operator-token", operatorToken+"\n")
 	stateOutput := func(args ...string) string {
 		t.Helper()
-		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port)...)
+		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port, "--operator-token-file", tokenFile)...)
 		if code != 0 || errb != "" {
 			t.Fatalf("legion state %v = %d, stderr %q", args, code, errb)
 		}

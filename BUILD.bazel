@@ -67,6 +67,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# A file of CI's reach (.github/scripts/check-ci-images.sh): its oci.pull calls fetch the images a
+# requires-docker test loads, and the CI images checks hold it in their data (families/images.bzl).
+# keep
+exports_files(
+    ["MODULE.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
@@ -120,13 +128,6 @@ filegroup(
         "//tools:go.sum",
     ],
     visibility = ["//visibility:public"],
-)
-
-# The native Go lister's package assignments and complete split-package group files.
-filegroup(
-    name = "native_go_legs",
-    srcs = [".github/go-legs.yaml"] + glob([".github/go-legs/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
@@ -385,8 +386,7 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
-# the envoy-go step target (//.github/ci/jobs:envoy-go_steps), which reads ci-job-envoy-go.yaml; and
-# //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
+# and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
     [
@@ -396,14 +396,12 @@ exports_files(
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
-        ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
@@ -411,14 +409,11 @@ exports_files(
     ],
 )
 
-# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
-# The cancel-act harness also runs the removal workflow's step.
+# The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
+# reference decision's harness (//.github/scripts:merge_group_cancels_test) read it.
 # keep
 exports_files(
-    [
-        ".github/merge-group-cancels.cases.json",
-        ".github/workflows/merge-group-removed.yaml",
-    ],
+    [".github/merge-group-cancels.cases.json"],
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
@@ -443,7 +438,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
-        "//packages/pi-envoy:__pkg__",
     ],
 )
 
@@ -508,12 +502,13 @@ filegroup(
 # No test builds the images of .github/ci-images.yaml's `built:` rows
 # (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job, and the
-# worker image's tar stage, runs the image at the digest its row pins, and
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at that digest. A build here would
-# download from apt, PGDG, Alpine and GitHub on every merge group, and no job would run what it
-# built.
+# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
+# change lands with the row of an image built from it; each job pins a digest of the package, the
+# worker image's tar stage names its row, and the change that moves the row moves the pins that
+# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
+# merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -545,8 +540,7 @@ filegroup(
 )
 
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -554,10 +548,7 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
@@ -572,12 +563,7 @@ filegroup(
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/dispatch-results:all_files",
-        "//.github/actions/go-cpu-report:all_files",
-        "//.github/actions/go-cpu-start:all_files",
-        "//.github/actions/go-test-events-upload:all_files",
         "//.github/actions/install-changie:all_files",
-        "//.github/actions/install-claude-code:all_files",
-        "//.github/actions/install-codex:all_files",
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
@@ -598,7 +584,6 @@ filegroup(
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
-        "//.github/ci/jobs:all_files",
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
@@ -606,6 +591,7 @@ filegroup(
         "//bazel/go:all_files",
         "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/images:all_files",
         "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
@@ -688,6 +674,7 @@ filegroup(
         "//packages/daemon/internal/pause:all_files",
         "//packages/daemon/internal/phase:all_files",
         "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/platform/pg:all_files",
         "//packages/daemon/internal/pods:all_files",
         "//packages/daemon/internal/podsafety:all_files",
         "//packages/daemon/internal/procgroup:all_files",
@@ -739,6 +726,8 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/claimseed:all_files",
+        "//packages/daemon/internal/testpg/commitfixture:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
@@ -925,6 +914,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
         "//packages/envoy/internal/dispatch/architecture/notes:all_files",
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest:all_files",
         "//packages/envoy/internal/dispatch/asks:all_files",
         "//packages/envoy/internal/dispatch/asof:all_files",
         "//packages/envoy/internal/dispatch/auth:all_files",
@@ -980,6 +970,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legion/legionbench/cmd:all_files",
         "//packages/envoy/internal/dispatch/legion/legiontest:all_files",
         "//packages/envoy/internal/dispatch/legion/metrics:all_files",
+        "//packages/envoy/internal/dispatch/legion/statetoken:all_files",
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
@@ -1048,6 +1039,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dockercanary:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
@@ -1117,7 +1109,6 @@ filegroup(
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
         "//packages/envoy/internal/testpg:all_files",
-        "//packages/envoy/internal/testpg/roundtrips:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",
         "//packages/envoy/internal/tests3:all_files",
@@ -1152,6 +1143,7 @@ filegroup(
         "//packages/envoy/natsversion/cmd/natsfloor:all_files",
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
+        "//packages/envoy/poolguard:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
@@ -1249,7 +1241,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads for textcheck_go_list_test and the worker
+# The workspace files go list reads, for the tests that run it (textcheck_go_list_test and
+# pg_source_walk_test), and the worker
 # image's build, which copies them.
 # keep
 exports_files(
@@ -1259,19 +1252,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the envoy-go step target
-# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, and fixturegit's pin of jj,
-# which every test that runs the pinned jj reads.
+# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
+# runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",

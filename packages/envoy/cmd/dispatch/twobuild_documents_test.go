@@ -971,9 +971,10 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// The carried approval is in the approver's name, and its whole actor crosses the builds, the
 	// proven flag included: neither build may lose the mark when it carries the other's review.
 	// Every release from legion-envoy-v30.44.0 on stores model.Actor.Proven (main's #4281), and
-	// no pair the harness makes holds a build older than that: dispatch-two-builds pairs this tree
-	// with the newest release before it, which only moves forward, and dispatch-two-builds-same
-	// pairs it with its own build. So the comparison holds every field of the actor, the flag too.
+	// no pair the harness makes holds a build older than that: dispatch_twobuild_previous_test pairs
+	// this tree with the newest release before it, which only moves forward, and
+	// dispatch_twobuild_same_test pairs it with its own build. So the comparison holds every field
+	// of the actor, the flag too.
 	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
@@ -992,7 +993,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 // serves that version. This build writes and approves a version holding a decision block, and the
 // previous build's answer to the block writes the next version and carries the approval, as
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
-// (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
+// (dispatch_twobuild_same_test), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

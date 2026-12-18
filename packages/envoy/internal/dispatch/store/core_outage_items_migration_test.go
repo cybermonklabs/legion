@@ -12,7 +12,7 @@ import (
 // coreOutageItemsVersion is the migration that holds the Legion outage route's state: each
 // project's outage items (core_outage_items) and each obligation join or end applied to one
 // (core_outage_effects).
-const coreOutageItemsVersion = 20261215181637
+const coreOutageItemsVersion = 20261217230838
 
 // insertOutageItem writes the outage item (project, item) straight into core_outage_items, as the
 // route's create transaction does, open unless ended.
@@ -28,11 +28,11 @@ func insertOutageEffect(ctx context.Context, store *Store, project string, item,
 	return err
 }
 
-// runCoreOutageItemsDown runs 20261215181637_core_outage_items.down.sql on store's database, as an
+// runCoreOutageItemsDown runs 20261217230838_core_outage_items.down.sql on store's database, as an
 // operator does by hand, and returns its error.
 func runCoreOutageItemsDown(t *testing.T, store *Store) error {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261215181637_core_outage_items.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261217230838_core_outage_items.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

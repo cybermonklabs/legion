@@ -19,7 +19,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts. It answers one
+// counted pool for each raw pool, as the daemon runs one pool: the workflow core's runner opens its
+// own transaction inside a fact's (corerun's Apply), which joins the fact's only on the same pool
+// (pg.ErrTransactionOnAnotherPool), so the fact and the runner must both take this one.
+func countedFixturePool(pool store.TxPool) store.TxPool {
+	raw, ok := pool.(*pgxpool.Pool)
+	if !ok {
+		return pool
+	}
+	if counted, ok := countedPools.Load(raw); ok {
+		return counted.(store.TxPool)
+	}
+	counted, _ := countedPools.LoadOrStore(raw, testpg.Counted(raw))
+	return counted.(store.TxPool)
+}
+
+// countedPools holds the counted pool of each raw pool countedFixturePool was given.
+var countedPools sync.Map
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
@@ -141,7 +162,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		withCoreEvents(pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -165,7 +186,7 @@ func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact 
 func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
 	t.Helper()
 	bootBefore(t, pool, engine)
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}
@@ -178,7 +199,7 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 // (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
 	withCoreEvents(pool, engine)
-	return routedCompletion{workflowcore.Completion(runnerOf(pool, workflowcore.New(adapterStore(engine), engine), engine), id)}
+	return routedCompletion{workflowcore.Completion(runnerOf(countedFixturePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
 }
 
 // adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
@@ -214,7 +235,7 @@ func withCoreEvents(pool store.TxPool, engine *Engine) {
 	if !coreEventsOf[engine] {
 		coreEventsOf[engine] = true
 		core := workflowcore.New(adapterStore(engine), engine)
-		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(pool, core).WithClock(engine), core))
+		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(countedFixturePool(pool), core).WithClock(engine), core))
 	}
 }
 
