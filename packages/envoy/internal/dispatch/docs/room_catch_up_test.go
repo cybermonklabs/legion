@@ -521,16 +521,19 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 }
 
 // The same window, driven by a real settlement rather than a crafted transaction: a settlement of
-// a room at the head that writes a repair is not closed between the repair's cursor and its
-// commit. Its repair is in the room and appended, and the room's cursor holds it once the
-// settlement is about to commit (commitSettlement), but the store's head does not until the
-// settlement commits: a catch-up reading through the pool in that window finds the room past the
-// head, which reads as a replaced history. Its confirmation under the document's lock waits for
-// the settlement, which holds that lock until its commit, and then finds the room at the head;
-// closed instead, the room would lose its readers over this process's own repair. The repair is
-// the answer written into the ask's block for the release before's pages, which settlement makes
-// while another build serves (rollWindowAskAttributes): on a fleet of one build an answer changes
-// no byte of the document, and the settlement after it repairs nothing.
+// a room at the head that writes a repair is not closed between the repair's append and its
+// commit. Its repair is in the room and appended, and its versions are in flight on the room's
+// cursor once the settlement is about to commit (commitSettlement, recordInFlightRun), but the
+// store's head holds them only once the settlement commits. A catch-up skips by the cursor's
+// committed run alone (held), which does not count an in-flight version, so a catch-up reading
+// through the pool in that window finds the room at the head, answers current and takes no lock:
+// it ends while the settlement still holds the document's lock, and closes nothing. Closed
+// instead, the room would lose its readers over this process's own repair. (Before the versions
+// were in flight, the settlement advanced the cursor before its commit, the catch-up read the room
+// past the head and confirmed under the document's lock, after the settlement's commit.) The
+// repair is the answer written into the ask's block for the release before's pages, which
+// settlement makes while another build serves (rollWindowAskAttributes): on a fleet of one build
+// an answer changes no byte of the document, and the settlement after it repairs nothing.
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -553,10 +556,11 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	before := latestVersionNumber(t, service, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	// The settlement's repair is appended and on the room's cursor, and its transaction, which
-	// holds the document's lock, has not committed. The catch-up reads the head through the pool
-	// there, finds it below the cursor, and confirms the verdict under that lock.
+	// The settlement's repair is appended and in flight on the room's cursor, and its transaction,
+	// which holds the document's lock, has not committed. The catch-up reads the head through the
+	// pool there, finds the room's committed run at it, and ends without waiting on that lock.
 	caught := make(chan struct{})
+	var endedInWindow, closedInWindow, lockWaited bool
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
 			return
@@ -566,15 +570,34 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+		// The wait ends on either outcome: the catch-up ended, or it is seen waiting on the
+		// document's lock, which the settlement holds until its commit.
+		waitFor(t, roomWait(t), "the catch-up to end or to wait on the document's lock", func() bool {
+			select {
+			case <-caught:
+				endedInWindow = true
+				return true
+			default:
+			}
+			lockWaited = waitingAdvisoryLocks(t, database) > 0
+			return lockWaited
 		})
+		closedInWindow = endedInWindow && service.srv.GetDoc(artifactID) != room
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	select {
 	case <-caught:
 	case <-time.After(roomWait(t)):
 		t.Fatal("the catch-up never finished once the settlement committed")
+	}
+	if lockWaited {
+		t.Fatal("the catch-up inside the settlement's commit window waited on the document's lock: it counted the repair's in-flight versions as held")
+	}
+	if !endedInWindow {
+		t.Fatal("the catch-up did not end inside the settlement's commit window")
+	}
+	if closedInWindow {
+		t.Fatal("the catch-up inside the settlement's commit window closed the room")
 	}
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
