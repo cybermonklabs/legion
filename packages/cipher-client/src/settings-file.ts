@@ -1,21 +1,22 @@
 // packages/cipher-client/src/settings-file.ts
 //
 // The client's own settings file, `~/.config/agent-secrets/config`, read as `agent-secrets` reads
-// it (`packages/envoy/cmd/cipher/config.go`, `loadClientConfig` and `clientGetenv`): `KEY=value`
-// lines, `#` comments and blank lines, each line read as it stands, with no quotes taken off, no
-// `export` understood and nothing expanded. A variable that is set and not empty wins over the
-// file.
+// it (`packages/envoy/cmd/cipher/config.go`, `loadClientConfig`): `KEY=value` lines, `#` comments
+// and blank lines, each line read as it stands, with no quotes taken off, no `export` understood
+// and nothing expanded.
 //
-// This client takes one thing from it: the sign-in client a person's sign-in is renewed with
-// (`signInFlow`, `signins.ts`). So a session renews its person's sign-in with the client the
-// machine configures, as `agent-secrets` run in the same session does, whatever environment its
-// launcher handed it. On 2026-12-18 two sessions of one machine were started with the broker and
-// the machine's identity in their environment but not the sign-in client, which that machine's
-// settings file named: their person's trade was refused at every heartbeat for two and a half
-// hours, so neither received a message, while `agent-secrets` in the same sessions read the
-// client from the file. The broker and the machine identity stay the environment's alone: whether
-// a session trades at all is decided from them before this file is read (`brokerRouteConfigured`,
-// `@legion/envoy-client/broker-credential`).
+// This client takes one thing from it: the sign-in client a person's sign-in is renewed with, where
+// the environment names none (`signInSettings`, `signins.ts`). So a session whose launcher handed
+// it no sign-in client renews its person's sign-in with the client the machine configures, the one
+// `agent-secrets` run in the same session reads. It does not mirror Go's setting-by-setting
+// `clientGetenv`: the client's id and secret file come whole from the environment or whole from
+// the file, and an environment that names the client reads no file. On 2026-12-18 two sessions of
+// one machine were started with the broker and the machine's identity in their environment but not
+// the sign-in client, which that machine's settings file named: their person's trade was refused
+// at every heartbeat for two and a half hours, so neither received a message, while `agent-secrets`
+// in the same sessions read the client from the file. The broker and the machine identity stay the
+// environment's alone: whether a session trades at all is decided from them before this file is
+// read (`brokerRouteConfigured`, `@legion/envoy-client/broker-credential`).
 //
 // The file is held as Go holds it, and refused for what Go refuses it for: whoever but its user
 // (or root) could change it could point the machine at a broker or a sign-in client of their own,

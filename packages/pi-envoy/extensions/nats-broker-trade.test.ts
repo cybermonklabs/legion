@@ -21,6 +21,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   configDirectory,
   createPi,
+  forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
   rowLogSink,
@@ -501,6 +502,15 @@ describe("envoy OMP extension", () => {
         // token the broker minted for this session.
         expect(issuer.requests.some((request) => request.path === "/token")).toBe(true);
         expect(natsState.presented.map((token) => minted.get(token))).toEqual([session]);
+        // And the session receives: a message its consumer relays reaches it.
+        const text = "a message after the settings file named the sign-in client";
+        const own = natsState.controls.get(`notifications.agent.${session}`);
+        if (own === undefined) throw new Error("the session's own subject is not relayed");
+        own.push(forwardedRoleEnvelope("legion-controller", text, "settings-file"));
+        await until(
+          "the relayed message to reach the session",
+          rowProbe(() => fixture.messages.some((message) => message.includes(text)))
+        );
         await stop();
       } finally {
         issuer.stop();

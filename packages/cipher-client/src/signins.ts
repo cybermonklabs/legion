@@ -334,9 +334,9 @@ async function signInSettings(
 /**
  * The sign-in client this machine configures, or undefined where it configures none (Go's
  * `SignInFlow`). Where the environment names no client, it is the one the machine's settings file
- * names, as `agent-secrets` reads it (Go's `clientGetenv`), so a session renews its person's
- * sign-in with the client the machine configures whatever environment its launcher handed it, and
- * a running process that failed for want of one finds the file's at its next trade
+ * names, which `agent-secrets` reads too, so a session whose launcher handed it no client renews
+ * its person's sign-in with the client the machine configures, and a running process that failed
+ * for want of one finds the file's at its next trade
  * (`signInSettings`). {@link SIGNIN_CLIENT_ID_VAR} and {@link SIGNIN_CLIENT_SECRET_FILE_VAR} go
  * together, and one without the other is an error naming both. The secret is read from its file
  * here, so a refusal names the variable rather than failing at the first renewal, and no refusal
