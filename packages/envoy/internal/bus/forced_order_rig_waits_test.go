@@ -4,40 +4,75 @@ package bus
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/forcedorder"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateBy is how long the two rows below hold the fact a forcedorder wait waits on: past 30 s, so a
-// wait that gives up at a fixed 30 s fails them, and the shared wait, which ends only at the test's
-// give-up, does not.
+// lateBy is how long the Hosts and AwaitStoredFloor rows hold their fact once the helper waits for
+// it: past the 30 s those helpers gave up at.
 const lateBy = 31 * time.Second
 
-// releaseAfter releases hold once lateBy has passed, or at once when ctx ends first.
-func releaseAfter(ctx context.Context, holds ...*testnats.Hold) {
+// releaseWhileWaiting lets holds go once the test's goroutine has waited for after inside the
+// forcedorder helper whose frame is in, and not inside the one whose frame is out, through the
+// shared wait (testwait's poll). A helper that waits any other way is never let go, so it fails on
+// its own. A cleanup stops the release and waits for it to end, and a release that ends lets every
+// hold go.
+func releaseWhileWaiting(t *testing.T, in, out string, after time.Duration, holds ...*testnats.Hold) {
+	t.Helper()
+	header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
+	waiting := func() bool {
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				return strings.Contains(trace, in) && strings.Contains(trace, "internal/testwait.poll(") &&
+					(out == "" || !strings.Contains(trace, out))
+			}
+		}
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	go func() {
+		defer close(done)
 		defer func() {
 			for _, hold := range holds {
 				hold.Release()
 			}
 		}()
-		select {
-		case <-ctx.Done():
-		case <-time.After(lateBy):
+		var since time.Time
+		for {
+			if waiting() {
+				if since.IsZero() {
+					since = time.Now()
+				}
+				if time.Since(since) >= after {
+					return
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
 		}
 	}()
 }
 
-// On R3, forcedorder.Hosts answers a consumer's three hosts once its replica group has formed,
-// however late that is. The row holds every member before it applies the consumer's assignment
-// (testnats.MetaApply), so no member answers the consumer's info with a leader, and lets them go
-// after lateBy.
+// On R3, forcedorder.Hosts answers a consumer's three hosts when its replica group forms more than
+// 30 s after Hosts begins to wait. The row holds every member before it applies the consumer's
+// assignment (testnats.MetaApply).
 func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "HOSTS", "formed"
@@ -63,7 +98,7 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	for _, hold := range holds {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	releaseAfter(testwait.Context(t), holds...)
+	releaseWhileWaiting(t, "forcedorder.(*Servers).Hosts(", "", lateBy, holds...)
 	if hosts := servers.Hosts(t, conn, stream, consumer); len(hosts) != 3 {
 		t.Fatalf("Hosts answered %d hosts of %s, want 3", len(hosts), consumer)
 	}
@@ -72,9 +107,9 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	}
 }
 
-// On one copy, forcedorder.AwaitStoredFloor returns once the consumer's o.dat holds the ack floor,
-// however late its write lands. The row holds the state write that carries the floor at its I/O
-// (testnats.WritePreIO) and lets it go after lateBy.
+// On one copy, forcedorder.AwaitStoredFloor returns when the consumer's o.dat comes to hold the
+// ack floor more than 30 s after it begins to wait. The row holds the state write that carries the
+// floor at its I/O (testnats.WritePreIO).
 func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "FLOOR", "floor"
@@ -113,16 +148,14 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 		}
 	}
 	t.Logf("held %s", hold.Reached(t))
-	releaseAfter(testwait.Context(t), hold)
+	releaseWhileWaiting(t, "forcedorder.(*Servers).AwaitStoredFloor(", "forcedorder.(*Servers).Hosts(", lateBy, hold)
 	servers.AwaitStoredFloor(t, conn, stream, consumer, 2)
 }
 
-// On R3, forcedorder.Stores answers the store of every host of a consumer, a follower's that loads
-// late among them. The row holds one member that does not lead the meta group before it applies the
-// consumer's assignment (testnats.MetaApply), so that member loads no store of the consumer, while
-// the other two load theirs and answer the create. It lets the held member go once Stores has read
-// the consumer's hosts (its consumer info request), so a Stores that reads each host's store once
-// finds none on that member and fails.
+// On R3, forcedorder.Stores answers a store on every host of a consumer when one follower loads its
+// store only after Stores begins to wait for it. The row holds one member that does not lead the
+// meta group before it applies the consumer's assignment (testnats.MetaApply), so that member has
+// loaded no store of the consumer when the other two answer the create.
 func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start), a process-wide CompareAndSwap that refuses a second test hooking the
@@ -161,24 +194,8 @@ func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	if events := servers.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(late), testnats.Consumer(consumer)); len(events) != 0 {
 		t.Fatalf("the held member %q loaded its store of %s before it applied the assignment: %s", late.Name(), consumer, events[0])
 	}
-
-	mark := servers.Hooks.Mark()
-	info := "$JS.API.CONSUMER.INFO." + stream + "." + consumer
-	ctx := testwait.Context(t)
-	released := make(chan struct{})
-	go func() {
-		defer close(released)
-		defer hold.Release()
-		for len(servers.Hooks.Events(testnats.ClientPublish, testnats.Subject(info), testnats.After(mark))) == 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Millisecond):
-			}
-		}
-	}()
+	releaseWhileWaiting(t, "forcedorder.(*Servers).Stores(", "forcedorder.(*Servers).Hosts(", 0, hold)
 	stores := servers.Stores(t, conn, stream, consumer)
-	<-released
 	if len(stores) != 3 {
 		t.Fatalf("Stores answered %d stores of %s, want 3: %+v", len(stores), consumer, stores)
 	}

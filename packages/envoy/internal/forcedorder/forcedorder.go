@@ -325,15 +325,16 @@ type Store struct {
 
 // Stores are consumer's stores, one per host: each host's latest store of consumer once it has
 // loaded one. A follower that has not applied the consumer's assignment yet loads its store later
-// than the hosts that answered the create, so Stores waits for each host's first store.loaded event
-// (testnats.Hooks.Await, to the end of a wait on the server's own fact) rather than reading each
-// host's events once.
+// than the hosts that answered the create, so Stores reads each host's store.loaded events until
+// there is one, to the shared wait's give-up (testwait.Until).
 func (s *Servers) Stores(t *testing.T, conn *natsgo.Conn, stream, consumer string) []Store {
 	t.Helper()
 	var stores []Store
 	for _, srv := range s.Hosts(t, conn, stream, consumer) {
-		s.Hooks.Await(t, testnats.Point("store.loaded"), testnats.OnServer(srv), testnats.Consumer(consumer))
-		events := s.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(srv), testnats.Consumer(consumer))
+		events := testwait.Until(t, fmt.Sprintf("the hooked server %q to report a store of %s", srv.Name(), consumer), func() ([]testnats.Event, bool) {
+			events := s.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(srv), testnats.Consumer(consumer))
+			return events, len(events) > 0
+		})
 		stores = append(stores, Store{Server: srv, Gen: events[len(events)-1].Gen})
 	}
 	return stores
