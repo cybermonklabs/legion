@@ -35,7 +35,7 @@ var NotificationsFilters = []string{
 	"notifications.envoy.refused_message_end.>",
 }
 
-// EventStore is what ProvisionEventStore made: the notification stream's configuration, as the
+// EventStore is what ProvisionNotifications made: the notification stream's configuration, as the
 // listener's owning connect makes it (Provision), and Carried, the NotificationsFilters that
 // stream captures, so a publish on them is stored.
 type EventStore struct {
@@ -43,18 +43,20 @@ type EventStore struct {
 	Carried       []string
 }
 
-// ProvisionEventStore makes, on the NATS server at urls, what the event store's NATS tables read,
-// each from empty: the notification stream and its durable (ProvisionNotifications), then the CI
-// stream and its durable (ProvisionCI).
-func ProvisionEventStore(urls []string, s Settings) (EventStore, error) {
-	store, err := ProvisionNotifications(urls, s)
-	if err != nil {
-		return EventStore{}, err
+// DurableOf is the stream and the ClickHouse durable that read subject, where a filter of carried
+// (EventStore.Carried, the notification lanes the stream captures) or CIFilter holds it; ok is
+// false for a subject no durable reads, such as a recipient's copy on notifications.agent.>, or a
+// lane the stream does not capture yet.
+func DurableOf(carried []string, subject string) (stream, durable string, ok bool) {
+	if bus.SubjectContains(CIFilter, subject) {
+		return CIStream, CIDurable, true
 	}
-	if err := ProvisionCI(urls, s); err != nil {
-		return EventStore{}, err
+	for _, filter := range carried {
+		if slices.Contains(NotificationsFilters, filter) && bus.SubjectContains(filter, subject) {
+			return NotificationsStream, NotificationsDurable, true
+		}
 	}
-	return store, nil
+	return "", "", false
 }
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on

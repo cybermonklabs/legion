@@ -34,6 +34,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 	"testing/fstest"
 
@@ -102,13 +103,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	failed := false
 	for _, store := range stores {
 		if store.isNew {
-			if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", *base+":"+store.dir); err != nil {
-				head, err := loadHead(repository, store.dir)
-				if err != nil {
-					_, _ = fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
-					return 2
-				}
-				_, _ = fmt.Fprintf(stdout, "edited-migrations: %s: NEW: the base has no %s, so none of this tree's %d migrations is compared\n", store.name, store.dir, len(head))
+			fresh, err := newIn(repository, *base, store.dir, store.former, othersDirs(store.name))
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+				return 2
+			}
+			if fresh >= 0 {
+				_, _ = fmt.Fprintf(stdout, "edited-migrations: %s: NEW: the base has no %s, so none of this tree's %d migrations is compared\n", store.name, store.dir, fresh)
 				continue
 			}
 		}
@@ -165,6 +166,57 @@ func checkStore(repository, base, store, dir, former string) (*pgmigrate.EditChe
 		return nil, err
 	}
 	return pgmigrate.CheckEdits(store, baseSet, head), nil
+}
+
+// newIn answers how many migrations this tree's set of dir holds when the base holds no part of
+// that set: no dir, no former, and none of the set's file names at any path outside others, the
+// directories of the other stores, whose files are their own sets. It answers -1 when the base
+// holds dir or former, which checkStore compares, and an error naming the path where the base
+// holds a file of the set under another directory: a moved set is compared from where it was,
+// which its store's former names, so a move that left former out is refused rather than passed as
+// new.
+func newIn(repository, base, dir, former string, others []string) (int, error) {
+	for _, held := range []string{dir, former} {
+		if held == "" {
+			continue
+		}
+		if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", base+":"+held); err == nil {
+			return -1, nil
+		}
+	}
+	head, err := loadHead(repository, dir)
+	if err != nil {
+		return 0, err
+	}
+	names := make(map[string]bool, len(head))
+	for _, migration := range head {
+		names[path.Base(migration.Name)] = true
+	}
+	listing, err := git("-C", repository, "ls-tree", "-r", "-z", "--name-only", base)
+	if err != nil {
+		return 0, fmt.Errorf("list the base %s: %w", base, err)
+	}
+	for _, held := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
+		if names[path.Base(held)] && !slices.Contains(others, path.Dir(held)) {
+			return 0, fmt.Errorf("the base holds %s, a migration of this tree's %s at another path; name the directory it moved from as the store's former, so the set is compared from there", held, dir)
+		}
+	}
+	return len(head), nil
+}
+
+// othersDirs are the directories, and the former directories, of every store but name.
+func othersDirs(name string) []string {
+	var dirs []string
+	for _, store := range stores {
+		if store.name == name {
+			continue
+		}
+		dirs = append(dirs, store.dir)
+		if store.former != "" {
+			dirs = append(dirs, store.former)
+		}
+	}
+	return dirs
 }
 
 // loadHead loads this tree's set of dir, as the repository's working tree holds it, with

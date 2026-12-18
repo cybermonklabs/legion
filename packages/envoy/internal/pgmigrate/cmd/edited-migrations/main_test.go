@@ -172,6 +172,45 @@ func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 	}
 }
 
+// A new store's set that the base holds under another directory is not new: moved with no former,
+// the command stops and names where the base holds the file; moved with its former named, the set
+// is compared from there and passes. Each row replaces the store list with one new store, so the
+// command reads that store alone.
+func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
+	fact(t, "", false)
+	const text = "create table events_things (id int);\n"
+	for _, row := range []struct {
+		name, former string
+		status       int
+		want         string
+	}{
+		{name: "moved without former", status: 2, want: "the base holds old/schema/0001_init.up.sql, a migration of this tree's new/schema at another path"},
+		{name: "moved with former", former: "old/schema", status: 0, want: "edited-migrations: ok"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			saved := stores
+			t.Cleanup(func() { stores = saved })
+			stores = stores[:0:0]
+			stores = append(stores, struct {
+				name, dir, former string
+				isNew             bool
+			}{"events", "new/schema", row.former, true})
+			root := repository(t, map[string]string{"old/schema/0001_init.up.sql": text})
+			if err := os.MkdirAll(filepath.Join(root, "new", "schema"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "new", "schema", "0001_init.up.sql"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
+			}
+		})
+	}
+}
+
 // A tree object needs no commit or branch: checkStore reads a base's files, not its history.
 func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
 	t.Parallel()
