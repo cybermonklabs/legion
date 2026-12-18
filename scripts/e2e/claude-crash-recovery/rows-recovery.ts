@@ -1549,6 +1549,31 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
   });
   await c.crash(true);
 
+  if (fault === "unread") {
+    // The cut's claim again, on a new Send in a generation of the control binary that resumes
+    // the second restart's session, whose owed marks and settled lines have all been decided:
+    // take-bars-replay's generation leaves a take whose row is lost, whose reads would keep
+    // running and could take the new Send for it.
+    await c.start(undefined, "untold-owed-no-reread");
+    await baselineTurn(c);
+    c.newAttempt();
+    await refuted(
+      c,
+      "untold-owed-no-reread",
+      "the owed mark of a Send its pass bound told nothing keeps no re-read of the transcript",
+      "a marked Send undecided with every read failing is taken from its row by the owed mark's re-read once reads recover",
+      async () => takenByOwedReread(c, await takeFromRow(c, "unread")),
+      () => ({
+        undecided: c.committed("undecided", undefined, { uuid: c.uuid }).map(([, r]) => r),
+        takes: c.committed("take", undefined, { uuid: c.uuid }).map(([, r]) => r),
+        reads: splitlines(c.stderr()).filter(
+          (l) => l.includes("is read again") || l.includes("is taken")
+        ),
+      })
+    );
+    await c.crash(true);
+  }
+
   c.restoreJournal(cut.durable);
   c.restoreProjects(c.baseline);
   await c.start(undefined, "take-bars-replay");
@@ -1572,26 +1597,22 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
       "with its turn incomplete"
     ), `the control did not take the attempt: ${repr(controlRestart)}`);
   require(c.appendedHandovers().length === 0 && !c.own(), "the control delivered the frame");
-  if (fault !== "unread") return;
-  await c.crash(true);
+}
 
-  // The cut's claim again, on a new Send in a generation of the control binary.
-  await c.start(undefined, "untold-owed-no-reread");
-  c.newAttempt();
-  await refuted(
-    c,
-    "untold-owed-no-reread",
-    "the owed mark of a Send its pass bound told nothing keeps no re-read of the transcript",
-    "a marked Send undecided with every read failing is taken from its row by the owed mark's re-read once reads recover",
-    async () => takenByOwedReread(c, await takeFromRow(c, "unread")),
-    () => ({
-      undecided: c.committed("undecided", undefined, { uuid: c.uuid }).map(([, r]) => r),
-      takes: c.committed("take", undefined, { uuid: c.uuid }).map(([, r]) => r),
-      reads: splitlines(c.stderr()).filter(
-        (l) => l.includes("is read again") || l.includes("is taken")
-      ),
-    })
+/**
+ * A turn of a restarted Claude Code before a cut in that generation, as prepare's baseline is the
+ * first generation's: the bridge hands a resumed Claude Code no frame until it answers the
+ * bridge's initialize request, so one stopped before then holds the cut's frame behind that
+ * request until the bridge's 30 s initialize bound.
+ */
+async function baselineTurn(c: Case): Promise<void> {
+  c.responseGate = null;
+  const prime = { id: `prime-g${c.gen}`, uuid: randomUUID(), content: "CRASH_FIXTURE_BASELINE" };
+  setup(
+    (await c.answer(await c.send(prime))).ok,
+    "the restarted native did not take its baseline turn"
   );
+  await waitFor(() => c.idle(), "the restarted native's baseline turn end");
 }
 
 /**
@@ -1638,6 +1659,7 @@ export async function durableTakeUnreadAgent(c: Case): Promise<void> {
   await c.crash(true);
 
   await c.start(undefined, "no-undecided-reread");
+  await baselineTurn(c);
   c.newAttempt(false);
   await refuted(
     c,

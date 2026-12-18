@@ -348,9 +348,11 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 
 - `take-bars-replay`, in `durable-take-loss`, `durable-take-unread` and `durable-take-stalled`: a take the journal holds bars every replay; the restart takes the Send with its turn incomplete and hands nothing over.
 
-- `untold-owed-no-reread`, in `durable-take-unread`, after `take-bars-replay`, on a new Send after a restart: the owed mark of a Send its pass bound told nothing keeps no re-read of the transcript, so no read the bridge starts for it takes the Send once the reads recover, and the claim fails.
+- `untold-owed-no-reread`, in `durable-take-unread`, after the second restart and before `take-bars-replay`, on a new Send after a restart into the second restart's session and a baseline turn: the owed mark of a Send its pass bound told nothing keeps no re-read of the transcript, so no read the bridge starts for it takes the Send once the reads recover, and the claim fails.
+  It runs before `take-bars-replay` because that control's generation leaves a take whose row is lost, and the reads the bridge keeps up for it could take the new Send.
+  The baseline turn comes first because the bridge hands a resumed Claude Code no frame until it answers the bridge's initialize request.
 
-- `no-undecided-reread`, in `durable-take-unread-agent`, on another agent's message after a restart: the bridge keeps no re-read of the transcript for an undecided frame, so no read takes the agent's message once the reads recover, and the claim fails.
+- `no-undecided-reread`, in `durable-take-unread-agent`, on another agent's message after a restart and a baseline turn: the bridge keeps no re-read of the transcript for an undecided frame, so no read takes the agent's message once the reads recover, and the claim fails.
   The patch removes that re-read, so it applies only to a bridge that has it.
 
 - `failed-read-as-empty`, in `native-read-failure`, `failed-read-replay` and `failed-read-pending`: a restart decides on a failed read as on the files it read before the failure, and takes or hands the frame over while the read fails.
