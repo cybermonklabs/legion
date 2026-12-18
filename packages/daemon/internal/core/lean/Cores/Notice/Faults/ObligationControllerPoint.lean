@@ -14,7 +14,8 @@ takes it, before Envoy's keep ends.
 The plant: a notice still at its recipient goes to the controller `point` after its creation. It
 breaks `ControllerOnlyWhenDue` clause 1 under the default keep: at 1,880,000 the recipient takes the
 notice, nothing refused it, and its keep runs to 3,600,000, where the model leaves it at its
-recipient.
+recipient. `refutes` proves that the plant breaks clause 1 in this run, and `control` that the model
+meets the same instance of it.
 -/
 
 namespace Notice.Faults.ObligationControllerPoint
@@ -33,8 +34,38 @@ def step : StepFn := rules.step
 
 def evs : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick point]
 
-example : effectsAt step Limits.default evs 3 = [.escalate 1 2] ∧
+/-- Clause 1 fails for the plant in `evs` under the default keep: its first move of the notice on
+from its recipient comes at event 3, at 1,880,000, after which the recipient still takes the notice,
+with no refusal, and before the raise's time plus the keep, 3,600,000. -/
+theorem refutes : ¬ ControllerOnlyWhenDue step := by
+  intro h
+  have first : ∀ m', 2 ≤ m' → m' < 3 →
+      ¬ MovesOn 1 r1 .plain (effectsAt step Limits.default evs m') ∧
+        ¬ ReachedAt step Limits.default evs m' 1 := by
+    intro m' h2 h3
+    obtain rfl : m' = 2 := by omega
+    decide
+  exact absurd (h.1 Limits.default evs 2 1 r1 .plain 0 3 (.tick point)
+    (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
+    first) (by decide)
+
+/--
+info: 'Notice.Faults.ObligationControllerPoint.refutes' depends on axioms: [propext, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 1: it does not move the notice on at event 3, and
+the notice still waits at its recipient after it. The plant sends it to the controller there. -/
+theorem control : ¬ MovesOn 1 r1 .plain (effectsAt Notice.step Limits.default evs 3) ∧
+    MayWait (stateAt Notice.step Limits.default evs 4) r1 .plain ∧
     effectsAt Notice.step Limits.default evs 3 = [] ∧
-    MayWait (stateAt step Limits.default evs 4) r1 .plain := by decide
+    effectsAt step Limits.default evs 3 = [.escalate 1 2] ∧
+    MayWait (stateAt step Limits.default evs 4) r1 .plain := by
+  decide
+
+/--
+info: 'Notice.Faults.ObligationControllerPoint.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.ObligationControllerPoint

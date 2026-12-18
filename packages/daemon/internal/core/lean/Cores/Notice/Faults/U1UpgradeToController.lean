@@ -11,7 +11,9 @@ no alert are written (`parked_decision.go:153-210`; `record/outbox_notice_kinds.
 
 The plant: an upgrade notice moves on as a plain one, so the controller gets it. It breaks
 `UpgradeNoticeNeverToController` clause 1: the raise of a pod notice to an owner whose claim failed
-publishes it to the controller, where the model writes it on the issue with one alert.
+publishes it to the controller, where the model writes it on the issue with one alert. `refutes`
+proves that the plant breaks clause 1 at this raise, and `control` that the model meets the same
+instance of it.
 -/
 
 namespace Notice.Faults.U1UpgradeToController
@@ -32,7 +34,29 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 (held .notStartable)]
 def raise : Event := .raise 1 r1 .upgrade 1
 
-example : (step l before raise).2 = [.escalate 1 1] ∧ kindOf before raise 1 = some .upgrade ∧
-    (Notice.step l before raise).2 = [.issue 1, .alert 1] := by decide
+/-- Clause 1 fails for the plant at the raise of a pod notice to an owner whose claim failed: the
+step publishes the upgrade notice to the controller. -/
+theorem refutes : ¬ UpgradeNoticeNeverToController step := by
+  intro h
+  exact absurd (h.1 l before raise 1 1 (by unfold Unique; decide) (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.U1UpgradeToController.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 1: no effect of its step publishes the upgrade
+notice to the controller, and the step writes it on the issue with one alert. The plant publishes
+it to the controller. -/
+theorem control : kindOf before raise 1 = some .upgrade ∧
+    ¬ (∃ f ∈ (Notice.step l before raise).2, f.escalates 1 = true) ∧
+    (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
+    (step l before raise).2 = [.escalate 1 1] := by
+  decide
+
+/--
+info: 'Notice.Faults.U1UpgradeToController.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.U1UpgradeToController

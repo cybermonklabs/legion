@@ -10,7 +10,9 @@ controller, and every other kind is told to nobody.
 
 The plant: a notice to a role whose holder has no claim or a failed or retired one is removed with no
 effect. It breaks `NoNoticeDropped` clause 2: the raise of a notice to an owner whose claim failed
-leaves nothing held and writes nothing, where the model sends it to the controller.
+leaves nothing held and writes nothing, where the model sends it to the controller. `refutes` proves
+that the plant breaks clause 2 at this raise, and `control` that the model meets the same instance
+of it.
 -/
 
 namespace Notice.Faults.F4EndedDropped
@@ -33,7 +35,28 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 (held .notStartable)]
 def raise : Event := .raise 1 r1 .plain 1
 
-example : find 1 (step l before raise).1.notices = none ∧ (step l before raise).2 = [] ∧
-    (Notice.step l before raise).2 = [.escalate 1 1] := by decide
+/-- Clause 2 fails for the plant at the raise of a notice to an owner whose claim failed: nothing is
+held after the step, and the step writes nothing. -/
+theorem refutes : ¬ NoNoticeDropped step := by
+  intro h
+  exact absurd (h.2 l before 1 r1 .plain 1 (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.F4EndedDropped.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 2: it keeps the notice, sent to the controller. The
+plant holds nothing and writes nothing. -/
+theorem control : find 1 before.notices = none ∧
+    find 1 (Notice.step l before raise).1.notices ≠ none ∧
+    (Notice.step l before raise).2 = [.escalate 1 1] ∧
+    find 1 (step l before raise).1.notices = none ∧ (step l before raise).2 = [] := by
+  decide
+
+/--
+info: 'Notice.Faults.F4EndedDropped.control' does not depend on any axioms
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.F4EndedDropped

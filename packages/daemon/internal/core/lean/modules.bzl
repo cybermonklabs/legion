@@ -416,6 +416,7 @@ MODULES = {
     ],
     "Cores.Notice": [
         "Cores.Notice.Cases",
+        "Cores.Notice.Escalate",
         "Cores.Notice.Faults.C1NoControllerWaits",
         "Cores.Notice.Faults.C2ControllerWaits",
         "Cores.Notice.Faults.C3NoControllerDropped",
@@ -435,13 +436,28 @@ MODULES = {
         "Cores.Notice.Faults.R1ReleasedDropped",
         "Cores.Notice.Faults.R2KeptOnIssue",
         "Cores.Notice.Faults.R3ConflictDropped",
+        "Cores.Notice.Faults.RaiseTwice",
+        "Cores.Notice.Faults.StartIneligible",
         "Cores.Notice.Faults.U1UpgradeToController",
+        "Cores.Notice.Frame",
+        "Cores.Notice.Lemmas",
+        "Cores.Notice.PerNotice",
+        "Cores.Notice.Proofs",
+        "Cores.Notice.RunProofs",
         "Cores.Notice.Spec",
         "Cores.Notice.State",
         "Cores.Notice.Step",
+        "Cores.Notice.StepFacts",
+        "Cores.Notice.StepProofs",
+        "Cores.Notice.StepTrack",
+        "Cores.Notice.Track",
+        "Cores.Notice.UpgradeProofs",
     ],
     "Cores.Notice.Cases": [
         "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.Escalate": [
+        "Cores.Notice.StepTrack",
     ],
     "Cores.Notice.Faults.C1NoControllerWaits": [
         "Cores.Notice.Cases",
@@ -500,8 +516,29 @@ MODULES = {
     "Cores.Notice.Faults.R3ConflictDropped": [
         "Cores.Notice.Cases",
     ],
+    "Cores.Notice.Faults.RaiseTwice": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.StartIneligible": [
+        "Cores.Notice.Cases",
+    ],
     "Cores.Notice.Faults.U1UpgradeToController": [
         "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Frame": [
+        "Cores.Notice.Lemmas",
+    ],
+    "Cores.Notice.Lemmas": [
+        "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.PerNotice": [
+        "Cores.Notice.Track",
+    ],
+    "Cores.Notice.Proofs": [
+        "Cores.Notice.RunProofs",
+    ],
+    "Cores.Notice.RunProofs": [
+        "Cores.Notice.Escalate",
     ],
     "Cores.Notice.Spec": [
         "Cores.Notice.Step",
@@ -509,6 +546,21 @@ MODULES = {
     "Cores.Notice.State": [],
     "Cores.Notice.Step": [
         "Cores.Notice.State",
+    ],
+    "Cores.Notice.StepFacts": [
+        "Cores.Notice.PerNotice",
+    ],
+    "Cores.Notice.StepProofs": [
+        "Cores.Notice.StepFacts",
+    ],
+    "Cores.Notice.StepTrack": [
+        "Cores.Notice.UpgradeProofs",
+    ],
+    "Cores.Notice.Track": [
+        "Cores.Notice.Frame",
+    ],
+    "Cores.Notice.UpgradeProofs": [
+        "Cores.Notice.StepProofs",
     ],
     "Cores.Tree": [
         "Cores.Tree.Cases",
@@ -1214,6 +1266,9 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "notice": [
+        "Cores.Notice",
+    ],
     "tree": [
         "Cores.Tree",
     ],
