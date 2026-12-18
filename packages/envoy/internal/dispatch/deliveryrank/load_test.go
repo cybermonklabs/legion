@@ -235,9 +235,16 @@ func assertUnread(t *testing.T, answer Answer, code string) {
 	}
 }
 
+// seed writes a fixture of the rank tests in a transaction of its own with the statement_timeout
+// off (storetest.WithoutStatementTimeout): TestLoadDependencyChainBeyondClosureLimit's chain is a
+// write of a size no production statement makes, and the role's 30 s default cut it on a loaded CI
+// runner (CI run 50331606868, job 155269719972), while the code under test keeps the default.
 func seed(t *testing.T, db *store.Store, statement string, args ...any) {
 	t.Helper()
-	if _, err := db.Pool.Exec(t.Context(), statement, args...); err != nil {
+	if err := storetest.WithoutStatementTimeout(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), statement, args...)
+		return err
+	}); err != nil {
 		t.Fatalf("seed rank fixture: %v", err)
 	}
 }
