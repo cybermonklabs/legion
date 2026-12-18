@@ -721,6 +721,21 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	}
 }
 
+// searchTransactionBegins and searchTransactionEnds say whether sql, one statement a traced pool
+// sent, begins or ends a transaction. A rollback to a savepoint ends none.
+func searchTransactionBegins(sql string) bool {
+	text := strings.ToLower(strings.TrimSpace(sql))
+	return text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction")
+}
+
+func searchTransactionEnds(sql string) bool {
+	switch strings.ToLower(strings.TrimSpace(sql)) {
+	case "commit", "rollback", "end", "abort":
+		return true
+	}
+	return false
+}
+
 // backendStatement is one statement a traced pool started and the backend process it ran on
 // (conn.PgConn().PID()). storetest.StatementRecorder records the text alone, and which
 // transaction a statement ran in is a fact of the backend it ran on.
@@ -730,20 +745,35 @@ type backendStatement struct {
 }
 
 // backendStatements records every statement started on the pool it traces (storetest.Traced),
-// in the order they started, each with its backend.
+// in the order they started, each with its backend: a batch's one by one, in the order pgx reads
+// their results, which is the order it sent them.
 type backendStatements struct {
 	mu   sync.Mutex
 	seen []backendStatement
 }
 
-func (b *backendStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (b *backendStatements) record(conn *pgx.Conn, sql string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.seen = append(b.seen, backendStatement{pid: conn.PgConn().PID(), sql: data.SQL})
+	b.seen = append(b.seen, backendStatement{pid: conn.PgConn().PID(), sql: sql})
+}
+
+func (b *backendStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	b.record(conn, data.SQL)
 	return ctx
 }
 
 func (b *backendStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *backendStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b *backendStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.record(conn, data.SQL)
+}
+
+func (b *backendStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // statements is a copy of what b has recorded so far.
 func (b *backendStatements) statements() []backendStatement {
@@ -792,10 +822,10 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 		text := strings.ToLower(strings.TrimSpace(seen[earlier].sql))
 		switch {
-		case text == "commit" || text == "rollback" || text == "end" || text == "abort":
+		case searchTransactionEnds(text):
 			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
 				pid, text)
-		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction"):
+		case searchTransactionBegins(text):
 			if len(missing) == 0 {
 				return ""
 			}
@@ -878,10 +908,11 @@ func searchKindsAsked(set searchKinds) []string {
 
 // TestEverySearchStatementRunsInsideItsBoundedTransaction holds R1 over its class. Each text a
 // search runs - the keyword statement and the three meaning statements meaningStatementFor picks
-// from, in each of the 32 sets of kinds searchKinds.statements builds them for, and the BM25 read
-// each runs before it (readBM25), run inside a bounded transaction. The tracer checks each
-// backend's earlier settings (unboundedBecause), including the connection check, and the remaining
-// timeout between the BM25 read and the statement.
+// from, in each of the 32 sets of kinds searchKinds.statements builds them for, the BM25 read
+// each runs before it (readBM25) and the capped count after that read (countBM25), run inside a
+// bounded transaction. The tracer checks each backend's earlier settings (unboundedBecause),
+// including the connection check, the remaining timeout between the BM25 read and the count, and
+// the one between the count and the statement.
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
 // embedder answered; meaning over every project; meaning over one project once the embeddings
@@ -895,19 +926,19 @@ func searchKindsAsked(set searchKinds) []string {
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
 // that (parseSearchKinds), so the proof for each set is this test's. It names each of the 122
 // texts the sets build by the first set and field that builds it (`set 5 meaningScoped`), and
-// each set's BM25 read. For each set it runs each shape, using runSearch directly for
-// searchNoKind, which no request names. Its BM25 read is set 0's text.
+// each set's BM25 read and count. For each set it runs each shape, using runSearch directly for
+// searchNoKind, which no request names. Its BM25 read and its count are set 0's texts.
 //
 // Three sets rank no kind whose meaning arm the present runs: documents, comments, or both
 // (searchMeaningUnindexedKinds). Their meaning statements read only the windows of the items
 // their keyword arms keep (searchOwnWindowLegs), which no project scope alters, so each of them
 // builds one text for meaningEvery, meaningScoped and meaningJoined, which this test names by
-// the first of those fields: 128 fields and 122 texts. Every text and each BM25 read must run
-// inside its bounded transaction in one of its searches.
+// the first of those fields: 128 fields and 122 texts. Every text and each BM25 read and count
+// must run inside its bounded transaction in one of its searches.
 //
-// Each search is also held to the statement it names, the read before it, and the number of
-// times it runs each, and to the answer that says which shape it was (degraded), so a fixture that
-// stopped reaching a shape fails rather than passing on statements it never ran.
+// Each search is also held to the statement it names, the read and the count before it, and the
+// number of times it runs each, and to the answer that says which shape it was (degraded), so a
+// fixture that stopped reaching a shape fails rather than passing on statements it never ran.
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	// The second word matches nothing; BM25 must find the first in one pass.
@@ -955,6 +986,20 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	if len(reads) != sets-1 {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's but searchNoKind's, which is set 0's",
 			sets, len(reads), sets-1)
+	}
+	// counts names every set's capped count (countBM25), set 0's for searchNoKind too, as reads
+	// names its reads, and countOf is the count a search runs after each read: its set's.
+	counts, countOf := map[string]string{}, map[string]string{}
+	for set := range searchKinds(sets) {
+		own := set.statements()
+		countOf[own.bm25Read] = own.bm25Count
+		if counts[own.bm25Count] == "" {
+			counts[own.bm25Count] = searchSetStatementName(set, "bm25Count")
+		}
+	}
+	if len(counts) != sets-1 || counts[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
+			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
 	}
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
@@ -1054,14 +1099,17 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 			seen := statements.statements()
 			ran := map[string]int{}
-			readAt := -1
+			readAt, countAt := -1, -1
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
-					if name, ok = reads[seen[at].sql]; !ok {
+					if name, ok = reads[seen[at].sql]; ok {
+						readAt = at
+					} else if name, ok = counts[seen[at].sql]; ok {
+						countAt = at
+					} else {
 						continue
 					}
-					readAt = at
 				}
 				ran[name]++
 				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
@@ -1069,14 +1117,19 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				} else {
 					covered[name] = true
 				}
-				if seen[at].sql == shape.statement {
-					if why := readBoundBetween(seen, readAt, at); why != "" {
-						t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
-					}
+				var why string
+				switch {
+				case counts[seen[at].sql] != "":
+					why = boundLeftBetween(seen, readAt, at, searchReadName)
+				case seen[at].sql == shape.statement:
+					why = boundLeftBetween(seen, countAt, at, searchCountName)
+				}
+				if why != "" {
+					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				}
 			}
-			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1}; !maps.Equal(ran, want) {
-				t.Fatalf("the search ran %v of search's %d statements and %d reads, want %v", ran, len(texts), len(reads), want)
+			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1, counts[countOf[shape.read]]: 1}; !maps.Equal(ran, want) {
+				t.Fatalf("the search ran %v of search's %d statements, %d reads and %d counts, want %v", ran, len(texts), len(reads), len(counts), want)
 			}
 		})
 	}
@@ -1088,35 +1141,36 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range reads {
+	for _, name := range slices.Concat(slices.Collect(maps.Values(reads)), slices.Collect(maps.Values(counts))) {
 		if !covered[name] {
 			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 		}
 	}
 }
 
-// readBoundBetween says why the statement at position at of seen, a search of the present's page
-// statement, was not bounded by readBM25's own setting after the bm25 read at readAt, on the same
-// backend, and is empty when it was: one `set local statement_timeout` between the two, below
-// SearchStatementBound, which is what the read left of it. readAt is the position of the read seen
-// before the statement, or -1 where none was: every search of the present runs readBM25 before
-// its page statement, which takes the read's answer as its arguments, so a page statement with no
-// read before it is refused. readBM25 writes the bound less the read's own time, in whole
-// milliseconds (store.StatementTimeoutSetting), and a read takes time, so what it writes is at most
-// the bound less 1 ms: a setting of the whole bound is a fresh bound, which leaves the read's time
-// unpaid.
-func readBoundBetween(seen []backendStatement, readAt, at int) string {
+// boundLeftBetween says why the statement at position at of seen, a search of the present's capped
+// count or page statement, was not bounded by what the bound had left after the statement before
+// it at from, which from names, on the same backend, and is empty when it was: one `set local
+// statement_timeout` between the two, below SearchStatementBound. The count is held to what the
+// bm25 read left (readBM25), and the page statement to what the count left (countBM25), so the
+// read, the count and the page statement together run within the one bound. from is -1 where no
+// such statement ran before this one: every search of the present runs its read, then its count,
+// before its page statement, which takes both answers as its arguments, so a statement with none
+// before it is refused. Each setting is the bound less the time spent, in whole milliseconds
+// (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
+// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid.
+func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
 	const prefix = "set local statement_timeout = "
-	if readAt < 0 {
-		return "the statement ran before the bm25 read, whose answer it takes"
+	if fromAt < 0 {
+		return "the statement ran before " + from + ", whose answer it takes"
 	}
 	pid := seen[at].pid
-	if seen[readAt].pid != pid {
-		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
+	if seen[fromAt].pid != pid {
+		return fmt.Sprintf("%s ran on backend %d and the statement on %d", from, seen[fromAt].pid, pid)
 	}
 	var settings []string
-	// The reset and remaining timeout are sent together, so examine each part of the message.
-	for between := readAt + 1; between < at; between++ {
+	// A reset and the remaining timeout are sent together, so examine each part of the message.
+	for between := fromAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
 		}
@@ -1127,40 +1181,45 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 		}
 	}
 	if len(settings) != 1 {
-		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want one statement_timeout of what the read left of the bound", settings)
+		return fmt.Sprintf("the transaction ran %q between %s and the statement, want one statement_timeout of what %s left of the bound", settings, from, from)
 	}
 	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
 	if bound := SearchStatementBound.Milliseconds(); err != nil || left < 1 || left >= bound {
-		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want a statement_timeout of 1 to %d ms, the bound less the read's time", settings[0], bound-1)
+		return fmt.Sprintf("the transaction ran %q between %s and the statement, want a statement_timeout of 1 to %d ms, the bound less the time spent", settings[0], from, bound-1)
 	}
 	return ""
 }
 
-// readBoundBetween refuses a page statement that ran before the bm25 read, a bound written as the
-// whole SearchStatementBound, which leaves the read's time unpaid, and a bound the read set on
-// another backend, and passes the bound readBM25 writes after a read of 1 ms. Each row is the
-// statements as TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the
-// positions it passes: the read's, -1 where no read came before the statement, and the
-// statement's.
-func TestReadBoundBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
+// boundLeftBetween refuses a statement that ran before the statement whose answer it takes, a
+// bound written as the whole SearchStatementBound, which leaves the earlier statement's time
+// unpaid, a bound set on another backend, and a statement after the count with no bound of its own
+// set after the count, and passes the bound readBM25 writes after a read of 1 ms and the bound
+// countBM25 writes after the count. Each row is the statements as
+// TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the positions it
+// passes: the earlier statement's, -1 where none came before the statement, and the statement's.
+func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	t.Parallel()
-	const read, page = "bm25 read", "page statement"
+	const read, count, page = "bm25 read", "capped count", "page statement"
 	reset := searchBM25ReadPlanReset + "; "
 	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
+	countLeft := store.StatementTimeoutSetting(SearchStatementBound - 2*time.Millisecond)
 	cases := []struct {
 		name       string
 		seen       []backendStatement
-		readAt, at int
+		fromAt, at int
+		from       string
 		refuse     bool
 	}{
-		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, false},
-		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, true},
-		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, true},
-		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, true},
+		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, searchReadName, false},
+		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, searchReadName, true},
+		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, searchReadName, true},
+		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, searchReadName, true},
+		{"the bound the count left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, page}}, 2, 4, searchCountName, false},
+		{"no bound after the count", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, page}}, 2, 3, searchCountName, true},
 	}
 	for _, c := range cases {
-		if why := readBoundBetween(c.seen, c.readAt, c.at); (why != "") != c.refuse {
-			t.Errorf("%s: readBoundBetween answered %q; want a refusal: %t", c.name, why, c.refuse)
+		if why := boundLeftBetween(c.seen, c.fromAt, c.at, c.from); (why != "") != c.refuse {
+			t.Errorf("%s: boundLeftBetween answered %q; want a refusal: %t", c.name, why, c.refuse)
 		}
 	}
 }
@@ -1876,8 +1935,7 @@ func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, b
 		if event.ended || event.pid != events[at].pid {
 			continue
 		}
-		text := strings.ToLower(strings.TrimSpace(event.sql))
-		if text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction") {
+		if searchTransactionBegins(event.sql) {
 			return 0, false
 		}
 		if !strings.HasPrefix(event.sql, setting) {
