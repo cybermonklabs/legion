@@ -419,6 +419,23 @@ Checks: write token. After the last unit merged, the default branch's head must 
 commit of that merge, and its root tree must equal the tree the staging tested; the staging then
 ends as landed. Any other head or tree stops the landing, and a different tree also logs an error.
 
+### Before the cutover, and stagings another mode started
+
+Land mode posts no `merge-bot` check and merges nothing, in its landing or in its start sweep,
+while the rules GitHub applies to the default branch, as the merge window's last read of
+`/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
+hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
+the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
+read shows the cutover's rules, the same staging lands. So the order of the mode change and the
+ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
+
+Land lands only a staging land started (`started_mode`). A staging that passes in land but that
+stage mode started was built at stage's group size: it ends with its passing verdict and lands
+nothing, and its members are staged again. Before land starts a staging, it marks each unconsumed
+half of a split that land did not start consumed with the reason `stage_era`, and starts no
+staging from it; those members go back to the ranked candidates with their exclusions, holds and
+cooldowns, and no CI run is cancelled. Land's first staging is therefore built at land's N.
+
 ### A merge found done
 
 Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
