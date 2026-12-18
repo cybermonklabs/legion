@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The runner records when it applied each version: every row of events.legion_schema_versions
@@ -616,13 +615,19 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	held := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
-	copies := testwait.Until(t, "the stream to deliver the held message again and the reader to insert it twice", func() (int, bool) {
-		n := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-		return n, n >= 2
-	})
+	// The durable delivers again 1 s after a delivery the reader has not acknowledged, and each
+	// held insert takes 2.5 s, so three minutes with one copy is a hold that does not hold.
+	copies := 0
+	for waited := time.Now(); copies < 2 && time.Since(waited) < 3*time.Minute; time.Sleep(200 * time.Millisecond) {
+		copies = count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
+	}
 	release()
-	store.Settle(t)
-	t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	if copies < 2 {
+		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
+	} else {
+		store.Settle(t)
+		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	}
 
 	schema := store.Client(telemetrytest.Schema)
 	store.StopReader(t)
