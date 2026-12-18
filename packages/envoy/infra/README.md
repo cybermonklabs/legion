@@ -2926,8 +2926,9 @@ keeps the gzip representation's `ETag` on the identity bytes. A conditional read
 with a strong `ETag`, such as `GET /api/v2/openapi`, then gets the wrong `304` or `200`. That
 image is upstream's image at the same version
 (`.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`), with only tailscaled rebuilt with
-that decompression off, and its build first runs a test that reads each representation through
-the proxy. Rebuild it, and move this pin, at each Tailscale upgrade.
+that decompression off, by upstream's own Go toolchain, whose Go version line the build holds to
+upstream's. Its build first runs a test that reads each representation through the proxy.
+Rebuild it, and move this pin, at each Tailscale upgrade.
 
 The front door's `frontDoorReplicas` pods each run a tailnet node of their own, registered under
 the pod's name (`TS_HOSTNAME` from `metadata.name`), and all of them host one Tailscale Service,

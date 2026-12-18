@@ -6,6 +6,11 @@
 // v1.104.7 it fails: the proxy asks the backend for gzip on behalf of a client that sent no
 // Accept-Encoding, decodes the answer and keeps the gzip coding's ETag. frontdoor-tailscale.Dockerfile
 // runs it against the patched source (go mod edit -replace) before it builds tailscaled.
+//
+// By default the backend is a model of Dispatch's document route. With SERVETEST_ORIGIN set to the
+// base URL of a running Dispatch server, such as http://127.0.0.1:8766, the proxy forwards to that
+// server instead: the test first reads it directly for each representation, and every read
+// through the proxy must answer what the same read answers directly.
 package servetest
 
 import (
@@ -18,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +40,7 @@ import (
 )
 
 const (
+	documentPath = "/api/v2/openapi"
 	cacheControl = "max-age=300"
 	serviceDesc  = `</api/v2/openapi>; rel="service-desc"`
 )
@@ -43,11 +50,27 @@ func strongTag(b []byte) string {
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// origin answers as Dispatch's document route does: gzip to a request whose Accept-Encoding
-// names gzip and the identity bytes otherwise, each with its own strong ETag, Vary,
-// Cache-Control and the service-description link, and 304 to an If-None-Match that names the
-// chosen representation's tag. It records the Accept-Encoding each request reached it with, which
-// tells a header the proxy added from one the client sent.
+// ifNoneMatch reports whether an If-None-Match field names tag, as Dispatch's ifNoneMatchMatches
+// reads it (packages/envoy/internal/dispatch/api/conditional_reads.go): * alone, or a
+// comma-separated list holding the tag with or without the W/ prefix.
+func ifNoneMatch(field, tag string) bool {
+	if strings.TrimSpace(field) == "*" {
+		return true
+	}
+	for _, t := range strings.Split(field, ",") {
+		if strings.TrimPrefix(strings.TrimSpace(t), "W/") == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// origin answers as Dispatch's document route does (api/openapi_serve.go, getOpenAPIV2): gzip to a
+// request whose Accept-Encoding names gzip and the identity bytes otherwise, each with its own
+// strong ETag, Vary, Cache-Control and the service-description link, and 304 with no body and no
+// Content-Encoding to an If-None-Match that names the chosen representation's tag. It records the
+// Accept-Encoding each request reached it with, which tells a header the proxy added from one the
+// client sent.
 type origin struct {
 	identity, gzipped []byte
 	mu                sync.Mutex
@@ -72,20 +95,22 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
 	o.received = append(o.received, ae)
 	o.mu.Unlock()
-	body := o.identity
+	body, coding := o.identity, ""
+	if strings.Contains(ae, "gzip") {
+		body, coding = o.gzipped, "gzip"
+	}
 	h := w.Header()
 	h.Set("Vary", "Accept-Encoding")
 	h.Set("Cache-Control", cacheControl)
 	h.Set("Link", serviceDesc)
-	if strings.Contains(ae, "gzip") {
-		body = o.gzipped
-		h.Set("Content-Encoding", "gzip")
-	}
 	tag := strongTag(body)
 	h.Set("ETag", tag)
-	if r.Header.Get("If-None-Match") == tag {
+	if ifNoneMatch(strings.Join(r.Header.Values("If-None-Match"), ", "), tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
+	}
+	if coding != "" {
+		h.Set("Content-Encoding", coding)
 	}
 	w.Write(body)
 }
@@ -96,9 +121,46 @@ func (o *origin) last() string {
 	return o.received[len(o.received)-1]
 }
 
+// answer is what a read delivered: its status, the headers the case checks and its bytes.
+type answer struct {
+	status                                 int
+	etag, coding, cacheControl, link, vary string
+	body                                   []byte
+}
+
+func read(ctx context.Context, t *testing.T, transport *http.Transport, url, host, acceptEncoding, ifNoneMatch string) (answer, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	if acceptEncoding != "" {
+		req.Header.Set("Accept-Encoding", acceptEncoding)
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return answer{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := resp.Header
+	return answer{
+		status: resp.StatusCode, etag: h.Get("ETag"), coding: h.Get("Content-Encoding"),
+		cacheControl: h.Get("Cache-Control"), link: strings.Join(h.Values("Link"), ", "), vary: strings.Join(h.Values("Vary"), ", "),
+		body: body,
+	}, nil
+}
+
 // TestServeProxyKeepsEachRepresentation starts two tailnet nodes on Tailscale's own test control
-// server and DERP, gives one of them a Serve config whose web handler proxies to the origin, and
-// reads the origin through that node's proxy from the other with a client that sends only the
+// server and DERP, gives one of them a Serve config whose web handler proxies to the backend, and
+// reads the backend through that node's proxy from the other with a client that sends only the
 // headers each case names and decodes nothing. The front door serves HTTPS for a Tailscale
 // Service; this node serves HTTP on its own name, and both reach the backend through one proxy
 // (ipn/ipnlocal/serve.go: serveWebHandler, reverseProxy), so the representation each case
@@ -109,15 +171,25 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	netns.SetEnabled(false)
 	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 
+	// DisableCompression keeps the client's own transport from adding Accept-Encoding or decoding
+	// the body, so each read sends exactly the headers it names and reads the bytes delivered.
+	direct := &http.Transport{DisableCompression: true}
+	t.Cleanup(direct.CloseIdleConnections)
+
+	backendURL := strings.TrimSuffix(os.Getenv("SERVETEST_ORIGIN"), "/")
+	var model *origin
+	if backendURL == "" {
+		model = newOrigin(t)
+		backend := httptest.NewServer(model)
+		t.Cleanup(backend.Close)
+		backendURL = backend.URL
+	}
+
 	derpMap := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 	control := &testcontrol.Server{DERPMap: derpMap, DNSConfig: &tailcfg.DNSConfig{Proxied: true}, MagicDNSDomain: "tail-scale.ts.net", Logf: logger.Discard}
 	control.HTTPTestServer = httptest.NewUnstartedServer(control)
 	control.HTTPTestServer.Start()
 	t.Cleanup(control.HTTPTestServer.Close)
-
-	o := newOrigin(t)
-	backend := httptest.NewServer(o)
-	t.Cleanup(backend.Close)
 
 	node := func(hostname string) *tsnet.Server {
 		s := &tsnet.Server{Dir: t.TempDir(), ControlURL: control.HTTPTestServer.URL, Hostname: hostname, Store: new(mem.Store), Ephemeral: true, Logf: logger.Discard}
@@ -141,44 +213,37 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	if err := lc.SetServeConfig(ctx, &ipn.ServeConfig{
 		TCP: map[uint16]*ipn.TCPPortHandler{80: {HTTP: true}},
 		Web: map[ipn.HostPort]*ipn.WebServerConfig{
-			ipn.HostPort(name + ":80"): {Handlers: map[string]*ipn.HTTPHandler{"/": {Proxy: backend.URL}}},
+			ipn.HostPort(name + ":80"): {Handlers: map[string]*ipn.HTTPHandler{"/": {Proxy: backendURL}}},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// DisableCompression keeps the client's own transport from adding Accept-Encoding or decoding
-	// the body, so each case sends exactly the headers it names and reads the bytes delivered.
-	transport := &http.Transport{
+	proxied := &http.Transport{
 		DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return client.Dial(ctx, "tcp", doorAddr)
 		},
 	}
-	t.Cleanup(transport.CloseIdleConnections)
-	read := func(t *testing.T, acceptEncoding, ifNoneMatch string) (*http.Response, []byte) {
+	t.Cleanup(proxied.CloseIdleConnections)
+	// The proxy passes the client's Host on (reverseProxy's Rewrite sets Out.Host to In.Host), so
+	// each direct read sends the same Host as its read through the proxy.
+	readDirect := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
+		t.Helper()
+		a, err := read(ctx, t, direct, backendURL+documentPath, name, acceptEncoding, ifNoneMatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	readProxied := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
 		t.Helper()
 		// The first read waits for the two nodes to reach each other over DERP.
 		deadline := time.Now().Add(time.Minute)
 		for {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+name+"/api/v2/openapi", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if acceptEncoding != "" {
-				req.Header.Set("Accept-Encoding", acceptEncoding)
-			}
-			if ifNoneMatch != "" {
-				req.Header.Set("If-None-Match", ifNoneMatch)
-			}
-			resp, err := transport.RoundTrip(req)
+			a, err := read(ctx, t, proxied, "http://"+name+documentPath, name, acceptEncoding, ifNoneMatch)
 			if err == nil {
-				defer resp.Body.Close()
-				body, err := io.ReadAll(resp.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return resp, body
+				return a
 			}
 			if time.Now().After(deadline) {
 				t.Fatal(err)
@@ -187,54 +252,88 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		}
 	}
 
-	identityTag, gzipTag := strongTag(o.identity), strongTag(o.gzipped)
-	for _, c := range []struct {
+	// The two representations and their tags: the model's own, or what the server answers
+	// directly to a read with no Accept-Encoding and to one with gzip.
+	var identity, gzipped answer
+	if model != nil {
+		identity = answer{status: http.StatusOK, etag: strongTag(model.identity), cacheControl: cacheControl, link: serviceDesc, vary: "Accept-Encoding", body: model.identity}
+		gzipped = answer{status: http.StatusOK, etag: strongTag(model.gzipped), coding: "gzip", cacheControl: cacheControl, link: serviceDesc, vary: "Accept-Encoding", body: model.gzipped}
+	} else {
+		identity, gzipped = readDirect(t, "", ""), readDirect(t, "gzip", "")
+		if identity.status != http.StatusOK || gzipped.status != http.StatusOK || identity.coding != "" || gzipped.coding != "gzip" ||
+			!strings.HasPrefix(identity.etag, `"`) || !strings.HasPrefix(gzipped.etag, `"`) || identity.etag == gzipped.etag {
+			t.Fatalf("%s does not serve two representations with strong tags of their own: identity %d %q %s, gzip %d %q %s",
+				backendURL+documentPath, identity.status, identity.coding, identity.etag, gzipped.status, gzipped.coding, gzipped.etag)
+		}
+	}
+
+	for _, rep := range []struct {
 		name           string
 		acceptEncoding string // what the client sends, "" for no header
-		ifNoneMatch    string
-		wantStatus     int
-		wantGzip       bool // the representation the origin must choose and the client receive
+		own, other     answer
 	}{
-		{name: "no Accept-Encoding", wantStatus: http.StatusOK},
-		{name: "identity", acceptEncoding: "identity", wantStatus: http.StatusOK},
-		{name: "gzip", acceptEncoding: "gzip", wantStatus: http.StatusOK, wantGzip: true},
-		{name: "no Accept-Encoding, its own tag", ifNoneMatch: identityTag, wantStatus: http.StatusNotModified},
-		{name: "no Accept-Encoding, the gzip tag", ifNoneMatch: gzipTag, wantStatus: http.StatusOK},
-		{name: "gzip, its own tag", acceptEncoding: "gzip", ifNoneMatch: gzipTag, wantStatus: http.StatusNotModified, wantGzip: true},
-		{name: "gzip, the identity tag", acceptEncoding: "gzip", ifNoneMatch: identityTag, wantStatus: http.StatusOK, wantGzip: true},
+		{name: "no Accept-Encoding", own: identity, other: gzipped},
+		{name: "identity", acceptEncoding: "identity", own: identity, other: gzipped},
+		{name: "gzip", acceptEncoding: "gzip", own: gzipped, other: identity},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			resp, body := read(t, c.acceptEncoding, c.ifNoneMatch)
-			wantBody, wantTag, wantCoding := o.identity, identityTag, ""
-			if c.wantGzip {
-				wantBody, wantTag, wantCoding = o.gzipped, gzipTag, "gzip"
-			}
-			if got := o.last(); got != c.acceptEncoding {
-				t.Errorf("the origin received Accept-Encoding %q, the client sent %q", got, c.acceptEncoding)
-			}
-			if resp.StatusCode != c.wantStatus {
-				t.Errorf("status %d, want %d", resp.StatusCode, c.wantStatus)
-			}
-			if got := resp.Header.Get("ETag"); got != wantTag {
-				t.Errorf("ETag %s, want %s, the tag of the representation chosen", got, wantTag)
-			}
-			if got := resp.Header.Get("Content-Encoding"); got != wantCoding {
-				t.Errorf("Content-Encoding %q, want %q", got, wantCoding)
-			}
-			for _, h := range []struct{ name, want string }{{"Cache-Control", cacheControl}, {"Link", serviceDesc}, {"Vary", "Accept-Encoding"}} {
-				if got := resp.Header.Get(h.name); got != h.want {
-					t.Errorf("%s %q, want %q", h.name, got, h.want)
+		for _, c := range []struct {
+			name        string
+			ifNoneMatch string
+			notModified bool
+		}{
+			{name: "no If-None-Match"},
+			{name: "its own tag", ifNoneMatch: rep.own.etag, notModified: true},
+			{name: "a list of two tags", ifNoneMatch: rep.other.etag + ", " + rep.own.etag, notModified: true},
+			{name: "its own tag as a weak tag", ifNoneMatch: "W/" + rep.own.etag, notModified: true},
+			{name: "*", ifNoneMatch: "*", notModified: true},
+			{name: "the other representation's tag", ifNoneMatch: rep.other.etag},
+		} {
+			t.Run(rep.name+", "+c.name, func(t *testing.T) {
+				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
+				want := rep.own
+				if c.notModified {
+					want.status, want.body = http.StatusNotModified, nil
 				}
-			}
-			if c.wantStatus == http.StatusNotModified {
-				if len(body) != 0 {
-					t.Errorf("delivered %d bytes, want none", len(body))
+				if model != nil {
+					if received := model.last(); received != rep.acceptEncoding {
+						t.Errorf("the origin received Accept-Encoding %q, the client sent %q", received, rep.acceptEncoding)
+					}
+					if c.notModified {
+						want.coding = ""
+					}
+				} else {
+					// The server's own answer to the same read, which the proxy must pass on as it is.
+					want = readDirect(t, rep.acceptEncoding, c.ifNoneMatch)
+					wantStatus := http.StatusOK
+					if c.notModified {
+						wantStatus = http.StatusNotModified
+					}
+					if want.status != wantStatus || want.etag != rep.own.etag {
+						t.Fatalf("read directly, the server answers %d with ETag %s, want %d with %s", want.status, want.etag, wantStatus, rep.own.etag)
+					}
 				}
-				return
-			}
-			if !bytes.Equal(body, wantBody) {
-				t.Errorf("delivered %d bytes with tag %s, want the %d bytes the tag %s names", len(body), strongTag(body), len(wantBody), wantTag)
-			}
-		})
+				if got.status != want.status {
+					t.Errorf("status %d, want %d", got.status, want.status)
+				}
+				if got.etag != want.etag {
+					t.Errorf("ETag %s, want %s, the tag of the representation chosen", got.etag, want.etag)
+				}
+				if got.coding != want.coding {
+					t.Errorf("Content-Encoding %q, want %q", got.coding, want.coding)
+				}
+				for _, h := range []struct{ name, got, want string }{
+					{"Cache-Control", got.cacheControl, want.cacheControl},
+					{"Link", got.link, want.link},
+					{"Vary", got.vary, want.vary},
+				} {
+					if h.got != h.want {
+						t.Errorf("%s %q, want %q", h.name, h.got, h.want)
+					}
+				}
+				if !bytes.Equal(got.body, want.body) {
+					t.Errorf("delivered %d bytes with tag %s, want the %d bytes the tag %s names", len(got.body), strongTag(got.body), len(want.body), want.etag)
+				}
+			})
+		}
 	}
 }
