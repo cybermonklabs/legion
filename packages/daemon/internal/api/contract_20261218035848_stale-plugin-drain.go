@@ -1,6 +1,6 @@
 package api
 
-// 20261210095826 stale-plugin-drain: a claim whose plugin speaks another contract than the
+// 20261218035848 stale-plugin-drain: a claim whose plugin speaks another contract than the
 // daemon's is served on `POST /legion/v1/claims/ready` and `POST /legion/v1/claims/activity`, and
 // its re-registration is accepted while its automatic refresh waits for the work its process
 // reported. No request, answer or state shape changes, and deployed clients read each answer
@@ -29,7 +29,7 @@ package api
 // onto no plugin is answered as before. A claim in a turn was served before and still is, its
 // activity report going through its machine as above. Every code is one the routes already
 // answer, so this entry does not move DaemonAPIFloor.
-const stalePluginDrainContract = 20261210095826
+const stalePluginDrainContract = 20261218035848
 
 func init() {
 	registerEntry(contractEntry{id: stalePluginDrainContract, slug: "stale-plugin-drain"})

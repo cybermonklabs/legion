@@ -35,8 +35,8 @@ const lib = join(import.meta.dir, "stale-plugin-baseline.sh");
 const scripts = join(import.meta.dir, "../..");
 const api = "packages/daemon/internal/api";
 const fixtures = "packages/contracts/fixtures/daemon-api";
-const repair = "20261210095826_stale-plugin-drain";
-const later = "20261211090000_later";
+const repair = "20261218035848_stale-plugin-drain";
+const later = "20261219090000_later";
 
 beforeAll(async () => {
   if (missing) return;
@@ -161,7 +161,7 @@ test("nightly main and its unchanged-contract descendants select the last pre-re
       repo.main();
     }
     const lines = repo.selected(repo.boundary);
-    expect(lines.slice(2)).toEqual(["v1:", "v1:20261210095826"]);
+    expect(lines.slice(2)).toEqual(["v1:", "v1:20261218035848"]);
     expect(repo.git("show", `${lines[0]}:implementation.txt`)).toBe("unrepaired");
   }
 });
@@ -234,7 +234,7 @@ test("numeric fixture counts, not different stamps, determine whether contracts 
   repo.entry(later);
   repo.commit("different entry id, same number of fixtures");
   const lines = repo.selected(repo.boundary);
-  expect(lines[3]).toBe("v1:20261211090000");
+  expect(lines[3]).toBe("v1:20261219090000");
 });
 
 test("explicit revisions select exactly their commit, without the default's repair substitution", () => {
@@ -330,19 +330,19 @@ test("contract and stamp readers' failures are not treated as permission to use 
   refused(badOld, "cannot read the numeric contract", old);
 
   const stamp = repairedMain();
-  stamp.entry("20261210095826_duplicate-id");
+  stamp.entry("20261218035848_duplicate-id");
   stamp.commit("two entries cannot have one stamped id");
   stamp.main();
   refused(stamp, "cannot read the contract stamp");
 
   const oldStamp = repairedMain();
-  oldStamp.entry("20261210095826_duplicate-id");
+  oldStamp.entry("20261218035848_duplicate-id");
   const duplicate = oldStamp.commit("old side has an invalid stamp");
   oldStamp.git(
     "rm",
     "-q",
-    `${api}/contract_20261210095826_duplicate-id.go`,
-    `${fixtures}/contracts/20261210095826_duplicate-id.json`
+    `${api}/contract_20261218035848_duplicate-id.go`,
+    `${fixtures}/contracts/20261218035848_duplicate-id.json`
   );
   oldStamp.entry(later);
   oldStamp.entry("20261211100000_another");
