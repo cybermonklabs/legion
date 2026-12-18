@@ -75,20 +75,25 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 }
 
 // finishWaitedRead completes generation's read once its consumer has delivered the record the
-// read waited for (completeRead's settle). It reads the bucket's stream again first, as
-// completeRead does before it waits: the bucket can have been deleted or created again while the
-// read waited, and a read completes only of the stream it was installed on. Another stream, or
-// none, completes nothing, and the new bucket is read again (confirmStream); a stream read that
-// fails completes nothing and is read again (readAgainLater). The probe, which goes on while the
-// read waits, can find the recreate first, and then the read completes nothing either
-// (finishRead, mayComplete).
+// read waited for (completeRead's settle). While the read may still complete, it reads the
+// bucket's stream again first, as completeRead does before it waits: the bucket can have been
+// deleted or created again while the read waited, and a read completes only of the stream it was
+// installed on. Another stream, or none, completes nothing, and the new bucket is read again
+// (confirmStream); a stream read that fails completes nothing and is read again (readAgainLater).
+// A read that may no longer complete - a probe that found the recreate first, a disconnect, a stop
+// - sends no stream read and completes nothing (finishRead).
 func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
-	switch w.confirmStream(generation) {
-	case streamReplaced:
-		return
-	case streamUnread:
-		w.readAgainLater(generation, unconfirmedCause)
-		return
+	w.mu.RLock()
+	completes := w.completes(generation)
+	w.mu.RUnlock()
+	if completes {
+		switch w.confirmStream(generation) {
+		case streamReplaced:
+			return
+		case streamUnread:
+			w.readAgainLater(generation, unconfirmedCause)
+			return
+		}
 	}
 	w.finishRead(generation, read)
 }
@@ -109,23 +114,21 @@ func (w *Watcher) settleFor() (uint64, error) {
 
 // finishRead completes generation's read once nothing it waits for remains (completeRead). Under
 // applyMu, so no other hook runs between the check and the state write, it checks the read may
-// still complete (mayComplete), has the cache sweep what the read did not find (CompleteRead), and
+// still complete (completes), has the cache sweep what the read did not find (CompleteRead), and
 // only then records that the copy follows its bucket, so expiry that waits on following resumes
-// only after the sweep. A read that waited for its consumer (completeRead's settle) may have lost
-// the right to complete meanwhile: a stream read that found the bucket recreated or deleted stops
-// the copy following and clears the read (confirmStream, stopFollowing), and a re-read armed by
-// the read's own idle wait clears it too (readAgainLater). Such a read completes nothing, so the
-// deleted bucket's copy is never swept and served as following; the re-read that was armed reads
-// the bucket again. A recreate found, or a disconnect, between the sweep and the state write skips
-// the write: the read did deliver every record of the stream it read, so its sweep stands, and the
-// copy stays not following until the next read. A read that completes arms the generation's
-// scheduled read (WithScheduledRead), so its wait counts from this completion, and starts the
-// re-read backoff again (WithRereadBackoff).
+// only after the sweep. A read whose right to complete a stream read took meanwhile (completes:
+// the bucket recreated or deleted) completes nothing, so the deleted bucket's copy is never swept
+// and served as following; the re-read that stream read armed reads the bucket again. A recreate
+// found, or a disconnect, between the sweep and the state write skips the write: the read did
+// deliver every record of the stream it read, so its sweep stands, and the copy stays not
+// following until the next read. A read that completes arms the generation's scheduled read
+// (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
+// again (WithRereadBackoff).
 func (w *Watcher) finishRead(generation uint64, read Read) {
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
 	w.mu.Lock()
-	completes := w.mayComplete(generation)
+	completes := w.completes(generation)
 	if generation == w.generation {
 		w.clearIdleArm()
 	}
@@ -144,7 +147,7 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 	w.cache.CompleteRead(read)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	completes = w.mayComplete(generation)
+	completes = w.completes(generation)
 	if generation == w.generation {
 		w.reading = false
 	}
@@ -161,16 +164,10 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 }
 
 // completes reports, under mu, whether generation's read may complete: it is still the current
-// one, the watcher is not stopped, no terminal error is recorded (its own end, or a recreate Check
-// found), and no disconnect came since its watch began.
+// one and still under way (reading), the watcher is not stopped, no terminal error is recorded
+// (its own end, or a recreate Check found), and no disconnect came since its watch began. A stream
+// read that finds the bucket recreated or deleted (confirmStream, stopFollowing) clears reading,
+// and with it the read's right to complete, whoever sent that read: the read itself or the probe.
 func (w *Watcher) completes(generation uint64) bool {
-	return generation == w.generation && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
-}
-
-// mayComplete reports, under mu, whether generation's read may complete (completes) and is still
-// under way: nothing has taken from it the right to complete since its watch installed it, as a
-// stream read that finds the bucket recreated or deleted does (stopFollowing), or a re-read armed
-// in its place (readAgainLater).
-func (w *Watcher) mayComplete(generation uint64) bool {
-	return w.completes(generation) && w.reading
+	return generation == w.generation && w.reading && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
 }

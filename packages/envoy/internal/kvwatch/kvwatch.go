@@ -268,8 +268,12 @@ type Watcher struct {
 	completedOnce bool
 	following     bool
 	staleSince    time.Time
-	// reading is set while the current generation's read is under way: installed, its scan not yet
-	// ended, and nothing has taken from it the right to complete (Check, Disconnected). Start sets
+	// reading is set while the current generation's read is under way: installed, not yet ended -
+	// its scan's end and any wait past it for its consumer (completeRead's settle) - and nothing has
+	// taken from it the right to complete: a stream read that found the bucket recreated or deleted
+	// (confirmStream's stopFollowing), a re-read armed in its place (readAgainLater), or the
+	// watcher's own end (recordEnd). Check and Disconnected take that right through err and the
+	// disconnect count (completes). Start sets
 	// it before it arms the first watch, which is a read under way from the moment it is ordered:
 	// until that watch installs its own read or fails, the copy is one a Rewatch would repair
 	// nothing of, and NeedsRead must not report it.
@@ -487,9 +491,10 @@ func (w *Watcher) Err() error {
 	return w.err
 }
 
-// Ready reports whether the cache is ready: the current watcher's scan ended (complete or timed
-// out) or the watcher ended on its own, or the first start failed with no watcher current. It is
-// the one-shot release of a startup's warm-up, not whether the copy can be served (Servable).
+// Ready reports whether the cache is ready: the current watcher's read ended (its scan timed out,
+// or the read completed, or it completed nothing and is read again: readEnded) or the
+// watcher ended on its own, or the first start failed with no watcher current. It is the one-shot
+// release of a startup's warm-up, not whether the copy can be served (Servable).
 func (w *Watcher) Ready() bool {
 	select {
 	case <-w.ready:
@@ -641,7 +646,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	// A new read begins: the copy stops following until it completes. No wake here (WaitComplete):
 	// a waiter still blocked has read err == nil, not stopped and a copy it cannot serve, and this
 	// switch leaves the copy no more servable than it found it, so there is nothing it would read
-	// differently. The replacement's own read ends that wait, through completeRead's wake.
+	// differently. The replacement's own read ends that wait, through finishRead's wake.
 	w.stopFollowing()
 	w.reading = true
 	w.readDisconnects = disconnects
@@ -726,6 +731,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			case settle != 0 && w.idleExpired(generation, last, idle):
 				settle = 0
 				w.readAgainLater(generation, unsettledCause)
+				w.readEnded(generation)
 			}
 			continue
 		}
@@ -757,15 +763,17 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			if entry.Revision >= settle {
 				settle = 0
 				w.finishWaitedRead(generation, read)
+				w.readEnded(generation)
 			}
 		}
 	}
 }
 
 // endScan ends generation's scan, which delivered scan, at its nil or, when timedOut, at its idle
-// wait. The current generation's scan disarms that wait, logs its warm-up line and releases
-// readiness. A complete scan completes the read (completeRead), and returns the stream sequence
-// the read still waits for its consumer to reach, which completeRead armed idle for, or 0. A
+// wait. The current generation's scan disarms that wait and logs its warm-up line. A complete
+// scan completes the read (completeRead), and returns the stream sequence the read still waits
+// for its consumer to reach, which completeRead armed idle for, or 0; a read that waits for none
+// releases readiness now (readEnded), and one that waits does once its wait ends. A
 // timed-out one is logged and never recorded as the watcher's error: the watcher has not ended --
 // its subscription runs on, or, with a re-read backoff, is retired until the re-read (retire) -- so
 // Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
@@ -787,10 +795,22 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 		w.tellScanEnded(generation, read)
 		settle = w.completeRead(generation, read, idle)
 	}
+	if settle == 0 {
+		w.readEnded(generation)
+	}
+	return settle
+}
+
+// readEnded releases readiness once generation's read has ended, while it is still current: its
+// scan timed out, it completed, or it completed nothing and is read again. A read that waits past
+// its scan's end for its consumer (completeRead's settle) ends only once that wait does, so a
+// caller that writes and then waits for readiness (WaitReady), as a listener's start does, finds
+// a copy the read has completed, or one that is plainly not following, never one a read is still
+// filling.
+func (w *Watcher) readEnded(generation uint64) {
 	if w.current(generation) {
 		w.signalReady()
 	}
-	return settle
 }
 
 // closed handles the end of sub, generation's watcher, whose updates nats.go has closed: it cancels

@@ -8,9 +8,10 @@ body: |-
   keys it watches once its scan has ended, and completes only once its consumer has delivered it;
   one whose consumer delivers nothing for the scan idle timeout meanwhile is read again. A read
   that waited reads its bucket's stream again before it completes, and one whose bucket was
-  deleted or created again meanwhile completes nothing; the new bucket is read whole. The role
-  claim repair counts no claim delivered while a read waits, which another listener wrote during
-  the read, as put back or taken out.
+  deleted or created again meanwhile completes nothing; the new bucket is read whole. A listener's
+  start gate (the cache's readiness) waits for such a read to end, so it still finds a copy the
+  read completed. The role claim repair counts no claim delivered while a read waits, which another
+  listener wrote during the read, as put back or taken out.
 time: 2026-12-18T03:46:50Z
 custom:
     Issue: INFRA-8444

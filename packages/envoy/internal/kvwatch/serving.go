@@ -242,8 +242,9 @@ func (w *Watcher) Disconnected() {
 }
 
 // NeedsRead reports whether the copy does not follow its bucket and no read is under way to make
-// it: the current generation's scan has ended or never began, and no re-read (of a timed-out scan,
-// or of a recreated bucket a read of its stream found) is armed. Such a copy is repaired by nothing
+// it: the current generation's read has ended - its scan's end, and any wait past it for its
+// consumer (completeRead) - or never began, and no re-read (of a timed-out scan, or of a recreated
+// bucket a read of its stream found) is armed. Such a copy is repaired by nothing
 // but a Rewatch, for instance when the reconnect hook's Rewatch failed while the old watcher
 // survived, so the listener's self-health check reads it as a watcher to rebuild. A watcher with a
 // re-read backoff that retired its read while the re-read waits (retire) needs one too once its

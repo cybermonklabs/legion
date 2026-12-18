@@ -361,13 +361,14 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 	return entry, nil
 }
 
-// LeaderReads is a bucket handle that answers a read from the stream's leader itself, in place of
-// the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy)
-// plants a fault in every read of the bucket, the leader's included. NewestFromLeader, and so
-// GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it after its
-// own refusals and sends nothing to the stream. No nats.go handle implements it, so every
-// production read goes to the stream's leader, and a wrapper that does not implement it leaves the
-// leader's reads to the stream, as a copy that is behind leaves them.
+// LeaderReads is a bucket handle that answers a read of one key from the stream's leader itself, in
+// place of the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue,
+// KeyValue.Legacy) plants a fault in every read of a key, the leader's included. NewestFromLeader,
+// and so GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it
+// after its own refusals and sends nothing to the stream. LastRevisionFromLeader, a read of a
+// pattern of keys, has a seam of its own (LastRevisionReads). No nats.go handle implements either,
+// so every production read goes to the stream's leader, and a wrapper that does not implement them
+// leaves the leader's reads to the stream, as a copy that is behind leaves them.
 type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
@@ -412,8 +413,9 @@ type LastRevisionReads interface {
 // from the stream's leader with a stream message get of last_by_subj, as NewestFromLeader reads one
 // key's; 0 where no key it matches holds a message. It makes no RefusesRead check: keys is a
 // pattern, which names no one key a refusal could be judged for. A read the grant refuses draws no
-// answer and fails at the read's bound, named a refusal (refusedAfter); the bound, errors and ctx
-// are leaderMessage's. A legacy handle that implements LastRevisionReads answers it instead.
+// answer and fails at the read's bound; on a handle a bus client owns, whose record holds that
+// refusal, the error names it (refusedAfter). The bound, errors and ctx are leaderMessage's. A
+// legacy handle that implements LastRevisionReads answers it instead.
 //
 // A kvwatch watcher reads it once its scan has ended, for the newest record its consumer must
 // deliver before its read completes (kvwatch's settleFor): the stream's LastSeq may be a key a
