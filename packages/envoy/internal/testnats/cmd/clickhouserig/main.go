@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func main() {
@@ -485,13 +486,13 @@ func setup(args []string) error {
 	if *global {
 		durables = append(durables, streamDurable{bus.Stream, durableConfig("rp-reader", []string{bus.DispatchTopicPrefix + ">"})})
 	} else {
-		ci := nats.StreamConfig{Name: natsgrant.CIEventsStream, Subjects: []string{"notifications.ci.>"}, Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardOld, Duplicates: 2 * time.Minute}
+		ci := nats.StreamConfig{Name: topology.CIEventsStream, Subjects: []string{topology.CIEventsSubjects}, Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardOld, Duplicates: 2 * time.Minute}
 		if _, err := js.AddStream(&ci); err != nil {
 			return fmt.Errorf("create stream %s: %w", ci.Name, err)
 		}
 		fmt.Printf("setup: stream %s, %d copies, subjects %v, made by the rig: no code of this module makes it yet\n", ci.Name, ci.Replicas, ci.Subjects)
 		durables = append(durables,
-			streamDurable{natsgrant.CIEventsStream, durableConfig(natsgrant.ClickHouseCIDurable, []string{"notifications.ci.>"})},
+			streamDurable{topology.CIEventsStream, durableConfig(natsgrant.ClickHouseCIDurable, []string{topology.CIEventsSubjects})},
 			streamDurable{bus.Stream, &nats.ConsumerConfig{Durable: otherDurable, AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverAllPolicy}})
 	}
 	for _, durable := range durables {

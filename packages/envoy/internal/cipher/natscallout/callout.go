@@ -291,9 +291,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	// ClickHouse's issuer must be a key the broker does not hold: the deployment signs ClickHouse's
 	// JWTs with its own seed, and the issuer seed here signs every answer.
-	if public, err := issuerPair.PublicKey(); err != nil {
-		return nil, fmt.Errorf("natscallout: BROKER_NATS_ISSUER_SEED_FILE: %w", err)
-	} else if deps.ClickHouseIssuer != "" && deps.ClickHouseIssuer == public {
+	if deps.ClickHouseIssuer == issuer.public {
 		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for ClickHouse's JWTs")
 	}
 	curvePair, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
