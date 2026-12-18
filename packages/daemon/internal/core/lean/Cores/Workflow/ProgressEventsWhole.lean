@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressAvailable
+import Cores.Workflow.ProgressEntryMoves
 
 /-!
 # An agent's hand-on, a work point and a hand-off keep the invariant within a fact
@@ -20,7 +21,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (_hh : (heldHold st i).1 = false) : ProgressEntry.Keeps P (releaseFree st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
+    exact ((grows_released st i).trans (ProgressSettle.grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
   have hF := releaseFacts hi hval hready
   have K1 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) _ :=
     (emit_keeps (ProgressEntry.Keeps.start hi) { (default : Effect) with
@@ -32,7 +33,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     exact List.mem_cons_self
   have K3 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (released st i) :=
     putTask_keeps K2 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
-      (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ _ => Or.inl ⟨hF.running, rfl⟩)
+      (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
       (fun x hx _ => hx) (Or.inl List.mem_cons_self)
   obtain ⟨-, hFr, hv, hlen⟩ := heldHold_task hi hF.lt
   have K4 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (heldHold st i).2 := K3.fr hFr
@@ -106,11 +107,26 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   rw [heq] at hid ⊢
   exact hK.invAt hid
 
+
+/-! ## A pull request -/
+
+theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
+  refine eventKeeps_pullRequest_of fun P st ti c n w hK hlt hst => ?_
+  rcases hK with hb | hi
+  · exact Or.inl (hb.grows (ProgressEntry.grows_moveOn st ti c n w))
+  · obtain ⟨hs, hok⟩ := standing_implementing hst
+    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
+    rcases hs with hs | hs
+    · exact Or.inl ⟨hs, hok⟩
+    · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩
+
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_agentAvailable
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_workPoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_workPoint
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_awaitAgent
+/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms eventKeeps_pullRequest
 
 end Workflow.ProgressEventsWhole

@@ -97,15 +97,14 @@ theorem stale_not_held : ¬ HandOffNotStale stale1 hand := by
   exact absurd hi (by kdecide)
 
 /-- Every contract of the fact holds but the exclusion. -/
-theorem stale_fact_iff : FactActs step 101 stale0 [] staleActs ↔ HandOffNotStale stale1 hand := by
-  simp only [staleActs, FactActs]
+theorem stale_fact_iff : FactActs step 101 [] stale0 [] staleActs ↔ HandOffNotStale stale1 hand := by
+  simp only [staleActs, FactActs, ActsOK, CloseOK, true_and]
   constructor
   · rintro ⟨Q, R, -, -, -, -, hok, -⟩
     exact hok.2.1
   · intro h
     refine ⟨handOffs stale1, [], EngineWrite.readmit _ _ stale_readmitted, stale1_contract, by kdecide,
-      by kdecide, stale_eventOK_iff.mpr h, by kdecide, by kdecide, by kdecide,
-      by kdecide⟩
+      by kdecide, stale_eventOK_iff.mpr h, by kdecide, by kdecide, by kdecide, by kdecide⟩
 
 /-- The hand-off alone breaks the invariant: from the state the re-admission left, its start owed to the fact, it leaves
 an occupant for a task that waits for its agent (`Occupants`), with no held start (`Ledger`). -/
@@ -118,12 +117,12 @@ theorem stale_event_breaks :
   exact ⟨by kdecide, fun hq => absurd (by kdecide) hq⟩
 
 theorem stale_end :
-    (factOf step stale0 staleActs 101).tasks = [staleTask] ∧ (factOf step stale0 staleActs 101).agentWaiters = [] ∧
-      (factOf step stale0 staleActs 101).outOfWorkflow = false := by
+    (factOf step stale0 staleActs 101 []).tasks = [staleTask] ∧ (factOf step stale0 staleActs 101 []).agentWaiters = [] ∧
+      (factOf step stale0 staleActs 101 []).outOfWorkflow = false := by
   kdecide
 
 /-- After the fact, the task waits for its agent on no held start: it has no next move. -/
-theorem stale_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (factOf step stale0 staleActs 101) := by
+theorem stale_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (factOf step stale0 staleActs 101 []) := by
   intro h
   obtain ⟨ht, hw, ho⟩ := stale_end
   have hn := h ho staleTask ⟨by rw [ht]; simp, by kdecide⟩
@@ -132,7 +131,7 @@ theorem stale_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (
   cases hn with
   | owed hi _ => exact hI hi
   | held i _ _ hh _ _ _ =>
-    have hl : i < (factOf step stale0 staleActs 101).agentWaiters.length := hh.1
+    have hl : i < (factOf step stale0 staleActs 101 []).agentWaiters.length := hh.1
     rw [hw] at hl
     exact absurd hl (Nat.not_lt_zero i)
   | report hi _ => exact hI hi
@@ -176,8 +175,8 @@ theorem apart0_inv : Inv apart0 :=
 theorem apart_readmitted : Readmitted apart0 apart1 := by kdecide
 
 /-- Every contract of the fact holds but `OwesApart` after the re-admission. -/
-theorem apart_fact_iff : FactActs step 101 apart0 [] apartActs ↔ OwesApart apart1 := by
-  simp only [apartActs, FactActs]
+theorem apart_fact_iff : FactActs step 101 [] apart0 [] apartActs ↔ OwesApart apart1 := by
+  simp only [apartActs, FactActs, ActsOK, CloseOK, true_and]
   constructor
   · rintro ⟨Q, R, -, hc, -⟩
     exact hc.2.2.2.2.2.2.1
@@ -192,8 +191,7 @@ theorem apart_fact_iff : FactActs step 101 apart0 [] apartActs ↔ OwesApart apa
     refine ⟨handOffs apart1, [], EngineWrite.readmit _ _ apart_readmitted,
       ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide,
         by kdecide, h, by kdecide, by kdecide, by kdecide⟩,
-      by kdecide, by kdecide, hok, by kdecide, by kdecide, by kdecide,
-      by kdecide⟩
+      by kdecide, by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩
 
 theorem apart_not : ¬ OwesApart apart1 := by kdecide
 
@@ -201,12 +199,12 @@ theorem apart_not : ¬ OwesApart apart1 := by kdecide
 theorem apart_hand_still : step apart1 hand = (apart1, []) := by kdecide
 
 theorem apart_end :
-    (factOf step apart0 apartActs 101).tasks = [idleTask] ∧ (factOf step apart0 apartActs 101).owed = [] ∧
-      (factOf step apart0 apartActs 101).openRuns = [] ∧ (factOf step apart0 apartActs 101).outOfWorkflow = false := by
+    (factOf step apart0 apartActs 101 []).tasks = [idleTask] ∧ (factOf step apart0 apartActs 101 []).owed = [] ∧
+      (factOf step apart0 apartActs 101 []).openRuns = [] ∧ (factOf step apart0 apartActs 101 []).outOfWorkflow = false := by
   kdecide
 
 /-- After the fact, the task stands idle with nothing owed and no run: it has no next move. -/
-theorem apart_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (factOf step apart0 apartActs 101) := by
+theorem apart_no_progress (reaches : Notice → Prop) : ¬ Progressing reaches (factOf step apart0 apartActs 101 []) := by
   intro h
   obtain ⟨ht, hw, hr, ho⟩ := apart_end
   have hn := h ho idleTask ⟨by rw [ht]; simp, by kdecide⟩
