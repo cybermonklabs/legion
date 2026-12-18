@@ -900,8 +900,8 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
 // case for ctx's end becomes ready, so the select can take either. The wait answers false with
 // ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
-// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
-// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
+// either way (store.Registry's claim read from the stream's leader, readRoleRecordFromLeader). An
+// answer that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
 //
 // call runs as Bounded's does (startBounded), so a panic in it reaches the caller as one in
 // Bounded's call does, its stack logged to log's logger.

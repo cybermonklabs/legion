@@ -2509,7 +2509,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 			return false, false, failure
 		}
 		var forwardUnconfirmed uint64
-		if end.judged.drop.forwarded {
+		if end.judged.drop.Forwarded {
 			forwardUnconfirmed = stored.Sequence
 		}
 		return false, false, lane.release(ctx, kept, forwardUnconfirmed, failure)
