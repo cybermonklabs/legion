@@ -480,6 +480,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	ctx := t.Context()
 	const session = "session-reader"
 	topic := contracts.LegacyAgentSubject(session)
+	forms := []string{topic, contracts.AgentSubject(contracts.NoProject, session)}
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
 	// The target topic has rows just outside both bounds. The window itself contains many
@@ -506,8 +507,8 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		// reads no relation but events.
 		evidence bool
 	}{
-		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time()}, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time()}, false},
+		{"cutPublicationQuery", cutPublicationQuery, []any{since, forms, cut.Time()}, true},
+		{"cutQuery", cutQuery, []any{session, since, forms, cut.Time()}, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
@@ -519,7 +520,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			if node.Index == index && node.Loops > 0 {
 				scans++
 				if node.Loops != 1 || node.Rows != 1 ||
-					!strings.Contains(node.IndexCond, "published_destinations @>") ||
+					!strings.Contains(node.IndexCond, "published_destinations &&") ||
 					!strings.Contains(node.IndexCond, "created_at >=") ||
 					!strings.Contains(node.IndexCond, "created_at <=") {
 					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
@@ -653,8 +654,9 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session, topic = "session-1", "notifications.agent.session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic), "capable custom plan")
+	forms := []string{topic}
+	requireMessageDeliveryPlan(t, explain(query, session, since, forms), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, forms), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -666,21 +668,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, topic)
+	broad := explain(control, session, since, forms)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text[]) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', array['notifications.agent.session-1'])`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text[]) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', array['notifications.agent.session-1'])`),
 		"capable generic plan")
 }
 

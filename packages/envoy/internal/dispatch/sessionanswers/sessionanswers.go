@@ -20,11 +20,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
@@ -44,39 +44,39 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 
 // destinationPredicate holds that arm to the events of query's S1: a person's events of the types
 // that carry a person's words to a session, created since the parameter since, whose
-// published_destinations hold the session's topic, the parameter topic. query and cutQuery name
-// them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2.
-func destinationPredicate(since, topic string) string {
+// published_destinations hold one of the session's forms, the parameter forms: every form of the
+// session's agent subject a build records (sessionForms). query and cutQuery name them $2 and $3.
+// cutPublicationQuery, which takes no session, names them $1 and $2.
+func destinationPredicate(since, forms string) string {
 	return `
 		from events e
 		where e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL + `
 		  and e.created_at >= ` + since + `
-		  and e.published_destinations @> array[` + topic + `::text]`
+		  and e.published_destinations && ` + forms + `::text[]`
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
-// $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). Its three sources:
+// $1 since $2, $3 being every form of the session's own topic (sessionForms). Its three sources:
 //
 //   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
 //     to a session - ask.answered, comment.created, message.created, message.answered (a reply to
 //     a message) and ask.resolved, of which the list takes the declines alone (an ask a person
 //     chose not to answer) - created since the window's start, whose published_destinations hold
-//     the session's topic: the outbox's own record of each topic it published the event to
-//     (outbox.recordBatch), so the list holds what the follower, author and session routes
-//     delivered, and never what an issue's role: route delivered to a role topic, which names no
-//     session. On a database of production's size and shape it finds them through the partial
-//     GIN index events_person_words_destinations: it holds a person's events of these five types
-//     by (published_destinations, created_at), so one index condition holds both the session's
-//     topic and the window's start, and the read reads only the session's events in the window.
-//     Where the window holds far fewer of a person's events, the planner can instead read all of
-//     them through events_person_words_with_declines, by time alone, and keep the session's: that
-//     read costs fewer buffers there, and it too reads no event before the window. The test is
-//     published_destinations @> array[$3], because GIN's array_ops serves @> and not = any.
-//     published_destinations is not null (0020_outbox_retry), and for an array that is not null
-//     the two tests hold for the same rows. events_person_words_with_declines stays for two
-//     reasons: this read takes it on such a window, as above, and a pod of the release before,
-//     whose text still tests = any, reads through it while the new release rolls out.
+//     the session's topic in one of its forms: the outbox's own record of each topic it published
+//     the event to (outbox.recordBatch), so the list holds what the follower, author and session
+//     routes delivered, and never what an issue's role: route delivered to a role topic, which
+//     names no session. On a database of production's size and shape it finds them through the
+//     partial GIN index events_person_words_destinations: it holds a person's events of these five
+//     types by (published_destinations, created_at), so one index condition holds both the
+//     session's forms and the window's start, and the read reads only the session's events in the
+//     window. Where the window holds far fewer of a person's events, the planner can instead read
+//     all of them through events_person_words_with_declines, by time alone, and keep the
+//     session's: that read costs fewer buffers there, and it too reads no event before the window,
+//     which is why events_person_words_with_declines stays. The test is
+//     published_destinations && $3, which GIN's array_ops serves as it serves @>, and not = any.
+//     The forms are bound as an array from Go rather than read from projects in the statement,
+//     since a read of projects there would be a scan with no index condition.
 //   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
 //     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
 //     running session, `queued` one it stored for a session that is not running and hands over
@@ -157,16 +157,16 @@ func currentQuery(commandOutcomes bool) string {
 }
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
-// destination arm, created since $1 with the session's topic $2 in its published_destinations,
-// has a published_at that is not at or before the cut. The outbox stops changing an event's
-// destinations once it sets published_at, but nothing dates a destination before that. An
-// ask.resolved that is no decline (declinedResolution) is no item of the arm, so it leaves
-// nothing unknown. destination_events holds only what those two tests read of each event: its
-// type, its resolution and its published_at. The events shadow supplies the upper created_at
-// bound. destination_events is materialized, so the planner plans it to read every row, and it
-// reads the arm's events through the destination index. An exists over the events themselves is
-// planned to stop at its first row: it reads the window's events by time, and where none
-// matches, as in most reads, all of them.
+// destination arm, created since $1 with one of the session's forms $2 in its
+// published_destinations, has a published_at that is not at or before the cut. The outbox stops
+// changing an event's destinations once it sets published_at, but nothing dates a destination
+// before that. An ask.resolved that is no decline (declinedResolution) is no item of the arm, so
+// it leaves nothing unknown. destination_events holds only what those two tests read of each
+// event: its type, its resolution and its published_at. The events shadow supplies the upper
+// created_at bound. destination_events is materialized, so the planner plans it to read every row,
+// and it reads the arm's events through the destination index. An exists over the events
+// themselves is planned to stop at its first row: it reads the window's events by time, and where
+// none matches, as in most reads, all of them.
 var cutPublicationQuery = `
 	with destination_events as materialized (
 		select e.type, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2") + `
@@ -412,9 +412,9 @@ var itemRows = `
 
 const itemOrder = ` order by at desc, id desc`
 
-// ErrPublicationAtCutUnknown means an event in the window names the session's topic, but
-// the outbox's settlement does not confirm its publication by the cut (cutPublicationQuery). No
-// items are returned.
+// ErrPublicationAtCutUnknown means an event in the window names the session's topic in one of its
+// forms, but the outbox's settlement does not confirm its publication by the cut
+// (cutPublicationQuery). No items are returned.
 var ErrPublicationAtCutUnknown = errors.New("session answers publication at the cut is unknown")
 
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
@@ -442,12 +442,14 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	topic := contracts.LegacyAgentSubject(session)
+	forms, err := sessionForms(ctx, pool, session)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
 	var rows pgx.Rows
-	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time())
+		row := pool.QueryRow(ctx, cutPublicationQuery, since, forms, cut.Time())
 		if err := row.Scan(&unknown); err != nil {
 			return nil, fmt.Errorf("read session %q answers: %w", session, err)
 		}
@@ -458,13 +460,13 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		if commandOutcomes {
 			statement = commandCutQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time())
+		rows, err = pool.Query(ctx, statement, session, since, forms, cut.Time())
 	} else {
 		statement := query
 		if commandOutcomes {
 			statement = commandQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic)
+		rows, err = pool.Query(ctx, statement, session, since, forms)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
@@ -479,6 +481,21 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		items = []model.SessionAnswer{}
 	}
 	return items, nil
+}
+
+// sessionForms is every form of session's agent subject a build records (subjectnames.AgentForms):
+// the old form, the form under no project and the form under each project the projects table
+// holds, read once for the read that binds them.
+func sessionForms(ctx context.Context, pool *store.Pool, session string) ([]string, error) {
+	rows, err := pool.Query(ctx, `select key from projects order by key`)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects: %w", err)
+	}
+	return subjectnames.AgentForms(session, keys), nil
 }
 
 // scan decodes one query row into the item it is to session.

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -333,7 +334,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered[subjectnames.OldForm(subject)] = struct{}{}
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -698,7 +699,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if reachedIn(event.delivered, dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -710,7 +711,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		key := dest.key()
 		switch {
 		case dest.role != "":
-			key = dest.subject
+			key = subjectnames.OldForm(dest.subject)
 		case key == ownerTopicKey:
 			key = model.OwedTopicFamily
 		}
@@ -1181,7 +1182,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if _, ok := d.mentions.held[subjectnames.OldForm(dest.subject)]; ok {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1313,7 +1314,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held[subjectnames.OldForm(action.destination)] = struct{}{}
 			}
 		}
 		if !performed {
@@ -1918,12 +1919,22 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
+// publishedDestinationSet is the set of an event's published_destinations, each by its old form
+// (subjectnames.OldForm), so a copy recorded under either form of a session's or a role's name is
+// a copy that reached it (reachedIn). Each form of an issue's name is a name of its own.
 func publishedDestinationSet(subjects []string) map[string]struct{} {
 	delivered := make(map[string]struct{}, len(subjects))
 	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
+		delivered[subjectnames.OldForm(subject)] = struct{}{}
 	}
 	return delivered
+}
+
+// reachedIn reports whether delivered, a set publishedDestinationSet made, holds subject in either
+// form.
+func reachedIn(delivered map[string]struct{}, subject string) bool {
+	_, ok := delivered[subjectnames.OldForm(subject)]
+	return ok
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the

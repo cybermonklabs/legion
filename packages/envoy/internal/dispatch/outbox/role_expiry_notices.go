@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -571,16 +572,17 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
-// routedToRole reports, in tx, whether the outbox ever routed eventID to role: the role's topic is
-// one of the event's own destinations (published_destinations, where a batch records the role
-// route its keep reached), or a fallback row of the event's comment names it
-// (comment_fallback_copies, whose role topic rows hold the route's copy).
+// routedToRole reports, in tx, whether the outbox ever routed eventID to role, the claim key a kept
+// lane names: a topic of that claim in any form a build records (subjectnames.RoleForms) is one of
+// the event's own destinations (published_destinations, where a batch records the role route its
+// keep reached), or a fallback row of the event's comment names one (comment_fallback_copies, whose
+// role topic rows hold the route's copy).
 func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (bool, error) {
 	var routed bool
 	err := tx.QueryRow(ctx, `
-		select exists (select 1 from events where id = $1 and $2 = any(published_destinations))
-		    or exists (select 1 from comment_fallback_copies where event_id = $1 and destination = $2)
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&routed)
+		select exists (select 1 from events where id = $1 and published_destinations && $2::text[])
+		    or exists (select 1 from comment_fallback_copies where event_id = $1 and destination = any($2::text[]))
+	`, eventID, subjectnames.RoleForms(role)).Scan(&routed)
 	return routed, err
 }
 

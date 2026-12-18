@@ -1156,6 +1156,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -1347,6 +1348,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -1468,6 +1470,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
+            - github.com/sjawhar/envoy/internal/dispatch/subjectnames$
             - github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
@@ -1643,6 +1646,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/subjectnames$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
@@ -2473,6 +2477,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -2640,6 +2645,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'

@@ -1952,6 +1952,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_tree_reads_test.go",
         "stored_version_hook_test.go",
+        "subject_names_test.go",
         "subscribers_forms_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",

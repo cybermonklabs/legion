@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -592,7 +593,7 @@ var mentionDeliveryQuery = `
 
 // mentionFallbackHoldsQuery lists every destination of every comment in ids a fallback row owns,
 // settled or not: a row settled published or skipped that copy once, so the event's own publish
-// skips the destination for good (mentionDeliveries.held).
+// skips the destination for good, in either form (mentionDeliveries.held).
 const mentionFallbackHoldsQuery = `
 	select comment_id::text, destination
 	from comment_fallback_copies
@@ -730,7 +731,7 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var destination string
 	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination}, func() error {
-		of(commentID).held[destination] = struct{}{}
+		of(commentID).held[subjectnames.OldForm(destination)] = struct{}{}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("load the batch's fallback copies: %w", err)

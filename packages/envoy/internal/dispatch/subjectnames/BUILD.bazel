@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "subjectnames",
+    srcs = ["subjectnames.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/subjectnames",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "subjectnames_test",
+    srcs = ["subjectnames_test.go"],
+    embed = [":subjectnames"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
