@@ -1,0 +1,32 @@
+--- a/kv.go
++++ b/kv.go
+@@ -17,12 +17,14 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"reflect"
+ 	"regexp"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go/internal/parser"
+@@ -613,8 +615,14 @@
+ 	return validSearchKeyRe.MatchString(key)
+ }
+ 
++var forcingLateReplayRead atomic.Bool
++
+ // Get returns the latest value for the key.
+ func (kv *kvs) Get(key string) (KeyValueEntry, error) {
++	if kv.name == "envoy_sessions" && key == "ses_late_entry" && os.Getenv("ENVOY_FORCING_P_LATE_REPLAY_TTL") == "planted" && forcingLateReplayRead.CompareAndSwap(false, true) {
++		// Delay the standing-write assertion's actual read past the old fixture's 10 s TTL.
++		time.Sleep(11 * time.Second)
++	}
+ 	e, err := kv.get(key, kvLatestRevision)
+ 	if err != nil {
+ 		if errors.Is(err, ErrKeyDeleted) {

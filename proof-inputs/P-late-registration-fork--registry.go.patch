@@ -1,0 +1,34 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1158,6 +1158,21 @@
+ 		}
+ 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+ 		if err != nil {
++			forcingRegistrationFork.Do(func() {
++				fmt.Printf("FORCING FIRED: P-late-registration-fork: the write of %s answered %v; a replay forked from its error return writes it again 100ms after the key's delete\n", sessionID, err)
++				go func() {
++					for {
++						read, readErr := readLatest(context.Background(), kv, sessionID, true)
++						if errors.Is(readErr, nats.ErrKeyNotFound) && read.Revision > 0 {
++							break
++						}
++						time.Sleep(5 * time.Millisecond)
++					}
++					time.Sleep(100 * time.Millisecond)
++					_, replayErr := r.write(context.Background(), sessionID, merge)
++					fmt.Printf("FORCING: P-late-registration-fork: the replay of %s answered %v\n", sessionID, replayErr)
++				}()
++			})
+ 			return 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+ 		}
+ 		if !lost {
+@@ -1168,6 +1183,9 @@
+ 	return 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+ }
+ 
++// forcingRegistrationFork lets the P-late-registration-fork replay fork once.
++var forcingRegistrationFork sync.Once
++
+ // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
+ // it, read through a handle of epoch. An entry past its deadline reads as absent, as Get, Refresh
+ // and RefreshFromLeader report it, and so does one whose revision belongs to another epoch, so the

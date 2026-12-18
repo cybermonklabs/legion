@@ -1,0 +1,41 @@
+--- a/internal/session/delete.go
++++ b/internal/session/delete.go
+@@ -11,12 +11,16 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ )
+ 
++var forcingSubjectD1 sync.Once
++
+ // Delete deletes sessionID's entry at the revision the bucket stream's leader reports
+ // (bus.KeyValue.DeleteAtRead, whose read is never a copy's: a copy that has not applied the
+ // registration made a moment ago answers that the entry is absent, and the stop would delete
+@@ -37,7 +41,20 @@
+ 	r.beginOwnDeleteLocked(sessionID)
+ 	r.mu.Unlock()
+ 	defer r.endOwnDelete(sessionID)
+-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
++	read, answered, err := func() (bus.LeaderEntry, bool, error) {
++		bypass := false
++		if sessionID == "ses_delete_leader_lost" {
++			forcingSubjectD1.Do(func() {
++				bypass = true
++				fmt.Fprintln(os.Stderr, "FORCING FIRED: SUBJECT-D1")
++			})
++		}
++		if bypass {
++			read, err := kv.DeleteAtRead(ctx, sessionID)
++			return read, true, err
++		}
++		return bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
++	}()
+ 	if !answered {
+ 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
+ 	}

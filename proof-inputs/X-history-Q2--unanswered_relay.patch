@@ -1,0 +1,11 @@
+--- a/internal/testnats/unanswered_relay.go
++++ b/internal/testnats/unanswered_relay.go
+@@ -64 +64 @@
+-	server, err := url.Parse(target)
++	server, err := url.Parse(Row1127HistoryGateURL(t, target, "ses_delete_if_first_read_lost", 11000000000))
+@@ -154 +154 @@
+-	if _, err := io.WriteString(server, line); err != nil {
++	row1127Observe(server, false, line, payload); if _, err := io.WriteString(server, line); err != nil {
+@@ -289 +289 @@
+-		if _, err := io.WriteString(client, line); err != nil {
++		row1127Observe(server, true, line, payload); if _, err := io.WriteString(client, line); err != nil {

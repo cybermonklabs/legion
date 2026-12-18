@@ -1,0 +1,41 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"runtime/debug"
+ 	"sync"
+@@ -1454,11 +1455,29 @@
+ 		return 0, err
+ 	}
+ 	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
++		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
++			revision, err := kv.watch.Update(sends, key, value, last)
++			if key == "ses_late_entry" && last == 0 && IsCASConflict(existsOnMismatch(legacyAnswer(err))) {
++				forcingLateReplay.Do(func() {
++					// Published on the key's subject through the bucket's own jetstream context, beneath
++					// the test's wrappers of both handles, so only the standing-write read sees it.
++					if _, replayErr := kv.streams.Publish(context.WithoutCancel(sends), "$KV."+kv.Bucket()+"."+key, value); replayErr != nil {
++						fmt.Fprintln(os.Stderr, "late replay could not be planted:", replayErr)
++						return
++					}
++					_ = os.Setenv("ENVOY_FORCING_P_LATE_REPLAY_TTL", "planted")
++					fmt.Fprintln(os.Stderr, "FORCING FIRED: P-late-replay-ttl")
++				})
++			}
++			return revision, err
++		})
+ 	})
+ 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+ }
+ 
++// forcingLateReplay plants the P-late-replay-ttl replay once, after the first refused update.
++var forcingLateReplay sync.Once
++
+ // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
+ // write of value under key whatever the key holds, held to the write bound, and a value the bus
+ // refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within
