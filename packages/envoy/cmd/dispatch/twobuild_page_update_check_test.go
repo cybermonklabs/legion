@@ -103,7 +103,11 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 // it: no refusal, no page closed, and its room equals its real stored load, which equals what the
 // update leaves; the API of both builds reads the document as outside the schema.
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	// After the lane's template, so no slot is held while it waits on another test's build. The
+	// row runs both builds' processes at once.
+	dispatchSlots.reserve(t, 2)
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
 	skipBesideAChecker(t, b)
@@ -152,10 +156,9 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
-	// Reserved after the lane's template, which can wait on another test's build, so no slot is
-	// held while it waits. The row runs one process at a time and starts three in turn: the
-	// reserved slot lets each later start begin at once instead of queueing again behind the
-	// reservations of the rows beside it.
+	// After the lane's template, so no slot is held while it waits on another test's build. The
+	// row starts three processes one after another, and the held slot lets each start begin at
+	// once instead of waiting again behind other rows' reservations.
 	dispatchSlots.reserve(t, 1)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -281,7 +284,11 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 // and loads and serves the document through both the API and a page's socket, with the valid edit
 // and P and without the list.
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	// After the lane's template, so no slot is held while it waits on another test's build. The
+	// row starts two processes one after another, and one slot serves both.
+	dispatchSlots.reserve(t, 1)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.currentName(), current)
@@ -373,7 +380,12 @@ type checkedPageDeletions struct {
 // stored load and API answers on two processes of this tree as on two processes of the earlier
 // build, both on one process and across two processes.
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	// After the lane's template, so no slot is held while it waits on another test's build. Each
+	// variant runs a pair of processes at once, one pair after the other, and its subtests take
+	// the row's slots.
+	dispatchSlots.reserve(t, 2)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
 	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))
