@@ -2508,8 +2508,9 @@ go_test_part(
 # none: a build of its own, from the test's empty Go cache, took most of the deadline and ran past
 # it on a loaded runner. Its data replaces api_test's, so it also holds the cipher-refgen
 # api_test's env names (CIPHER_REFGEN). With no build of its own, its process tree (the test
-# binary and the counted runs it starts) measured at most 974 MB, so it reserves 1,200 MB, not the
-# 7,500 MB the build inside it needed; the build reserves its own (counted-walk.bzl).
+# binary, the counted runs it starts, and its Postgres server and backends, about half of it)
+# measured at most 974 MB, so it reserves 1,200 MB, not the 7,500 MB the build inside it needed;
+# the build reserves its own (counted-walk.bzl).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
