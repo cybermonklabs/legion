@@ -422,8 +422,8 @@ func TestGithubGroupsStandIn(t *testing.T) {
 		s := newGroupsStandIn(t)
 		s.refuseMerge = 3
 		code, out, replay := runGroupsAgainst(t, s)
-		if code != 1 || replay != 1 || !strings.Contains(out, "#3: GitHub answered its merge 405") || strings.Contains(out, "stands on head") || !slices.Equal(s.merged(), []int{1, 2}) {
-			t.Fatalf("live exit %d, replay exit %d, merged %v; want 1 naming #3's refusal with #1 and #2 merged, and the stop recorded: %s", code, replay, s.merged(), out)
+		if code != 1 || replay != 1 || !strings.Contains(out, "#3: GitHub answered its merge 405") || strings.Contains(out, "stands on head") || strings.Contains(out, "#4: the bot") || !slices.Equal(s.merged(), []int{1, 2}) {
+			t.Fatalf("live exit %d, replay exit %d, merged %v; want 1 naming #3's refusal with #1 and #2 merged, the stop recorded and no step after it: %s", code, replay, s.merged(), out)
 		}
 		if posts := s.postedOn(s.pull(3).head); !slices.Equal(posts, []string{"success", "failure"}) {
 			t.Errorf("posted %v on #3's head, want success then failure", posts)
