@@ -6,9 +6,9 @@
 -- (tp_tokenize_text), and the text's length in lexeme positions as pg_textsearch quantizes it (its
 -- fieldnorm). The BM25 read scores a candidate that has them from them, with idf and the average
 -- length from pg_textsearch's own scores of probe texts, where it scored the candidate's text before
--- (api.searchBM25TermsScore); on production on 2026-12-18 that score was within 1e-4 of the text
--- score for each of 16,867 candidates, and took 0.33 ms against 2.01 ms at the median. A candidate
--- with no counts, or counts of another stamp, is scored from its text as before.
+-- (api.searchBM25TermsScore), within 1e-4 of the text score relatively; cmd/dispatch/README.md's
+-- keyword search section holds what production measured of it. A candidate whose counts cannot
+-- give its score (none, another stamp, a word whose idf no probe solves) is scored from its text.
 --
 -- The counts live in a table of their own so that no write of them rewrites a search_items row:
 -- pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term

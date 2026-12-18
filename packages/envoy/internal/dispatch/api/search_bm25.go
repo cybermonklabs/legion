@@ -785,14 +785,15 @@ const searchBM25ProbeName = "bm25_probe"
 // of the highest score; each such token's idf from its score alone; and the idf of a lexeme whose
 // token holds more than one lexeme (a hyphenated word) from that token's score less those of its
 // other lexemes. The solve divides by the difference of the two scores' inverses, so a longer
-// second text makes their float4 rounding a smaller part of it; 40 positions is the longest
-// pg_textsearch's fieldnorm keeps exact. Each probe text is the lexeme's own token in the query
-// (ts_debug), not the lexeme: a lexeme read again as a text is often another lexeme ('releas'
-// reads 'relea', 'embed' reads 'emb'). cmd/dispatch/README.md's keyword search section holds the
-// measurements of both choices and of the probes' cost. A lexeme whose idf no token solves has a
-// null idf, and then no candidate is scored from counts (searchBM25TermsScore). Nor is one where
-// the index scores texts under another configuration than search_items_bm25_config names, as after
-// the function changed and before the index was built again: the stamp is then null.
+// second text makes their float4 rounding a smaller part of it; 40 is the last length before
+// pg_textsearch's fieldnorm first rounds one (it keeps 41 as 40). Each probe text is the lexeme's
+// own token in the query (ts_debug), not the lexeme: a lexeme read again as a text is often another
+// lexeme ('releas' reads 'relea', 'embed' reads 'emb'). cmd/dispatch/README.md's keyword search
+// section holds what production measured of the token probes and the lexeme ones. A lexeme whose
+// idf no token solves has a null idf, and then no candidate is scored from counts
+// (searchBM25TermsScore). Nor is one where the index scores texts under another configuration than
+// search_items_bm25_config names, as after the function changed and before the index was built
+// again: the stamp is then null.
 func searchBM25Probe() string {
 	index := store.QuoteLiteral(searchBM25Index)
 	score := func(text, query string) string {
@@ -844,14 +845,12 @@ func searchBM25Probe() string {
 // expressions, from its stored word counts (search_items_bm25_terms, migration 20261218160046): the
 // sum over the query's lexemes it holds of idf × f(count, length) × the query's count, with the
 // statistics of the read's probe (searchBM25Probe), negated as pg_textsearch's text score is. It is
-// that text score within pg_textsearch's float4 rounding: on production on 2026-12-18 each of 16,867
-// candidates was within 1e-4 of it, and each kind's first 10 were the same in 564 of 564 kinds
-// (dispatch://INFRA-8556/artifact/infra8556-tsv2-production-txt); a score from counts took 0.33 ms at
-// the median against 2.01 ms from text (infra8556-tsv-production-txt), since it reads two arrays and
-// tokenizes nothing. It is null where the candidate has no counts of the probe's stamp (a text of
-// 4,096 bytes or less, an item the fill has not reached, or counts of another configuration), or
-// the probe solved no idf for a lexeme, so that the read scores it from its text
-// (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout).
+// that text score within 1e-4 relatively (TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText;
+// cmd/dispatch/README.md's keyword search section holds what production measured), and it reads two
+// arrays where the text score tokenizes the whole text. It is null where the candidate has no counts
+// of the probe's stamp (a text of 4,096 bytes or less, an item the fill has not reached, or counts
+// of another configuration), or the probe solved no idf or average length, so that the read scores
+// it from its text (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout).
 func searchBM25TermsScore(kind, id string) string {
 	return fmt.Sprintf(`(select -coalesce((select sum(p.idf * %[4]s * p.qf)
                              from %[3]s p cross join lateral (select t.counts[array_position(t.lexemes, p.lexeme)] as n) w
