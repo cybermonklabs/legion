@@ -2102,10 +2102,14 @@ go_test(
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
+    # packages/contracts' schema in the tree of the declared files (source_tree); and the
+    # PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH, since its restore
+    # tests restore a dump (storetest.Restore) and the runner's own clients are older than the
+    # server.
     tools = [
         "bun",
         "bun_checkout",
+        "postgresql",
         "source_tree",
     ],  # keep
     deps = [

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // blockTextsLoseHistory is TestEachBlockTextReadAnswersAsBeforeTheRule's negative control: after
@@ -820,9 +822,11 @@ func subjectResolvePrefix(ctx context.Context, database *store.Store, documents 
 }
 
 // mainBlockCandidate is main's blockCandidate over a row of its prefix statements: a block of the
-// document the row's columns name, body its text.
+// document the row's columns name, body its text. Its first line is main's firstLineOfPiece of
+// body, written out here: a block's text is a piece, so a U+FEFF it starts with is its first
+// character, and its line is cut to 160 runes, the bound of refs' firstLineRunes.
 func mainBlockCandidate(blockID, body string, id, issueKey *string, project string, session, slug, kind *string, primary *bool) refs.Candidate {
-	line, _ := refs.FirstLine(body, historyOrigins)
+	line := mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(body), 160, "…", historyOrigins)
 	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: line, FirstLinePiece: true}
 	if id != nil {
 		ref := refs.ArtifactRef(issueKey, project, session, *slug, *kind, *primary)

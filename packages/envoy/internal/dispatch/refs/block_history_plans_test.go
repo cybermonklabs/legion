@@ -36,11 +36,13 @@ type blockHistoryRead struct {
 
 // blockHistoryReads are the readers of this package whose statements read document_block_history,
 // each called over document, a seeded one (refstest.SeedBlockHistory) whose kept item and list
-// the store places (placeSeededItem). A reader that answers for a person is called for one, so
-// its statement carries the visibility predicate a request's does. loadBlockNodes is called for
-// one block, which it binds as itself: for several it binds a pgx exec mode beside its arguments,
-// which is no argument of the statement.
-func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
+// the store places (placeSeededItem), and DeletedDocumentBlockNames over deleted, another seeded
+// one whose delete is marked (markSeededDeleted), since it names blocks of deleted documents
+// alone. A reader that answers for a person is called for one, so its statement carries the
+// visibility predicate a request's does. loadBlockNodes is called for one block, which it binds as
+// itself: for several it binds a pgx exec mode beside its arguments, which is no argument of the
+// statement.
+func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistoryRead {
 	origins := text.NewOrigins("https://dispatch.example")
 	node := func(block string) string { return document.RefKey + "#" + block }
 	nothing := errors.New("the reader read nothing of the seeded history")
@@ -137,6 +139,22 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 				err = nothing
 			}
 			return container, err
+		}},
+		{"DeletedDocumentBlockNames", func(ctx context.Context, q store.Queryer) (string, error) {
+			// Pinned at version 3, which writes the kept item, so the last record at or before
+			// the pin is a text and the block is named.
+			names, err := DeletedDocumentBlockNames(ctx, q, seededReader, []DocumentBlockAddress{
+				{Document: deleted.RefKey, Block: seededKept, Pin: 3},
+			})
+			name, named := names[0]
+			if err == nil && (len(names) != 1 || !named || name.DeletedAt == nil || name.DeletedBy == nil) {
+				err = fmt.Errorf("named %+v, want the kept item of the deleted document with its mark", names)
+			}
+			if err != nil {
+				return "", err
+			}
+			// The mark by value: the answer's pointers differ between two reads of one mark.
+			return fmt.Sprintf("deleted at %s by %v", name.DeletedAt.UTC().Format(time.RFC3339Nano), *name.DeletedBy), nil
 		}},
 	}
 }
@@ -243,6 +261,18 @@ func placeSeededItem(t *testing.T, database *store.Store, document refstest.Seed
 	}
 }
 
+// markSeededDeleted marks document deleted, as DELETE /api/v1/artifacts/{id} marks a document
+// (artifact_deletions), so DeletedDocumentBlockNames names its blocks.
+func markSeededDeleted(t *testing.T, database *store.Store, document refstest.SeededDocument) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, document.ID); err != nil {
+		t.Fatalf("mark the seeded document %s deleted: %v", document.RefKey, err)
+	}
+}
+
 // TestEachBlockHistoryStatementReadsThroughItsKeys holds each statement of this package that reads
 // document_block_history to its plan, before the contract migrations and after them: the
 // statement the reader itself sends, with the arguments it bound (explaintest.RecordedTx), under
@@ -274,7 +304,8 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 	seedCurrentBlocks(t, database, documents)
 	placeSeededItem(t, database, documents[0])
-	reads := blockHistoryReads(documents[0])
+	markSeededDeleted(t, database, documents[1])
+	reads := blockHistoryReads(documents[0], documents[1])
 	keys := explaintest.NewIndexKeys(database.Pool)
 	control := explaintest.Statement{SQL: `select count(*) from document_block_history where text like '%écrit%'`}
 	answers := map[string]string{}

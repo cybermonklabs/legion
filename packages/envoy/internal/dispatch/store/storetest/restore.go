@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,18 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PGBinEnv names the directory holding pg_dump and pg_restore when the test host's PATH carries an
-// older major version than the Postgres server.
-const PGBinEnv = "DISPATCH_TEST_PG_BIN"
-
 var pgVersionPattern = regexp.MustCompile(`\(PostgreSQL\)\s+(\d+)`)
 
 // Restore dumps source with pg_dump --format=custom --no-owner --no-privileges and streams it
 // directly into pg_restore --no-owner --no-privileges --exit-on-error on a new empty database,
 // then opens a store on the restored database without migrating it and drops it when t ends.
 //
-// It looks for pg_dump and pg_restore in DISPATCH_TEST_PG_BIN if set, else on PATH, and fails t
-// (never skips) if either client is missing or its major version is below the server's.
+// It takes pg_dump and pg_restore from PATH, where a Bazel test target's postgresql tool puts
+// PostgreSQL 18's first, and fails t (never skips) if either client is missing or its major version
+// is below the server's.
 func Restore(t testing.TB, source *store.Store) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -99,17 +95,9 @@ func Restore(t testing.TB, source *store.Store) *store.Store {
 
 func findPGClient(t testing.TB, name string) string {
 	t.Helper()
-	if dir := os.Getenv(PGBinEnv); dir != "" {
-		candidate := filepath.Join(dir, name)
-		path, err := exec.LookPath(candidate)
-		if err != nil {
-			t.Fatalf("%s is missing in %s=%q (%s): %v", name, PGBinEnv, dir, candidate, err)
-		}
-		return path
-	}
 	path, err := exec.LookPath(name)
 	if err != nil {
-		t.Fatalf("%s not found on PATH (or set %s): %v", name, PGBinEnv, err)
+		t.Fatalf("%s not found on PATH (a Bazel test target names the postgresql tool for it): %v", name, err)
 	}
 	return path
 }
@@ -125,8 +113,8 @@ func requirePGClientVersion(t testing.TB, name, path string, serverMajor int) {
 		t.Fatalf("parse %s version (%s): %v", name, path, err)
 	}
 	if major < serverMajor {
-		t.Fatalf("%s (%s) major version %d is below Postgres server major version %d; set %s to clients matching the server (%s)",
-			name, path, major, serverMajor, PGBinEnv, strings.TrimSpace(string(out)))
+		t.Fatalf("%s (%s) major version %d is below Postgres server major version %d; put clients of the server's major first on PATH (a Bazel test target names the postgresql tool) (%s)",
+			name, path, major, serverMajor, strings.TrimSpace(string(out)))
 	}
 }
 

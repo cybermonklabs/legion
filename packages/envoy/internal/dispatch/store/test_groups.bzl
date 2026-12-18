@@ -15,8 +15,8 @@ GROUPS = [
         "TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow",
         "TestAConcurrentWorkerKeepsAMarkOfItsOwn",
         "TestADeletedProjectTakesItsSessionRowsWithIt",
-        # In group 1: the store leg of ci-job-envoy-go-race.yaml whose targets hold
-        # store_group1_test alone installs the PostgreSQL 18 client this restore test runs.
+        # In group 1: store_group1_test alone carries the postgresql tool, whose PostgreSQL 18
+        # client this restore test runs.
         "TestADumpTakenBetweenC1AndC2RestoresInParallel",
         "TestAFailedBuildEndsThePartAtItsStatement",
         "TestALadderAskWaitsForNoBuildItDoesNotStartFrom",

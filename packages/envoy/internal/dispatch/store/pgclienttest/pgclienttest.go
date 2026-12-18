@@ -1,9 +1,9 @@
 // Package pgclienttest finds native PostgreSQL clients for tests that dump and restore files.
 // It imports no Dispatch package, so the store package's own tests can use it.
 //
-// pg_restore --jobs needs a file it can seek. DISPATCH_TEST_PG_BIN's service-container wrappers
-// see no file of the runner, so file-based restores need native clients. storetest.Restore streams
-// through standard input and output instead, so it may use those wrappers.
+// pg_restore --jobs needs a file it can seek, so a file-based restore runs native clients of the
+// server's major: a Bazel test target's postgresql tool puts PostgreSQL 18's first on PATH.
+// storetest.Restore streams through standard input and output instead.
 package pgclienttest
 
 import (

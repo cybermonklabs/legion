@@ -566,6 +566,10 @@ go_test(
     tags = [
         "resources:memory:2600",
     ],  # keep
+    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH: its restore
+    # tests restore a dump (storetest.Restore), and the runner's own clients are older than the
+    # server.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

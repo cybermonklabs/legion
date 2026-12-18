@@ -5,11 +5,6 @@ the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The section below keeps
 the record of the three legs the job ran.
 
-## Why the API's restore test installs a native PostgreSQL 18 client
-
-`TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` restores a dump file, as the store's parallel restore test does, so it needs the same native client install.
-[ci-job-envoy-go-race.md](ci-job-envoy-go-race.md#native-postgresql-clients-for-file-restores) gives the reason, the installer and the leg condition for both tests.
-
 ## Why the API's tests run in three legs
 
 `internal/dispatch/api` is one package, and it set this lane's time: 1,476.4 s of a 1,578.6 s step.
