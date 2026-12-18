@@ -296,9 +296,9 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 		t.Fatalf("the keyword statement over one kind binds up to $%d, every kind's up to $%d", got, want)
 	}
 	// A read over kinds with no name binds no name arguments (searchBM25NameParams, five of them
-	// after the viewer), so it binds as many fewer than every kind's read, and no more.
+	// after the score arguments), so it binds as many fewer than every kind's read, and no more.
 	wantRead := highestParameter(every.bm25Read)
-	if every.bm25ReadNames && !statements.bm25ReadNames {
+	if every.bm25ReadUses.names && !statements.bm25ReadUses.names {
 		wantRead -= 5
 	}
 	if got := highestParameter(statements.bm25Read); got != wantRead {

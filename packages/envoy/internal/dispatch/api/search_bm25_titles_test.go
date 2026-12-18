@@ -223,7 +223,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadNames)...)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadUses)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}

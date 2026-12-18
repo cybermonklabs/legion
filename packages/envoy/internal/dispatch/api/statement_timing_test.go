@@ -265,7 +265,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	countWorkMem := afterParameters.countScan()
 	names := namesForTest(t, context.Background(), database.Pool, afterParameters, engine)
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, names, present.bm25ReadNames),
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, names, present.bm25ReadUses),
 		Setup: afterParameters.readScan(nil)}
 	count := benchtime.Statement{SQL: present.bm25Count, Args: searchBM25CountArguments(afterParameters, engine),
 		Setup: append([]string{searchBM25ReadPlanReset}, countWorkMem...)}

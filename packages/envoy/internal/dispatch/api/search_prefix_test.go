@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -97,6 +98,89 @@ func withValues(base, more url.Values) url.Values {
 		}
 	}
 	return values
+}
+
+// The keystroke tier's last word matches the start of a word in an item's text, not only in a
+// name: `contr` finds the comment that holds controller and no other word of the query, where no
+// name holds a word that starts with contr. The whole search reads contr whole and finds nothing.
+//
+// Negative control: completions that reach items only through names, or only rank the items the
+// typed words found, find nothing for `contr`; seen failing so.
+func TestTheKeystrokeTierFindsATextThatHoldsACompletionAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXT")
+	holder := createSearchIssue(t, handler, "PFXT", "Ledger notes", "Notes for the ledger.")
+	comment := createThreadComment(t, handler, holder, map[string]any{"body": "The controller restarted."}, "alice")
+	refreshVocabulary(t, ctx, database)
+	for _, keywordsOnly := range []bool{true, false} {
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {"contr"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+		if (searchResultOf(body, "comment", comment.ID) != nil) != keywordsOnly {
+			t.Errorf("keywords_only=%t: q=contr answered %v; want the comment %s holding controller in the keystroke tier alone",
+				keywordsOnly, prefixHits(body), comment.ID)
+		}
+	}
+}
+
+// The keystroke tier completes a last word of three letters or more, and no shorter one: `tu`
+// finds the issue titled Tumbler set, whose name holds a word that starts with it, and not the
+// comment holding tumbleweed, which only a completion reaches; `tum` finds both. A completion of a
+// two-letter word is one of the vocabulary's most common words of all and costs the read most
+// while saying least.
+//
+// Negative control: completing a two-letter last word (searchCompletable of {2,}) answers the
+// tumbleweed comment for `tu`; seen failing so before the bound.
+func TestTheKeystrokeTierCompletesNoLastWordOfFewerThanThreeLetters(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXM")
+	tumbler := createSearchIssue(t, handler, "PFXM", "Tumbler set", "Glasses for the bar.")
+	holder := createSearchIssue(t, handler, "PFXM", "Ledger notes", "Notes for the ledger.")
+	weed := createThreadComment(t, handler, holder, map[string]any{"body": "A tumbleweed rolls by."}, "alice")
+	refreshVocabulary(t, ctx, database)
+	short := prefixSearch(t, handler, "alice", url.Values{"q": {"tu"}, "keywords_only": {"true"}})
+	if searchResultOf(short, "issue", tumbler) == nil || searchResultOf(short, "comment", weed.ID) != nil {
+		t.Errorf("q=tu answered %v; want the issue %s titled Tumbler set and not the comment %s holding tumbleweed",
+			prefixHits(short), tumbler, weed.ID)
+	}
+	long := prefixSearch(t, handler, "alice", url.Values{"q": {"tum"}, "keywords_only": {"true"}})
+	if searchResultOf(long, "issue", tumbler) == nil || searchResultOf(long, "comment", weed.ID) == nil {
+		t.Errorf("q=tum answered %v; want the issue %s titled Tumbler set and the comment %s holding tumbleweed",
+			prefixHits(long), tumbler, weed.ID)
+	}
+}
+
+// The keystroke tier completes its last word with the three words that start with it and that most
+// items hold: of parsnip (three comments), parcel and parade (two each) and parka (one), `par`
+// finds the comments holding the first three and not the one holding parka. The seven comments fit
+// in a completion scan's page of eight.
+//
+// Negative control: eight completions (searchCompletions of 8) answer the parka comment too; seen
+// failing so before the bound.
+func TestTheKeystrokeTierCompletesTheThreeWordsMostItemsHold(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXC")
+	holder := createSearchIssue(t, handler, "PFXC", "Ledger notes", "Notes for the ledger.")
+	held := map[string][]string{}
+	for word, count := range map[string]int{"parsnip": 3, "parcel": 2, "parade": 2, "parka": 1} {
+		for n := range count {
+			comment := createThreadComment(t, handler, holder, map[string]any{"body": fmt.Sprintf("Note %d: a %s.", n, word)}, "alice")
+			held[word] = append(held[word], comment.ID)
+		}
+	}
+	refreshVocabulary(t, ctx, database)
+	body := prefixSearch(t, handler, "alice", url.Values{"q": {"par"}, "kind": {"comment"}, "keywords_only": {"true"}})
+	for word, want := range map[string]bool{"parsnip": true, "parcel": true, "parade": true, "parka": false} {
+		for _, id := range held[word] {
+			if (searchResultOf(body, "comment", id) != nil) != want {
+				t.Errorf("q=par answered %v; want the comment %s holding %s: %t", prefixHits(body), id, word, want)
+			}
+		}
+	}
 }
 
 // A search finds a document by its file name: the query read as a name is written

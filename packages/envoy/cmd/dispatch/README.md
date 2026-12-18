@@ -7065,9 +7065,10 @@ its read and its count test each post's own `deleted_at` by its primary key for 
 
 **The keystroke tier reads the last word as the start of a word.**
 The search bar and the reference picker send the keyword half alone (`keywords_only=true`) while a person types, and the whole search once they pause.
-In that keystroke tier the last word of a question that writes no operator and no file name is read as the start of a word, as Elasticsearch's `match_bool_prefix` reads it, and every other word whole:
-a name matches where its words hold the last word's start, as typed or stemmed (`picker-rou` matches `picker-and-route-design.md` and not `picker-design.md`), and the body list ranks by the question's words, twice, and by the last word's completions once (`comman` ranks an item that holds `command`).
-The completions are the eight words that start with the last word or its stem and that most items hold, summed over the projects the search reads, from `search_term_stats`, the related-item check's word counts, which their refresh brings up to date every ten minutes, so a word no item held at the last refresh completes nothing until the next (`searchNamesSQL`).
+In that keystroke tier the last word of a question that writes no operator and no file name is read as the start of a word, as Elasticsearch's `match_bool_prefix` reads it, and every other word whole.
+A name matches where its words hold the last word's start, as typed or stemmed (`picker-rou` matches `picker-and-route-design.md` and not `picker-design.md`).
+A text matches through the last word's completions, when that word is three letters or more: the three words that start with it or its stem and that most items hold, summed over the projects the search reads, from `search_term_stats`, the related-item check's word counts, which their refresh brings up to date every ten minutes, so a word no item held at the last refresh completes nothing until the next (`searchNamesSQL`).
+The read's scans of the question's own words, its any-word test and the count read those words alone, as the whole search does; each kind's completion scan adds its best 8 items that hold a completion, a page of the picker (`searchBM25CompletionScan`), so `contr` finds a comment that holds `controller`; and every candidate's score reads the question's words twice and the completions once (`searchBM25ScoreWords`), so `unified inb` ranks the comment that holds `unified inbox` above those that hold `unified` alone.
 A completion is written as a word the English stemmer reads back as its lexeme, since the read stems its words again.
 The whole search reads the last word whole and ranks by the question's own words.
 

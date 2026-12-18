@@ -887,7 +887,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadNames)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadUses)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -912,7 +912,7 @@ func namesForTest(t testing.TB, ctx context.Context, querier searchQuerier, para
 	if parameters.names != nil {
 		return *parameters.names
 	}
-	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadNames)
+	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadUses.names)
 	if err != nil {
 		t.Fatalf("read the names of %q: %v", parameters.text, err)
 	}
@@ -1209,7 +1209,7 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 				if read == "" {
 					continue
 				}
-				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, searchNames{ranked: "orrery"}, statements.bm25ReadNames)
+				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, searchNames{score: "orrery"}, statements.bm25ReadUses)
 				if !matches(read, len(arguments)-1) {
 					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
 				}

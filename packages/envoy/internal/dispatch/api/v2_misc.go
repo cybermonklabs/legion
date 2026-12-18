@@ -269,8 +269,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded. It also reads the last word of a q that writes no operator and no file name as the start of a "+
 	"word, as Elasticsearch's match_bool_prefix reads it: a name matches where a word of it starts with that word, "+
-	"and the keyword list ranks by the q's words and by the most frequent words that start with it, so comman "+
-	"finds an item holding command; and a name match matches whatever the item's text holds. Without it a search "+
+	"and a last word of three letters or more matches a text through the three most frequent words that start "+
+	"with it, which also rank the keyword list after the q's own words, so contr finds an item holding "+
+	"controller; and a name match matches whatever the item's text holds. Without it a search "+
 	"reads the last word whole and also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
 	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
