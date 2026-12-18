@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/e2e/stub/recordings.ts b/packages/dispatch/e2e/stub/recordings.ts
+--- a/packages/dispatch/e2e/stub/recordings.ts
++++ b/packages/dispatch/e2e/stub/recordings.ts
+@@ -52,7 +52,7 @@
+ const replayedFrom: Readonly<Record<string, string>> = {
+   "stub-firefox": "stub",
+   "stub-webkit": "stub",
+-  "stub-webkit-iphone": "stub-phone",
++  "stub-webkit-iphone": "stub",
+ };
+ 
+ /** The project whose recordings a stub project replays: its Chromium twin for the projects in

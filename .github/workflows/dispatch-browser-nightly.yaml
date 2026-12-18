@@ -4,7 +4,7 @@ name: Dispatch browser nightly
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
+# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the six stub
 # ones and the two-process job - runs on main's tip through .github/workflows/dispatch-browser.yaml,
 # which holds every step, and this workflow is that file's one caller. ci.yaml runs the browser
 # suite's tests as Bazel targets in its test-browser legs, wherever a change reaches them
@@ -178,7 +178,8 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
-      # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
+      # Chromium alone: every project it records launches it (`stub-phone` is an iPhone 13 on
+      # Chromium); `stub-webkit`, `stub-webkit-iphone` and `stub-firefox` replay those recordings.
       - name: Install Playwright Chromium
         timeout-minutes: 4
         run: bunx playwright install chromium

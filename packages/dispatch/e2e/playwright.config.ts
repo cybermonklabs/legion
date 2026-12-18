@@ -41,6 +41,31 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
+// The rows WebKit on an iPhone 13 runs, each by its title, because an extra tag in an OR array
+// would widen the set: `webkit-iphone` over its files and `stub-webkit-iphone` over the stubbed
+// layer's, one list so that a row moved between the two keeps its engine (e2e/README.md, "The
+// Playwright configuration").
+const webkitPhoneRows = [
+  /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
+  webkitPhoneDeliveryRow,
+  /on a phone the Inbox lists its first row/,
+  /on a phone an opened item's card body starts/,
+  /on a phone with the keyboard up an opened item/,
+  /on a phone the navigation is one tap away while the Inbox loads/,
+  /on a phone a narrowed Inbox shows its filter chips/,
+  /on a phone emptying a search the address brought/,
+  /on a phone an opened item's strip comes first in the focus order/,
+  /on a phone f opens the search and h opens More/,
+  /on a phone a question withdrawn while the reader answers it/,
+  /on a phone the search bar's key over an open More/,
+  /on a phone Escape in Request changes opened from More/,
+  /on a phone the approval chip and Request changes, pressed in More/,
+  /a refused snooze wraps beside its own control and never widens the page:/,
+  /on a phone the reading view answers a decision block/,
+  /on a phone Skip to the answer slides the strip away/,
+  /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
+  /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
+];
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
 // The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
@@ -227,34 +252,15 @@ const parallelProjects = [
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
-  // WebKit iPhone 13 picks its iOS Safari phone rows by file and title `grep` because an
-  // extra tag in an OR array would widen the set (e2e/README.md, "The Playwright configuration").
+  // WebKit iPhone 13 picks its iOS Safari phone rows by file and by `webkitPhoneRows`
+  // (e2e/README.md, "The Playwright configuration").
   {
     name: "webkit-iphone",
     testMatch: [
       /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
-    grep: [
-      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
-      webkitPhoneDeliveryRow,
-      /on a phone the Inbox lists its first row/,
-      /on a phone an opened item's card body starts/,
-      /on a phone with the keyboard up an opened item/,
-      /on a phone the navigation is one tap away while the Inbox loads/,
-      /on a phone a narrowed Inbox shows its filter chips/,
-      /on a phone emptying a search the address brought/,
-      /on a phone an opened item's strip comes first in the focus order/,
-      /on a phone f opens the search and h opens More/,
-      /on a phone a question withdrawn while the reader answers it/,
-      /on a phone the search bar's key over an open More/,
-      /on a phone Escape in Request changes opened from More/,
-      /on a phone the approval chip and Request changes, pressed in More/,
-      /a refused snooze wraps beside its own control and never widens the page:/,
-      /on a phone the reading view answers a decision block/,
-      /on a phone Skip to the answer slides the strip away/,
-      /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
-    ],
+    grep: webkitPhoneRows,
     use: { ...devices["iPhone 13"] },
   },
   // Desktop Firefox runs only `@firefox` rows for Firefox behaviours and shares `chromium`'s
@@ -468,6 +474,44 @@ const stubProjects = [
       baseURL: stub.recording ? baseUrl : stubOrigin(),
     },
     workers: 1,
+  },
+  // `stub`, `stub-phone` and `stub` again in the engines that are not Chromium, each with the
+  // `grep` of its real-stack twin (`webkit`, `webkit-iphone`, `firefox`), so a row that moves to
+  // the stubbed layer keeps every engine it ran in. Each replays the recordings of its Chromium
+  // twin and records none (`recordingProject`, e2e/stub/recordings.ts; e2e/README.md, "The
+  // Playwright configuration").
+  {
+    name: "stub-webkit",
+    retries: 0,
+    testMatch: stubSpecs,
+    testIgnore: [layoutRuleSpecs],
+    grep: webkitTagged,
+    use: {
+      ...devices["Desktop Safari"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+  },
+  {
+    name: "stub-webkit-iphone",
+    retries: 0,
+    testMatch: stubSpecs,
+    testIgnore: [],
+    grep: webkitPhoneRows,
+    use: {
+      ...devices["iPhone 13"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+  },
+  {
+    name: "stub-firefox",
+    retries: 0,
+    testMatch: stubSpecs,
+    testIgnore: [layoutRuleSpecs],
+    grep: firefoxTagged,
+    use: {
+      ...devices["Desktop Firefox"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
   },
 ] satisfies Project[];
 

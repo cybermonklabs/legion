@@ -7,10 +7,11 @@
  *  sign-in and no database reset in the run at all.
  *
  *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
- *  stubbed projects `stub` and `stub-phone` and is in the `testIgnore` of every project but
- *  the three stubbed ones (e2e/playwright.config.ts). The third, `stub-layout`, takes one such
- *  file, `layout-rule.stub.e2e.ts`, as its `testMatch`, and `stub` ignores that file. Each such
- *  file declares its own `test` with `stubbed(seed)`:
+ *  stubbed projects `stub` and `stub-phone`, of their twins in WebKit and Firefox
+ *  (`stub-webkit`, `stub-webkit-iphone`, `stub-firefox`), and is in the `testIgnore` of every
+ *  project but the stubbed ones (e2e/playwright.config.ts). `stub-layout` takes one such file,
+ *  `layout-rule.stub.e2e.ts`, as its `testMatch`, and `stub` ignores that file. Each such file
+ *  declares its own `test` with `stubbed(seed)`:
  *
  *      const test = stubbed(async () => {
  *        await createProject({ key: "CORE", name: "Core" });
@@ -52,7 +53,7 @@ import {
   retargeted,
   written,
 } from "./recording";
-import { recordingPath } from "./recordings";
+import { recordingPath, recordingProject } from "./recordings";
 import { stubRecording } from "./selection";
 
 /** Everything a recording answers and nothing else. The document and its assets are the static
@@ -213,6 +214,15 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         return;
       }
 
+      // A twin in another engine replays its Chromium twin's recording (`recordingProject`), so
+      // a recording of its own would land on that file, written by two workers at once.
+      const recorder = recordingProject(test.project.name);
+      if (recorder !== test.project.name) {
+        throw new Error(
+          `${test.project.name} replays the recordings of ${recorder} and records none: record ` +
+            `this row with --project=${recorder}, which \`bun run e2e:stub:record\` names.`
+        );
+      }
       // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
       // has no server, no database and no fakes, and `e2e/reset.ts` would spawn `psql` against a
       // database that does not exist.

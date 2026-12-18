@@ -45,10 +45,10 @@ describe("which runs hold a stubbed row", () => {
 describe("which runs are the stubbed layer alone", () => {
   test("a run of the stub projects and nothing else, which starts no stack", () => {
     expect(selectionOf(["--project=stub", "--project=stub-phone"]).onlyStub).toBe(true);
-    // `bun run e2e:stub`'s own line, which names the three.
-    expect(
-      selectionOf(["--project=stub", "--project=stub-phone", "--project=stub-layout"]).onlyStub
-    ).toBe(true);
+    // `bun run e2e:stub`'s own line, which names every stub project.
+    expect(selectionOf(stubProjectNames.map((project) => `--project=${project}`)).onlyStub).toBe(
+      true
+    );
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
   });
