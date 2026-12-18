@@ -62,7 +62,7 @@ type epochRouteRig struct {
 
 func newEpochRouteRig(t *testing.T) *epochRouteRig {
 	t.Helper()
-	registry, sessions := setupSessionsTest(t, nil, nil)
+	registry, sessions := setupEpochSessions(t)
 	client := setupPublishTestClient(t)
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	routes := http.NewServeMux()
