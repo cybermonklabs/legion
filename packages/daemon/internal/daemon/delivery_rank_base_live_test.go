@@ -124,6 +124,22 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// boardOverBase is this build's Dispatch on a database built in production's order: the archived
+// Dispatch migrates it from empty and stops, then this build's migrates it forward. An archived
+// release refuses a database this build created from empty once a migration it holds was edited
+// after it (packages/envoy/cmd/dispatch/README.md, "The limit"), while it boots on one it created.
+func (p *deliveryRankProof) boardOverBase() *rankBoardRig {
+	base := startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	})
+	if !base.stop() {
+		p.t.Fatal("the archived Dispatch that migrated the step's database did not stop")
+	}
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, natsURL: p.broker, log: p.dispatchLog, database: base.database,
+	}))
+}
+
 // startBase runs the archived executable on an empty database of r's own, which its boot migrates
 // to its release's schema, as a daemon of that release does. The clone the project began with holds
 // this build's schema, which the archived statements need not read: every daemon of one database
