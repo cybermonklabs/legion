@@ -493,7 +493,8 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 }
 
 // add keeps each cumulative merge group at its earliest queue read. Each commit holds the
-// entries of its own group and every group ahead of it in that read.
+// entries of its own group and every entry ahead of them in that read's queue order
+// (mergebot.CumulativeMembers).
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
 		cumulative := mergebot.CumulativeMembers(read.Groups)

@@ -278,26 +278,25 @@ type snapshotSuffixStay struct {
 
 // Resolve every possible suffix stay once for this complete snapshot. The indexed
 // candidate query applies this evidence before ordering and limiting the result.
+// The snapshot's entries are walked in queue order (mergebot.QueueOrder), and each
+// stay's Position is its entry's place in that order, counted from 1.
 func (s *Store) snapshotSuffixStays(ctx context.Context, repo string, members []mergebot.Member, snapshot mergebot.QueueRead) ([]snapshotSuffixStay, error) {
+	entries, _ := mergebot.QueueOrder(snapshot.Groups)
+	if len(entries) < len(members) {
+		return nil, nil
+	}
 	var suffixes []snapshotSuffixStay
-	position := 0
-	for _, group := range snapshot.Groups {
-		for _, entry := range group.Entries {
-			if entry.Number <= 0 || entry.Head == "" {
+	for position, entry := range entries {
+		if entry.Number <= 0 || entry.Head == "" {
+			return nil, nil
+		}
+		if position < len(members) {
+			if entry.Number != members[position].Number || entry.Head != members[position].Head {
 				return nil, nil
 			}
-			if position < len(members) {
-				if entry.Number != members[position].Number || entry.Head != members[position].Head {
-					return nil, nil
-				}
-			} else {
-				suffixes = append(suffixes, snapshotSuffixStay{Number: entry.Number, Head: entry.Head, Position: position + 1})
-			}
-			position++
+		} else {
+			suffixes = append(suffixes, snapshotSuffixStay{Number: entry.Number, Head: entry.Head, Position: position + 1})
 		}
-	}
-	if position < len(members) {
-		return nil, nil
 	}
 	known := suffixes[:0]
 	for _, suffix := range suffixes {

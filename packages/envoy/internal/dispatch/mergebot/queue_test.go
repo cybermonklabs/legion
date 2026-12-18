@@ -36,3 +36,42 @@ func TestCumulativeMembersPreservesQueueOrderAndPrefixAppendIsolation(t *testing
 		t.Fatalf("empty queue has cumulative members %+v", got)
 	}
 }
+
+// A queue read keeps every entry with no merge group in one group where the first of them stands
+// (delivery's recordQueueRead), so the queue [U0, A in merge group g, C] is stored as the groups
+// [U0, C] and [A]: C stands behind g, and g's members are U0 and A.
+func TestCumulativeMembersFollowsTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t *testing.T) {
+	t.Parallel()
+	u0 := mergebot.QueueEntry{Number: 10, Head: "h10", Position: 1}
+	a := mergebot.QueueEntry{Number: 11, Head: "h11", Position: 2}
+	c := mergebot.QueueEntry{Number: 12, Head: "h12", Position: 3}
+	groups := []mergebot.QueueGroup{
+		{Entries: []mergebot.QueueEntry{u0, c}},
+		{GroupSHA: "g", Entries: []mergebot.QueueEntry{a}},
+	}
+	if got, want := mergebot.CumulativeMembers(groups)[1], []mergebot.QueueEntry{u0, a}; !slices.Equal(got, want) {
+		t.Fatalf("merge group g's cumulative members = %+v, want %+v: #12 stands behind g", got, want)
+	}
+	entries, ends := mergebot.QueueOrder(groups)
+	if want := []mergebot.QueueEntry{u0, a, c}; !slices.Equal(entries, want) || !slices.Equal(ends, []int{3, 2}) {
+		t.Fatalf("queue order = %+v ends %v, want %+v ends [3 2]", entries, ends, want)
+	}
+}
+
+// Entries with the same place keep the order of groups and entries, as a queue read whose
+// entries carry no place reads.
+func TestQueueOrderKeepsTheGroupsOrderForTheSamePlace(t *testing.T) {
+	t.Parallel()
+	one := mergebot.QueueEntry{Number: 1, Head: "h1"}
+	two := mergebot.QueueEntry{Number: 2, Head: "h2"}
+	three := mergebot.QueueEntry{Number: 3, Head: "h3"}
+	groups := []mergebot.QueueGroup{
+		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{one, two}},
+		{GroupSHA: "empty"},
+		{GroupSHA: "g3", Entries: []mergebot.QueueEntry{three}},
+	}
+	entries, ends := mergebot.QueueOrder(groups)
+	if want := []mergebot.QueueEntry{one, two, three}; !slices.Equal(entries, want) || !slices.Equal(ends, []int{2, 2, 3}) {
+		t.Fatalf("queue order = %+v ends %v, want %+v ends [2 2 3]", entries, ends, want)
+	}
+}

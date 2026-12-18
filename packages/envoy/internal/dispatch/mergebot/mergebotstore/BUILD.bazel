@@ -70,6 +70,7 @@ go_test(
         "staging_told_index_test.go",
         "staging_told_markers_test.go",
         "store_test.go",
+        "suffix_stays_test.go",
         "tested_bases_test.go",
         "tree_claims_test.go",
         "unknown_stagings_test.go",
