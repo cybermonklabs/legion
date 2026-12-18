@@ -2360,7 +2360,6 @@ type docSocketAnswer struct {
 	scopeErr              error
 }
 
-// String is the answer in one line, for the log and the table.
 func (a docSocketAnswer) String() string {
 	line := fmt.Sprintf("%d %s, X-Dispatch-Process %q", a.status, http.StatusText(a.status), a.process)
 	switch {
@@ -2410,11 +2409,11 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 }
 
 // TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
-// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room>
-// admits a broker-issued token with its DPoP proof, opens it read-only, since a token's connection
-// writes nothing and a program writes a document through POST /api/v1/artifacts/{id}/edits, and
-// refuses every other credential before the upgrade, as JSON naming its process. Each token's
-// upgrade carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
+// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room> admits a broker-issued token
+// with its DPoP proof, opens it read-only, since a token's connection writes nothing and a program
+// writes a document through POST /api/v1/artifacts/{id}/edits, and refuses the shared bearer and a
+// request with no credential before the upgrade, as JSON naming its process. Each token's upgrade
+// carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
 // Authorization and DPoP headers of its token transport (presentedBy), so each proof is fresh and
 // names the upgrade's own method and URL. The room is socket-notes.md, a document the rig's setup
 // adds to the daemon's issue of P. The upgrade's schema_version and the token message both carry

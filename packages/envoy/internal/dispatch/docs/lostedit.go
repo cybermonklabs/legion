@@ -53,7 +53,6 @@ type lossCheck struct {
 	inserted pmdoc.AuthoredText
 	// suggestion names the suggestion, by its mark id, when the write is an accept or a reject of
 	// it rather than a batch of operations, which has one implicit operation and reports no index.
-	// rejected says the write is the reject.
 	suggestion string
 	rejected   bool
 }

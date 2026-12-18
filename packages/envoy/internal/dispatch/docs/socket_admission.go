@@ -236,10 +236,9 @@ func socketRoom(r *http.Request) string {
 // whole life, its token message included: a program writes a document through the edits API
 // (POST /api/v1/artifacts/{id}/edits), the one write path that holds every document rule.
 type SocketCaller struct {
-	// Actor is who the connection is: the room registers the connection as it and credits it with
-	// the edits made while it is connected. A person's sign-in is the person (kind "user",
-	// Proven); a broker-issued token is the session it names, with the owner, Proven and Act an
-	// API write with the same token records.
+	// Actor is who the connection is: the room registers the connection as it. A person's sign-in
+	// is the person (kind "user", Proven); a broker-issued token is the session it names, with the
+	// owner, Proven and Act an API write with the same token records.
 	Actor model.Actor
 }
 
@@ -677,6 +676,9 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
 		return websocket.ConnectionConfig{}, false
 	}
+	query := r.URL.Query()
+	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
+	page := schemaPageOf(query)
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -684,10 +686,9 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	}
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
-	query := r.URL.Query()
 	admission := connection.admission
-	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
-	admission.page = schemaPageOf(query)
+	admission.key = key
+	admission.page = page
 	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
