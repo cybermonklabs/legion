@@ -458,7 +458,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -902,7 +902,8 @@ jobs:
       - name: Hand the live tests the docker provider plugin
         if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
-      # The deploy tests' URL cases run under en_US.UTF-8.
+      # The deploy tests' URL cases run under en_US.UTF-8, and the launcher's tests of legion-testpg
+      # (TestPGDisk) make its cluster in that locale (packages/daemon/docker/legion-testpg).
       - name: Generate en_US.UTF-8 where the runner lacks it
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8

@@ -102,6 +102,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-freeze-test",
+		reason: "Drives real-server HNSW freeze scenarios, seed measurements and wrong-build controls.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/dispatch/store/cmd/connections",
 		reason: "Prints the Postgres connection counts the Dispatch e2e harness and the skill-scenario rig size their servers by.",
 	},
