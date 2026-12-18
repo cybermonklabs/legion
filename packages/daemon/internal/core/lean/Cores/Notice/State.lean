@@ -247,6 +247,13 @@ inductive Effect where
   by its publish's time plus `keep` plus `lag`. LEGION chose the deployed lag at 2026-12-18 08:25Z:
   one hour, that warning's age; the sweep's WARN at that age is the production signal that a copy
   outlived the bound.
+- `grain`: the unit of the keep Envoy takes. Envoy takes `keep_for` only in whole minutes, from one
+  minute up (`ParseKeepFor`, `packages/envoy/internal/bus/kept_expiry.go:69-81` on `origin/main`
+  `6ad3bb3e`, which holds #10289), and keys its kept lanes by those minutes
+  (`keptRoleForSubject`, `stream.go:566-570`). So each keep a publish asks for is the keep left
+  floored to the grain (`Limits.floor`), and a publish goes only while at least one grain is left
+  (NoticeCore's port of LEGION's keep-left rule in Envoy's units, 2026-12-18). One minute
+  deployed; 1 ms in the tables, where flooring changes nothing.
 
 At either target the core's bound is `keep + lag`: it sends a notice on from its target on Envoy's
 dead letter of that target's copy (LEGION, 2026-12-18 04:39Z for the recipient, 08:25Z for the
@@ -254,11 +261,21 @@ controller), and at `keep + lag` only where no dead letter came. -/
 structure Limits where
   keep : Time
   lag : Time
+  grain : Time
   deriving DecidableEq, Repr
 
-/-- Envoy's one-hour keep, and the hour `keptCopySweepWarnAge` names (`role_keep_sweep.go:38-46`),
-the deployed lag LEGION chose. -/
-def Limits.default : Limits := ⟨3_600_000, 3_600_000⟩
+/-- Envoy's one-hour keep, the hour `keptCopySweepWarnAge` names (`role_keep_sweep.go:38-46`), the
+deployed lag LEGION chose, and Envoy's one-minute grain. -/
+def Limits.default : Limits := ⟨3_600_000, 3_600_000, 60_000⟩
+
+/-- `t` floored to a whole number of grains (`t` itself where the grain is 1; 0 where it is 0). -/
+def Limits.floor (l : Limits) (t : Time) : Time := t / l.grain * l.grain
+
+/-- Limits whose keep Envoy can take: a grain above 0, and a keep of at least one grain and a whole
+number of grains (Envoy's one hour is sixty minutes). -/
+def Limits.Grained (l : Limits) : Prop := 0 < l.grain ∧ l.grain ≤ l.keep ∧ l.keep % l.grain = 0
+
+instance (l : Limits) : Decidable l.Grained := by unfold Limits.Grained; infer_instance
 
 /-- The core's bound at target `t`: Envoy's keep plus its longest expiry lag, where the core waits
 for Envoy's dead letter of `t`'s copy. It is the same at both targets; it names the target so that a

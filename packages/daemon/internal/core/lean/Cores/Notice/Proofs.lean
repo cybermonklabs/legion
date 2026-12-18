@@ -21,7 +21,7 @@ checks.
   (`ExpiryProofs`).
 - `no_escalation_after_take`: per step and over every run (`ExpiryProofs`).
 - `no_move_while_awaiting`: per step (`AwaitProofs`).
-- `kept_within_bound`: per step and over every run (`KeptProofs`).
+- `kept_within_bound` and `keep_in_grains`: per step and over every run (`KeptProofs`).
 
 `RecipientNotAfterController`, the exactly-one pair with no exception, does not hold of this step:
 `Cores.Notice.ExactlyOne.at_once_two_clock` gives the run where R14's at-once move of a published
@@ -74,6 +74,8 @@ theorem no_move_while_awaiting : NoMoveWhileAwaiting step := noMoveWhileAwaiting
 
 theorem kept_within_bound : KeptWithinBound step := keptWithinBound
 
+theorem keep_in_grains : KeepInGrains step := keepInGrains
+
 /--
 info: 'Notice.notice_reaches_someone' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -122,5 +124,9 @@ info: 'Notice.no_move_while_awaiting' depends on axioms: [propext, Classical.cho
 info: 'Notice.kept_within_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms kept_within_bound
+/--
+info: 'Notice.keep_in_grains' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms keep_in_grains
 
 end Notice

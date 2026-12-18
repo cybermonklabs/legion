@@ -38,6 +38,10 @@ row of the Go core's table, checked by `decide` over the copy, under the keep of
   the notice, so the controller's bound writes no outage.
 - `dead_letter_while_awaiting`: a dead letter that comes while the notice's publish has no answer
   changes nothing; the bound moves it once the answer comes.
+- `grain_boundary`: under the deployed limits (keep one hour, lag one hour, grain one minute), a
+  republish asks for the keep left floored to the minute; with exactly one minute left it publishes
+  and asks for one minute; with a millisecond less it publishes nothing, and the notice waits for
+  its dead letter or its bound.
 -/
 
 namespace Notice.ExpiryRows
@@ -272,5 +276,38 @@ theorem dead_letter_while_awaiting :
 info: 'Notice.ExpiryRows.dead_letter_while_awaiting' does not depend on any axioms
 -/
 #guard_msgs in #print axioms dead_letter_while_awaiting
+
+/-- The effects of the last event of `es` under the deployed limits (`Limits.default`: keep and lag
+one hour, grain one minute). -/
+def lastEffectsD (es : List Event) : List Effect :=
+  match es.reverse with
+  | [] => []
+  | e :: rest => (step Limits.default (runOf step Limits.default State.init rest.reverse) e).2
+
+/-- The boundary of the grain, under the deployed limits. The raise at 0 asks for the whole hour.
+After a failed answer at 1 s, the keep left, 59 min 59 s, is floored to 59 min. At 59 min, with
+exactly one minute left, the republish asks for one minute. At one millisecond later, with a
+millisecond under one minute left, it publishes nothing: the notice waits at role 1, and Envoy's
+dead letter at 61 min, or the bound at two hours, sends it to the controller, asking for the whole
+hour there. -/
+theorem grain_boundary :
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1 3_600_000] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1_000] =
+      [.deliver 1 1 2 3_540_000] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 3_540_000] =
+      [.deliver 1 1 2 60_000] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 3_540_001] = [] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 3_540_001,
+      .expired 1 r1 3_660_000] = [.escalate 1 2 3_600_000] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 3_540_001,
+      .tick 7_199_999] = [] ∧
+    lastEffectsD [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 3_540_001,
+      .tick 7_200_000] = [.escalate 1 2 3_600_000] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.grain_boundary' does not depend on any axioms
+-/
+#guard_msgs in #print axioms grain_boundary
 
 end Notice.ExpiryRows

@@ -50,6 +50,7 @@ import Cores.Notice.Faults.T1TakeIgnored
 import Cores.Notice.Faults.A1MoveWhileAwaiting
 import Cores.Notice.Faults.H1HolderReached
 import Cores.Notice.Faults.K1FullKeepRepublish
+import Cores.Notice.Faults.G1SubGrainKeep
 import Cores.Notice.Wire
 import Cores.Notice.Link
 
@@ -77,11 +78,12 @@ nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3
 `notices-read.md`), one design LEGION decided against, the obligation table's notice row
 (`ObligationControllerPoint`), two readings the spec forbids, so that every statement is seen to
 fail on some step (`StartIneligible` for `no_start_for_ineligible`, `RaiseTwice` for `ids_unique`),
-and eight against the rules of 2026-12-18: the core's own clock at the keep (`E1KeepClock`), a
+and nine against the rules of 2026-12-18: the core's own clock at the keep (`E1KeepClock`), a
 bound short of the keep plus Envoy's expiry lag (`E2ShortBound`), a dead letter escalated twice
 (`E3ExpiredTwice`), the controller stage on the core's own clock (`E4ControllerKeepClock`), a take
 of a kept copy the core is not told of (`T1TakeIgnored`), a move while a publish awaits its answer
-(`A1MoveWhileAwaiting`), a publish answered 200 `holder` read as taken (`H1HolderReached`) and a
+(`A1MoveWhileAwaiting`), a publish answered 200 `holder` read as taken (`H1HolderReached`), a
 republish that asks Envoy for the whole keep again (`K1FullKeepRepublish`, #10368's
-`core-bound-from-sent`). It imports nothing of the other cores' copies.
+`core-bound-from-sent`) and a publish that asks for a keep Envoy cannot take, under one grain or a
+part of one (`G1SubGrainKeep`). It imports nothing of the other cores' copies.
 -/

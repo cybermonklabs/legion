@@ -228,11 +228,12 @@ instance : Wire Effect where
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
 instance : Wire Limits where
-  put x rest := Wire.put x.keep <| Wire.put x.lag rest
+  put x rest := Wire.put x.keep <| Wire.put x.lag <| Wire.put x.grain rest
   get bs := do
     let (keep, bs) ← Wire.get bs
     let (lag, bs) ← Wire.get bs
-    pure (⟨keep, lag⟩, bs)
+    let (grain, bs) ← Wire.get bs
+    pure (⟨keep, lag, grain⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- What the notice core's link holds between events: the limits and the state. -/
@@ -304,7 +305,7 @@ instance : Mark Effect where
     | .outage n => .outage (Mark.mark (p + 1) n)
 
 instance : Mark Limits where
-  mark p x := ⟨Mark.mark (p + 1) x.keep, Mark.mark (p + 2) x.lag⟩
+  mark p x := ⟨Mark.mark (p + 1) x.keep, Mark.mark (p + 2) x.lag, Mark.mark (p + 3) x.grain⟩
 
 /-! ## Each instance's law, by name -/
 
