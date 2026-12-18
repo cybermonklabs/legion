@@ -664,16 +664,13 @@ grep -A4 -F -- "- cnone (before_merge). " "$work/out" |
   fail result "a check with no result says so" "$(<"$work/out")"
 pass result "a check nobody has run says no result is recorded for it"
 
-# A pass names its negative control, or Dispatch refuses it 400 NEGATIVE_CONTROL_REQUIRED before it
-# reads the check, the commit or the issue, so each pass body below names one and reaches the
-# refusal it is sent for.
 refused_result result "a check id no Verification document in reach holds" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "no-such-check", role: "tester", verdict: "pass", commit: $c, negative_control: "Deleted the check and the flag came back."}')" \
+    '{actor: {kind: "session", id: $s}, check: "no-such-check", role: "tester", verdict: "pass", commit: $c}')" \
   UNKNOWN_CHECK 400
 refused_result result "a pass counting a skipped case" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, skipped: 1, negative_control: "Deleted the check and the flag came back."}')" \
+    '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, skipped: 1}')" \
   RESULT_CONTRADICTS 400
 
 # --- closed: the after-merge result a closed issue takes -----------------------------------------
@@ -682,10 +679,11 @@ hold_roles closed "$child" "tester=$session"
 close_issue closed "$child"
 record closed "record a pass for the after-merge check on the closed $child" "$child" \
   --check cafter --verdict pass --commit "$commit_two" --surface api \
-  --run "curl the production route" --observed "the production route answered"
+  --run "curl the production route" --observed "the production route answered" \
+  --negative-control "Stopped the production route and the check failed."
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
-    '{actor: {kind: "session", id: $s}, check: "cbefore", role: "tester", verdict: "pass", commit: $c, negative_control: "Broke the check and the run failed."}')" \
+    '{actor: {kind: "session", id: $s}, check: "cbefore", role: "tester", verdict: "pass", commit: $c}')" \
   ISSUE_CLOSED 409
 
 printf 'A note the closed issue must refuse.\n' >"$work/note.md"
@@ -888,7 +886,7 @@ else
 
   refused_result reading "a result at a commit $driven_repo does not hold" "$root" \
     "$(jq -cn --arg s "$session" --arg c "$commit_unknown" \
-      '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, negative_control: "Deleted the check and the flag came back."}')" \
+      '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c}')" \
     RESULT_COMMIT_UNKNOWN 400
 fi
 

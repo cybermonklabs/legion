@@ -242,8 +242,8 @@ A result at another commit of the linked repository names that repository.
   });
   // Neither commit is the issue's own repository's, so each is taken as the linked repository's,
   // whose open pull request the issue links, and the first record's read-through teaches the
-  // server that pull request's head. Each check is before_merge, so each pass states its
-  // negative control (400 NEGATIVE_CONTROL_REQUIRED without one).
+  // server that pull request's head. Each pass states its negative control (400
+  // NEGATIVE_CONTROL_REQUIRED without one).
   await recordCheckResult(
     issue.key,
     {

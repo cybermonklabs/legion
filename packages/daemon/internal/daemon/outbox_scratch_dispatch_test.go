@@ -437,9 +437,8 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 		}
 	}
 	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
-	// naming no role and stating a negative control, since Dispatch refuses a pass of a before_merge
-	// check, as k1 is, that states none. It answers the role Dispatch stored and the pull-request
-	// body line.
+	// naming no role and stating a negative control, since Dispatch refuses a pass that states
+	// none. It answers the role Dispatch stored and the pull-request body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{

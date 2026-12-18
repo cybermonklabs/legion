@@ -354,13 +354,16 @@ async function awaitPassReason(key: string, blockID: string, want: string): Prom
   return seen;
 }
 
+/** The negative control each pass this run records names: Dispatch refuses a pass that names none
+ *  (400 NEGATIVE_CONTROL_REQUIRED). */
+const negativeControl = "Broke what the check proves and the run failed.";
+
 /** Records one result through `POST /api/v1/issues/{key}/results`, and answers what Dispatch
- *  says about it: the stored row and the line the pull-request body carries. It states a negative
- *  control, since Dispatch refuses a pass of a before_merge check that states none
- *  (400 NEGATIVE_CONTROL_REQUIRED); a case that sends its own replaces it. */
+ *  says about it: the stored row and the line the pull-request body carries. It states
+ *  negativeControl; a case that sends its own replaces it. */
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
-    negative_control: "Broke what the check proves and the run failed.",
+    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
     ...input,
@@ -836,7 +839,6 @@ await runCase("the-results-route-is-served", async () => {
   const { answer } = await refusal("POST", issuePath(probeIssue, "/results"), {
     check: "no-such-check",
     commit: commits.a2,
-    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
   });
@@ -1093,7 +1095,6 @@ The pre-merge check runs before it.
   const { answer: beforeMerge } = await refusal("POST", issuePath(a5Issue, "/results"), {
     check: "before",
     commit: commits.closed,
-    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
   });
@@ -1162,7 +1163,6 @@ A result is recorded only at a commit the repository holds.
   const refused = await refusal("POST", issuePath(unheldIssue, "/results"), {
     check: "unheld",
     commit: commits.unheld,
-    negative_control: negativeControl,
     observed: "the run passed at a commit nobody pushed",
     role: "tester",
     run: "bash scripts/e2e/verification-results.sh",
@@ -1762,6 +1762,8 @@ await runCase("live-subject", async () => {
     "bash scripts/e2e/verification-results.sh",
     "--observed",
     "The first deployed build answered.",
+    "--negative-control",
+    negativeControl,
   ];
   const recorded = await runDispatch(recordArgv);
   if (recorded.code !== 0) return stepFailed(4, recordArgv, recorded, 0);
@@ -3386,8 +3388,7 @@ await runCase("values-kept", async () => {
   try {
     const dashFile = join(scratch, "dash");
     writeFileSync(dashFile, "-");
-    // Steps 1 to 3, each with what its result must hold. A field a step does not send is empty, and
-    // each step sends a negative control, which Dispatch refuses a pass without.
+    // Steps 1 to 3, each with what its result must hold. A field a step does not send is empty.
     const steps = [
       {
         argv: [

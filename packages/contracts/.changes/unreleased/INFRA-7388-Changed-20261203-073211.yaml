@@ -1,13 +1,13 @@
 kind: Changed
 body: |-
-  `schemas/dispatch-openapi-v2.json` lists the code `NEGATIVE_CONTROL_REQUIRED` at 400 among the
-  codes it can answer and among the refusals of `POST /api/v2/issues/{key}/results` and of its
-  dry run, and the descriptions of those two operations and of `POST /api/v1/issues/{key}/results`
-  and its dry run in `schemas/dispatch-openapi.json` say that a `pass` whose `negative_control` is
-  empty or holds only spaces is refused with it, before the check is resolved, while a `fail`
-  with none is recorded. No field is added, removed or retyped. Each recorded pass of the
-  captured results answers in `fixtures/dispatch-results` names a negative control, as a pass
-  recorded through this release does.
+  The descriptions of `POST /api/v1/issues/{key}/results` and its dry run in
+  `schemas/dispatch-openapi/paths/`, and of `POST /api/v2/issues/{key}/results` and its dry run in
+  `schemas/dispatch-openapi-v2/paths/`, say that a `pass` of a check of any `when` whose
+  `negative_control` is absent, empty or holds only spaces is refused with
+  `400 NEGATIVE_CONTROL_REQUIRED`, after `400 UNKNOWN_CHECK` and `409 ISSUE_CLOSED`, and that a
+  `fail` may leave it empty. The description of the `dispatch_result` tool and of its
+  `negative_control` argument in `src/dispatch-tools.ts` say the same. No field, code or refusal is
+  added, removed or retyped.
 time: 2026-12-03T07:32:11Z
 custom:
     Issue: INFRA-7388

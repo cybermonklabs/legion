@@ -762,8 +762,8 @@ export async function seedLinkedChecks(): Promise<LinkedChecksSeed> {
     }
     await pause(100);
   }
-  // A pass of a before_merge check states the negative control that would have caught its
-  // failure, which the record route requires of it (400 NEGATIVE_CONTROL_REQUIRED).
+  // A pass states the negative control that would have caught its failure, which the record
+  // route requires of every pass (400 NEGATIVE_CONTROL_REQUIRED).
   await recordCheckResult(
     key,
     {

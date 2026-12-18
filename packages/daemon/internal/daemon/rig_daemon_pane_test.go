@@ -883,9 +883,9 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 // results again and requires each named pass to stand at head. It judges every named pass before
 // it records any: a check the document lacks, one that is not a manual before_merge check, and one
 // whose block states no negative_control are refused, naming the check and the issue, and nothing
-// is recorded for the world. Dispatch refuses a pass of a before_merge check that states no
-// negative control (400 NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case
-// under today's Dispatch rules. Checks not named in passes are left untouched.
+// is recorded for the world. Dispatch refuses a pass that states no negative control (400
+// NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case under today's Dispatch
+// rules. Checks not named in passes are left untouched.
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(passes) == 0 {
 		return nil
@@ -1193,8 +1193,8 @@ func TestRigDaemonLiveNeedsARequest(t *testing.T) {
 
 // rigResultsStandIn is the run's Dispatch as the passes of a world read it: the results of one
 // issue's checks, and the results route, which keeps each result it is sent on its check. As
-// Dispatch does, the route refuses a pass of a before_merge check whose negative_control is blank
-// with 400 NEGATIVE_CONTROL_REQUIRED, and keeps nothing of it.
+// Dispatch does, the route refuses a pass whose negative_control is blank with 400
+// NEGATIVE_CONTROL_REQUIRED, and keeps nothing of it.
 type rigResultsStandIn struct {
 	mu     sync.Mutex
 	checks []map[string]any
@@ -1217,10 +1217,7 @@ func (s *rigResultsStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if control, _ := result["negative_control"].(string); result["verdict"] == "pass" && strings.TrimSpace(control) == "" &&
-		slices.ContainsFunc(s.checks, func(check map[string]any) bool {
-			return check["block_id"] == result["check"] && check["when"] == "before_merge"
-		}) {
+	if control, _ := result["negative_control"].(string); result["verdict"] == "pass" && strings.TrimSpace(control) == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":{"code":"NEGATIVE_CONTROL_REQUIRED","message":"negative_control is required"}}`)
 		return

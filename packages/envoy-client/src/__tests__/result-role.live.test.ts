@@ -43,9 +43,6 @@ const TESTER = "ses-tester";
 /** The commit every result below is recorded at. The project names no repository, so Dispatch
  *  stores a result at any commit. */
 const COMMIT = "a".repeat(40);
-/** The negative control every pass below names: Dispatch refuses a pass that names none
- *  (`400 NEGATIVE_CONTROL_REQUIRED`). */
-const CONTROL = "Broke the check's command and watched the run fail.";
 /** The Verification document of every issue below: one check, k1, before the merge, which no CI
  *  run proves, so a session's result is what records it. */
 const VERIFICATION =
