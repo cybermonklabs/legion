@@ -483,7 +483,7 @@ found=$(
     done || true
   done
 )
-check "the six files hold the inventory's 16 matches on 14 lines, in grep's order" \
+check "the six files hold the inventory's 15 matches on 14 lines, in grep's order" \
   "$(is "$found" "$expected")"
 check "two of them are on line 483 of catalog.ts, so both must pass" \
   "$(is "$(grep -c -F 'tests/skill-eval-cell/catalog.ts:483:' <<< "$found")" 2)"
@@ -569,6 +569,12 @@ check "the deployment repository's name there fails" "$(is "$status" 1)"
 check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 check "under its own label" \
   "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names the private deployment repository')"
+printf 'var url = "https://listener.%s.%s";\n' "$internal" "$private_host_suffix" > "$legion_package/dist/index.js"
+run_tree "$legion_tree" packages/pi-legion
+check "an internal host there fails" "$(is "$status" 1)"
+check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "under the host rule's label" \
+  "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names a private internal host$')"
 restore_audited
 sed -i "159s/\$/ $company.$labs/" "$audited_root/$guide"
 run_tree "$legion_tree" packages/pi-legion
@@ -695,6 +701,12 @@ pi_bundle "$nats_fragment" 1.4.0 5 "var owner = '$company.$labs';"
 run_tree "$envoy_tree" packages/pi-envoy
 check "the company's full name in the bundle fails" "$(is "$status" 1)"
 check "at its line, under the company's label" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names the company$')"
+pi_bundle "$nats_fragment" 1.4.0 5 "var source = '$repo';"
+run_tree "$envoy_tree" packages/pi-envoy
+check "the deployment repository's name in the bundle fails" "$(is "$status" 1)"
+check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "at its line, under its own label" \
+  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names the private deployment repository')"
 printf '      if (%s) {\n        this.%s.push(sv); // https://listener.%s.%s\n      }\n' "$internal" \
   "$internal" "$internal" "$private_host_suffix" > "$work/nats-mixed"
 pi_bundle "$work/nats-mixed" 1.4.0 5
