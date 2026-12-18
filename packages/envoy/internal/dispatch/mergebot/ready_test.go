@@ -60,7 +60,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		// A ci-ok still running at the head reports no conclusion, and a head whose settlement
 		// holds no run at all reports no check: neither is a success there.
 		{"a running ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks = []string{"pr-title", "legion-verdict"}
+			p.SuccessfulChecks, p.RunningChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		{"a missing ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.SuccessfulChecks = nil
@@ -69,6 +69,10 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			in.Snapshot.RequiredChecks = append([]string{mergebot.CIOKCheck}, botRequired...)
 			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
+		{"a failed ci-ok the repository does not require", func(p *mergewindow.PullRequest, in *mergebot.Input) {
+			in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
+			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
+		}, mergebot.LeftOut{}},
 		{"a required check that has not passed", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
@@ -110,6 +114,16 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactApprovalCarry}},
 		{"its code owners were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.ReviewRules, p.Unread = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, []string{mergewindow.UnreadCodeOwners}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactCodeOwners}},
+		{"its owner's approval carry was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "skills/x/SKILL.md", Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
+			p.Approvals = append(p.Approvals, mergewindow.Approval{Reviewer: "sjawhar", Commit: old, At: p.Approvals[0].At,
+				Proof: mergewindow.Readiness{Unread: "the approval carry of #7"}})
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactApprovalCarry}},
+		{"an owner named by email that no approval meets", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/x.md", Owners: []string{"docs@example.com"}}}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactCodeOwners}},
 		{"its base's rules turn on a review rule Ready does not enforce", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}

@@ -13,8 +13,9 @@ import (
 // matches at any depth, a leading or inner slash anchors it to the root, a trailing slash matches
 // a directory and everything under it, a last segment `*` matches one level alone and `**/`
 // matches any leading directories; a line with no owner owns nothing, so a file it matches last
-// has no owner; a line GitHub cannot read (`!` negation, `[ ]` ranges) is skipped; and `#` starts
-// a comment. A parser that keeps the first match, anchors an unanchored pattern, lets `docs/*`
+// has no owner; a line GitHub cannot read (`!` negation, `[ ]` ranges) is skipped; and the first
+// `#` no `\` escapes starts a comment, also inside a pattern, while `\#` is a literal `#`. A parser
+// that keeps the first match, anchors an unanchored pattern, lets `docs/*`
 // reach a nested file, lets a trailing slash match a file of that name, or keeps the owners of
 // an earlier line for a file an ownerless line matches last fails a case.
 func TestCodeOwnersFollowsGitHubsRules(t *testing.T) {
@@ -33,6 +34,8 @@ skills/ @sjawhar
 reports/* @analysts
 !vendor/ @nobody
 [abc].txt @nobody
+/notes/C\#/ @x # the C# notes
+/drafts/a#b @z
 `)
 	for _, row := range []struct {
 		path string
@@ -61,6 +64,9 @@ reports/* @analysts
 		{"reports/2026/q1.csv", []string{"@everyone"}},
 		{"vendor/lib.c", []string{"@everyone"}},
 		{"a.txt", []string{"@everyone"}},
+		{"notes/C#/a.md", []string{"@x"}},
+		{"drafts/a", nil},
+		{"drafts/a#b", []string{"@everyone"}},
 	} {
 		if got := owners.Owners(row.path); !slices.Equal(got, row.want) {
 			t.Errorf("the owners of %s are %q, want %q", row.path, got, row.want)

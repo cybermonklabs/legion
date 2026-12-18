@@ -38,9 +38,10 @@ type WindowCodeOwners struct {
 
 // readCodeOwners reads, for a repository whose rules require a code owner's review in review mode,
 // the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
-// then the changed files of each pull request the window reads (ReadWindow) that has none recorded
-// at its head and base (readPullFiles), at most windowFileReads of them. A rate limit, or the
-// pass's deadline, ends the repository's read; any other failure leaves what it could not read
+// a failed read keeps a whole read recorded at the same base, since the file there has not changed.
+// Then it reads the changed files of each pull request the window reads (ReadWindow) that has none
+// recorded at its head and base (readPullFiles), at most windowFileReads of them. A rate limit, or
+// the pass's deadline, ends the repository's read; any other failure leaves what it could not read
 // unread and goes on. It first forgets the files of each pull request that is no longer open,
 // whatever the rules.
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
@@ -65,7 +66,8 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
-			unread = excluded.unread, read_at = excluded.read_at`,
+			unread = excluded.unread, read_at = excluded.read_at
+		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
 		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
 		return err
 	}
@@ -154,26 +156,29 @@ func windowReadEnds(ctx context.Context, err error) bool {
 }
 
 // windowBlob is a CODEOWNERS path's object as GitHub answers it: null where the base holds nothing
-// there, an object with no text where it holds something other than a file.
+// there, and a Typename other than Blob where it holds something other than a file.
 type windowBlob struct {
+	Typename    string  `json:"__typename"`
 	Text        *string `json:"text"`
 	IsTruncated bool    `json:"isTruncated"`
 	IsBinary    bool    `json:"isBinary"`
 }
 
 // readCodeOwnersFile reads the first of windowCodeOwnersPaths that holds a file at base, in one
-// query, as GitHub reads the file. A file GitHub answers truncated or binary is none the window
-// can read.
+// query, as GitHub reads the file, with base's commit itself: a commit GitHub answers null, which
+// is how a refused object reads too, is no read, never a base with no CODEOWNERS file. A file
+// GitHub answers truncated, binary or with no text is none the window can read.
 func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRepo, base string, cost *windowPassCost) (WindowCodeOwners, error) {
-	const blob = `...on Blob{text isTruncated isBinary}`
-	query := `query($owner:String!,$name:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
-		`a:object(expression:$a){` + blob + `} b:object(expression:$b){` + blob + `} c:object(expression:$c){` + blob + `}}rateLimit{cost}}`
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	const blob = `__typename ...on Blob{text isTruncated isBinary}`
+	query := `query($owner:String!,$name:String!,$root:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
+		`root:object(expression:$root){oid} a:object(expression:$a){` + blob + `} b:object(expression:$b){` + blob + `} c:object(expression:$c){` + blob + `}}rateLimit{cost}}`
+	vars := map[string]any{"owner": repo.owner, "name": repo.name, "root": base}
 	for i, path := range windowCodeOwnersPaths {
 		vars[string(rune('a'+i))] = base + ":" + path
 	}
 	var data struct {
 		Repository *struct {
+			Root    *struct{ Oid string } `json:"root"`
 			A, B, C *windowBlob
 		} `json:"repository"`
 	}
@@ -183,8 +188,11 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	if data.Repository == nil {
 		return WindowCodeOwners{}, fmt.Errorf("GitHub answered no repository %s", repo.gitHubName())
 	}
+	if data.Repository.Root == nil {
+		return WindowCodeOwners{}, fmt.Errorf("GitHub answered no commit %s in %s", base, repo.gitHubName())
+	}
 	for i, found := range []*windowBlob{data.Repository.A, data.Repository.B, data.Repository.C} {
-		if found == nil || found.Text == nil && !found.IsBinary {
+		if found == nil || found.Typename != "Blob" {
 			continue
 		}
 		if found.IsTruncated || found.IsBinary || found.Text == nil {

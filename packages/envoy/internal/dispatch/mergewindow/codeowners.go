@@ -19,14 +19,18 @@ type codeOwnersLine struct {
 
 // ParseCodeOwners reads content as GitHub reads a CODEOWNERS file
 // (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners):
-// one pattern and its owners on each line, `#` starting a comment, and a blank line or a comment
+// one pattern and its owners on each line, the first `#` that no `\` escapes starting a comment
+// (an escaped `\#` is a literal `#` of the pattern), and a blank line or a comment
 // alone nothing. A line GitHub cannot read is skipped, as GitHub skips it: one whose pattern
 // negates (`!`) or holds a character range (`[ ]`), neither of which CODEOWNERS supports.
 func ParseCodeOwners(content string) CodeOwners {
 	var c CodeOwners
 	for line := range strings.Lines(content) {
-		if i := strings.Index(line, "#"); i >= 0 && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
-			line = line[:i]
+		for i := range len(line) {
+			if line[i] == '#' && (i == 0 || line[i-1] != '\\') {
+				line = line[:i]
+				break
+			}
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "!") || strings.ContainsAny(fields[0], "[]") {
