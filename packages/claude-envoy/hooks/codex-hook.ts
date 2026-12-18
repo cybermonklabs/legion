@@ -117,7 +117,8 @@ async function sessionStart(raw: unknown): Promise<void> {
       process.stderr.write(`envoy: could not prune old session records — ${messageFor(error)}\n`)
     }
     // Codex runs this session's hooks from PLUGIN_ROOT until it ends, and an install of a newer
-    // version removes that directory unless a codex process holds it (`codex-version-hold`).
+    // version removes that directory unless a codex process holds it (`codex-version-hold`). The
+    // hook only holds; the MCP server and the standby sweep, so no sweep delays the session record.
     const root = configuredValue(process.env["PLUGIN_ROOT"])
     if (root !== undefined && started !== undefined) {
       try {
@@ -129,6 +130,7 @@ async function sessionStart(raw: unknown): Promise<void> {
             process.stderr.write(`envoy: ${text}\n`)
           },
           AbortSignal.timeout(3_000),
+          { sweepAfter: false },
         )
       } catch (error) {
         process.stderr.write(

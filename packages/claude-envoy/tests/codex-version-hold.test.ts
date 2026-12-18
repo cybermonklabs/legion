@@ -17,23 +17,25 @@ import {
   readFileSync,
   renameSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { rm } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { codexProcessId } from "../src/codex/codex-session-record"
 import {
   type CodexProcess,
   holdCodexPluginVersion,
+  sweepAfterCodexExits,
   sweepCodexPluginVersions,
   versionHoldsDirectory,
 } from "../src/codex/codex-version-hold"
 import { processStarted } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-version-hold")
@@ -572,10 +574,7 @@ describe("a plugin version a Codex session holds", () => {
     renameSync(plugin(home), backup)
     install(home, "1.0.0")
     install(home, "2.0.0")
-    const second = liveHolder()
-    await holdCodexPluginVersion(root, pluginData, second, ignore)
-    await first.end()
-    await second.end()
+    // The mount is there from the start: every sweep, the second session's included, meets it.
     const mounted = join(backup, "1.0.0", "dist")
     const realLstat = fsPromises.lstat
     const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
@@ -587,6 +586,10 @@ describe("a plugin version a Codex session holds", () => {
       return stats
     }) as typeof fsPromises.lstat)
     try {
+      const second = liveHolder()
+      await holdCodexPluginVersion(root, pluginData, second, ignore)
+      await first.end()
+      await second.end()
       await sweepCodexPluginVersions(pluginData)
       expect(existsSync(join(mounted, "codex-tool-hook.js"))).toBe(true)
       expect(existsSync(root)).toBe(false)
@@ -746,12 +749,13 @@ describe("a plugin version a Codex session holds", () => {
       finished = true
     })
     try {
-      const queued = withSharedCodexMutation(lock, async () => "after sweep")
-      await waitFor(
-        async () =>
-          readdirSync(lock).filter((name) => /^\d+\.json$/.test(name)).length === 2 || finished,
+      // The other process holds one ticket; the second is the sweep's, read before anything else
+      // queues, so an unlocked sweep cannot borrow another waiter's ticket.
+      await until(
         "the sweep's ticket behind the other process",
+        () => readdirSync(lock).filter((name) => /^\d+\.json$/.test(name)).length === 2 || finished,
       )
+      const queued = withSharedCodexMutation(lock, async () => "after sweep")
       expect(finished).toBe(false)
       expect(writableDirectories(root)).toEqual([])
       worker.stdin.end()
@@ -767,12 +771,12 @@ describe("a plugin version a Codex session holds", () => {
   })
 
   // Where Codex moves the plugin's directory to replace it on a second install of the version
-  // installed: `plugin-backup-*/<plugin>` beside it on 0.154.0 to 0.171.0, `.plugin-backup-*/entry`
-  // after (codex-rs/plugin-materialization/src/store.rs, `detach`). It then removes the moved
-  // directory, which stops at the held version.
+  // installed: `plugin-backup-*/<plugin>` beside it on 0.153.1 to 0.178.0, `.plugin-backup-*/entry`
+  // on later Codex (codex-rs/plugin-materialization/src/store.rs, `detach`). It then removes the
+  // moved directory, which stops at the held version.
   test.each([
-    ["0.171.0", "plugin-backup-AbC123/codex-envoy"],
-    ["later releases", ".plugin-backup-AbC123/entry"],
+    ["0.153.1 to 0.178.0", "plugin-backup-AbC123/codex-envoy"],
+    ["later Codex", ".plugin-backup-AbC123/entry"],
   ])(
     "goes back, held, when a reinstall moves the plugin aside (%s); Codex's leftover goes once nothing held is in it",
     async (_release, moved) => {
@@ -881,22 +885,144 @@ describe("a plugin version a Codex session holds", () => {
     expect(holdFiles(pluginData)).toEqual([])
   })
 
-  test("after an uninstall, stays where Codex moved it until no session holds it, then goes", async () => {
+  // Where Codex moves the plugin's directory to uninstall it: `.plugin-backup-*/entry` on later
+  // Codex, `.plugin-remove-*/entry` on 0.178.0 (`detach_plugin`), both under the cache. A copy in
+  // 0.178.0's removal directory goes at once, since no session can run it and no later session
+  // of the uninstalled plugin would sweep it; one in a backup layout stays until its holder ends.
+  test.each([
+    [".plugin-backup-XyZ789", true],
+    [".plugin-remove-XyZ789", false],
+  ])(
+    "after an uninstall into %s, keeps the held copy while its session lives (%p), and removes it once none does",
+    async (removal, keptWhileHeld) => {
+      const home = scratch("home")
+      const pluginData = scratch("data")
+      const root = install(home, "1.0.0")
+      const holder = liveHolder()
+      await holdCodexPluginVersion(root, pluginData, holder, ignore)
+      const backup = join(home, "plugins", "cache", removal, "entry")
+      mkdirSync(dirname(backup), { recursive: true })
+      renameSync(plugin(home), backup)
+      await sweepCodexPluginVersions(pluginData)
+      expect(existsSync(plugin(home))).toBe(false)
+      expect(existsSync(join(backup, "1.0.0", "dist", "codex-tool-hook.js"))).toBe(keptWhileHeld)
+      await holder.end()
+      await sweepCodexPluginVersions(pluginData)
+      expect(existsSync(dirname(backup))).toBe(false)
+      expect(holdFiles(pluginData)).toEqual([])
+    },
+  )
+
+  test("moves a held version back without sealing into a mount inside it", async () => {
     const home = scratch("home")
     const pluginData = scratch("data")
     const root = install(home, "1.0.0")
     const holder = liveHolder()
     await holdCodexPluginVersion(root, pluginData, holder, ignore)
-    const backup = join(home, "plugins", "cache", ".plugin-backup-XyZ789", "entry")
+    install(home, "1.0.1")
+    const backup = join(dirname(plugin(home)), "plugin-backup-Mnt123", "codex-envoy")
     mkdirSync(dirname(backup), { recursive: true })
     renameSync(plugin(home), backup)
+    install(home, "1.0.1")
+    // `dist` stands for a filesystem mounted inside the moved version, with modes of its own.
+    const mounted = join(backup, "1.0.0", "dist")
+    chmodSync(mounted, 0o755)
+    const realLstat = fsPromises.lstat
+    const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
+      const stats = await realLstat(...args)
+      if (String(args[0]) === join(root, "dist") || String(args[0]) === mounted)
+        return Object.assign(stats, {
+          dev: typeof stats.dev === "bigint" ? stats.dev + 1n : stats.dev + 1,
+        })
+      return stats
+    }) as typeof fsPromises.lstat)
+    try {
+      await sweepCodexPluginVersions(pluginData)
+    } finally {
+      reads.mockRestore()
+    }
+    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(writableDirectories(root)).toEqual(["dist"])
+  })
+
+  test("finishes moving back a held version whose restore stopped after it got its write bit back", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const before = contents(root)
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    install(home, "1.0.1")
+    const backup = join(dirname(plugin(home)), "plugin-backup-Cut123", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.1")
+    // The state a restore leaves when it is killed between giving the copy its write bit and the
+    // rename that moves it back.
+    const moved = join(backup, "1.0.0")
+    chmodSync(moved, lstatSync(moved).mode | 0o200)
     await sweepCodexPluginVersions(pluginData)
-    expect(existsSync(plugin(home))).toBe(false)
-    expect(existsSync(join(backup, "1.0.0", "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(contents(root)).toEqual(before)
+    expect(writableDirectories(root)).toEqual([])
+  })
+
+  // A rollback Codex refused leaves the older version beside the held newer one; a second install
+  // of the older version then moves the whole plugin aside, and the sweep moves the held newer
+  // version back for its session. Once that session ends, the newer version goes, so Codex runs
+  // the version the person installed.
+  test("lets a newer version it moved back for a session go once that session ends, even where Codex would run it", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const newer = install(home, "2.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(newer, pluginData, holder, ignore)
+    install(home, "1.0.0")
+    const backup = join(dirname(plugin(home)), "plugin-backup-Back12", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.0")
+    await sweepCodexPluginVersions(pluginData)
+    expect(readdirSync(plugin(home)).sort()).toEqual(["1.0.0", "2.0.0"])
     await holder.end()
     await sweepCodexPluginVersions(pluginData)
-    expect(existsSync(dirname(backup))).toBe(false)
+    expect(readdirSync(plugin(home)).sort()).toEqual(["1.0.0"])
     expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  test("the sweep left behind at a server's stop lets the version go once its codex process ends", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const old = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(old, pluginData, holder, ignore)
+    install(home, "2.0.0")
+    const sweeping = sweepAfterCodexExits(pluginData, holder)
+    // It waits while the codex process runs.
+    expect(existsSync(join(old, "dist", "codex-tool-hook.js"))).toBe(true)
+    await holder.end()
+    await sweeping
+    expect(existsSync(old)).toBe(false)
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  test("removes what is left of the plugin in an old Codex backup with nothing held in it, and keeps a young one", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const marketplace = dirname(plugin(home))
+    const partial = join(marketplace, "plugin-backup-Old123", "codex-envoy", "3.0.0", "dist")
+    mkdirSync(partial, { recursive: true })
+    writeFileSync(join(partial, "envoy-channel.js"), "// what a cut-short removal left\n")
+    const young = join(marketplace, "plugin-backup-New123", "codex-envoy", "3.0.0")
+    mkdirSync(young, { recursive: true })
+    const longAgo = new Date(Date.now() - 20 * 60_000)
+    utimesSync(join(marketplace, "plugin-backup-Old123"), longAgo, longAgo)
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(join(marketplace, "plugin-backup-Old123"))).toBe(false)
+    expect(existsSync(young)).toBe(true)
+    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
   })
 
   test("the SessionStart hook holds the version Codex runs it from, for the codex process", async () => {

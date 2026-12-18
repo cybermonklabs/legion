@@ -489,10 +489,16 @@ and does not register.
   while their codex process lives (`src/codex/codex-version-hold.ts`): they record a hold under
   `plugins/data/<plugin>-<marketplace>/version-holds/` and take the write bits off each directory
   of the version. Codex then cannot remove it, and installs the newer version beside it. Once no
-  live codex process holds a version, the next session start or server sweep gives the owner back
-  the write bit, and removes the version where Codex runs a newer one.
+  live codex process holds a version, a sweep gives the owner back the write bit, and removes the
+  version where Codex runs a newer one: the MCP server of a codex process of its own sweeps once
+  more as that process exits, the standby as its app server exits, and every server every 15 s.
   Because the held version stays byte for byte the same, the hook-approval hash Codex checks before
-  each hook still matches it.
+  each hook still matches it. One refusal remains that is Codex's own: in a shared app server
+  (`codex app-server`, which a plain `codex` uses from 0.170.0), a thread that is still loaded runs
+  the newer version's hooks from its next turn after the install, and Codex checks them against
+  the approval the thread took when it loaded. Unless the person approved the newer hooks in that
+  same app server, Codex refuses them with `plugin contents changed; hook approval required`, and
+  messages wait until the turn ends; `tests/codex-real.test.ts` records it.
   A second install of the version already installed (`codex plugin add` again) is different:
   Codex moves the whole plugin directory aside before it installs, and write bits inside a version
   cannot stop that move of its parent. The session's own version is replaced by that release's
@@ -505,12 +511,20 @@ and does not register.
   A hook waits at most 3 s to acquire the hold lock, and shutdown waits for work that has already
   acquired it to finish resealing. Where `/proc` is unavailable, hooks find Codex through `ps`, so
   an intervening shell does not own a session's hold or registration.
-  While a session holds a version, Codex refuses two installs that would leave it in place:
-  `codex plugin remove` stops with `Permission denied` on 0.171.0, and an install of an older
-  version (a rollback) stops with `failed to activate updated plugin cache version ... while
-  <held version> remains active`. Both work again once the sessions on the held version end. A
-  person who removes the plugin cache by hand runs `chmod -R u+w` on it first. File modes do not
-  stop root: a codex process run as root still removes a held version, and the hook and the
+  A shared app server holds the version its threads loaded for as long as it runs, also after its
+  last thread unloads: the daemon a terminal `codex` starts from 0.170.0 keeps it held until that
+  daemon stops.
+  While a session holds a version, Codex 0.153.1 and 0.171.0 refuse `codex plugin remove` with
+  `Permission denied`; 0.178.0 removes the plugin, and the sweep then removes the held copy, which
+  no session can run any more. Every release refuses an install of an older version (a rollback)
+  with `failed to activate updated plugin cache version ... while <held version> remains active`.
+  When a session ends, a detached sweep its MCP server leaves behind lets the version go within
+  about half a second of the codex process exiting; until then, or for a session whose server was
+  killed, `chmod -R u+w` on the version's directory lets Codex or a person go on at once. A second
+  install of the older version goes through, and the sweep moves the held newer version back
+  beside it for its sessions; while they run, Codex starts new sessions on that newer version too,
+  and once they end, the newer version goes, so Codex runs the version installed. File modes do
+  not stop root: a codex process run as root still removes a held version, and the hook and the
   server say so.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals

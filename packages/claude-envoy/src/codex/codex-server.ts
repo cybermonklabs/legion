@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { unwatchFile, watchFile } from "node:fs"
+import { existsSync, unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, SessionIdentity } from "../session-identity"
+import { processExists, processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -830,6 +830,8 @@ export async function runCodexEnvoyServer(): Promise<void> {
     codexStarted === undefined ? undefined : { pid: codexPid, started: codexStarted },
     warn,
     stopping.signal,
+    // A shared app server can stop its MCP child while its threads run on, under the standby.
+    !shared,
   )
 
   try {
@@ -938,6 +940,8 @@ export async function runCodexEnvoyStandby(
     { pid: codexPid, started: appServerStart },
     options.warn,
     stopping.signal,
+    // The standby stops once the app server has exited, or leaves the version held.
+    false,
   )
   let entry: CodexServerEntry | undefined
   let waiting = true
@@ -1007,7 +1011,11 @@ export async function runCodexEnvoyStandby(
  * Holds the plugin version at `pluginRoot` for codex process `holder` (`./codex-version-hold`), so
  * an install of a newer version leaves it in place, and sweeps the holds every
  * `VERSION_SWEEP_MS` until `signal` aborts, one hold or sweep at a time. `stopped` settles once the
- * work in flight has ended, so a shutdown never leaves a version half moved back.
+ * work in flight has ended, so a shutdown never leaves a version half moved back. Then it sweeps
+ * once more, and with `sweepAfterExit`, while `holder` still runs, leaves a detached process
+ * behind that sweeps once `holder` ends: a codex process of its own waits for this server to exit
+ * before it exits. So the version a session ran does not stay sealed, blocking an uninstall, a
+ * rollback or a removal by hand, until another session starts.
  */
 function maintainPluginVersions(
   pluginRoot: string,
@@ -1015,6 +1023,7 @@ function maintainPluginVersions(
   holder: { readonly pid: number; readonly started: string } | undefined,
   warn: (text: string) => void,
   signal: AbortSignal,
+  sweepAfterExit: boolean,
 ): { readonly stopped: () => Promise<void> } {
   let work: Promise<void> | undefined
   const run = (step: () => Promise<void>, failure: string): void => {
@@ -1049,6 +1058,34 @@ function maintainPluginVersions(
     stopped: async () => {
       clearInterval(timer)
       await work
+      if (holder === undefined || codexPluginDataDirectory(pluginRoot) === undefined) return
+      // One sweep now, whether or not `holder` still runs: it releases what no live process holds,
+      // and removes a held copy an uninstall left where no session can run it.
+      await sweepCodexPluginVersions(stateDirectory, undefined, AbortSignal.timeout(3_000)).catch(
+        (error: unknown) => warn(`could not sweep the plugin version holds: ${messageFor(error)}`),
+      )
+      const bundle = join(pluginRoot, "dist", "envoy-channel.js")
+      if (
+        !sweepAfterExit ||
+        !(processExists(holder.pid) && processStarted(holder.pid) === holder.started) ||
+        !existsSync(bundle)
+      )
+        return
+      try {
+        const child = spawn(
+          process.execPath,
+          [bundle, "--codex-version-sweep", String(holder.pid), holder.started, stateDirectory],
+          // Not the plugin's directory: an uninstall may have moved it, and a working directory
+          // that is gone fails the start.
+          { cwd: stateDirectory, detached: true, stdio: "ignore" },
+        )
+        child.once("error", (error) => {
+          warn(`could not leave a sweep of the plugin version holds behind: ${error.message}`)
+        })
+        child.unref()
+      } catch (error) {
+        warn(`could not leave a sweep of the plugin version holds behind: ${messageFor(error)}`)
+      }
     },
   }
 }
