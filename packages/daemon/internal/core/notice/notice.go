@@ -247,11 +247,12 @@ func TakenEvent(id string, t Target, at core.Time) Event {
 type EffectKind string
 
 const (
-	// Deliver publishes Attempt of ID to Role's topic.
+	// Deliver publishes Attempt of ID to Role's topic, asking Envoy to keep it for KeepFor.
 	Deliver EffectKind = "deliver"
 	// Start wants a session of Target for ID.
 	Start EffectKind = "start"
-	// Escalate publishes Attempt of ID to the project's controller.
+	// Escalate publishes Attempt of ID to the project's controller, asking Envoy to keep it for
+	// KeepFor.
 	Escalate EffectKind = "escalate"
 	// Issue writes ID on its issue as a Dispatch message.
 	Issue EffectKind = "issue"
@@ -268,17 +269,33 @@ type Effect struct {
 	Role string
 	// Attempt is a deliver's or an escalate's.
 	Attempt int64
+	// KeepFor is a deliver's or an escalate's: how long Envoy is asked to keep the publish, the
+	// time left of the keep from the notice's first publish at that target (keepLeft). Each
+	// publish asks for what is left, never the whole keep again, so no copy Envoy keeps outlives
+	// the notice's bound at its target (the model's KeptWithinBound).
+	KeepFor core.Time
 	// Target is a start's.
 	Target Target
 }
 
 // Limits is the core's allowances: Keep, Envoy's keep, how long a published message waits for a
-// session of its target; and Lag, Envoy's longest lag from a kept copy's keep end to its drop and
-// its dead letter. The core sends a notice on from a target at Envoy's dead letter of that target's
-// copy, and at its own bound, Keep plus Lag, only where no dead letter comes. The runner reads Keep
-// from Envoy's own window (roleholder.KeptRoleWindow), so the core and the listener keep one
-// clock, and Lag from the age at which Envoy's sweep warns of a copy no walk ended.
-type Limits struct{ Keep, Lag core.Time }
+// session of its target; Lag, Envoy's longest lag from a kept copy's keep end to its drop and its
+// dead letter; and Grain, the unit of the keep Envoy takes (keep_for is whole minutes from one
+// minute, bus.ParseKeepFor). The core sends a notice on from a target at Envoy's dead letter of that
+// target's copy, and at its own bound, Keep plus Lag, only where no dead letter comes. The runner
+// reads Keep from Envoy's own window (roleholder.KeptRoleWindow), so the core and the listener keep
+// one clock, Lag from the age at which Envoy's sweep warns of a copy no walk ended, and Grain is one
+// minute.
+type Limits struct{ Keep, Lag, Grain core.Time }
+
+// floor is t floored to a whole number of grains: t itself where Grain is 1, and 0 where it is 0,
+// as the model's division by 0 gives (Limits.floor).
+func (l Limits) floor(t core.Time) core.Time {
+	if l.Grain == 0 {
+		return 0
+	}
+	return t / l.Grain * l.Grain
+}
 
 // Bound is the core's bound at t: Keep plus Lag, the same at both targets.
 func (l Limits) Bound(_ Target) core.Time { return l.Keep + l.Lag }

@@ -14,7 +14,16 @@ import (
 // Cores/Notice/Faults: role "1" is the recipient, up a running and eligible holder, ctlUp the
 // controller up, the keep 10 ms and Envoy's expiry lag 5 ms, so the bound at each target is 15 ms.
 
-var defaultLimits = notice.Limits{Keep: 10, Lag: 5}
+// defaultLimits are the model's table limits (Cases.l): a keep of 10, a lag of 5 and a grain of 1,
+// where flooring to the grain changes nothing.
+var defaultLimits = notice.Limits{Keep: 10, Lag: 5, Grain: 1}
+
+// deployedLimits are the model's Limits.default: Envoy's one-hour keep, the one-hour lag and
+// Envoy's one-minute grain.
+var deployedLimits = notice.Limits{Keep: 3_600_000, Lag: 3_600_000, Grain: 60_000}
+
+// grainLimits are G1SubGrainKeep's lg: a keep of 10, five grains of 2, and a lag of 5.
+var grainLimits = notice.Limits{Keep: 10, Lag: 5, Grain: 2}
 
 var (
 	r1        = notice.RoleTarget("1")
@@ -57,16 +66,32 @@ var (
 	failed = notice.Outcome{Kind: notice.Failed}
 )
 
+// deliver is a first publish of id to role at its attempt, which asks Envoy for the whole keep
+// (defaultLimits.Keep): the model's `deliver id role attempt 10`. A republish, and a row under other
+// limits, names the keep it asks for (deliverLeft).
 func deliver(id, role string, attempt int64) notice.Effect {
-	return notice.Effect{Kind: notice.Deliver, ID: id, Role: role, Attempt: attempt}
+	return deliverLeft(id, role, attempt, defaultLimits.Keep)
+}
+
+// deliverLeft is a publish of id to role at its attempt that asks Envoy to keep it for keepFor, the
+// keep left at the role (the model's keepLeft).
+func deliverLeft(id, role string, attempt int64, keepFor core.Time) notice.Effect {
+	return notice.Effect{Kind: notice.Deliver, ID: id, Role: role, Attempt: attempt, KeepFor: keepFor}
 }
 
 func start(id string, t notice.Target) notice.Effect {
 	return notice.Effect{Kind: notice.Start, ID: id, Target: t}
 }
 
+// escalate is a first publish of id to the controller, which asks for the whole keep, as deliver
+// does at a role.
 func escalate(id string, attempt int64) notice.Effect {
-	return notice.Effect{Kind: notice.Escalate, ID: id, Attempt: attempt}
+	return escalateLeft(id, attempt, defaultLimits.Keep)
+}
+
+// escalateLeft is a publish of id to the controller that asks for keepFor, the keep left there.
+func escalateLeft(id string, attempt int64, keepFor core.Time) notice.Effect {
+	return notice.Effect{Kind: notice.Escalate, ID: id, Attempt: attempt, KeepFor: keepFor}
 }
 
 func issue(id string) notice.Effect  { return notice.Effect{Kind: notice.Issue, ID: id} }
@@ -77,9 +102,8 @@ func effects(es ...notice.Effect) []notice.Effect { return es }
 
 type row struct {
 	name string
-	// limits is the row's limits: defaultLimits where it is the zero Limits, unless zero.
+	// limits is the row's limits: defaultLimits where it is the zero Limits.
 	limits notice.Limits
-	zero   bool
 	events []notice.Event
 	// want holds the effects of events[i] for each index the Lean checks; nil compares with Step's
 	// nil.
@@ -91,7 +115,7 @@ type row struct {
 
 // limitsOf is the limits r runs under.
 func (r row) limitsOf() notice.Limits {
-	if r.limits == (notice.Limits{}) && !r.zero {
+	if r.limits == (notice.Limits{}) {
 		return defaultLimits
 	}
 	return r.limits
@@ -152,7 +176,7 @@ var plantRows = []row{
 	{name: "F10 a failed publish goes again with no copy limit",
 		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, failed, 1), result("1", 2, failed, 2),
 			result("1", 3, failed, 3), result("1", 4, failed, 4)},
-		want: map[int][]notice.Effect{6: effects(deliver("1", "1", 5))}},
+		want: map[int][]notice.Effect{6: effects(deliverLeft("1", "1", 5, 6))}},
 	{name: "F11 a publish Envoy keeps stays held",
 		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1)},
 		want:      map[int][]notice.Effect{3: nil},
@@ -186,7 +210,7 @@ var plantRows = []row{
 		events: []notice.Event{ctlUp, role1(held(notice.NotStartable)), raise("1", r1, notice.Upgrade, 1)},
 		want:   map[int][]notice.Effect{2: effects(issue("1"), alert("1"))}},
 	{name: "a notice waits at its running recipient until the bound, not until the table's controller point",
-		limits: notice.Limits{Keep: 3_600_000, Lag: 3_600_000},
+		limits: deployedLimits,
 		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), tick(1_880_000)},
 		want:   map[int][]notice.Effect{3: nil}},
 	{name: "A1 a notice whose publish has no answer stays put at the bound",
@@ -220,6 +244,14 @@ var plantRows = []row{
 		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), taken("1", r1, 5), tick(15)},
 		want:      map[int][]notice.Effect{4: nil, 5: nil},
 		checkHeld: true},
+	{name: "G1 under a grain of 2 a failure with under one grain left publishes nothing",
+		limits: grainLimits,
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, failed, 9)},
+		want:   map[int][]notice.Effect{3: nil}, held: []string{"1"}, checkHeld: true},
+	{name: "G1 under a grain of 2 a republish asks for the keep left floored to the grain",
+		limits: grainLimits,
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, failed, 3)},
+		want:   map[int][]notice.Effect{3: effects(deliverLeft("1", "1", 2, 6))}},
 }
 
 func lastOnly(events []notice.Event, want []notice.Effect) map[int][]notice.Effect {
@@ -294,11 +326,11 @@ var caseRows = []row{
 	caseRow("a later notice to the same recipient has its own bound",
 		then(delivered, raise("2", r1, notice.Plain, 1), result("1", 1, kept, 1), result("2", 1, kept, 2), tick(15), tick(16)),
 		effects(escalate("2", 2))),
-	{name: "a keep and a lag of 0: the publish waits for its answer", zero: true,
-		events: delivered, want: lastOnly(delivered, effects(deliver("1", "1", 1)))},
-	{name: "a keep and a lag of 0: the answer moves it to the controller", zero: true,
-		events: then(delivered, result("1", 1, kept, 0)), want: lastOnly(then(delivered, result("1", 1, kept, 0)), effects(escalate("1", 2)))},
-	{name: "a keep and a lag of 0: the controller's answer moves it into the outage item", zero: true,
+	{name: "a keep and a lag of 0: the publish waits for its answer", limits: notice.Limits{Grain: 1},
+		events: delivered, want: lastOnly(delivered, effects(deliverLeft("1", "1", 1, 0)))},
+	{name: "a keep and a lag of 0: the answer moves it to the controller", limits: notice.Limits{Grain: 1},
+		events: then(delivered, result("1", 1, kept, 0)), want: lastOnly(then(delivered, result("1", 1, kept, 0)), effects(escalateLeft("1", 2, 0)))},
+	{name: "a keep and a lag of 0: the controller's answer moves it into the outage item", limits: notice.Limits{Grain: 1},
 		events: then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)),
 		want:   lastOnly(then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)), effects(outage("1")))},
 	caseRowHeld("a publish answered 200 holder waits for its receipt", then(delivered, result("1", 1, stored, 1)), nil, []string{"1"}),
@@ -393,6 +425,56 @@ var expiryRows = []row{
 		then(delivered, expired("1", r1, 12), result("1", 1, kept, 13)), nil, []string{"1"}),
 	caseRow("the bound after that answer sends it to the controller",
 		then(delivered, expired("1", r1, 12), result("1", 1, kept, 13), tick(15)), effects(escalate("1", 2))),
+	// republish_keeps_time_left
+	caseRow("a republish asks Envoy for the keep left: 9 after a failure at 1",
+		then(delivered, result("1", 1, failed, 1)), effects(deliverLeft("1", "1", 2, 9))),
+	caseRow("a republish asks Envoy for the keep left: 6 after a failure at 4",
+		then(delivered, result("1", 1, failed, 1), result("1", 2, failed, 4)), effects(deliverLeft("1", "1", 3, 6))),
+	caseRow("a republish asks Envoy for the keep left: 1 after a failure at 9",
+		then(delivered, result("1", 1, failed, 1), result("1", 2, failed, 4), result("1", 3, failed, 9)),
+		effects(deliverLeft("1", "1", 4, 1))),
+	// no_publish_without_keep_left
+	caseRowHeld("a failure with no keep left publishes nothing and waits at the recipient",
+		then(delivered, result("1", 1, failed, 10)), nil, []string{"1"}),
+	caseRowHeld("with no keep left nothing moves before the bound", then(delivered, result("1", 1, failed, 10), tick(14)), nil, []string{"1"}),
+	caseRowHeld("with no keep left the bound sends it to the controller",
+		then(delivered, result("1", 1, failed, 10), tick(15)), effects(escalate("1", 2)), []string{"1"}),
+	caseRowHeld("with no keep left a dead letter sends it to the controller",
+		then(delivered, result("1", 1, failed, 10), expired("1", r1, 12)), effects(escalate("1", 2)), []string{"1"}),
+	// controller_republish_keeps_time_left
+	caseRowHeld("at the recipient's bound it goes to the controller asking for the whole keep",
+		then(keptAt1, tick(15)), effects(escalate("1", 2)), []string{"1"}),
+	caseRowHeld("a republish to the controller asks for the keep left there: 7 after a failure at 18",
+		then(keptAt1, tick(15), result("1", 2, failed, 18)), effects(escalateLeft("1", 3, 7)), []string{"1"}),
+	caseRowHeld("a controller failure with no keep left publishes nothing and waits there",
+		then(keptAt1, tick(15), result("1", 2, failed, 25)), nil, []string{"1"}),
+	caseRowHeld("with no keep left at the controller nothing moves before its bound",
+		then(keptAt1, tick(15), result("1", 2, failed, 25), tick(29)), nil, []string{"1"}),
+	caseRowHeld("with no keep left at the controller its bound writes the outage",
+		then(keptAt1, tick(15), result("1", 2, failed, 25), tick(30)), effects(outage("1")), nil),
+	// grain_boundary, at the deployed limits: a republish asks for the keep left floored to the
+	// minute; exactly one minute left asks for one minute; a millisecond less publishes nothing,
+	// and the notice waits for its dead letter or its bound.
+	grainRow("the first publish asks for the whole hour", nil, effects(deliverLeft("1", "1", 1, 3_600_000))),
+	grainRow("a failure at 1 s asks for 59 min, the 59 min 59 s left floored to the minute",
+		[]notice.Event{result("1", 1, failed, 1_000)}, effects(deliverLeft("1", "1", 2, 3_540_000))),
+	grainRow("a failure with exactly one minute left asks for one minute",
+		[]notice.Event{result("1", 1, failed, 3_540_000)}, effects(deliverLeft("1", "1", 2, 60_000))),
+	grainRow("a failure with a millisecond under one minute left publishes nothing",
+		[]notice.Event{result("1", 1, failed, 3_540_001)}, nil),
+	grainRow("under one minute left, the dead letter sends it to the controller asking for the hour",
+		[]notice.Event{result("1", 1, failed, 3_540_001), expired("1", r1, 3_660_000)}, effects(escalateLeft("1", 2, 3_600_000))),
+	grainRow("under one minute left, nothing moves a millisecond before the bound",
+		[]notice.Event{result("1", 1, failed, 3_540_001), tick(7_199_999)}, nil),
+	grainRow("under one minute left, the bound sends it to the controller asking for the hour",
+		[]notice.Event{result("1", 1, failed, 3_540_001), tick(7_200_000)}, effects(escalateLeft("1", 2, 3_600_000))),
+}
+
+// grainRow is a grain_boundary row: under the deployed limits, a raise of notice 1 to running,
+// eligible role 1 at 0, then after, whose last event's effects are want.
+func grainRow(name string, after []notice.Event, want []notice.Effect) row {
+	events := slices.Concat([]notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0)}, after)
+	return row{name: "grain_boundary " + name, limits: deployedLimits, events: events, want: lastOnly(events, want)}
 }
 
 // The conflict notice (a phase owner told that its pull request conflicts with its base) under each
@@ -464,12 +546,12 @@ var conflictReplayRows = []row{
 		want:   map[int][]notice.Effect{4: effects(escalate("conflict", 2)), 5: nil, 6: effects(outage("conflict"))}, checkHeld: true},
 	// not_delivered_publishes_again
 	caseRowHeld("a conflict notice whose receipt did not come in time goes again",
-		then(sent, result("conflict", 1, failed, 1)), effects(deliver("conflict", "1", 2)), []string{"conflict"}),
+		then(sent, result("conflict", 1, failed, 1)), effects(deliverLeft("conflict", "1", 2, 9)), []string{"conflict"}),
 	caseRowHeld("a conflict notice whose forward failed twice goes a third time",
-		then(sent, result("conflict", 1, failed, 1), result("conflict", 2, failed, 2)), effects(deliver("conflict", "1", 3)), []string{"conflict"}),
+		then(sent, result("conflict", 1, failed, 1), result("conflict", 2, failed, 2)), effects(deliverLeft("conflict", "1", 3, 8)), []string{"conflict"}),
 	{name: "a conflict notice published again after a failure goes to the controller at its first bound",
 		events: then(sent, result("conflict", 1, failed, 1), result("conflict", 2, kept, 2), tick(14), tick(15)),
-		want: map[int][]notice.Effect{3: effects(deliver("conflict", "1", 2)), 4: nil, 5: nil,
+		want: map[int][]notice.Effect{3: effects(deliverLeft("conflict", "1", 2, 9)), 4: nil, 5: nil,
 			6: effects(escalate("conflict", 3))},
 		held: []string{"conflict"}, checkHeld: true},
 	// holder_refusal_to_controller

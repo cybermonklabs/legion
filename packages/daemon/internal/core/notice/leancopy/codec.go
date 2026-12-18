@@ -89,6 +89,7 @@ type Effect struct {
 	ID      int64
 	Role    int64
 	Attempt int64
+	KeepFor int64
 	Target  Target
 }
 
@@ -136,11 +137,11 @@ func (n *Names) Effect(f notice.Effect) Effect {
 	w := Effect{Kind: f.Kind, ID: n.Number(f.ID)}
 	switch f.Kind {
 	case notice.Deliver:
-		w.Role, w.Attempt = n.Number(f.Role), f.Attempt
+		w.Role, w.Attempt, w.KeepFor = n.Number(f.Role), f.Attempt, int64(f.KeepFor)
 	case notice.Start:
 		w.Target = n.Target(f.Target)
 	case notice.Escalate:
-		w.Attempt = f.Attempt
+		w.Attempt, w.KeepFor = f.Attempt, int64(f.KeepFor)
 	}
 	return w
 }
@@ -224,15 +225,17 @@ var (
 func PutLimits(w *leancodec.Writer, l notice.Limits) {
 	w.Nat(int64(l.Keep))
 	w.Nat(int64(l.Lag))
+	w.Nat(int64(l.Grain))
 }
 
 func GetLimits(r *leancodec.Reader) notice.Limits {
 	keep := core.Time(r.Nat())
-	return notice.Limits{Keep: keep, Lag: core.Time(r.Nat())}
+	lag := core.Time(r.Nat())
+	return notice.Limits{Keep: keep, Lag: lag, Grain: core.Time(r.Nat())}
 }
 
 func MarkLimits(p int64, l notice.Limits) notice.Limits {
-	return notice.Limits{Keep: l.Keep + core.Time(p+1), Lag: l.Lag + core.Time(p+2)}
+	return notice.Limits{Keep: l.Keep + core.Time(p+1), Lag: l.Lag + core.Time(p+2), Grain: l.Grain + core.Time(p+3)}
 }
 
 func PutTarget(w *leancodec.Writer, t Target) {
@@ -405,10 +408,12 @@ func PutEffect(w *leancodec.Writer, f Effect) {
 	case notice.Deliver:
 		w.Nat(f.Role)
 		w.Nat(f.Attempt)
+		w.Nat(f.KeepFor)
 	case notice.Start:
 		PutTarget(w, f.Target)
 	case notice.Escalate:
 		w.Nat(f.Attempt)
+		w.Nat(f.KeepFor)
 	}
 }
 
@@ -416,11 +421,11 @@ func GetEffect(r *leancodec.Reader) Effect {
 	f := Effect{Kind: effectKinds.get(r, "effect kind"), ID: r.Nat()}
 	switch f.Kind {
 	case notice.Deliver:
-		f.Role, f.Attempt = r.Nat(), r.Nat()
+		f.Role, f.Attempt, f.KeepFor = r.Nat(), r.Nat(), r.Nat()
 	case notice.Start:
 		f.Target = GetTarget(r)
 	case notice.Escalate:
-		f.Attempt = r.Nat()
+		f.Attempt, f.KeepFor = r.Nat(), r.Nat()
 	}
 	return f
 }
@@ -429,11 +434,11 @@ func MarkEffect(p int64, f Effect) Effect {
 	f.ID += p + 1
 	switch f.Kind {
 	case notice.Deliver:
-		f.Role, f.Attempt = f.Role+p+2, f.Attempt+p+3
+		f.Role, f.Attempt, f.KeepFor = f.Role+p+2, f.Attempt+p+3, f.KeepFor+p+4
 	case notice.Start:
 		f.Target = MarkTarget(p+2, f.Target)
 	case notice.Escalate:
-		f.Attempt += p + 2
+		f.Attempt, f.KeepFor = f.Attempt+p+2, f.KeepFor+p+3
 	}
 	return f
 }
