@@ -216,14 +216,17 @@ def askedEnds (s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Ef
   held.filterMap fun x => if cut x.id.subject = (issue, true) then stepEnd s e effs issue x.id else none
 
 /-- `core`. The owner of the reads, joins and rounds the core asks is the issue's owner, which the
-core does not write. -/
+core does not write. The ends of the reads, joins and rounds the table held (`askedEnds`) go to the
+table before the core's effects: a reviewer's completion that answers a round and leaves the task
+silent again asks a new round of the same subject, which opens only once the answered one has
+left the table (`holds`). -/
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st
   else
     let s := st.s.issues.getD i default
     let r := Workflow.step s e
-    (r.2 ++ askedEnds r.1 e r.2 issue st.s.table.entries).foldl (coreEffect l issue s.owner e.«at»)
+    (askedEnds r.1 e r.2 issue st.s.table.entries ++ r.2).foldl (coreEffect l issue s.owner e.«at»)
       { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 /-- `asked`: at the work point of the asked read or join `ref` of `issue`, its end from the issue's

@@ -25,7 +25,7 @@ def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : Workfl
     else
       let si := st.s.issues.getD i default
       let r := Workflow.step si e.workflow
-      let st := (r.2 ++ askedEnds r.1 e.workflow r.2 e.issue st.s.table.entries).foldl
+      let st := (askedEnds r.1 e.workflow r.2 e.issue st.s.table.entries ++ r.2).foldl
         (coreEffectStartBound l e.issue si.owner e.workflow.«at»)
         { st with s := { st.s with issues := st.s.issues.set i r.1 } }
       (st.s, st.effects)

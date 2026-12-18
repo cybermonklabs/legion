@@ -75,15 +75,16 @@ open Core
 
 abbrev RouteFn := Limits → WorkflowState → WorkflowEvent → WorkflowState × List WorkflowEffect
 
-/-- The answer of issue `issue`'s step to `ev` in `s`: `Workflow.step` of the issue's state, then the
-route's end of each read, join or round of that issue the table holds (`askedEnds`, read from the
-event, the core's answer and the state the step leaves; LEGION 2026-12-17 22:45Z and 23:07Z);
-nothing where `s` does not hold the issue. -/
+/-- The answer of issue `issue`'s step to `ev` in `s`: the route's end of each read, join or round
+of that issue the table holds (`askedEnds`, read from the event, the core's answer and the state the
+step leaves; LEGION 2026-12-17 22:45Z and 23:07Z), then `Workflow.step` of the issue's state, so a
+round its reviewer answered leaves the table before the core asks the next one; nothing where `s`
+does not hold the issue. -/
 def issueAnswer (s : WorkflowState) (issue : String) (ev : Workflow.Event) : List Workflow.Effect :=
   if (issueIndex s.issues issue).2 = true then
-    (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2 ++
-      askedEnds (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
-        (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2 issue s.table.entries
+    askedEnds (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
+        (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2 issue s.table.entries ++
+      (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2
   else []
 
 /-- The answer to `e` in `s` where `e` is an event of the workflow core: `issueAnswer` of the issue
@@ -669,8 +670,8 @@ theorem mem_issueAnswer {s : WorkflowState} {issue : String} {ev : Workflow.Even
   split at h
   · rename_i hf
     rcases List.mem_append.mp h with h | h
-    · exact ⟨hf, Or.inl h⟩
     · exact ⟨hf, Or.inr (mem_askedEnds h).1⟩
+    · exact ⟨hf, Or.inl h⟩
   · simp at h
 
 theorem mem_askedAnswer {s : WorkflowState} {ref : ID} {g : Workflow.Effect} (h : g ∈ askedAnswer s ref) :
@@ -2646,7 +2647,7 @@ theorem workflow_asked_closed : WorkflowAskedClosed stepWorkflow := by
   have hia : g ∈ issueAnswer s issue ev := by
     unfold issueAnswer
     rw [if_pos hfound]
-    apply List.mem_append_right
+    apply List.mem_append_left
     unfold askedEnds
     refine List.mem_filterMap.mpr ⟨x, find?_mem hx, ?_⟩
     rw [find?_id hx, if_pos hcut]

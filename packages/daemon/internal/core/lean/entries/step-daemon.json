@@ -555,6 +555,11 @@
       "name": "Daemon.WorkflowWitness.round_unanswered_reaches_outage",
       "module": "Cores.Daemon.WorkflowAsked",
       "test": "TestLean_round_unanswered_reaches_outage"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_reasked_after_answer",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_reasked_after_answer"
     }
   ],
   "faults": [

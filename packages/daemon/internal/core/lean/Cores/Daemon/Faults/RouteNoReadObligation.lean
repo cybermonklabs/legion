@@ -27,7 +27,7 @@ def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Even
   if !found then st
   else
     let r := Workflow.step (st.s.issues.getD i default) e
-    (r.2 ++ askedEnds r.1 e r.2 issue st.s.table.entries).foldl (coreEffect l issue e.«at»)
+    (askedEnds r.1 e r.2 issue st.s.table.entries ++ r.2).foldl (coreEffect l issue e.«at»)
       { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Core.Time) (ref : ID) : WorkflowRouting :=

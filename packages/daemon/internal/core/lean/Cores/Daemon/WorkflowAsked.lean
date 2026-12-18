@@ -207,6 +207,20 @@ theorem round_opened_routed :
       (·.id) = [roundRef] := by
   decide +kernel
 
+/-- A reviewer's completion that answers round 7 and asks round 9 of the same task and role, in the
+order `core` gives the table: the route's end first, then the core's effects (`Workflow.lean`, `core`).
+The answered round leaves the table and round 9 opens. In the other order the round effect finds
+round 7 still held, opens nothing, and the close then leaves no round: the task waits with no
+obligation. No core emits `round` yet, so the witness folds the route's `coreEffect` over the two
+lists the two orders give. -/
+theorem round_reasked_after_answer :
+    let ends := [askedClose roundRef Core.Answered]
+    (((ends ++ [roundEffect 9]).foldl (coreEffect defaultLimits "L-7" "L-1/architect" 1000)
+        roundOpened).s.table.entries.map (·.id) = [⟨ObligationRound, "L-7/a/reviewer/round", 9⟩]) ∧
+    ((([roundEffect 9] ++ ends).foldl (coreEffect defaultLimits "L-7" "L-1/architect" 1000)
+        roundOpened).s.table.entries = []) := by
+  decide +kernel
+
 /-- The planner's round and the reviewer's round of task `a`, in a table the table's own step made. -/
 def roundTable : Table :=
   (stepTable defaultLimits (stepTable defaultLimits Table.empty
@@ -281,3 +295,5 @@ info: 'Daemon.WorkflowWitness.rounds_ended_after_step' depends on axioms: [prope
 info: 'Daemon.WorkflowWitness.round_unanswered_reaches_outage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms Daemon.WorkflowWitness.round_unanswered_reaches_outage
+/-- info: 'Daemon.WorkflowWitness.round_reasked_after_answer' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Daemon.WorkflowWitness.round_reasked_after_answer
