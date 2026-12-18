@@ -63,8 +63,11 @@ type scopedReadCount struct {
 // the read, waits until the work the read started has ended, and reads them again; the counted
 // pools refuse to share the interval with any statement of another caller (scopedCostGuard).
 // Connection startup is outside it: the cold pass dials its connection before the read, and an
-// exchange of the startup kind is no round trip of the read's. The seed's server is another server
-// on the same database, whose rooms are closed before the first count.
+// exchange of the startup kind is no round trip of the read's. The counted server's document
+// service runs no compaction queue (testServerOptions' noCompactionQueue), whose check of a
+// document would come minutes after the load that noted it, on the counted store's compaction
+// pool, in whichever pass runs then. The seed's server is another server on the same database,
+// whose rooms are closed before the first count.
 //
 // The budget (scopedReadCostsGolden) holds the count of each read, and every run compares with it
 // exactly: a change that intends to move a count writes it again with -update-text-read-costs and
@@ -129,8 +132,9 @@ var scopedCostPasses = []string{"cold", "warm", "kept", "not modified"}
 
 // scopedCostRig is the counted server: its store's every connection records what it sends
 // (sent), its shared pool holds one connection so a warm pass reads on the connection the cold
-// pass dialled, its pools never ping a connection before they hand it out, and guard refuses any
-// statement of another caller while a read is counted.
+// pass dialled, its pools never ping a connection before they hand it out, its document service
+// runs no compaction queue, and guard refuses any statement of another caller while a read is
+// counted.
 type scopedCostRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -155,9 +159,10 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 		config.ConnConfig.Tracer = multitracer.New(tracers...)
 	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:    recorded,
-		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
-		settle:   time.Hour,
+		store:             recorded,
+		identity:          identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
+		settle:            time.Hour,
+		noCompactionQueue: true,
 	})
 	testwait.Receive(t, "the counted server's boot mark", served.bootMark)
 	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), "alice")
