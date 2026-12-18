@@ -50,6 +50,9 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 	own := "/" + rand.Text()
 	server := httptest.NewServer(http.StripPrefix(own, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ownPath{}, own))
+		if r.URL.Path == "" { // the fake's base itself, which GitHub names as its root
+			r.URL.Path, r.URL.RawPath = "/", ""
+		}
 		if spec.Record != nil {
 			spec.Record(r)
 		}

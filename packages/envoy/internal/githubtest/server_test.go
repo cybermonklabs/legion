@@ -115,11 +115,12 @@ func TestARequestOnTheFakesURLItDidNotPlanForFailsTheTest(t *testing.T) {
 }
 
 // Each shape of request a fake meets: the handler sees the path GitHub would name, the fake's own
-// part taken off, its query and escaping kept; a path outside the fake's own part, the root among
-// them, is a stranger's and gets 404 even from a fake whose bearer gate would answer 401, with or
-// without a credential. A path that only begins with the fake's random part reaches the handler,
-// which a client's join of its base with a path that lacks its slash then fails through
-// Unexpected.
+// part taken off, its query and escaping kept, and the base itself as the root "/"; a path outside
+// the fake's own part, the root among them, is a stranger's and gets 404 even from a fake whose
+// bearer gate would answer 401, with or without a credential. A path that only begins with the
+// fake's random part (a client's join of its base with a path that lacks its slash) reaches a
+// handler function as that path, which fails the test through Unexpected; an http.ServeMux
+// redirects it to the host's root instead, which answers 404.
 func TestAFakeSeesEachPathWithoutItsOwnPart(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
@@ -142,6 +143,7 @@ func TestAFakeSeesEachPathWithoutItsOwnPart(t *testing.T) {
 		status         int
 		seen           string
 	}{
+		{base, "ghs_fake", http.StatusOK, "/?"},
 		{base + "/", "ghs_fake", http.StatusOK, "/?"},
 		{base + "/repos/acme/web?per_page=100&page=2", "ghs_fake", http.StatusOK, "/repos/acme/web?per_page=100&page=2"},
 		{base + "/repos/acme/web/contents/a%2Fb", "ghs_fake", http.StatusOK, "/repos/acme/web/contents/a%2Fb?"},

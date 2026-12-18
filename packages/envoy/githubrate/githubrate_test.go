@@ -434,14 +434,13 @@ func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 			counter := NewCounter()
 			counter.Register("ghs_first", "101")
 			client := &http.Client{Transport: counter.Transport(server.URL+base.path, nil)}
-			enterprise := base.enterprise
 			counted := 0
 			for _, row := range []struct {
 				path    string
 				counted bool
 			}{
-				{"/rate_limit", enterprise},
-				{"/api/v3/rate_limit", !enterprise},
+				{"/rate_limit", base.enterprise},
+				{"/api/v3/rate_limit", !base.enterprise},
 				{"/repos/acme/rate_limit", true},
 				{"/api/v3/repos/acme/rate_limit", true},
 				{"/repos/acme/widgets/contents/rate_limit", true},
