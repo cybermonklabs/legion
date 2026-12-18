@@ -2,4 +2,4 @@
 --
 -- Drops the words function. Only the release that ships with it calls it, so roll the image back
 -- past that release first.
-drop function if exists public.search_condition_words(tsquery, integer);
+drop function if exists public.search_condition_words(tsquery, integer, interval);

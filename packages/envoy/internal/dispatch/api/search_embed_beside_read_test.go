@@ -26,18 +26,27 @@ import (
 // bm25ReadSQLStart is how the statement of the BM25 read (searchBM25ReadSQL) begins.
 const bm25ReadSQLStart = "select list, kind, id, written_at"
 
-// bm25ReadTracer watches the server's pool for the BM25 read (searchBM25ReadSQL's statement):
-// once armed, it counts each read that answered, and closes answered at the first. pgx traces a
-// query's end once its rows are read and closed, so answered closes after the read has answered
-// whole. Arming it after the test's writes keeps reads their checks make out of the count.
+// bm25CountSQLStart is how the statement of the capped count (searchBM25CountSQL) begins.
+const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
+
+// bm25ReadTracer watches the server's pool for the BM25 read (searchBM25ReadSQL's statement) and
+// the capped count after it (searchBM25CountSQL's, which countBM25 sends in a batch): once armed,
+// it counts each read that answered, and closes answered at the first, and closes counted at the
+// first count that answered. pgx traces a query's end once its rows are read and closed, so
+// answered closes after the read has answered whole. Arming it after the test's writes keeps reads
+// their checks make out of the count.
 type bm25ReadTracer struct {
-	armed    atomic.Bool
-	reads    atomic.Int32
-	once     sync.Once
-	answered chan struct{}
+	armed     atomic.Bool
+	reads     atomic.Int32
+	once      sync.Once
+	answered  chan struct{}
+	countOnce sync.Once
+	counted   chan struct{}
 }
 
-func newBM25ReadTracer() *bm25ReadTracer { return &bm25ReadTracer{answered: make(chan struct{})} }
+func newBM25ReadTracer() *bm25ReadTracer {
+	return &bm25ReadTracer{answered: make(chan struct{}), counted: make(chan struct{})}
+}
 
 type bm25ReadTraceKey struct{}
 
@@ -51,6 +60,18 @@ func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		r.once.Do(func() { close(r.answered) })
 	}
 }
+
+func (r *bm25ReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if r.armed.Load() && data.Err == nil && strings.HasPrefix(data.SQL, bm25CountSQLStart) {
+		r.countOnce.Do(func() { close(r.counted) })
+	}
+}
+
+func (r *bm25ReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // gatedQueryEmbedder holds the query embedding of the text it gates until gate is closed, and then
 // answers it with fail, or with the vector fakeEmbedder holds where fail is nil. entered says
@@ -90,11 +111,12 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 }
 
 // embedBesideRead serves a full search of sextant on a server whose embedder holds the query's
-// embedding until the server's pool has answered the search's BM25 read, and held after that, then
-// lets it answer: so the search answers at all only by making its read while its query is still
-// being embedded, and waits held or longer for the embedding after its read. The server's clock is
-// held (clocktest.Held), so the embedding's own bound (searchEmbedTimeout) never ends it on a slow
-// machine. It answers the search's answer, its stored record, and how many BM25 reads it made.
+// embedding until the server's pool has answered the search's BM25 read and its capped count, and
+// held after that, then lets it answer: so the search answers at all only by making its read and
+// its count while its query is still being embedded, and waits held or longer for the embedding
+// after them. The server's clock is held (clocktest.Held), so the embedding's own bound
+// (searchEmbedTimeout) never ends it on a slow machine. It answers the search's answer, its stored
+// record, and how many BM25 reads it made.
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord, int32) {
 	t.Helper()
 	reads := newBM25ReadTracer()
@@ -106,6 +128,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	go func() { answered <- serveSearch(handler, searchAs("/api/v1/search?q=sextant", "alice", "")) }()
 	testwait.Receive(t, "the search's query embedding to start", e.entered)
 	testwait.Receive(t, "the search's BM25 read to answer while its query embedding is held", reads.answered)
+	testwait.Receive(t, "the search's capped count to answer while its query embedding is held", reads.counted)
 	time.Sleep(held)
 	close(e.gate)
 	response := testwait.Receive(t, "the full search", answered)
@@ -115,10 +138,10 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 }
 
 // requireEmbeddingBesideRead fails t unless record lists the query's embedding where it began,
-// before the BM25 read it ran beside, then the read, then the wait for the embedding the read
-// left (embed_wait), at least held, then the statement; the embedding's step with outcome and the
-// record's embed_us its time; and every step but the embedding within the search's whole time,
-// which a statement step that also counted the wait would pass by about held.
+// before the BM25 read it ran beside, then the read, then the wait for the embedding the read and
+// the capped count left (embed_wait), at least held, then the statement; the embedding's step with
+// outcome and the record's embed_us its time; and every step but the embedding within the search's
+// whole time, which a statement step that also counted the wait would pass by about held.
 func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome string, held time.Duration) {
 	t.Helper()
 	names := searchStepNames(record.Steps)
@@ -130,7 +153,7 @@ func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	// The embedding is held from when the read's end reaches the test, a little before the search
+	// The embedding is held from when the count's end reaches the test, a little before the search
 	// starts its wait, so the wait holds most of held, not all of it.
 	if got := record.Steps[waitAt]; got.Outcome != searchOutcomeOK || got.US < held.Microseconds()/2 {
 		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least half the %s the embedding was held after the read", got, held)
