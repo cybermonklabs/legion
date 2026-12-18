@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -632,21 +633,45 @@ func TestTheKeywordHalfOfASearchEndsAtItsOwnBound(t *testing.T) {
 	}
 }
 
-// A search that cannot finish answers 503 SEARCH_TIMEOUT within 5 s, on production's bounds: the
-// server ends its meaning statement at SearchStatementBound, and its keyword fallback finds
-// nothing, so its transactions end within the 5 s the server keeps each of its transactions to,
-// and so does the search. Its meaning statement waits on embeddings, which the test holds
-// (holdMeaningStatements), as a statement that reads more pages than the bound has time for runs
-// past it on a cache a restart left cold; and its query shares no word with the issue, so the
-// keyword fallback answers no hit. Under a 15 s statement bound the search answers after 15 s.
-func TestASearchThatCannotFinishAnswersWithinFiveSeconds(t *testing.T) {
-	t.Parallel()
+// searchRequestReadsMargin is what TestASearchThatCannotFinishKeepsEachTransactionWithinFiveSeconds
+// allows a search beside its two transactions: the reads it makes outside them (the reader's visible
+// projects, the query's reading) and each transaction's begin and rollback. Alone they took 0.13 to
+// 0.22 s beside the 4.5 s meaning transaction (requests of 4,626 to 4,719 ms whose fallback found
+// nothing at once), and under the parallel load of the api package's quarter 4 up to 1.16 s (a
+// request of 5,664 ms).
+const searchRequestReadsMargin = 1500 * time.Millisecond
+
+// A search that cannot finish answers 503 SEARCH_TIMEOUT, on production's bounds, with each of its
+// transactions ended within the 5 s the server keeps each of its transactions to, and the request
+// within the design's whole bound. The server ends its meaning statement at SearchStatementBound,
+// in the meaning transaction (beginMeaningRead); then the keyword fallback runs in a transaction of
+// its own (runKeywordSearch, below runMeaningSearchWithFallback) under the fallback allowance
+// (searchFallbackAllowance). So the request may take the statement bound, the allowance and the
+// reads beside them (searchRequestReadsMargin), past 5 s, while no transaction reaches 5 s.
+//
+// The meaning statement waits on embeddings and the keyword statement on message_blocks, which the
+// test holds (holdMeaningStatements, holdKeywordStatements), as statements that read more pages than
+// their bounds have time for run past them on a cache a restart left cold, so the fallback runs to
+// its allowance. Each transaction's length is its span on a server store whose transaction watch
+// writes every span (store.WithTransactionSpansAfter): the meaning transaction's must be there, at
+// about the statement bound, and the fallback's, and none of the search's may reach 5 s. Under a
+// 15 s statement bound the meaning transaction's span does; a fallback that ignored its allowance
+// runs to the keyword half's bound and the request ends past the whole bound.
+func TestASearchThatCannotFinishKeepsEachTransactionWithinFiveSeconds(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault), which the server
+	// store's transaction watch writes its span records to.
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 		"wibbleflorp":                   queryVector(),
 	}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	raw := storetest.Open(t)
+	watched, err := store.OpenServer(context.Background(), raw.Pool.Config().ConnString(), store.WithTransactionSpansAfter(time.Millisecond))
+	if err != nil {
+		t.Fatalf("open the server store: %v", err)
+	}
+	testcleanup.Add(t, watched.Pool.Close)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: watched, embedder: embedder})
 	issue := createInteractionIssue(t, handler, "FIVE", title, spec)
 	processAllPending(t, database, embedder)
 	if bound := served.statementBound(); bound != SearchStatementBound {
@@ -655,14 +680,47 @@ func TestASearchThatCannotFinishAnswersWithinFiveSeconds(t *testing.T) {
 	if healthy := searchResponse(t, handler, "q=wibbleflorp"); healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 		t.Fatalf("search while nothing is held = %+v, want the issue %s found by meaning", healthy, issue.Key)
 	}
-	release := holdMeaningStatements(t, database)
+	logged := captureLog(t)
+	releaseMeaning, releaseKeyword := holdMeaningStatements(t, raw), holdKeywordStatements(t, raw)
 	started := time.Now()
 	ended := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), "/api/v1/search", "q=wibbleflorp"))
 	took := time.Since(started)
-	release()
-	requireSearchTimedOut(t, ended, SearchStatementBound, issue.Key)
-	if took >= 5*time.Second {
-		t.Fatalf("the search that could not finish answered after %s, want within the 5 s the server keeps each of its transactions to", took)
+	releaseMeaning()
+	releaseKeyword()
+	requireSearchTimedOut(t, ended, served.statementBound(), issue.Key)
+
+	var meaning, fallback []time.Duration
+	if err := longtx.Each(strings.NewReader(logged.String()), "test", func(entry longtx.Entry) {
+		path := entry.Attributes[longtx.InitiatingPathKey]
+		if entry.Message != longtx.SpanEndMessage || !strings.Contains(path, evidenceWithFallback) {
+			return
+		}
+		us, err := strconv.ParseInt(entry.Attributes[longtx.LengthUSKey], 10, 64)
+		if err != nil {
+			t.Fatalf("a span end record's %s: %v", longtx.LengthUSKey, err)
+		}
+		length := time.Duration(us) * time.Microsecond
+		switch {
+		case strings.Contains(path, evidenceMeaningRead):
+			meaning = append(meaning, length)
+		case strings.Contains(path, evidenceKeywordSearch):
+			fallback = append(fallback, length)
+		}
+		if length >= longtx.After {
+			t.Errorf("a transaction of the search that could not finish was open %s, want under %s: %s", length, longtx.After, path)
+		}
+	}); err != nil {
+		t.Fatalf("read the server store's span records: %v", err)
+	}
+	if !slices.ContainsFunc(meaning, func(length time.Duration) bool { return length >= served.statementBound()-500*time.Millisecond }) {
+		t.Errorf("the meaning transaction's spans are %v, want one of at least %s, the statement bound it ran to less 500 ms", meaning, served.statementBound()-500*time.Millisecond)
+	}
+	if len(fallback) == 0 {
+		t.Errorf("no span of the keyword fallback's transaction was recorded, want one")
+	}
+	if whole := served.statementBound() + served.searchFallbackAllowance() + searchRequestReadsMargin; took >= whole {
+		t.Errorf("the search that could not finish answered after %s, want within %s: its meaning bound, its fallback allowance and %s for the reads beside them",
+			took, whole, searchRequestReadsMargin)
 	}
 }
 
