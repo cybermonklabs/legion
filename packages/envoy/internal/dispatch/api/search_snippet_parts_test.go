@@ -56,12 +56,16 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 }
 
 // A hit whose headline marks a word keeps that headline, byte for byte, and is not cut a second
-// time: the keeper's snippet is the one the release before answered, and where the text also writes
-// a joined name holding the second query word, that part stays unmarked, since the first headline
-// marked something.
+// time: where the text also writes a joined name holding the second query word, that part stays
+// unmarked, since the first headline marked something. A hit whose second headline marks nothing
+// either keeps the first headline, and so does one whose text joins no name: the plain comment is
+// a sanity check of the snippet itself, since its text holds no `.`, `:` or `/` between two
+// letters or digits and the SQL cuts no second headline for it, whatever the gates do.
 //
-// Negative control: a second headline taken whatever the first marked marks `slub` in the second
-// comment's snippet.
+// Negative controls, each seen failing: a second headline cut whatever the first marked, in SQL,
+// marks `slub` in the joined comment's snippet; the Go gate taken out, so that a second headline
+// that marks nothing is set back in place of the first, leaves the joined comment's snippet
+// without its `keeper` mark.
 func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	t.Parallel()
 	embedder := &wordEmbedder{word: "keeper"}
@@ -74,6 +78,11 @@ func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	body := searchResponse(t, handler, url.Values{"q": {"keeper"}}.Encode())
 	if got, want := snippetOf(t, body, "comment", plain), "The lighthouse <mark>keeper</mark> logs the tide at dawn."; got != want {
 		t.Errorf("the plain comment's snippet is %q; want %q", got, want)
+	}
+	// The joined comment's own query: its first headline marks keeper, and the second, cut
+	// because its text joins a name, marks nothing of `keeper slub` outside that name.
+	if got, want := snippetOf(t, body, "comment", joined), "The <mark>keeper</mark> refits R:DS-wq-queue.slub-flushwq-fallible.1 tonight."; got != want {
+		t.Errorf("the joined comment's snippet for keeper alone is %q; want %q", got, want)
 	}
 	body = searchResponse(t, handler, url.Values{"q": {"keeper slub"}}.Encode())
 	if got, want := snippetOf(t, body, "comment", joined), "The <mark>keeper</mark> refits R:DS-wq-queue.slub-flushwq-fallible.1 tonight."; got != want {
