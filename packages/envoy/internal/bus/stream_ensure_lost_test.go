@@ -14,8 +14,7 @@ import (
 // ensureAfterALostRequest bounds how long after a reconnect the stream's ensure that the reconnect
 // lost a request of may take to finish, and the reconnect hook after it to run: the connection
 // event, the ensure that event's run of the hooks makes on the connection that came back and the
-// update behind it, with room for a loaded test machine, and far inside the JetStream context's
-// 10 s wait.
+// update behind it, with room for a loaded test machine.
 const ensureAfterALostRequest = 2 * time.Second
 
 // The stream's ensure on a connection event (ensureStreamOn, an owning client's first reconnect
@@ -25,7 +24,10 @@ const ensureAfterALostRequest = 2 * time.Second
 // and then cuts the link. What ends the read is the run's context (whileConnected), which the
 // cut's disconnect ends: that run is superseded, and the run the reconnect brings ensures the
 // stream again on the connection that came back. The row fails only with that context's bound on
-// the ensure's requests, the read limit and its resend (readAgain) removed together.
+// the ensure's requests, the read limit and its resend (readAgain) removed together. The client's
+// JetStream wait lasts until the test's give-up (untilGiveUp), so an ensure that waits it out
+// finishes past any redial, however slow, rather than within ensureAfterALostRequest of a reconnect
+// that came near the end of a shorter wait.
 // The stream's age, changed behind the client's back, is what the ensure puts back, so the row
 // reads the ensure's end off the stream itself.
 func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *testing.T) {
@@ -34,7 +36,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	// The keeper also puts the stream's age back; a period past the row keeps that to the ensure.
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour), WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -103,7 +105,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	}
 	ensuredAfter, hookedAfter := ensured.Sub(reconnected), hooked.Sub(reconnected)
 	if ensuredAfter > ensureAfterALostRequest || hookedAfter > ensureAfterALostRequest {
-		t.Fatalf("the stream's ensure whose read was lost with its connection finished %s after the reconnect and the hook after it ran %s after it; want both within ensureAfterALostRequest (%s), not the JetStream context's 10 s wait",
+		t.Fatalf("the stream's ensure whose read was lost with its connection finished %s after the reconnect and the hook after it ran %s after it; want both within ensureAfterALostRequest (%s), not at the end of the JetStream context's wait",
 			ensuredAfter.Round(time.Millisecond), hookedAfter.Round(time.Millisecond), ensureAfterALostRequest)
 	}
 	t.Logf("the ensure finished %s and the hook after it ran %s after the reconnect", ensuredAfter.Round(time.Millisecond), hookedAfter.Round(time.Millisecond))

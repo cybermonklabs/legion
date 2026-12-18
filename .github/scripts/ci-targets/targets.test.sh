@@ -188,8 +188,13 @@ GRAPH = {
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
     # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
+    # The cacheable previous scenario holds its pinned release; the newest-release scenario, which
+    # builds the release a release dispatch names, is the release comparison and leaves merge groups.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
-        "kind": "sh_test", "tags": ["x86_64", "merge-group-placement", "release-comparison"]},
+        "kind": "sh_test", "tags": ["x86_64", "merge-group-placement"]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
+        "kind": "sh_test",
+        "tags": ["x86_64", "merge-group-excluded", "merge-group-placement", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-placement", "release-comparison"],
@@ -215,8 +220,11 @@ GRAPH = {
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+# The x86_64 tests tagged merge-group-excluded, which a merge group and a manual full dispatch leave out.
+EXCLUDED = {"//packages/dispatch:e2e_ask_card", "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"}
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
@@ -229,6 +237,7 @@ JOBS = ("test-arm64", "test-x86_64", "test-browser")
 # selection (targets.py's JOBS), written here so that a change to them is a change to this test.
 MOST = {"test-arm64": 12, "test-x86_64": 15, "test-browser": 7}
 PLACED = ["//packages/dispatch:e2e_cross_build_previous",
+          "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
           "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
           "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"]
 # What a pull request selects of the x86_64 class: every test but the placed ones.
@@ -495,7 +504,7 @@ class Routes(unittest.TestCase):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
             self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
+                                [l for l in X86 if l not in EXCLUDED] + ["//x:x86_slow_test"], BROWSER,
                                 IMAGE)
             self.assertEqual(graph.selection()["route"], "group")
 
@@ -515,7 +524,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
         self.assertSelected(graph, ARM + ["//a:slow_test"],
-                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER, IMAGE)
+                            [l for l in X86 if l not in EXCLUDED] + ["//x:x86_slow_test"], BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
 
     def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
@@ -528,8 +537,9 @@ class Routes(unittest.TestCase):
             graph = Graph()
             self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
             placed = set(graph.labels("test-x86_64")) & set(PLACED)
-            want = {"pull_request": set(), "release": set(PLACED) - {
-                "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
+            release = {"//packages/dispatch:e2e_cross_build_previous",
+                       "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"}
+            want = {"pull_request": set(), "group": set(PLACED) - EXCLUDED, "release": release}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
 
     def test_a_graph_audit_is_left_out_of_every_route(self):
@@ -589,7 +599,7 @@ class Routes(unittest.TestCase):
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
                 self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
+                                    [l for l in X86 if l not in EXCLUDED] + ["//x:x86_slow_test"], BROWSER,
                                     IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
@@ -642,6 +652,96 @@ class Routes(unittest.TestCase):
             self.assertSelected(graph, ["//a:arm_test"], [], [])
             self.assertNotIn("every test is selected", graph.stderr, repr(text))
 
+    def test_the_imported_rc_files_select_as_the_one_file_did(self):
+        # The checkout's .bazelrc imports one rc file a concern from bazel/rc/. Over those files, as
+        # the checkout holds them ("split"), and over one .bazelrc that holds each imported file's
+        # text in its import's place ("one", the layout before the split): an edit of any option
+        # line widens a pull request's selection in both, a change to no rc file widens it in
+        # neither, and so does a comment added to every rc file at once, though the split diff then
+        # holds several files' headers. targets.py's bazelrc_options_changed answers each line; a
+        # whole select runs once for each imported file.
+        checkout = HERE.parents[2]
+        imported = sorted(path.relative_to(checkout).as_posix() for path in (checkout / "bazel/rc").glob("*.bazelrc"))
+        self.assertTrue(imported, "the checkout imports no rc file from bazel/rc/")
+        split = {path: (checkout / path).read_text().splitlines(keepends=True) for path in [".bazelrc", *imported]}
+        one, origin = [], []
+        for number, line in enumerate(split[".bazelrc"]):
+            if line.startswith("import %workspace%/"):
+                path = line.split("%workspace%/", 1)[1].strip()
+                one += split[path]
+                origin += [(path, index) for index in range(len(split[path]))]
+            else:
+                one.append(line)
+                origin.append((".bazelrc", number))
+        self.assertEqual(sorted({path for path, _ in origin} - {".bazelrc"}), imported)
+        spec = importlib.util.spec_from_file_location("targets", TARGETS)
+        targets = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(targets)
+        graphs = {}
+        for layout, files in (("split", split), ("one", {".bazelrc": one})):
+            graph = Graph()
+            for path, lines in files.items():
+                (graph.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (graph.root / path).write_text("".join(lines))
+            git("add", ".", cwd=graph.root)
+            git("commit", "-q", "-m", f"the checkout's rc files, {layout}", cwd=graph.root)
+            graph.base = git("rev-parse", "HEAD", cwd=graph.root)
+            graphs[layout] = graph
+
+        def commit(layout, edits):
+            graph = graphs[layout]
+            git("reset", "-q", "--hard", graph.base, cwd=graph.root)
+            for path, lines in edits.items():
+                (graph.root / path).write_text("".join(lines))
+            (graph.root / "a.txt").write_text("change\n")
+            git("add", ".", cwd=graph.root)
+            git("commit", "-q", "-m", "change", cwd=graph.root)
+            return graph
+
+        def changed(layout, edits):
+            graph = commit(layout, edits)
+            here = os.getcwd()
+            os.chdir(graph.root)
+            try:
+                return targets.bazelrc_options_changed(graph.base)
+            finally:
+                os.chdir(here)
+
+        def select(edits):
+            graph = commit("split", edits)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            return graph
+
+        def edited(lines, index):
+            return lines[:index] + [lines[index].rstrip("\n") + "_edited\n"] + lines[index + 1:]
+
+        self.assertEqual((changed("split", {}), changed("one", {})), (False, False))
+        graph = select({})
+        self.assertSelected(graph, ["//a:arm_test"], [], [])
+        self.assertNotIn("every test is selected", graph.stderr)
+        options = 0
+        for path in imported:
+            first = True
+            for index, line in enumerate(split[path]):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                options += 1
+                where = f"{path}:{index + 1}"
+                self.assertTrue(changed("split", {path: edited(split[path], index)}), where)
+                self.assertTrue(changed("one", {".bazelrc": edited(one, origin.index((path, index)))}), where)
+                if first:
+                    first = False
+                    graph = select({path: edited(split[path], index)})
+                    self.assertIn("an option line of .bazelrc", graph.stderr, where)
+                    self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+        self.assertEqual(options, sum(1 for line in one if line.strip() and not line.lstrip().startswith("#")))
+        comments = {path: lines + ["# another comment\n"] for path, lines in split.items()}
+        self.assertEqual((changed("split", comments), changed("one", {".bazelrc": one + ["# another comment\n"]})),
+                         (False, False))
+        graph = select(comments)
+        self.assertSelected(graph, ["//a:arm_test"], [], [])
+        self.assertNotIn("every test is selected", graph.stderr)
+
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()
         result = graph.select("named", job="test-x86_64", event="workflow_dispatch", ref="refs/heads/feature")
@@ -655,7 +755,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
         self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
-                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"], [])
+                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1072,10 +1172,11 @@ class Legs(unittest.TestCase):
         cache = "DISPATCH_BUILD_CACHE"
         consumers = ["//packages/dispatch:e2e_multiprocess",
                      "//packages/dispatch:e2e_cross_build_previous",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
+                     "//packages/dispatch:e2e_cross_build_first_rollout",
+                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-                        "//packages/dispatch:e2e_ask_card"]
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}
         fixture.update({label: {"kind": "sh_test", "tags": ["x86_64"],
@@ -1663,7 +1764,7 @@ class Impacted(unittest.TestCase):
                "GIT_COMMITTER_EMAIL": "t@example.invalid"}
         return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
-    def repository(self, root, head_version="8.9.0", base_rc=None, head_rc=None):
+    def repository(self, root, head_version="8.9.0", base_rc=None, head_rc=None, head_files=None):
         repo = root / "repo"
         repo.mkdir()
         self.git("init", "-q", "-b", "main", cwd=repo)
@@ -1677,6 +1778,9 @@ class Impacted(unittest.TestCase):
         (repo / ".bazelversion").write_text(head_version + "\n")
         if head_rc is not None:
             (repo / ".bazelrc").write_text(head_rc)
+        for path, text in (head_files or {}).items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
         (repo / "a.txt").write_text("change\n")
         self.git("add", ".", cwd=repo)
         self.git("commit", "-q", "-m", "head", cwd=repo)
@@ -1734,8 +1838,12 @@ class Impacted(unittest.TestCase):
                                      capture_output=True, text=True).stdout
             home_rc = home / ".bazelrc"
             home_rc.write_text(home_rc.read_text() + sandbox)
-            head_rc = (HERE.parents[2] / ".bazelrc").read_text()
-            repo, base = self.repository(root, base_rc="build:ci --verbose_failures\n", head_rc=head_rc)
+            checkout = HERE.parents[2]
+            head_rc = (checkout / ".bazelrc").read_text()
+            head_files = {path.relative_to(checkout).as_posix(): path.read_text()
+                          for path in (checkout / "bazel/rc").glob("*.bazelrc")}
+            repo, base = self.repository(root, base_rc="build:ci --verbose_failures\n", head_rc=head_rc,
+                                         head_files=head_files)
             bazel = root / "bazel"
             log = root / "bazel.log"
             bazel.write_text(textwrap.dedent(r'''
@@ -1749,10 +1857,23 @@ class Impacted(unittest.TestCase):
                     applies.add("build")
                 defined, configs = set(), []
                 home_options = 0
+                # Bazel reads an imported file's lines in the import's place, and stops where one
+                # is missing.
+                def lines(rc):
+                    for line in rc.read_text().splitlines():
+                        fields = line.split()
+                        if len(fields) == 2 and fields[0] == "import" and fields[1].startswith("%workspace%/"):
+                            imported = pathlib.Path(fields[1][len("%workspace%/"):])
+                            if not imported.exists():
+                                print(f"ERROR: {rc} imports {imported}, which does not exist", file=sys.stderr)
+                                sys.exit(2)
+                            yield from lines(imported)
+                        else:
+                            yield line
                 for rc in (pathlib.Path(".bazelrc"), pathlib.Path(os.environ["HOME"]) / ".bazelrc"):
                     if not rc.exists():
                         continue
-                    for line in rc.read_text().splitlines():
+                    for line in lines(rc):
                         fields = line.split()
                         if not fields or fields[0].startswith("#"):
                             continue
