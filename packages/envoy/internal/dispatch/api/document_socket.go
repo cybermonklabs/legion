@@ -2,9 +2,11 @@ package api
 
 // document_socket.go is how the api package admits GET /ws/doc/{room}, the document socket, before
 // the document service serves it: which credential opens a socket, how every other credential is
-// refused, and whether the connection may write. The document service takes the caller decided
-// here as it is handed (docs.SocketCaller, docs.WithSocketCaller) and reads no credential of its
-// own, since the DPoP proof of a broker-issued token is spent once it has been read.
+// refused, and who the connection is. The document service takes the caller decided here as it
+// is handed (docs.SocketCaller, docs.WithSocketCaller) and reads no credential of its own, since
+// the DPoP proof of a broker-issued token is spent once it has been read. It admits a person's
+// connection writable where its own conditions let it, and a token's connection never: a program
+// writes a document through POST /api/v1/artifacts/{id}/edits, the one write path.
 
 import (
 	"context"
@@ -37,12 +39,12 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the credential rule (refuseDocumentSocketCredential), which reads no room;
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
 //     reaches a read;
-//   - the write decision (decideDocumentSocketWrite), which reads the room's project for a token
-//     that names one and hands the document service the token's caller;
+//   - the token's caller (decideDocumentSocketCaller), which hands the document service the
+//     session a broker-issued token names;
 //   - the heartbeat (whileCallerResolves), which asks on each StreamHeartbeat whether the
 //     credential that admitted the socket still resolves and still reads the project of the
 //     socket's room (documentSocketStillResolves). It sits inside the credential rule and the
-//     write decision, so the request it copies carries the caller they decided
+//     caller's decision, so the request it copies carries the caller they decided
 //     (documentSocketReaderKey);
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
@@ -57,7 +59,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	}
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
 		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-			s.decideDocumentSocketWrite(s.whileCallerResolves(s.documentSocketStillResolves,
+			s.decideDocumentSocketCaller(s.whileCallerResolves(s.documentSocketStillResolves,
 				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger)
 }
 
@@ -76,10 +78,10 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, rea
 //   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's heartbeat asks
 //     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
 //     here too. Then the token's caller as the upgrade decided it (documentSocketReaderKey, which
-//     the write decision put on the request the heartbeat copies) is asked whether it still reads
-//     the project of the socket's room (roomReadBy), the rule the socket was opened by
-//     (seenDocumentSocket): a room it no longer reads closes the socket as a sign-in's socket is
-//     closed then, with no close frame. A token request that reaches the heartbeat with no
+//     decideDocumentSocketCaller put on the request the heartbeat copies) is asked whether it
+//     still reads the project of the socket's room (roomReadBy), the rule the socket was opened
+//     by (seenDocumentSocket): a room it no longer reads closes the socket as a sign-in's socket
+//     is closed then, with no close frame. A token request that reaches the heartbeat with no
 //     decided caller, which the mounted chain never sends, closes the same way.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
 //     asked again, with whether the person it names still reads the room's project
@@ -143,7 +145,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // handed on as that person (docs.PersonCaller), Proven, who may write wherever the document
 // service's own conditions let the socket write, and whose sight is that person's browser's
 // (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
-// A token's caller is handed on by decideDocumentSocketWrite.
+// A token's caller is handed on by decideDocumentSocketCaller.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
@@ -170,14 +172,13 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 }
 
-// decideDocumentSocketWrite hands on a broker-issued token's caller and whether its connection may
-// write; a request that presents no token passes through with the sign-in's caller
-// refuseDocumentSocketCredential handed on.
+// decideDocumentSocketCaller hands on a broker-issued token's caller; a request that presents no
+// token passes through with the sign-in's caller refuseDocumentSocketCredential handed on.
 //
 // The caller is the session the token names, recorded as an API write with the same token records
 // it (bearerSessionActor): its owner, Proven, and the act naming the session the broker proved, so
-// graphstore reads the token's person as the author of every edit the connection sends. For a
-// token that names a person, bearerSessionActor's note stands, and the access-log line reads
+// the room registers the connection as the session it is (docs.SocketCaller.Actor). For a token
+// that names a person, bearerSessionActor's note stands, and the access-log line reads
 // caller_kind=session caller=<session> credential=broker-token:<person>, as that API write's does.
 // A token that names no person is recorded on a context the line does not read
 // (accesslog.Detached), so the line keeps brokerTokenActor's note, caller_kind=broker-token
@@ -189,22 +190,11 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // credential, so it cannot stand in for it. The same caller is the one the heartbeat inside this
 // asks again whether the socket still reads its room (documentSocketStillResolves).
 //
-// The connection may write only where the same token may write the document through POST
-// /api/v1/artifacts/{id}/edits (documentWritable), and a token that names no person writes
-// nothing here at all, though the edits route lets an account entry's token and a job's token
-// that name no person write under their service (writesAsItsService): no caller of the socket
-// needs that write. A read the decision makes that fails refuses the upgrade (writeHandlerError),
-// so no connection is admitted writable on a read that did not answer. The document service's own
-// conditions, an open issue and a live fleet that admits the page, still decide beside this one
-// (docs.SocketCaller.MayWrite).
-//
-// Whether the connection's writes are the person's own is read as the edits route reads it of the
-// same token (personScoped): its credential holds the person scope. A connection whose writes are
-// not may not take an answered ask's block out of the document or retype it, which the room
-// refuses as the edits route refuses it with 409 ANSWERED_ASK_KEPT (docs.SocketCaller.PersonScoped).
-// No token's connection may take an open ask's block out, as the edits route refuses every token
-// with 400 INVALID_ASK_BLOCK; the room keeps those whatever this says.
-func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
+// It decides no write. The document service admits a connection writable only for a person's
+// caller (docs.SocketCaller), so a token's connection is read-only for its whole life, its token
+// message included, whatever the token may write through the API: a program writes a document
+// through POST /api/v1/artifacts/{id}/edits, which holds every document rule in one write path.
+func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
 			next(w, r)
@@ -215,9 +205,8 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		person := caller.Owner != nil && *caller.Owner != ""
 		noted := r
-		if !person {
+		if caller.Owner == nil || *caller.Owner == "" {
 			noted = r.WithContext(accesslog.Detached(r.Context()))
 		}
 		recorded, err := bearerSessionActor(noted, caller, nil)
@@ -225,36 +214,6 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		mayWrite := false
-		if person {
-			if mayWrite, err = s.documentWritable(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		handed := docs.SocketCaller{Actor: recorded, MayWrite: mayWrite, PersonScoped: s.personScoped(r, recorded)}
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), handed, caller)))
+		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded}, caller)))
 	}
-}
-
-// documentWritable is whether the broker-issued token r presents, whose caller names a person, may
-// write the document of r's room, as the edits route decides the same token's write through the
-// same read of the caller (callerProject). A token that names a project writes a document exactly
-// where withinProjectScope lets it: the document belongs to a project, read with its visibility as
-// the project check reads it (artifactProject), and the one cover test both judges call covers that
-// project for the token (projectCovers, access.CredentialCovers). A document of no project, a room
-// that is no artifact and a room Postgres will not read as a uuid resolve to no project, so the
-// answer is no, as withinProjectScope fails closed. A token that names no project writes every
-// document it reads, which the project check holds it to (seenDocumentSocket). A read that fails
-// is an error the caller answers.
-func (s *server) documentWritable(r *http.Request) (bool, error) {
-	covers, scoped := s.callerProject(r)
-	if !scoped {
-		return true, nil
-	}
-	project, private, err := artifactProject(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
-	if err != nil {
-		return false, err
-	}
-	return projectCovers(r, covers, project, private), nil
 }

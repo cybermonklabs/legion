@@ -599,9 +599,8 @@ type Service struct {
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
 	// joins them before the store goes.
 	refusals duty.Work
-	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate,
-	// each with the asks its apply must keep (*keptAsks, nil for none). The room's
-	// judged-origin predicate and apply check read it under the document lock, so it calls nothing.
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
+	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
 	pageApplies sync.Map
 	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
 	pageCheckJudged func(crdt.InsertedItem)

@@ -29,9 +29,9 @@
 #     GET /ws/doc/<room>, opened through the proxy with the Authorization and DPoP headers the
 #     daemon's client puts on that upgrade, admits a broker-issued token as the API scopes it. The
 #     daemon's token of its project gets 101 with X-Dispatch-Process on a document of that project,
-#     and the room's answer to its token message is read-write; another project's daemon token gets
-#     101 and read-write on the same document, of a public project, as the edits route takes that
-#     token's write; the shared bearer alone is refused 401 DOC_SOCKET_CREDENTIAL_REFUSED and no
+#     and the room's answer to its token message is readonly, since a token's connection writes
+#     nothing; another project's daemon token gets 101 and readonly on the same document, of a
+#     public project; the shared bearer alone is refused 401 DOC_SOCKET_CREDENTIAL_REFUSED and no
 #     credential 401 NO_IDENTITY, each as JSON with X-Dispatch-Process.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the three above: the three long-lived clients write over three lifetimes of a 420 s token,

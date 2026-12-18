@@ -27,8 +27,9 @@ type connectionState struct {
 	room string
 	id   uint64
 	// caller is the caller ServeHTTP took (SocketCaller): authorize registers the connection as
-	// its Actor and admits the socket writable only when its MayWrite holds, so a connection that
-	// may not write stays read-only for its life, its token message included.
+	// its Actor and admits the socket writable only for a person's caller (kind "user"), so the
+	// connection of a broker-issued token's session stays read-only for its life, its token
+	// message included.
 	caller SocketCaller
 	issue  issueRead
 	added  bool
@@ -1016,9 +1017,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
-// The asks an update from a socket a broker-issued token opened must keep are read before the
-// apply, which the room's apply check then holds it to (keptAsksOf, keptAsksCheck), and an update
-// the check refuses closes its socket (refuseDroppedAsks).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1026,22 +1024,15 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	kept, err := s.keptAsksOf(info)
-	if err != nil {
-		return err
-	}
-	// The origin is visible to the document's judged-origin predicate for this apply alone, with
-	// the asks the apply must keep (keptAsksCheck): ygo applies the update once, and
-	// reads the peer's next frame only after the hook returns. The delete is deferred so that an
-	// apply check's panic, which ygo raises again once the commit is done, does not leave the
-	// origin, a peer with its connection, in pageApplies for the life of the process.
-	s.pageApplies.Store(info.Origin, kept)
+	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
+	// applies the update once, and reads the peer's next frame only after the hook returns. The
+	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
+	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
+	// the process.
+	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
-	err = apply()
+	err := apply()
 	s.storeParked(info.Room)
-	if refusal := s.refuseDroppedAsks(info, err); refusal != nil {
-		return refusal
-	}
 	return s.refusePageUpdate(info, err)
 }
 
@@ -1453,8 +1444,10 @@ func connectedCreditLocked(state *roomState) *inflightCredit {
 
 // registerConnectionLocked registers a connection to the room whose state is state, which the
 // caller holds locked, as actor: a person's browser, or the session a broker-issued token names
-// (SocketCaller.Actor). It is credited only with the socket edits observed while it is connected
-// (creditContentChange), never for connecting or for an agent's API edit. It counts nothing: the
+// (SocketCaller.Actor), whose connection is read-only. It is credited only with the socket edits
+// observed while it is connected (creditContentChange), never for connecting or for an agent's API
+// edit; ygo does not say which connection sent an edit, so a read-only connection is credited with
+// the edits the room's writable connections send while it is there. It counts nothing: the
 // connection's count (connections) is the place under the connection cap reserveConnection took
 // for it before, which removeConnection gives back as it forgets the connection. authorize
 // registers each document socket through it.

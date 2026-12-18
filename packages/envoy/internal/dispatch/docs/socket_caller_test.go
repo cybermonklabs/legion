@@ -3,11 +3,9 @@ package docs
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,9 +13,9 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -59,32 +57,23 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
-// registeredActors is the actor the room registered for each of its connections (state.connected).
-func registeredActors(service *Service, artifactID string) []model.Actor {
-	state := service.lockExistingState(artifactID)
-	if state == nil {
-		return nil
-	}
-	defer service.unlockState(artifactID, state)
-	return slices.Collect(maps.Values(state.connected))
-}
-
-// A document socket the api package hands a caller (WithSocketCaller) is that caller. Here the
-// caller is a broker-issued token's session, with its owner, Proven and Act, on a request whose
-// header names bob, a person the service's header identity would resolve: the room registers the
-// connection as the handed session and credits the edit it sends to that whole actor, and the
-// identity is asked nothing, on an open issue's document, which it opens read-write, and on a
-// closed issue's, which it opens read-only. With no caller handed, the header identity decides:
-// carol's header registers carol, Proven, and a request naming nobody is refused with the docs
-// package's own 401, as text/plain with nosniff, naming the process ProcessName reports.
+// A document socket the api package hands a caller (WithSocketCaller) is that caller, on a request
+// whose header names bob, a person the service's header identity would resolve, and the identity
+// is asked nothing. A broker-issued token's session, with its owner, Proven and Act, is registered
+// as that whole actor and opens read-only on an open issue's document, which a person may write:
+// no caller but a person writes through a socket. A person handed as carol is registered as carol,
+// not bob, and opens read-write on the same kind of document. With no caller handed, the header
+// identity decides: carol's header registers carol, Proven, and a request naming nobody is
+// refused with the docs package's own 401, as text/plain with nosniff, naming the process
+// ProcessName reports.
 //
 // Controls: a requestCaller that asks the identity before it reads the handed caller registers bob
-// rather than the session and counts a lookup; one that asks and then takes the handed caller still
-// counts a lookup. A fallback that stops asking the identity, or that writes its refusal as JSON,
-// fails the last.
+// rather than the handed caller and counts a lookup; one that asks and then takes the handed caller
+// still counts a lookup. An authorize that admits every caller writable opens the session
+// read-write and fails the first case; one that admits no handed caller writable fails the second.
+// A fallback that stops asking the identity, or that writes its refusal as JSON, fails the last.
 func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	t.Parallel()
-	session := tokenSession()
 	newCountingService := func(t *testing.T) (*Service, string, *countedLogins) {
 		t.Helper()
 		service, artifactID := newTestService(t)
@@ -95,39 +84,33 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 		return service, artifactID, logins
 	}
 
-	t.Run("a caller handed on an open issue's document", func(t *testing.T) {
-		service, artifactID, logins := newCountingService(t)
-		server := handedCallerServer(t, service, SocketCaller{Actor: session, MayWrite: true})
-		peer := connectWithScope(t, server.URL, artifactID, "bob", "read-write", "before\n")
-		if registered := registeredActors(service, artifactID); !reflect.DeepEqual(registered, []model.Actor{session}) {
-			t.Fatalf("the room registered %+v, want the handed session %+v alone", registered, session)
-		}
-		editAsBrowser(t, service, artifactID, peer, "after\n")
-		requireOwedAlone(t, service, artifactID, session)
-		if lookups := logins.lookups.Load(); lookups != 0 {
-			t.Fatalf("the document service asked its identity %d times for a socket handed its caller, want none", lookups)
-		}
-	})
-
-	t.Run("a caller handed on a closed issue's document", func(t *testing.T) {
-		service, artifactID, logins := newCountingService(t)
-		writeIssueClosed(t, service.store, "DOC-1", true)
-		server := handedCallerServer(t, service, SocketCaller{Actor: session, MayWrite: true})
-		connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
-		if registered := registeredActors(service, artifactID); !reflect.DeepEqual(registered, []model.Actor{session}) {
-			t.Fatalf("the room registered %+v, want the handed session %+v alone", registered, session)
-		}
-		if lookups := logins.lookups.Load(); lookups != 0 {
-			t.Fatalf("the document service asked its identity %d times for a socket handed its caller, want none", lookups)
-		}
-	})
+	for _, c := range []struct {
+		name   string
+		caller SocketCaller
+		scope  string
+	}{
+		{name: "a session handed on an open issue's document", caller: SocketCaller{Actor: tokenSession()}, scope: "readonly"},
+		{name: "a person handed on an open issue's document", caller: PersonCaller("carol"), scope: "read-write"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			service, artifactID, logins := newCountingService(t)
+			server := handedCallerServer(t, service, c.caller)
+			connectWithScope(t, server.URL, artifactID, "bob", c.scope, "before\n")
+			if registered := service.ConnectedActors(artifactID); !reflect.DeepEqual(registered, []model.Actor{c.caller.Actor}) {
+				t.Fatalf("the room registered %+v, want the handed caller %+v alone, not bob, whom the header names", registered, c.caller.Actor)
+			}
+			if lookups := logins.lookups.Load(); lookups != 0 {
+				t.Fatalf("the document service asked its identity %d times for a socket handed its caller, want none", lookups)
+			}
+		})
+	}
 
 	t.Run("no caller handed", func(t *testing.T) {
 		service, artifactID, logins := newCountingService(t)
 		server := newTestServer(t, service)
 		connectWithScope(t, server.URL, artifactID, "carol", "read-write", "before\n")
 		carol := model.Actor{Kind: "user", ID: "carol", Proven: true}
-		if registered := registeredActors(service, artifactID); !reflect.DeepEqual(registered, []model.Actor{carol}) {
+		if registered := service.ConnectedActors(artifactID); !reflect.DeepEqual(registered, []model.Actor{carol}) {
 			t.Fatalf("the room registered %+v, want carol %+v, whom the header names", registered, carol)
 		}
 		if lookups := logins.lookups.Load(); lookups != 1 {
@@ -155,138 +138,137 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	})
 }
 
-// A socket the api package hands with MayWrite false is read-only for its whole life, on a page
-// the document service would admit writable (an open issue, a page every live process admits): its
-// token message is answered readonly, and the edit it sends after that message is neither taken
-// by the room nor stored. The control is the same socket handed MayWrite true: its token message
-// is answered read-write, and its edit is stored.
+// A socket whose caller is no person - the session of a broker-issued token, as the api package
+// hands it - is read-only for its whole life, on a page the document service would admit writable
+// (an open issue, a page every live process admits): its token message is answered readonly, and
+// the edit it sends after that message is neither taken by the room nor stored. A person's caller
+// still meets the document service's own conditions: on a closed issue's document its token
+// message is answered readonly, and its edit is dropped too. A person's caller on an open issue's
+// document is answered read-write, and its edit is stored.
 //
-// Controls: the read-only mark kept in authorize's own answer and left out of admission.writable,
-// which the token message's answer reads (schemaAdmissions.writable), answers the token read-write
-// and lets the edit in, and so does an authorize that reads no mayWrite at all: either fails the
-// first case. A mark that made every handed socket read-only fails the second.
+// Controls: the read-only rule kept in authorize's own answer and left out of admission.writable,
+// which the token message's answer reads (schemaAdmissions.writable), answers the session's token
+// read-write and lets its edit in, and so does an authorize that reads no caller at all: either
+// fails the first case. An authorize that let a person's caller stand for the whole answer,
+// skipping the issue-open condition, fails the second. A rule that made every handed socket
+// read-only fails the third.
 func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name     string
-		mayWrite bool
-		scope    string
+		name   string
+		caller SocketCaller
+		closed bool
+		scope  string
 	}{
-		{name: "handed a caller that may not write", mayWrite: false, scope: "readonly"},
-		{name: "handed a caller that may write", mayWrite: true, scope: "read-write"},
+		{name: "a session on an open issue's document", caller: SocketCaller{Actor: tokenSession()}, scope: "readonly"},
+		{name: "a person on a closed issue's document", caller: PersonCaller("carol"), closed: true, scope: "readonly"},
+		{name: "a person on an open issue's document", caller: PersonCaller("carol"), scope: "read-write"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
-			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), MayWrite: c.mayWrite})
+			if c.closed {
+				writeIssueClosed(t, service.store, "DOC-1", true)
+			}
+			server := handedCallerServer(t, service, c.caller)
 			peer := connectWithScope(t, server.URL, artifactID, "bob", c.scope, "before\n")
-			if !c.mayWrite {
+			if c.scope == "readonly" {
 				requireKeystrokeDropped(t, service, peer, artifactID, storedHead(t, service.store, artifactID))
 				return
 			}
-			typeOver(t, peer, "before", "typed by the session")
-			waitForPersistedProofText(t, service.store, artifactID, "typed by the session\n")
+			typeOver(t, peer, "before", "typed by the person")
+			waitForPersistedProofText(t, service.store, artifactID, "typed by the person\n")
 		})
 	}
 }
 
-// A socket handed a caller that may write still meets the conditions every socket meets: on a
-// closed issue's document, and on a page the live fleet does not admit (a live process of the next
-// build creates what the page cannot represent), it opens read-only, its token message is
-// answered readonly, and its edit is neither taken by the room nor stored.
-//
-// Control: an authorize that let a handed caller's MayWrite stand for the whole answer, skipping
-// the issue-open or the fleet condition for it, opens the socket read-write in the case whose
-// condition it skips, and that case fails on the scope.
-func TestADocumentSocketKeepsTodaysWriteConditionsForAToken(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name    string
-		arrange func(t *testing.T, service *Service)
-	}{
-		{name: "the document's issue is closed", arrange: func(t *testing.T, service *Service) {
-			writeIssueClosed(t, service.store, "DOC-1", true)
-		}},
-		{name: "a live process creates what the page cannot represent", arrange: func(t *testing.T, service *Service) {
-			version := pmdoc.SchemaVersion()
-			fleetProcess(t, service, version+1, version+1, store.OwnerLockProtocol, 0)
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "before")
-			c.arrange(t, service)
-			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), MayWrite: true})
-			peer := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
-			requireKeystrokeDropped(t, service, peer, artifactID, storedHead(t, service.store, artifactID))
-		})
+// actorsByKey is actors by their key (actorKey), so two lists compare whatever their order.
+func actorsByKey(actors []model.Actor) map[string]model.Actor {
+	keyed := make(map[string]model.Actor, len(actors))
+	for _, actor := range actors {
+		keyed[actorKey(actor)] = actor
 	}
+	return keyed
 }
 
-// A connection the api package hands as a broker-issued token's session is read as that session
-// by each reader of the room's connections (state.connected), through what that reader does:
+// sessionBesidePerson opens two sockets on artifactID's room, whose document reads text: first
+// session's, as the api package hands a broker-issued token's session, which the room answers
+// readonly, then carol's, as the api package hands a person's sign-in, which the room answers
+// read-write. It returns carol's socket, the one that may write.
+func sessionBesidePerson(t *testing.T, service *Service, artifactID string, session model.Actor, text string) *docstest.Peer {
+	t.Helper()
+	connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: session}).URL, artifactID, session.ID, "readonly", text)
+	return connectWithScope(t, handedCallerServer(t, service, PersonCaller("carol")).URL, artifactID, "carol", "read-write", text)
+}
+
+// editNoticeNames is the editors and the last editor artifactID's edit notice holds, each as its
+// JSON, the last editor "" for a held notice, which names none. It fails t where the document has
+// no notice.
+func editNoticeNames(t *testing.T, database *store.Store, artifactID string) (editors, last string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select editors::text, coalesce(last_editor::text, '') from document_edit_notices where artifact_id = $1
+	`, artifactID).Scan(&editors, &last); err != nil {
+		t.Fatalf("read the document's edit notice: %v", err)
+	}
+	return editors, last
+}
+
+// A connection the api package hands as a broker-issued token's session is read-only, and each
+// reader of the room's connections (state.connected) reads it as that session, through what that
+// reader does. In each case the session's socket is open read-only beside carol's, a person's
+// writable socket, and nothing is written through the session's:
 //
-//   - connectedCreditLocked credits the session with the edit it sent, so the document owes the
-//     session alone and the version the settlement writes lists it;
-//   - recordEditNotice counts people alone, so that version opens no edit notice, held or due;
-//   - soleConnectedActor names the session, the room's one connection, as the author of the ask
-//     block it wrote (observeAskBlocks), which the append records and the settled ask keeps;
+//   - connectedCreditLocked credits the session with carol's edit as well as carol, since ygo
+//     does not say which connection sent an update, and names it as the session it is, never as a
+//     person: the document owes both, and the version the settlement writes lists both;
+//   - recordEditNotice counts people alone, so the notice that version opens names carol among its
+//     editors and names the session nowhere;
 //   - connectedActors names it, so a lost write names it among the document's participants
 //     (lostWriteParticipants);
 //   - connectedMarkAuthors counts people alone, so an unrecorded mark naming the session, in
 //     either spelling, ages and is swept a TTL after it was first seen though the session is
 //     connected throughout.
 //
-// Controls: a session registered as anyone else, or not registered, fails the credit, the ask's
-// author and the participants. A reader that counted a session as a person fails on what it then
-// does: recordEditNotice opens a notice, and the sweep keeps the marks as an open composer's.
+// Controls: a session registered as anyone else, or not registered, fails the credit and the
+// participants. A reader that counted a session as a person fails on what it then does: the credit
+// names a person of the session's id, recordEditNotice lists the session among the notice's
+// editors, and the sweep keeps the marks as an open composer's.
 func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	t.Parallel()
 	session := tokenSession()
-	caller := SocketCaller{Actor: session, MayWrite: true}
+	carol := PersonCaller("carol").Actor
+	both := actorsByKey([]model.Actor{carol, session})
 
-	t.Run("credited with its edit, and named by no edit notice", func(t *testing.T) {
+	t.Run("credited beside the person who edits, as a session, and named by no edit notice", func(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 		settleCurrentGeneration(t, service, artifactID)
 		if rows := editNoticeRows(t, service.store, artifactID, false); rows != 0 {
-			t.Fatalf("the seed left %d edit notice rows, want none before the session edits", rows)
+			t.Fatalf("the seed left %d edit notice rows, want none before carol edits", rows)
 		}
 		before := latestVersionNumber(t, service, artifactID)
-		server := handedCallerServer(t, service, caller)
-		peer := connectWithScope(t, server.URL, artifactID, session.ID, "read-write", "First.\n\nSecond.\n")
-		editAsBrowser(t, service, artifactID, peer, "First, by the session.\n\nSecond.\n")
-		requireOwedAlone(t, service, artifactID, session)
+		person := sessionBesidePerson(t, service, artifactID, session, "First.\n\nSecond.\n")
+		editAsBrowser(t, service, artifactID, person, "First, by carol.\n\nSecond.\n")
+		waitForLandedAppends(t, service, artifactID)
+		if owed := pendingAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(owed), both) {
+			t.Fatalf("the document owes %+v, want carol %+v and the session %+v, as the session it is", owed, carol, session)
+		}
 		settleCurrentGeneration(t, service, artifactID)
 		if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
 			t.Fatalf("the settlement wrote version %d, want %d", latest, before+1)
 		}
-		if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{session}) {
-			t.Fatalf("the settled version lists %+v, want the session %+v alone", authors, session)
+		if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(authors), both) {
+			t.Fatalf("the settled version lists %+v, want carol %+v and the session %+v", authors, carol, session)
 		}
-		if rows := editNoticeRows(t, service.store, artifactID, false); rows != 0 {
-			t.Fatalf("the session's settled edit left %d edit notice rows, want none: a notice tells of a person's edit", rows)
+		editors, last := editNoticeNames(t, service.store, artifactID)
+		if !strings.Contains(editors, `"carol"`) {
+			t.Fatalf("the settled version's edit notice lists the editors %s, want carol among them", editors)
 		}
-	})
-
-	t.Run("named the author of the ask block it wrote alone", func(t *testing.T) {
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "First.\n")
-		settleCurrentGeneration(t, service, artifactID)
-		server := handedCallerServer(t, service, caller)
-		peer := connectWithScope(t, server.URL, artifactID, session.ID, "read-write", "First.\n")
-		editAsBrowser(t, service, artifactID, peer, "First.\n\n:::ask{#session-ask urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n")
-		waitForLandedAppends(t, service, artifactID)
-		if recorded := recordedAskAuthors(t, service.store, artifactID); !reflect.DeepEqual(recorded, map[string]model.Actor{"session-ask": session}) {
-			t.Fatalf("doc_ask_block_authors after the session's append = %+v, want session-ask recorded as the session %+v", recorded, session)
-		}
-		settleCurrentGeneration(t, service, artifactID)
-		if author := blockAskAuthor(t, service, artifactID, "session-ask"); !reflect.DeepEqual(author, session) {
-			t.Fatalf("the settled ask's author = %+v, want the session %+v, the room's one connection when it wrote the block", author, session)
+		if strings.Contains(editors, session.ID) || strings.Contains(last, session.ID) {
+			t.Fatalf("the edit notice names the session %s (editors %s, last editor %q): a notice tells of a person's edit", session.ID, editors, last)
 		}
 	})
 
@@ -294,22 +276,21 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, lostEditDocument)
-		server := handedCallerServer(t, service, caller)
-		connectWithScope(t, server.URL, artifactID, session.ID, "read-write", lostEditDocument)
+		sessionBesidePerson(t, service, artifactID, session, lostEditDocument)
 		edit := startEditInFlight(t, service, artifactID, model.EditOp{
 			Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 		})
 		// The concurrent change goes into the room as the package's other lost-write rows put it
 		// there (editInFlight.browserWrites): what this case reads is whom the refusal names, and
-		// those are the connections the room registered, the session's socket alone.
+		// those are the connections the room registered, the session's socket and carol's.
 		edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
 		_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
 		var lost *ErrEditLost
 		if !errors.As(err, &lost) {
 			t.Fatalf("snapshot after a concurrent change deleted the agent's paragraph = %v, want the agent's edit refused as lost", err)
 		}
-		if !reflect.DeepEqual(lost.Participants, []model.Actor{session}) {
-			t.Fatalf("the lost write names the participants %+v, want the connected session %+v", lost.Participants, session)
+		if !reflect.DeepEqual(actorsByKey(lost.Participants), both) {
+			t.Fatalf("the lost write names the participants %+v, want the connected carol %+v and session %+v", lost.Participants, carol, session)
 		}
 		if !strings.Contains(lost.Error(), ActorRef(session)) {
 			t.Fatalf("the refusal %q does not name the session %s", lost.Error(), ActorRef(session))
@@ -323,8 +304,7 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	t.Run("left out of the authors whose marks the sweep keeps", func(t *testing.T) {
 		service, artifactID, age := newUnrecordedMarkService(t)
 		seedServiceText(t, service, artifactID, "The quick brown fox")
-		server := handedCallerServer(t, service, caller)
-		connectWithScope(t, server.URL, artifactID, session.ID, "read-write", "The quick brown fox\n")
+		sessionBesidePerson(t, service, artifactID, session, "The quick brown fox\n")
 		browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("bare", session.ID))
 		browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", testRecordMarkAttrs("reference", ActorRef(session)))
 		settleCurrentGeneration(t, service, artifactID)

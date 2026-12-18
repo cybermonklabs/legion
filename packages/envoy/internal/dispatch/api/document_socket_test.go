@@ -2,11 +2,11 @@ package api
 
 // document_socket_test.go holds the document socket's admission by the api package
 // (document_socket.go): a broker-issued token opens a socket as the session it names, recorded as
-// an API write with the same token records it; a cookie that resolves opens one whatever bearer
-// rides beside it, and that bearer is never read; and a token's socket may write only where the
-// edits route lets the same token write. Each row runs on newDocumentSocketTokenRig, the one server
-// where a request carries a cookie and a token side by side. Every credential the socket refuses
-// is document_socket_door_test.go's.
+// an API write with the same token records it, and that socket is read-only, since a program
+// writes a document through the edits route; a cookie that resolves opens one whatever bearer
+// rides beside it, and that bearer is never read. Each row runs on newDocumentSocketTokenRig, the
+// one server where a request carries a cookie and a token side by side. Every credential the
+// socket refuses is document_socket_door_test.go's.
 
 import (
 	"context"
@@ -171,21 +171,38 @@ func pendingAuthorsOf(t *testing.T, database *store.Store, room string) []model.
 	return authors
 }
 
+// asStored is actor as a row stores it, encoded as JSON and decoded again, so it compares with an
+// actor read from the store: a field JSON leaves out, an empty list among them, reads alike on
+// both sides.
+func asStored(t *testing.T, actor model.Actor) model.Actor {
+	t.Helper()
+	encoded, err := json.Marshal(actor)
+	if err != nil {
+		t.Fatalf("encode %+v: %v", actor, err)
+	}
+	var stored model.Actor
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatalf("decode %s: %v", encoded, err)
+	}
+	return stored
+}
+
 // A broker-issued token opens a document socket with no cookie, as the session it names, and the
-// connection is recorded as an API write with the same token records its writer. Three tokens may
-// write a document of project BRK: one an operator's entry scopes to BRK (liveNamedToken), a dev
-// box session's acting as its person (personScopedTokenAnswer), and an account entry's naming its
-// person and no project. Each writes the document first through POST
+// room registers the connection as an API write with the same token records its writer. Three
+// tokens may write a document of project BRK: one an operator's entry scopes to BRK
+// (liveNamedToken), a dev box session's acting as its person (personScopedTokenAnswer), and an
+// account entry's naming its person and no project. Each writes the document first through POST
 // /api/v1/artifacts/{id}/edits on the same server, and the version that write stores names its
 // author: the session, its owner, Proven, and the act naming the session the broker proved. Then
 // the socket opens with the same token and a proof of its own: 101, its token message is answered
-// read-write, an edit it sends is stored, and the author the document service records for that
-// edit (doc_pending_authors) is that very actor, which graphstore reads as the token's person
-// (ActingCredential).
+// readonly, since a token's connection writes nothing, and the actor the room registered for the
+// connection (docs.Service.ConnectedActors) is that very author, as a row records it, which
+// graphstore reads as the token's person (ActingCredential).
 //
 // Controls: the mount with no decideBrokerToken layer, the document service asking identity.Login
 // alone, refuses the socket 401 and the row fails at its open; the connection's actor handed as a
-// bare session with no owner, Proven or act fails on the stored author.
+// bare session with no owner, Proven or act fails on the registered actor; authorize admitting
+// every caller writable answers the token read-write and fails on the scope.
 func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, withBrokerTokenServer)
@@ -234,20 +251,23 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 			requireSessionProven(t, "the API write's author", written[0], true)
 
 			peer := rig.openDocument(t, room, false, presentingAt(t, caller, room, value))
-			if scope := tokenMessageScope(t, peer); scope != "read-write" {
-				t.Fatalf("the token's socket is answered %q, want read-write: the token may write the document", scope)
+			if scope := tokenMessageScope(t, peer); scope != "readonly" {
+				t.Fatalf("the token's socket is answered %q, want readonly: a token's connection writes nothing", scope)
 			}
-			requireEditStored(t, rig.database, peer, room, "Typed through the token's own socket.")
-			stored := pendingAuthorsOf(t, rig.database, room)
-			if len(stored) != 1 || !reflect.DeepEqual(stored[0], written[0]) {
-				t.Fatalf("the socket's edit is recorded as %+v, want the one author %+v the API write with the same token recorded", stored, written[0])
+			registered := rig.documents.ConnectedActors(room)
+			if len(registered) != 1 {
+				t.Fatalf("the room registered %+v, want the token's session alone", registered)
 			}
-			encoded, _ = graphstore.ActingCredential(stored[0]).([]byte)
+			connection := asStored(t, registered[0])
+			if !reflect.DeepEqual(connection, written[0]) {
+				t.Fatalf("the room registered the socket as %+v, want the author %+v the API write with the same token recorded", connection, written[0])
+			}
+			encoded, _ = graphstore.ActingCredential(connection).([]byte)
 			var credential struct {
 				Author struct{ Kind, ID string } `json:"author"`
 			}
 			if err := json.Unmarshal(encoded, &credential); err != nil || credential.Author.Kind != "person" || credential.Author.ID != brokerTestPerson {
-				t.Fatalf("graphstore reads the socket's edit as authored by %s (%v), want the token's person %s", encoded, err, brokerTestPerson)
+				t.Fatalf("graphstore reads the socket's connection as %s (%v), want the token's person %s", encoded, err, brokerTestPerson)
 			}
 		})
 	}
@@ -255,13 +275,14 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 
 // A request that presents a broker-issued token is decided by the token, and a cookie beside it is
 // not read, as on the API. A sound token acting as its person, beside the cookie of another person
-// (the rig's alice@d.example, where the token names alice), opens the socket read-write as the
-// token's session: the edit it sends is recorded as that session, its owner the token's person. A
+// (the rig's alice@d.example, where the token names alice), opens the socket as the token's
+// session: its token message is answered readonly, as every token's is, and the room registers
+// the connection as that session, its owner the token's person, and not as the cookie's person. A
 // token the broker does not hold live, beside a cookie that opens the same room alone
 // (openedDoor), is refused 401 BROKER_TOKEN_NOT_ACTIVE, as JSON, and no socket opens.
 //
 // Control: the cookie read before the presented token opens the first socket as the cookie's
-// person, and the row fails on the recorded author.
+// person, read-write, and the row fails on the scope and on the registered actor.
 func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -272,17 +293,16 @@ func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 		const token = "a-sound-token-beside-a-cookie"
 		rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
 		peer := rig.openDocument(t, rig.artifactID, true, presentingAt(t, caller, rig.artifactID, token))
-		if scope := tokenMessageScope(t, peer); scope != "read-write" {
-			t.Fatalf("the socket is answered %q, want read-write", scope)
+		if scope := tokenMessageScope(t, peer); scope != "readonly" {
+			t.Fatalf("the socket is answered %q, want readonly: the token decides, and a token's connection writes nothing", scope)
 		}
-		requireEditStored(t, rig.database, peer, rig.artifactID, "Typed by the token's session beside a cookie.")
-		stored := pendingAuthorsOf(t, rig.database, rig.artifactID)
-		if len(stored) != 1 {
-			t.Fatalf("the socket's edit is recorded as %+v, want one author", stored)
+		registered := rig.documents.ConnectedActors(rig.artifactID)
+		if len(registered) != 1 {
+			t.Fatalf("the room registered %+v, want one connection", registered)
 		}
-		requireSessionProven(t, "the author of the socket's edit", stored[0], true)
-		if stored[0].Owner == nil || *stored[0].Owner != brokerTestPerson {
-			t.Fatalf("the socket's edit is recorded for the owner %v, want the token's person %s", stored[0].Owner, brokerTestPerson)
+		requireSessionProven(t, "the actor the room registered for the socket", registered[0], true)
+		if registered[0].Owner == nil || *registered[0].Owner != brokerTestPerson {
+			t.Fatalf("the room registered the socket for the owner %v, want the token's person %s", registered[0].Owner, brokerTestPerson)
 		}
 	})
 
@@ -428,132 +448,48 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	}
 }
 
-// A token that names no person opens a read-only socket, whichever kind it is: a service's token
-// (serviceOnlyToken), an account entry's token naming no person and no project
-// (personlessAccountToken), and a job's token naming a service and no person, scoped to project
-// BRK (liveJobNamedToken). The edits route refuses the service's token every write
-// (writeNeedsASignedInPerson) and lets the account entry's and the job's write under their service
-// (writesAsItsService). On an open issue's spec in the public project TEST, a document no project
-// limit keeps any of them from, each socket's token message is answered readonly and an edit it
-// sends is neither taken nor stored.
+// A broker-issued token's document socket takes no edit, though the same token writes the same
+// document through the edits route. The token's credential holds the person scope
+// (personScopedTokenAnswer), so POST /api/v1/artifacts/{id}/edits takes its write, and its socket
+// opens on an open issue's spec in the public project TEST, which no project limit keeps it from.
+// The socket sends its token message, the message that makes a page's socket writable, and the row
+// accepts whatever scope the room answers: the readonly answer is for
+// TestADocumentSocketAdmitsABrokerTokenAsItsSession and the docs package's
+// TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage to hold. This row holds two things alone:
 //
-// Controls: every broker token's socket admitted writable fails all three cases, since each socket
-// is answered read-write and takes the edit; the account entry's token, or a job's token, given
-// the edits route's answer (writesAsItsService) fails its case the same way.
-func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
+//   - an edit the socket sends after its token message is neither taken by the room nor stored
+//     (requireEditDropped): the room's answer to a request for its document, sent after the edit
+//     on the same connection, does not hold the edit, and nor does the store. The room answers a
+//     connection's frames in order, so a room that takes the edit fails the row as soon as that
+//     answer arrives, not at the test binary's deadline;
+//   - the same token's POST /api/v1/artifacts/{id}/edits is answered 200, and the store then holds
+//     that edit's text: a program writes a document through the one write path that holds every
+//     document rule.
+//
+// Control: authorize admitting every caller writable (no check that the caller is a person, kind
+// "user") answers the token message read-write, which the row accepts, and the room takes the
+// edit the socket sends: the row fails at requireEditDropped's check of the room's answer.
+func TestATokensDocumentSocketTakesNoEdit(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
 	rig.createSpec(t)
 	caller := newBrokerCaller(t)
-	for index, token := range []struct {
-		name   string
-		answer func(jkt string) ciphertoken.Introspection
-	}{
-		{"a service's token", serviceOnlyToken},
-		{"an account entry's token naming no person", personlessAccountToken},
-		{"a job's token naming a service and no person", liveJobNamedToken},
-	} {
-		t.Run(token.name, func(t *testing.T) {
-			value := fmt.Sprintf("a-token-naming-no-person-%d", index)
-			rig.broker.Says(value, token.answer(caller.jkt))
-			peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, value))
-			if scope := tokenMessageScope(t, peer); scope != "readonly" {
-				t.Fatalf("the socket is answered %q, want readonly: the token names no person", scope)
-			}
-			requireEditDropped(t, rig.database, peer, rig.artifactID, fmt.Sprintf("Typed under a token naming no person, %d.", index))
-		})
+	const token = "a-person-scoped-token-whose-socket-writes-nothing"
+	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+
+	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
+	t.Logf("the room answered the token's socket %q", tokenMessageScope(t, peer))
+	requireEditDropped(t, rig.database, peer, rig.artifactID, "Typed through the token's socket.")
+
+	const written = "The spec, as the token wrote it through the edits route."
+	edited := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/artifacts/"+rig.artifactID+"/edits", token, map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": written}},
+	}))
+	if edited.Code != http.StatusOK {
+		t.Fatalf("the same token's POST /api/v1/artifacts/%s/edits: status=%d body=%s, want 200", rig.artifactID, edited.Code, edited.Body.String())
 	}
-}
-
-// A token an operator's entry scoped to project BRK writes a document of another project exactly
-// where the edits route takes its write (withinProjectScope, access.CredentialCovers): on a
-// document of the public project TEST its socket opens read-write and its edit is stored. On a
-// document of a private project it does not name, PRIV, made private in the row
-// (projects.visibility), its upgrade is refused 404, the answer GET /api/v1/artifacts/{id} gives
-// the same token, so no socket opens to write through: the socket's project check reads the room
-// under the token's own caller (seenDocumentSocket, roomReadBy), whose list does not name PRIV.
-// The token's person is on PRIV's access list, and the signed-in person, who created PRIV, opens
-// the same room's socket (openedDoor), so only the token's own list keeps the socket out.
-//
-// Controls: the socket's own-project rule (the token writes only a document of the project it
-// names) answers the public case readonly where read-write is due; the room read under the
-// browser of the token's person (model.BrowserActor), who sees PRIV, opens the socket in the
-// private case; the door sent to a room nobody holds (uuid.NewString()) fails the private case at
-// the signed-in person's 101 (openedDoor), so the token's 404 is not a missing room's.
-func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing.T) {
-	t.Parallel()
-	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
-	rig.createSpec(t)
-	caller := newBrokerCaller(t)
-	const token = "a-token-of-another-project"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
-
-	t.Run("a document of the public project TEST", func(t *testing.T) {
-		peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-		if scope := tokenMessageScope(t, peer); scope != "read-write" {
-			t.Fatalf("the socket is answered %q, want read-write: the token names %s, and the edits route takes its write of a document of the public project TEST", scope, brokerTestProject)
-		}
-		requireEditStored(t, rig.database, peer, rig.artifactID, "Typed under another project's token on a public project.")
+	testwait.Until(t, fmt.Sprintf("the edits route's write %q to be stored (the stored document)", written), func() (string, bool) {
+		stored := storedDocumentText(t, rig.database, rig.artifactID)
+		return stored, strings.Contains(stored, written)
 	})
-
-	t.Run("a document of a private project the token does not name", func(t *testing.T) {
-		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": privateTestProject, "name": "Private"}); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", privateTestProject, created.Code, created.Body.String())
-		}
-		room := rig.issueSpec(t, privateTestProject, "Lighthouse lens polishing", "Fresnel rings bend the beam.")
-		if _, err := rig.database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = $1`, privateTestProject); err != nil {
-			t.Fatalf("make %s private: %v", privateTestProject, err)
-		}
-		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into project_access (project_key, principal_kind, principal, added_by)
-			values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))
-		`, privateTestProject, brokerTestPerson, documentSocketPerson); err != nil {
-			t.Fatalf("list %s on %s: %v", brokerTestPerson, privateTestProject, err)
-		}
-		if read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/artifacts/"+room, token, nil)); read.Code != http.StatusNotFound {
-			t.Fatalf("GET /api/v1/artifacts/%s with the token answered %d %s, want 404: the token's list does not name %s, and the row proves nothing", room, read.Code, read.Body.String(), privateTestProject)
-		}
-		door := openedDoor(t, rig.server, room, rig.cookie)
-		if answer := door.knock(t, door.presenting(t, caller, token)); answer.opened || answer.status != http.StatusNotFound {
-			t.Fatalf("the token's socket to a document of %s was answered %d (opened %t) %q, want 404, the answer GET /api/v1/artifacts/{id} gives the same token: its list does not name %s",
-				privateTestProject, answer.status, answer.opened, strings.TrimSpace(answer.body), privateTestProject)
-		}
-	})
-}
-
-// A token scoped to project BRK opens a read-only socket on a document of no project, as the edits
-// route fails closed on it. The document is stored directly: a session owns it (session_id set, no
-// issue and no project, the shape the artifacts_one_owner check of migration 0071 allows), since a
-// session's conversation holds only files and pictures through the API (owner.go), and its text
-// is the rig's spec's, its stored updates copied, since an editor writes into a document that
-// holds a block. Its token message is answered readonly, and its edit is neither taken nor stored.
-//
-// Controls: every broker token's socket admitted writable, or a project token's write allowed on a
-// document of no project, fails the row, since the edit is stored.
-func TestADocumentSocketOpensReadOnlyForAProjectTokenOnADocumentOfNoProject(t *testing.T) {
-	t.Parallel()
-	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
-	rig.createSpec(t)
-	var room string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'notes', 'notes.md', 'doc', jsonb_build_object('kind', 'session', 'id', $1::text))
-		returning id::text
-	`, conversationSession).Scan(&room); err != nil {
-		t.Fatalf("store a document of no project: %v", err)
-	}
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $1::uuid, version, update, content_changed from doc_updates where artifact_id = $2::uuid
-	`, room, rig.artifactID); err != nil {
-		t.Fatalf("store the document's text: %v", err)
-	}
-	caller := newBrokerCaller(t)
-	const token = "a-project-token-on-a-document-of-no-project"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	peer := rig.openDocument(t, room, false, presentingAt(t, caller, room, token))
-	if scope := tokenMessageScope(t, peer); scope != "readonly" {
-		t.Fatalf("the socket is answered %q, want readonly: the token may write %s and the document is of no project", scope, brokerTestProject)
-	}
-	requireEditDropped(t, rig.database, peer, room, "Typed under a project token on a document of no project.")
 }

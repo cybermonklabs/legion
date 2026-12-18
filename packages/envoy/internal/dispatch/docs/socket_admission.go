@@ -224,29 +224,23 @@ func socketRoom(r *http.Request) string {
 }
 
 // SocketCaller is the caller of a document socket as the api package decided it before the request
-// reached the document service: who the connection is, and whether the credential that admitted it
-// may write the document. The api package resolves the request's credential - a person's sign-in,
-// or an access token the secrets broker issued under DPoP, whose proof is spent once it is read and
-// so cannot be read a second time here - judges the room's project for that credential
-// (api.seenDocumentSocket), and hands the answer on the request's context (WithSocketCaller); the
-// document service takes it as it is (requestCaller).
+// reached the document service: who the connection is. The api package resolves the request's
+// credential - a person's sign-in, or an access token the secrets broker issued under DPoP, whose
+// proof is spent once it is read and so cannot be read a second time here - judges the room's
+// project for that credential (api.seenDocumentSocket), and hands the answer on the request's
+// context (WithSocketCaller); the document service takes it as it is (requestCaller).
+//
+// Only a person's caller (kind "user", PersonCaller) may write through its connection, and only
+// where the document service's own conditions let it (authorize). Every other caller, the session
+// a broker-issued token names among them, and the zero value, is read-only for the connection's
+// whole life, its token message included: a program writes a document through the edits API
+// (POST /api/v1/artifacts/{id}/edits), the one write path that holds every document rule.
 type SocketCaller struct {
 	// Actor is who the connection is: the room registers the connection as it and credits it with
 	// the edits made while it is connected. A person's sign-in is the person (kind "user",
 	// Proven); a broker-issued token is the session it names, with the owner, Proven and Act an
 	// API write with the same token records.
 	Actor model.Actor
-	// MayWrite is whether the credential may write this document. False makes the connection
-	// read-only for its whole life, its token message included (authorizeSchemaVersion); true
-	// leaves the decision to the document service's own conditions, the issue open and the live
-	// fleet admitting the page (authorize).
-	MayWrite bool
-	// PersonScoped is whether the credential that admitted the connection holds the person scope,
-	// so its writes are the person's own (personsOwnWrite), as WithPersonScope marks an HTTP
-	// write's. A connection whose writes are not the person's own may not take an answered ask's
-	// block out of the document or retype it, and no token's connection may take an open ask's
-	// block out (keptAsksCheck). A person's sign-in needs no mark: its actor is the person.
-	PersonScoped bool
 }
 
 type socketCallerContextKey struct{}
@@ -262,7 +256,7 @@ func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context 
 // the socket write (authorize). It is the caller the api package hands for a socket a sign-in
 // opens, and the one requestCaller takes from the identity service when none is handed.
 func PersonCaller(login string) SocketCaller {
-	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}, MayWrite: true}
+	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}
 }
 
 // ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
@@ -663,15 +657,15 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // it closed:
 // ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
 // its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
-// opened after the close is. A caller that may not write (SocketCaller.MayWrite), a closed issue,
-// or a page the live fleet does not admit, admits the socket read-only; a request no admission
-// read the issue for is refused, as is a socket to a
-// failed room.
+// opened after the close is. A caller that is no person (SocketCaller: the session a broker-issued
+// token names), a closed issue, or a page the live fleet does not admit, admits the socket
+// read-only; a request no admission read the issue for is refused, as is a socket to a failed
+// room.
 //
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion), so a token message never makes writable a
-// socket its caller may not write through.
+// is that same admission (authorizeSchemaVersion), so a token message never makes writable the
+// socket of a caller that is no person.
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -699,7 +693,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = connection.caller.MayWrite && open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
@@ -740,15 +734,16 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
 }
 
-// requestCaller is who a document connection is and whether it may write. The api package decides
+// requestCaller is who a document connection is (SocketCaller). The api package decides
 // that for every request it serves - a person's sign-in cookie, or an access token the secrets
 // broker issued under DPoP - and hands the answer on the request's context (WithSocketCaller); a
 // handed caller is taken as it is, with no identity lookup and no access-log note, since the api
 // package already noted the caller it decided, and a DPoP proof cannot be read twice. With no
 // caller handed, as on a server that serves the document service with no api package in front of
 // it, the identity service decides: the person it resolves, Proven as the API's cookie caller is,
-// since the credential proved the login, and noted on the access log as a person. Such a person may
-// write wherever the document service's own conditions let the socket write (authorize).
+// since the credential proved the login, and noted on the access log as a person. A person may
+// write wherever the document service's own conditions let the socket write, and no other caller
+// writes at all (authorize).
 //
 // The api package refuses the deployment's shared agent token, and the identity service reads
 // no bearer.
