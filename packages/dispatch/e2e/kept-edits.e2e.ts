@@ -811,6 +811,15 @@ const STORE_GATE_WAIT_MS = 30_000;
  *  only after tab X has resent Y's rows and the row has armed the failure. */
 const FAILED_STORE_HOLD_MS = 20_000;
 
+/** Of `rows`, the ones whose bytes tab X's first document socket has not sent. */
+async function unsentRows(
+  sockets: DocumentSocketReader,
+  rows: readonly StoredEditRow[]
+): Promise<StoredEditRow[]> {
+  const sent = (await sockets())[0]?.sentUpdates ?? [];
+  return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
+}
+
 /**
  * The start both rows of "Adds nothing" share (verification c-rows, R1 apart from R4): the hold of
  * the document's messages is off while each SyncStatus still waits for the store
@@ -857,13 +866,15 @@ async function addsNothing(
     ).not.toEqual([]);
     yTransport.hold();
     await yTransport.sever();
+    // X's admission has resent each of Y's rows, or let it go unsent: each row then asserts the
+    // resend itself, after what it reads of a row that went.
     await expect
       .poll(
         async () => {
-          const sent = (await sockets())[0]?.sentUpdates ?? [];
-          return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
+          const gone = new Set(await missingRows(x, document.id, rows));
+          return (await unsentRows(sockets, rows)).filter((row) => !gone.has(rowName(row)));
         },
-        { message: "tab X sent the bytes of each of Y's rows" }
+        { message: "tab X resent or let go each of Y's rows" }
       )
       .toEqual([]);
     return { gate, holdReconnects: () => xTransport.hold(), rows, sockets, x };
@@ -910,6 +921,7 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
       // twentieth of a second between reads finds a row soon after it went.
       await sleep(50);
     }
+    expect(await unsentRows(sockets, rows), "tab X sent the bytes of each of Y's rows").toEqual([]);
     const committed = await letGo;
     if (committed instanceof Error) throw committed;
     const answers = (await sockets())[0]?.statuses ?? [];
@@ -937,6 +949,7 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
     const started = await addsNothing(alice, document, "Typed in tab Y.", FAILED_STORE_HOLD_MS);
     gate = started.gate;
     const { holdReconnects, rows, sockets, x } = started;
+    expect(await unsentRows(sockets, rows), "tab X sent the bytes of each of Y's rows").toEqual([]);
     const unstored = await rowsNotStored(document.id, rows);
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     // X's provider reconnects after a 4412, and its next admission records Y's rows again as its
