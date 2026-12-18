@@ -1,0 +1,44 @@
+name: scratch INFRA-8856 c-key container
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # c-key: the container target's key holds BROWSER_IMAGE's digest and the container options.
+  key-container:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    env:
+      BROWSER_IMAGE: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      BROWSER_CONTAINER_OPTIONS: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The leg's rc at each image and options, and the key under each
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: bash scratch/ckey-container.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-key-container-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ckey-container/summary.txt
+            ${{ runner.temp }}/ckey-container/*/runtime.bazelrc
+            ${{ runner.temp }}/ckey-container/*/diff.txt
+            ${{ runner.temp }}/ckey-container/*/ran.txt
+            ${{ runner.temp }}/ckey-container/*/test.log
