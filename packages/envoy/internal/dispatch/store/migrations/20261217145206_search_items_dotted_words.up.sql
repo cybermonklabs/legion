@@ -180,11 +180,14 @@ declare
 begin
   new.name := public.search_items_name_of_the_release_before(new.kind, new.name, new.text);
   -- A document row whose id is no uuid, as a test or an import may write, has no document_search
-  -- row to read, and the cast would refuse the insert.
-  if new.kind = 'document' and pg_catalog.pg_input_is_valid(new.id, 'uuid')
-     and exists (select from public.document_search d
-                  where d.artifact_id = new.id::uuid and d.search = new.search) then
-    new.search := public.search_vector_with_words(new.search, pg_catalog.split_part(new.text, E'\n', 1));
+  -- row to read, and the cast would refuse the insert. The uuid test stands in an IF of its own,
+  -- outside the read: in one `and` condition PL/pgSQL plans the whole expression with new.id as a
+  -- constant and folds the cast before the test can stop it, so the insert is refused.
+  if new.kind = 'document' and pg_catalog.pg_input_is_valid(new.id, 'uuid') then
+    if exists (select from public.document_search d
+                where d.artifact_id = new.id::uuid and d.search = new.search) then
+      new.search := public.search_vector_with_words(new.search, pg_catalog.split_part(new.text, E'\n', 1));
+    end if;
   end if;
   if words <> '' and pg_catalog.right(new.text, pg_catalog.length(words) + 1) <> E'\n' || words then
     new.text := new.text || E'\n' || words;

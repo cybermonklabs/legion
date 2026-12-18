@@ -64,10 +64,10 @@ func TestSearchTableVectorHoldsADocumentsNameAndSlug(t *testing.T) {
 // vector unchanged (search_vector_with_words past the limit) costs the words alone. The row is
 // then stored as it is: inserted again, as a data-only restore inserts it, it is unchanged.
 //
-// Negative control, seen failing: a trigger that adds the name and the words in one call, as the
-// first form of this change did, answers the vector unchanged for this document, so its vector
-// holds neither the name nor the slug, and a restore of the stored row, whose words are already
-// its text's, adds the name alone and changes the row.
+// Negative control, seen failing: a trigger that adds the name and the words in one call answers
+// the vector unchanged for this document, so its vector holds neither the name nor the slug, and
+// a restore of the stored row, whose words are already its text's, adds the name alone and
+// changes the row.
 func TestSearchTableKeepsADocumentsNameInANearLimitVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -122,5 +122,43 @@ func TestSearchTableKeepsADocumentsNameInANearLimitVector(t *testing.T) {
 	}
 	if !same {
 		t.Error("the near-limit document's row changed when it was inserted again")
+	}
+}
+
+// A document row whose id is no uuid, as a test or an import may write, is stored, and its vector
+// takes no name: the trigger tests the id before it reads document_search, in an IF of its own.
+// The row is written on a connection of its own, since PL/pgSQL plans a statement once per
+// session and the refusal this guards against is in the plan.
+//
+// Negative control, seen failing: with the uuid test and the read in one `and` condition,
+// PL/pgSQL folds the cast before the test stops it and the insert is refused with
+// `invalid input syntax for type uuid`.
+func TestSearchTableStoresADocumentRowWhoseIdIsNoUuid(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	fresh, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Release()
+	if _, err := fresh.Exec(ctx, `
+		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, name, text, search)
+		values ('document', 'not-a-uuid', 'SRCH', 'SRCH-1', now(), 'artifact', 'not-a-uuid', 'notes md',
+		        'notes.md notes-md' || E'\n' || 'See packages/envoy/search.go.', to_tsvector('english', 'notes'))`); err != nil {
+		t.Fatalf("insert a document row whose id is no uuid: %v", err)
+	}
+	var text string
+	var named bool
+	if err := fresh.QueryRow(ctx, `
+		select text, search @@ plainto_tsquery('english', 'notes.md')
+		  from search_items where kind = 'document' and id = 'not-a-uuid'`).Scan(&text, &named); err != nil {
+		t.Fatalf("read the row: %v", err)
+	}
+	if !strings.HasSuffix(text, "\npackages envoy search.go\nnotes md\nsearch go") {
+		t.Errorf("the row's text is %q; want it to end with the path's words and its two dotted runs'", text)
+	}
+	if named {
+		t.Error("the row's vector holds its name, which no document_search row gave it")
 	}
 }
