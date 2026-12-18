@@ -20,4 +20,4 @@ body: |-
   read that it does not, and that ask could only refuse the stop.
 time: 2026-11-29T13:19:21Z
 custom:
-    Issue: infra-6261
+    Issue: pr10293
