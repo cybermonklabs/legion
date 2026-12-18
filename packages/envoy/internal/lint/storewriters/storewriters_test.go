@@ -63,7 +63,7 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		if !ok {
 			continue
 		}
-		entries, err := os.ReadDir(filepath.Join("..", "..", "..", filepath.FromSlash(linttest.DispatchOrModule(directory))))
+		entries, err := os.ReadDir(linttest.ModuleDir(linttest.DispatchOrModule(directory)))
 		if err != nil {
 			t.Errorf("storewriters.CallSites names %s beside %s, whose directory is no directory of the module: %v", driver, site, err)
 			continue

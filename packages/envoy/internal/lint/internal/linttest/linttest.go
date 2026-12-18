@@ -225,9 +225,16 @@ func Diagnostics(t *testing.T, dir string, a *analysis.Analyzer, pattern string)
 	return found, counts
 }
 
+// ModuleDir is the directory of path, a file or directory by its path in the module,
+// packages/envoy, from the directory of an analyzer's package (internal/lint/<name>), which go test
+// runs its tests in.
+func ModuleDir(path string) string {
+	return filepath.Join("..", "..", "..", filepath.FromSlash(path))
+}
+
 // PackageDir is the directory of the module's package at path, from the directory of an
-// analyzer's package (internal/lint/<name>), which go test runs its tests in. Where path is no
-// package path of the module it fails the test, and ok is false.
+// analyzer's package. Where path is no package path of the module it fails the test, and ok is
+// false.
 func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 	t.Helper()
 	within, ok := strings.CutPrefix(path, report.ModulePath+"/")
@@ -235,7 +242,7 @@ func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 		t.Errorf("the rule names %s, which is no package of the module", path)
 		return "", false
 	}
-	return filepath.Join("..", "..", "..", filepath.FromSlash(within)), true
+	return ModuleDir(within), true
 }
 
 // RequirePackages holds that each of paths, the packages a rule reads, is a package of the module,
@@ -268,18 +275,18 @@ func RequirePackages(t *testing.T, paths ...string) {
 func RequireFiles(t *testing.T, census string, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
+		if _, err := os.Stat(ModuleDir(path)); err != nil {
 			t.Errorf("%s names %s, which is no file of the module: %v", census, path, err)
 		}
 	}
 }
 
 // DispatchOrModule is the path in the module, packages/envoy, of a file or directory a census
-// names less internal/dispatch/ where it is under it, as indexwriters and storewriters key a site:
-// its path under internal/dispatch where that is one of the module, and name otherwise.
+// names less internal/dispatch/ where it is under it: its path under internal/dispatch where that
+// is one of the module, and name otherwise.
 func DispatchOrModule(name string) string {
 	under := "internal/dispatch/" + name
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(under))); err == nil {
+	if _, err := os.Stat(ModuleDir(under)); err == nil {
 		return under
 	}
 	return name

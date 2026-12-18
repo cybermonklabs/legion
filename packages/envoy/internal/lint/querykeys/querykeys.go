@@ -49,12 +49,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each query key a file of package api reads that no parameters struct of the
-// routes it serves names, and each read whose key the walk cannot resolve that
-// ReadsThroughAHelper does not pin, or pins and no longer finds.
+// Analyzer reports each key a non-test file of package api reads from the query, or with FormValue
+// or PostFormValue, that no parameters struct of the routes it serves names, and each read whose
+// key the walk cannot resolve that ReadsThroughAHelper does not pin, or pins and no longer finds.
 var Analyzer = &analysis.Analyzer{
 	Name:     "querykeys",
-	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names (for FormValue and PostFormValue, nor the body of a multipart route it serves)",
+	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names (for a key read only with FormValue or PostFormValue, nor the body of a multipart route it serves)",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }

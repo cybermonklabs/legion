@@ -156,7 +156,6 @@ func TestATestFileTheRuleCannotParseIsReported(t *testing.T) {
 // tag's tests, not both.
 func TestEveryCensusPackageHasATest(t *testing.T) {
 	t.Parallel()
-	moduleDir := filepath.Join("..", "..", "..")
 	type entry struct{ census, path string }
 	var entries []entry
 	for _, path := range paralleltests.Packages {
@@ -174,7 +173,7 @@ func TestEveryCensusPackageHasATest(t *testing.T) {
 			t.Errorf("%s names %s, which is no package path of module %s", census.census, census.path, module)
 			continue
 		}
-		files, err := os.ReadDir(filepath.Join(moduleDir, filepath.FromSlash(relative)))
+		files, err := os.ReadDir(linttest.ModuleDir(relative))
 		if err != nil {
 			t.Errorf("%s names %s, whose directory the test cannot read: %v", census.census, census.path, err)
 			continue

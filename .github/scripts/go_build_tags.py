@@ -15,6 +15,7 @@ substitution drops trailing empty lines and with them a last set with no tag:
     while IFS= read -r flag; do
       GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || status=1
     done <<< "$flags"
+    exit "$status"
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for

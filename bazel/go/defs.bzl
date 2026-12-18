@@ -669,12 +669,13 @@ def go_tagged_inner(name, of, tag):
         tags = ["ci-inner", "manual"],
     )
 
-def _vet_each_tag_set(root, goos, goarch, tool):
-    """The lines that end a vet's bash script: a go vet of the module, with the vet tool at `tool`
-    run through go-vet-tool.sh, for each tag set go_build_tags.py prints for goos and goarch, each
-    set printed before its vet. root leads from the module to the repository's root; goos, goarch
-    and tool are shell text, tool inside double quotes. Every set is vetted before the script
-    fails, so one run's log holds the findings of each."""
+def _vet_each_tag_set(goos, goarch, tool):
+    """The lines that end a vet's bash script, run in the module whose root is this package: a go
+    vet of the module, with the vet tool at `tool` run through go-vet-tool.sh, for each tag set
+    go_build_tags.py prints for goos and goarch, each set printed before its vet. goos, goarch and
+    tool are shell text, tool inside double quotes. Every set is vetted before the script fails, so
+    one run's log holds the findings of each."""
+    root = "../" * (native.package_name().count("/") + 1)
     return [
         "sets=$$(python3 %s.github/scripts/go_build_tags.py . %s %s)" % (root, goos, goarch),
         "status=0",
@@ -695,8 +696,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     version) and the trees of the other modules this one imports through go.work. Each vet runs
     cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
     caches each package's vet under, so a package that two sets build alike is vetted once (that
-    script says why). The loop is _vet_each_tag_set's, as go_code_rules_vet's is, so every set is
-    vetted before the test fails.
+    script says why). The loop is _vet_each_tag_set's.
 
     Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
     is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
@@ -713,7 +713,6 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
       deadline: the hard outer deadline of the vet, in seconds (step_test).
     """
     directory = native.package_name()
-    root = "../" * (directory.count("/") + 1)
     step_test(
         name = name,
         timeout = "long",
@@ -725,7 +724,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
             "-c",
             "\n".join([
                 "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi",
-            ] + _vet_each_tag_set(root, "darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
+            ] + _vet_each_tag_set("darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
         ],
         data = [
             ":tree",
@@ -747,8 +746,7 @@ def go_code_rules_vet(name, command, tags = []):
     The test builds the module's cmd/code-rules, the multichecker of every analyzer of
     internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
     go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
-    prints for linux and the machine's GOARCH, in the loop go_vet_darwin runs (_vet_each_tag_set),
-    printing each set before its vet. A finding is a line
+    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
     `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
 
     It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
@@ -759,10 +757,10 @@ def go_code_rules_vet(name, command, tags = []):
     compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
     in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
     one of those. The sets share that one cache, and code-rules runs through
-    .github/scripts/go-vet-tool.sh, as go_vet_darwin's vet does, which keeps the multichecker's
-    -tags flag out of each package's vet key (that script says why), so a package two sets build
-    alike is compiled and vetted once. The vet's cgo compiles (pg_query_go, which cmd/code-rules
-    and the module link) use the runner's C compiler, as go_vet_linux's do.
+    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
+    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
+    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
+    C compiler, as go_vet_linux's do.
 
     Args:
       name: the test's name.
@@ -771,7 +769,6 @@ def go_code_rules_vet(name, command, tags = []):
       tags: the test's tags.
     """
     directory = native.package_name()
-    root = "../" * (directory.count("/") + 1)
     with_tools_test(
         name = name,
         timeout = "long",
@@ -784,13 +781,12 @@ def go_code_rules_vet(name, command, tags = []):
                 "go build -o \"$$tool\" ./cmd/code-rules",
                 "\"$$tool\" help",
                 "arch=$$(go env GOARCH)",
-            ] + _vet_each_tag_set(root, "linux", "$$arch", "$$tool")),
+            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
         ]],
         data = [
             "//.github/scripts:go-vet-tool.sh",
             "//.github/scripts:go_build_tags.py",
         ],
-        env = {"GOOS": "linux"},
         tags = tags,
         test = command,
         tools = [
