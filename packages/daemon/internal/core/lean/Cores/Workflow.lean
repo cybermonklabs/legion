@@ -133,6 +133,7 @@ import Cores.Workflow.SeveralMergesRules
 import Cores.Workflow.Witnesses.SeveralMerges
 import Cores.Workflow.Faults.GatedInputJoin
 import Cores.Workflow.Faults.ReturnedWait
+import Cores.Workflow.Faults.FirstStartRejoin
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

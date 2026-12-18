@@ -18,8 +18,9 @@ request (`a`'s #1, `b`'s #2), as `plan.Merging` gives a plan with two top-level 
   merged and `b`'s open, the event task's pull request `a`'s: `a`'s merge is taken from #1, `b`'s merger is owed.
 - `each_merger_completion_its_own`: both merges' merger completions owed: each is taken and judges the close.
 - `start_after_input_merge`: `c` needs `a`, which merges by itself, and does not attest it; `d` needs `a` and attests
-  it. With `a` at its merge's gate after its last step's pass, a settle starts `d` alone (`start_task`); once `a`'s work
-  is on main, a settle starts `c`.
+  it. With `a` at its merge's gate after its last step's pass, its passed head recorded as every gate's is, a settle
+  starts `d` alone (`start_task`), with Pass 0 (a first start is a start, not a return: LEGION's decision with CHECK,
+  2026-12-18 15:28Z); once `a`'s work is on main, a settle starts `c`.
 -/
 
 namespace Workflow.Witnesses.SeveralMerges
@@ -181,14 +182,14 @@ theorem each_merger_completion_its_own :
 def attester : List LineStep :=
   [{ (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true }]
 
-/-- `a` merges by itself and waits at its merge's gate after its last step's pass; `c` needs `a` and does not attest
-it; `d` needs `a` and attests it. `aOnMain'` says whether `a`'s work is on main. -/
+/-- `a` merges by itself and waits at its merge's gate after its last step's pass at `ha`; `c` needs `a` and does not
+attest it; `d` needs `a` and attests it. `aOnMain'` says whether `a`'s work is on main. -/
 def starts (aOnMain' : Bool) : State :=
   { (default : State) with
     issue := "L-5", generation := 3, attests := true
     tasks := [
       { (default : Task) with
-        id := "a", «at» := 1, state := TaskRunning, wait := WaitAttestation, line := line "ia"
+        id := "a", «at» := 1, state := TaskRunning, wait := WaitAttestation, line := line "ia", passedHead := "ha"
         passedHeadOnMain := aOnMain' },
       { (default : Task) with id := "c", state := TaskRunning, needs := ["a"], line := line "ic" },
       { (default : Task) with id := "d", state := TaskRunning, needs := ["a"], line := attester }]
@@ -205,7 +206,7 @@ def started (effs : List Effect) : List String :=
 
 theorem start_after_input_merge :
     started (startsOut false).2 = ["d"] ∧ (taskIn (startsOut false).1 "c").«at» = 0 ∧
-    (taskIn (startsOut false).1 "d").«at» = 1 ∧
+    (taskIn (startsOut false).1 "d").«at» = 1 ∧ (taskIn (startsOut false).1 "d").pass = 0 ∧
     "c" ∈ started (startsOut true).2 ∧ (taskIn (startsOut true).1 "c").«at» = 1 := by
   decide +kernel
 

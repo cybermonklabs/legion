@@ -189,7 +189,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t then
+      !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
@@ -250,11 +250,12 @@ def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
-/-- doc.go lines 654-657: a task that implements nothing, its join ready and no longer current, passed or running
-with no wait and an unblocked join. -/
+/-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
+passed or running with no wait and an unblocked join. A task before its first step waits for its needs: its first start
+is the start pass's (`startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
   implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
-    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation, at its merge's gate or for the
 inputs it returned (`waitsAttestation`, LEGION's decision of 2026-12-18 03:18Z), at a place of its line whose work

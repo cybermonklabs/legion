@@ -74,7 +74,8 @@
       "Cores.Workflow.Witnesses.SeveralMerges",
       "Cores.Workflow.Faults.GatedInputJoin",
       "Cores.Workflow.Faults.ReturnedWait",
-      "Cores.Workflow.Faults.MergerAgentFree"
+      "Cores.Workflow.Faults.MergerAgentFree",
+      "Cores.Workflow.Faults.FirstStartRejoin"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5442,6 +5443,26 @@
       "name": "Workflow.Faults.MergerAgentFree.no_plan_rows_starts",
       "module": "Cores.Workflow.Faults.MergerAgentFree",
       "test": "TestLean_Faults_MergerAgentFree_no_plan_rows_starts"
+    },
+    {
+      "name": "Workflow.SettleAttest.before_first_step_not_rejoined",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_before_first_step_not_rejoined"
+    },
+    {
+      "name": "Workflow.SettleAttest.step_before_first_step",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_step_before_first_step"
+    },
+    {
+      "name": "Workflow.Faults.FirstStartRejoin.starts",
+      "module": "Cores.Workflow.Faults.FirstStartRejoin",
+      "test": "TestLean_Faults_FirstStartRejoin_starts"
+    },
+    {
+      "name": "Workflow.Faults.FirstStartRejoin.control",
+      "module": "Cores.Workflow.Faults.FirstStartRejoin",
+      "test": "TestLean_Faults_FirstStartRejoin_control"
     }
   ],
   "faults": [
@@ -7013,6 +7034,14 @@
       "refutes": "Workflow.Faults.MergerAgentFree.waits",
       "witness": "Workflow.Faults.MergerAgentFree.refutes",
       "test": "TestLean_Faults_MergerAgentFree_refutes"
+    },
+    {
+      "id": "first-start-rejoined",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FirstStartRejoin",
+      "refutes": "Workflow.Faults.FirstStartRejoin.starts",
+      "witness": "Workflow.Faults.FirstStartRejoin.refutes",
+      "test": "TestLean_Faults_FirstStartRejoin_refutes"
     }
   ]
 }

@@ -1599,18 +1599,18 @@ def SettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
 theorem idle_c1 {s : State} {T : Task} (h : RejoinsIdle s T) :
     (!implements T && (joinInputs s.tasks T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T) = true := by
-  obtain ⟨hi, hj, hc, hs⟩ := h
+      !joinedCurrent s.tasks T && T.«at» != 0) = true := by
+  obtain ⟨hi, hj, hc, hs, h0⟩ := h
   unfold JoinReady at hj
   simp only [hi, hj, hc, Bool.not_false, Bool.true_and, Bool.and_true]
   rcases hs with hs | ⟨hs, hw, hb⟩
-  · simp [hs]
-  · simp [hs, hw, hb]
+  · simp [hs, h0]
+  · simp [hs, hw, hb, h0]
 
 theorem waiting_c1 {s : State} {T : Task} (hr : T.state = TaskRunning) (hw : waitsAttestation T = true) :
     (!implements T && (joinInputs s.tasks T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T) = false := by
+      !joinedCurrent s.tasks T && T.«at» != 0) = false := by
   have h1 : (TaskRunning == TaskPassed) = false := by decide
   have h2 : (T.wait == "") = false := by
     unfold waitsAttestation at hw
@@ -1668,10 +1668,10 @@ theorem moves_r3 {s : State} {T : Task} (h : MovesOn s T) :
 theorem idle_of_c1 {s : State} {T : Task}
     (h : (!implements T && (joinInputs s.tasks T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T) = true) : RejoinsIdle s T := by
-  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
-  obtain ⟨⟨⟨hi, hj⟩, hs⟩, hc⟩ := h
-  refine ⟨hi, hj, hc, ?_⟩
+      !joinedCurrent s.tasks T && T.«at» != 0) = true) : RejoinsIdle s T := by
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq] at h
+  obtain ⟨⟨⟨⟨hi, hj⟩, hs⟩, hc⟩, h0⟩ := h
+  refine ⟨hi, hj, hc, ?_, h0⟩
   rcases hs with hs | ⟨⟨hs, hw⟩, hb⟩
   · exact Or.inl hs
   · exact Or.inr ⟨hs, hw, hb⟩
@@ -1988,13 +1988,13 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have asks : ∀ {l : List Effect}, AsksJoin T l → AsksJoin T (mx ++ l) := fun ⟨f, hf, h⟩ =>
     ⟨f, List.mem_append_right _ hf, h⟩
   have idleNo : RejoinsIdle st.s T → T.state = TaskRunning → waitsAttestation T = true → False := fun c hr hw => by
-    rcases c.2.2.2 with hp | ⟨-, hw', -⟩
+    rcases c.2.2.2.1 with hp | ⟨-, hw', -⟩
     · rw [hr] at hp; exact absurd hp (by decide)
     · unfold waitsAttestation at hw; rw [hw'] at hw; exact absurd hw (by decide)
   have hSx : ∀ k, DoneOrSame (st.s.tasks.getD k default) ((finishAttested st).s.tasks.getD k default) := hW.2
   have hrun : T.state = TaskRunning → U = T := fun h => hTU.of_ne (by rw [h]; exact running_ne_passed')
   have hidle : RejoinsIdle st.s T → U = T := fun h => by
-    rcases h.2.2.2 with hp | ⟨hr, -⟩
+    rcases h.2.2.2.1 with hp | ⟨hr, -⟩
     · exact hkeep h.2.2.1
     · exact hrun hr
   have hwaits : WaitsSettled st.s T → U = T := fun h => hrun h.1
@@ -2409,6 +2409,38 @@ theorem chain_left {st A : Stepping} (hC : SettleChain st A)
   rw [← hend, hX _ (Nat.le_refl _)]
   exact ⟨ht, hAF⟩
 
+/-- No line has a step at place 0. -/
+theorem stepAt_zero (T : Task) : (stepAt T 0).2 = false := by
+  unfold stepAt
+  have h : ((0 : Int64) < 1) := by decide
+  simp [h]
+
+/-- A task before its first step (place 0) is neither rejoined nor moved on by the settle of the attestations: it
+waits for its needs, and its first start is the start pass's (`startReady`), a start and not a return (LEGION's
+decision with CHECK, 2026-12-18 15:28Z, INFRA-3570). -/
+theorem before_first_step_not_rejoined {s : State} {T : Task} (h0 : T.«at» = 0) :
+    ¬ (RejoinsIdle s T ∨ RejoinsWaiting s T) ∧ ¬ MovesOn s T := by
+  have hs : (stepAt T T.«at»).2 = false := by rw [h0]; exact stepAt_zero T
+  refine ⟨?_, ?_⟩
+  · rintro (c | c)
+    · exact c.2.2.2.2 h0
+    · have ho := c.2.1.2.2.2.1
+      rw [hs] at ho
+      exact Bool.false_ne_true ho
+  · intro c
+    have ho := c.1.2.2.2.1
+    rw [hs] at ho
+    exact Bool.false_ne_true ho
+
+/-- The settle's step of a task before its first step leaves the stepping as it found it: no task before its first
+step is rejoined, and none moves on. -/
+theorem step_before_first_step {st X Y : Stepping} {k : Nat} (h : SettleStep st k X Y)
+    (h0 : (st.s.tasks.getD k default).«at» = 0) : Y = X := by
+  unfold SettleStep at h
+  dsimp only at h
+  obtain ⟨hr, hm⟩ := before_first_step_not_rejoined (s := st.s) h0
+  exact h.2.2 hr hm
+
 /-! ## The chain fixes the settle -/
 
 /-- Two whole outputs of an entry, or of a move past the last place, are one. -/
@@ -2526,6 +2558,10 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 
 /-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_left
+/-- info: 'Workflow.SettleAttest.before_first_step_not_rejoined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms before_first_step_not_rejoined
+/-- info: 'Workflow.SettleAttest.step_before_first_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_before_first_step
 /-- info: 'Workflow.SettleAttest.gateOpensAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gateOpensAt_iff
 /-- info: 'Workflow.SettleAttest.moveOn_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/

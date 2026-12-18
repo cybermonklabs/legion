@@ -472,6 +472,9 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
         why := r.reason, topic } }).2
   return st
 
+/-- Go's `settleAttestations`. The first clause rejoins an idle task that implements nothing only past its first step
+(`t.«at» != 0`): a task before its first step waits for its needs, and its first start is a start (`startReady`, the
+settle's last pass), not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z, INFRA-3570). -/
 def settleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -481,7 +484,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»

@@ -38,6 +38,22 @@ var mergerAgentFree = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.
 	"Workflow.Faults.MergerAgentFree.waits", "Workflow.Faults.MergerAgentFree.refutes",
 	"Workflow.Faults.MergerAgentFree.control", "Workflow.Faults.MergerAgentFree.no_plan_rows_starts")
 
+var firstStartRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstStartRejoin",
+	"Workflow.Faults.FirstStartRejoin.starts", "Workflow.Faults.FirstStartRejoin.refutes",
+	"Workflow.Faults.FirstStartRejoin.control")
+
+func TestLean_Faults_FirstStartRejoin_starts(t *testing.T) {
+	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.starts")
+}
+
+func TestLean_Faults_FirstStartRejoin_refutes(t *testing.T) {
+	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.refutes")
+}
+
+func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
+	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.control")
+}
+
 func TestLean_Faults_MergerAgentFree_waits(t *testing.T) {
 	mergerAgentFree.Check(t, "Workflow.Faults.MergerAgentFree.waits")
 }
