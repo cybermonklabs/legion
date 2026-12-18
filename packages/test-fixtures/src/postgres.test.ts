@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { captureEnvironment } from "./environment";
 import { fixtureSecret } from "./fixture-secret";
-import { available, ownDatabase } from "./postgres";
+import { available, closeForCopies, ownDatabase } from "./postgres";
 import { refusingOrigin } from "./refused-port";
 
 // ownDatabase's refusals, and its failure on a port that refuses connections, hold on any host.
@@ -15,6 +15,18 @@ test("a prefix that is no lowercase name is refused before the server is asked",
       "lowercase letters, digits and underscores"
   );
   await expect(ownDatabase("a".repeat(31))).rejects.toThrow("is not a lowercase letter");
+});
+
+test("a template that is no lowercase name is refused before the server is asked", async () => {
+  await expect(
+    ownDatabase("test_fixtures_postgres", "LEGION_TEST_PG_DSN", "template1; drop database x")
+  ).rejects.toThrow(
+    'ownDatabase\'s template "template1; drop database x" is not a lowercase letter followed by ' +
+      "at most 62 lowercase letters, digits and underscores"
+  );
+  await expect(
+    ownDatabase("test_fixtures_postgres", "LEGION_TEST_PG_DSN", "a".repeat(64))
+  ).rejects.toThrow("is not a lowercase letter");
 });
 
 test("an unset server variable is refused by its name", async () => {
@@ -109,5 +121,53 @@ describe.skipIf(withoutServer)("ownDatabase on the server LEGION_TEST_PG_DSN nam
       await after.close();
     }
     await database.drop();
+  });
+
+  // Catches: a template named and ignored, so each copy starts from template1 and a caller that
+  // migrated the template once migrates every copy again; a copy that shares another copy's files,
+  // so one copy's writes reach the other; or a template still open to connections once
+  // closeForCopies returns.
+  test("a database made from a template holds the template's rows, and its own writes stay its own", async () => {
+    const template = await ownDatabase("test_fixtures_template");
+    try {
+      const seed = new SQL(template.url);
+      try {
+        await seed`create table kept (word text not null)`;
+        await seed`insert into kept values ('from the template')`;
+      } finally {
+        await seed.close();
+      }
+      await closeForCopies(template);
+      const closed = new SQL(template.url);
+      try {
+        await expect(closed`select 1`).rejects.toThrow("is not currently accepting connections");
+      } finally {
+        await closed.close();
+      }
+      const first = await ownDatabase("test_fixtures_copy", "LEGION_TEST_PG_DSN", template.name);
+      const second = await ownDatabase("test_fixtures_copy", "LEGION_TEST_PG_DSN", template.name);
+      try {
+        const one = new SQL(first.url);
+        try {
+          const kept: unknown = await one`select word from kept`;
+          expect(kept).toEqual([{ word: "from the template" }]);
+          await one`insert into kept values ('from the first copy')`;
+        } finally {
+          await one.close();
+        }
+        const other = new SQL(second.url);
+        try {
+          const kept: unknown = await other`select word from kept`;
+          expect(kept).toEqual([{ word: "from the template" }]);
+        } finally {
+          await other.close();
+        }
+      } finally {
+        await first.drop();
+        await second.drop();
+      }
+    } finally {
+      await template.drop();
+    }
   });
 });

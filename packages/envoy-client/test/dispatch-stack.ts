@@ -1,7 +1,8 @@
+import { afterAll } from "bun:test";
 import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { ownDatabase } from "@legion/test-fixtures/postgres";
+import { closeForCopies, type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
 import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
@@ -77,6 +78,44 @@ export function useDispatchServerBuild(): () => Promise<string> {
   };
 }
 
+/**
+ * Reserves what a file's Dispatch stacks copy their database from, and returns what makes it: the
+ * first call starts one stack of `server`'s on a database of its own, whose boot applies every
+ * migration, stops that server, keeps the database and closes it to connections
+ * (`closeForCopies`), and answers its name; every later call answers that same name. A stack given
+ * it as `template` copies that database rather than template1, so its server's boot finds every
+ * migration applied and applies none: a file that starts a stack in each of several rows migrates
+ * once rather than in each row. The database holds what that one boot wrote beside its migrations,
+ * as a database a server restarted on holds it. A failed start fails every call after it, with the
+ * same error. The database is dropped after the file.
+ *
+ * Called once per file, at its own module scope, as `const dispatchTemplate =
+ * useDispatchTemplate(server)`, for the reasons `useDispatchStackDirectory` states; the database is
+ * made at the first call, inside the first row that makes it.
+ */
+export function useDispatchTemplate(server: () => Promise<string>): () => Promise<string> {
+  const work = temporaryDirectory("dispatch-template");
+  let made: Promise<OwnDatabase> | undefined;
+  afterAll(async () => {
+    const database = await made?.catch(() => undefined);
+    await database?.drop();
+  });
+  return async () => {
+    made ??= server().then(async (binary) => {
+      const { stack, database } = await startStack({ work, server: binary }, false);
+      try {
+        await stack.stop();
+        await closeForCopies(database, "DISPATCH_TEST_DATABASE_URL");
+      } catch (error) {
+        await database.drop();
+        throw error;
+      }
+      return database;
+    });
+    return (await made).name;
+  };
+}
+
 /** What a caller may change about the stack it starts. */
 export interface DispatchStackOptions {
   /**
@@ -117,6 +156,12 @@ export interface DispatchStackOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** Called with the port the stack chooses for the server, before the server starts. */
   readonly portChosen?: PortChosen;
+  /**
+   * The name of a database the stack's own database copies in place of template1 (ownDatabase's
+   * `template`): the one {@link useDispatchTemplate} made with this stack's server, whose boot
+   * then finds every migration applied. Left out, the boot migrates a copy of template1.
+   */
+  readonly template?: string;
 }
 
 // The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
@@ -190,8 +235,8 @@ function prebuiltServer(server: string): string {
 
 /**
  * Starts a real Dispatch server ({@link buildDispatchServer}'s, unless `server` or `binary` names a
- * prebuilt one), on a loopback port and a database of its own: a copy of template1 that
- * `@legion/test-fixtures/postgres` makes on `DISPATCH_TEST_DATABASE_URL`'s server.
+ * prebuilt one), on a loopback port and a database of its own: a copy of template1, or of
+ * `template`, that `@legion/test-fixtures/postgres` makes on `DISPATCH_TEST_DATABASE_URL`'s server.
  * The server migrates that database itself as it boots. It resolves
  * once `GET /api/v1` answers 200, and throws, naming why, when the DSN is missing, a required Go
  * build fails or cannot run, a prebuilt `server` is no executable file, or the server does not
@@ -210,6 +255,15 @@ function prebuiltServer(server: string): string {
  * their own directory in a `finally` after stopping the stack.
  */
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
+  return (await startStack(options, true)).stack;
+}
+
+/** startDispatchStack's stack and its database, which its `stop` drops when `dropOnStop` holds,
+ *  and leaves to the caller otherwise (useDispatchTemplate's). A start that fails drops it. */
+async function startStack(
+  options: DispatchStackOptions,
+  dropOnStop: boolean
+): Promise<{ stack: DispatchStack; database: OwnDatabase }> {
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
   const module = path.join(root, "packages", "envoy");
@@ -222,7 +276,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
   // The server applies its migrations into this database at boot.
   options.signal?.throwIfAborted();
-  const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
+  const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL", options.template);
   let database: Awaited<typeof acquiring>;
   try {
     database = await untilStopped(options.signal, () => acquiring);
@@ -245,7 +299,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     } finally {
       // Force-drop even when process teardown failed: a connection the run left behind must not
       // keep the database on the shared test server.
-      await database.drop();
+      if (dropOnStop) await database.drop();
     }
   };
   try {
@@ -308,20 +362,24 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       })
     );
     return {
-      url,
-      token,
-      async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
-        const connection = new SQL(database.url);
-        try {
-          return await read(connection);
-        } finally {
-          await connection.close();
-        }
+      database,
+      stack: {
+        url,
+        token,
+        async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
+          const connection = new SQL(database.url);
+          try {
+            return await read(connection);
+          } finally {
+            await connection.close();
+          }
+        },
+        stop,
       },
-      stop,
     };
   } catch (error) {
     await stop();
+    if (!dropOnStop) await database.drop();
     throw error;
   }
 }

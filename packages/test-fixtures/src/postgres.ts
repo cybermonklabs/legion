@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SQL } from "bun";
+import { until } from "./wait";
 
 // A PostgreSQL database of a test's own. A Bun test that writes to PostgreSQL writes to a database
 // of its own and never to the database a variable of the environment names: that one is the
@@ -30,12 +31,15 @@ export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): bool
  * Makes a database of the caller's own on the server `variable` names and returns its name, its
  * URL and its drop. The database is made `strategy file_copy`, a copy of template1's files, as the
  * Go tests' own fixture makes one: it writes no WAL for the copy, and every database made from the
- * pod's or CI's template1 has pgvector.
+ * pod's or CI's template1 has pgvector. With `template`, the name of a database on the same server
+ * that no session is connected to, it is a copy of that database's files instead, so a caller
+ * that migrated one database once copies its schema rather than migrating each database again.
  *
  * It throws, naming the variable, where the variable is unset or empty or holds no URL, and
  * naming `prefix` where that is not a lowercase letter followed by at most 29 lowercase letters,
- * digits and underscores: the name goes into the statement unquoted and must fit PostgreSQL's 63
- * bytes. Neither refusal prints the server's URL, which carries its password.
+ * digits and underscores, and `template` where that is not a lowercase letter followed by at most
+ * 62 of them: each name goes into the statement unquoted and must fit PostgreSQL's 63 bytes.
+ * Neither refusal prints the server's URL, which carries its password.
  *
  * If creation fails, even while closing the administrative connection after CREATE committed,
  * it attempts to drop that exact owned name before rejecting with the original error. If that
@@ -46,12 +50,19 @@ export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): bool
  */
 export async function ownDatabase(
   prefix: string,
-  variable: ServerVariable = "LEGION_TEST_PG_DSN"
+  variable: ServerVariable = "LEGION_TEST_PG_DSN",
+  template?: string
 ): Promise<OwnDatabase> {
   if (!/^[a-z][a-z0-9_]{0,29}$/.test(prefix)) {
     throw new TypeError(
       `ownDatabase's prefix ${JSON.stringify(prefix)} is not a lowercase letter followed by at ` +
         "most 29 lowercase letters, digits and underscores"
+    );
+  }
+  if (template !== undefined && !/^[a-z][a-z0-9_]{0,62}$/.test(template)) {
+    throw new TypeError(
+      `ownDatabase's template ${JSON.stringify(template)} is not a lowercase letter followed by ` +
+        "at most 62 lowercase letters, digits and underscores"
     );
   }
   const server = process.env[variable];
@@ -74,7 +85,10 @@ export async function ownDatabase(
   url.pathname = `/${name}`;
   const drop = () => onServer(server, `drop database if exists ${name} with (force)`);
   try {
-    await onServer(server, `create database ${name} strategy file_copy`);
+    await onServer(
+      server,
+      `create database ${name}${template === undefined ? "" : ` template ${template}`} strategy file_copy`
+    );
   } catch (acquisitionError) {
     try {
       await drop();
@@ -97,6 +111,34 @@ export async function ownDatabase(
     url: url.toString(),
     drop,
   };
+}
+
+/**
+ * Closes `database`, one that ownDatabase made on the server `variable` names, to new connections,
+ * and waits until no session is connected to it, so ownDatabase can copy it as a template:
+ * PostgreSQL refuses to copy a database another session is connected to, and it ends a backend a
+ * moment after its client closes the connection. The wait is `until`'s, under the row's deadline.
+ * The database's drop still removes it.
+ */
+export async function closeForCopies(
+  database: OwnDatabase,
+  variable: ServerVariable = "LEGION_TEST_PG_DSN"
+): Promise<void> {
+  const server = process.env[variable];
+  if (server === undefined || server === "") {
+    throw new Error(`${variable} must name the PostgreSQL server ${database.name} is on`);
+  }
+  await onServer(server, `alter database ${database.name} with allow_connections false`);
+  const admin = new SQL(server);
+  try {
+    await until(`no session connected to ${database.name}`, async () => {
+      const [row] =
+        await admin`select count(*)::int as sessions from pg_stat_activity where datname = ${database.name}`;
+      return row.sessions === 0;
+    });
+  } finally {
+    await admin.close();
+  }
 }
 
 async function onServer(server: string, statement: string): Promise<void> {

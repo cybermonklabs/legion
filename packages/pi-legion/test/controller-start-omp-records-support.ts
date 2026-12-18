@@ -145,6 +145,12 @@ interface RecordsFixture extends ControllerFixture {
   readonly person: string;
   /** The test file's one Dispatch server (`useControllerDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
+  /**
+   * The database each case's Dispatch copies, where the file starts several
+   * (`useDispatchTemplate` of `server`): answers its name, so each boot applies no migration.
+   * Left out, each case's Dispatch migrates a copy of template1, as a file with one case does.
+   */
+  readonly template?: () => Promise<string>;
 }
 
 function createRecordsFixture(fixture: RecordsFixture) {
@@ -748,6 +754,7 @@ async function startCaseDispatch(
   return startDispatchStack({
     work: directories.stack,
     server: await fixture.server(),
+    ...(fixture.template === undefined ? {} : { template: await fixture.template() }),
     env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: accountToken },
   });
 }

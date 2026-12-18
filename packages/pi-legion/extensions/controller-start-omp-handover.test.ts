@@ -4,7 +4,10 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { legionControllerNoticeSubject, slackMentionTopic } from "@legion/contracts";
 import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
-import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
+import {
+  dispatchStackEnabled,
+  useDispatchTemplate,
+} from "@legion/envoy-client/test/dispatch-stack";
 import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
@@ -42,6 +45,7 @@ const { startRecordsController } = createRecordsFixture({
   cleanup,
   person: "alice",
   server: () => dispatchServer(),
+  template: () => dispatchTemplate(),
 });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
@@ -50,6 +54,9 @@ const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
+// The three rows below each start a Dispatch of their own: they copy one database whose boot
+// migrated it, so the file migrates once rather than once in each row.
+const dispatchTemplate = useDispatchTemplate(() => dispatchServer());
 
 // A person writes to the controller just before its process dies, and the daemon starts a new
 // session in its place. The new session's registration names the session it replaces
