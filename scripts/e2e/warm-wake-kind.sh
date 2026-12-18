@@ -4,12 +4,14 @@
 # rather than writing every file. On one throwaway kind cluster with Agent Sandbox, gVisor, the CSI
 # snapshot API and the CSI hostpath driver (lib/kind-csi-hostpath.sh), whose StorageClass the issue
 # volumes are on, Legion's own runtime, built from the driver's legion.yaml with warm_volumes on,
-# starts one issue of rust-lang/crates.io-index three times over (TestWarmWakeLive,
-# internal/daemon's warm_wake_live_test.go):
-#   cold  its launch through the runtime's Spawn, which finds no warm snapshot and starts on an
-#         empty volume, and whose launch makes the repository cache;
-#         its release through the runtime's ReleaseIssue, the idle release's path, once the cache
-#         is Ready;
+# starts one issue of rust-lang/crates.io-index over and over (TestWarmWakeLive,
+# internal/daemon's warm_wake_live_test.go), releasing each pod through the runtime's
+# ReleaseIssue, the idle release's path, before the next start:
+#   first its launch through the runtime's Spawn, which finds no warm snapshot and starts on an
+#         empty volume, and whose launch makes the repository cache, which its workspace-init
+#         waits on;
+#   cold  the same, once the cache is Ready and idle: the start the wakes are held against, as
+#         issue-pod-start-kind.sh measures its second pod;
 #   fill  a warm fill of the repository through the runtime's own builder (NewWarmFill): a claim
 #         of the issue volume's class and size, filled by a pod whose init container is the issue
 #         pod's workspace-init run for LEGIONWARM-0, then a VolumeSnapshot of that claim,
@@ -273,7 +275,7 @@ kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_RESULT="$result" \
   -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_WAKES="$wakes" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout="$1" -test.v -test.run "^TestWarmWakeLive\$"' \
-  "$work/warm-wake.test" "$((30 * (4 + wakes) + 20))m" ||
+  "$work/warm-wake.test" "$((30 * (5 + wakes) + 20))m" ||
   fail "the launch driver failed"
 cp "$work/warm-wake/legion.yaml" "$evidence/legion.yaml"
 cp "$result" "$evidence/result"
@@ -285,22 +287,26 @@ for ((n = 1; n < wakes; n++)); do
   wake_names+=("wake$n")
 done
 wake_names+=(wake)
-for start in cold fill "${wake_names[@]}"; do
+for start in first cold fill "${wake_names[@]}"; do
   cp "$work/$start-workspace-init.log" "$evidence/$start-workspace-init.log"
 done
 issue=$(result_value issue)
 pod=$(result_value wake-pod)
 snapshot=$(result_value fill-snapshot)
 kind_k -n legion get pod "$pod" -o yaml >"$evidence/wake-pod.yaml"
-note "issue $issue: cold pod $(result_value cold-pod), warm fill $(result_value fill-pod), $wakes wakes, the last's pod $pod"
+note "issue $issue: first pod $(result_value first-pod), cold pod $(result_value cold-pod), warm fill $(result_value fill-pod), $wakes wakes, the last's pod $pod"
 pass
 
 begin cold-start
-cold_log=$evidence/cold-workspace-init.log
-[ "$(result_value cold-data-source)" = none ] || fail "the cold start's claim was made from $(result_value cold-data-source)"
-! grep -q '^workspace-init: step warm-adoption ' "$cold_log" || fail "the cold start's workspace-init adopted a warm workspace, though no warm snapshot existed"
-note "claim $(result_value cold-claim) made empty; workspace-init ran $(result_value cold-run)s; $(result_value cold-create-to-roles)s from the pod's creation to its roles container's start"
-steps "$cold_log" | while IFS= read -r line; do note "$line"; done
+# The first start's launch made the repository cache, so its workspace-init waited on the cache's
+# fill; the cold start, on the idle cache, is the one the wakes are held against.
+for start in first cold; do
+  log=$evidence/$start-workspace-init.log
+  [ "$(result_value "$start-data-source")" = none ] || fail "the $start start's claim was made from $(result_value "$start-data-source")"
+  ! grep -q '^workspace-init: step warm-adoption ' "$log" || fail "the $start start's workspace-init adopted a warm workspace, though no warm snapshot existed"
+  note "$start: claim $(result_value "$start-claim") made empty; workspace-init ran $(result_value "$start-run")s; $(result_value "$start-create-to-roles")s from the pod's creation to its roles container's start"
+done
+steps "$evidence/cold-workspace-init.log" | while IFS= read -r line; do note "$line"; done
 pass
 
 begin fill
@@ -396,7 +402,7 @@ note "the warm fill's commit $warm_base is an ancestor of it, and $differ files 
 pass
 
 begin verdict
-for start in cold "${wake_names[@]}"; do
+for start in first cold "${wake_names[@]}"; do
   echo "START $start pod=$(result_value "$start-pod") data-source=$(result_value "$start-data-source") create-to-roles=$(result_value "$start-create-to-roles")s create-to-init=$(result_value "$start-create-to-init")s workspace-init=$(result_value "$start-run")s claim-to-volume=$(result_value "$start-claim-to-volume")s"
   steps "$evidence/$start-workspace-init.log"
 done

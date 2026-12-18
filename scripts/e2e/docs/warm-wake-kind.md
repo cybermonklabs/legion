@@ -31,13 +31,13 @@ The node's volumes — kind's local-path ones and the CSI driver's, which hold t
 Below 40 GB the run ends void, exit 2, naming the bytes it needs and has; after the cluster is deleted the run removes its subdirectory, by its exact path and with a busybox container.
 
 The driver, `TestWarmWakeLive` (`internal/daemon/warm_wake_live_test.go`, `-tags e2e`), writes a `legion.yaml` the daemon's own loader reads, with the issue-pod start proof's reservations, `storage_class: csi-hostpath-sc` and `warm_volumes: true`, and builds the runtime through `sandboxOptions` (`internal/daemon/warm_wake_kind_test.go`, untagged, holds that file to the loader and the runtime on every `go test`).
-It starts issue `WARM-1` three times over:
+It starts issue `WARM-1` over and over, and the runtime's `ReleaseIssue`, the idle release's path, ends each pod but the last wake's before the next start:
 
-1. **cold**: a launch through the runtime's `Spawn`, which finds no warm snapshot and starts on an empty volume, and whose launch makes the repository cache;
-   once the cache is Ready, the runtime's `ReleaseIssue`, the idle release's path, ends the pod.
-2. **fill**: a warm fill of the repository through the runtime's own builder, `sandbox.Runtime.NewWarmFill`:
+1. **first**: a launch through the runtime's `Spawn`, which finds no warm snapshot and starts on an empty volume, and whose launch makes the repository cache, which its `workspace-init` waits on.
+2. **cold**: the same, once the cache is Ready and idle: the start the wakes are held against, as `issue-pod-start-kind.sh` measures its second pod.
+3. **fill**: a warm fill of the repository through the runtime's own builder, `sandbox.Runtime.NewWarmFill`:
    a claim of the issue volume's class and size, a pod whose one init container is the issue pod's `workspace-init` run as `provision --issue LEGIONWARM-0`, with the issue pod's image, environment, provisioning Secret and cache, and, once that pod succeeded and is deleted, a VolumeSnapshot of the claim on `csi-hostpath-snapclass`, labelled `legion.dev/warm-repository=rust-lang.crates.io-index`, awaited ready to use, after which the claim is deleted.
-3. **wake**: a launch of the same issue, whose pod's ephemeral claim the runtime makes from the newest ready snapshot of the repository (`dataSourceRef`).
+4. **wake**: a launch of the same issue, whose pod's ephemeral claim the runtime makes from the newest ready snapshot of the repository (`dataSourceRef`), `WARM_WAKE_WAKES` times (default 1).
 
 |check|what it holds|
 |:---|:---|
@@ -48,8 +48,9 @@ It starts issue `WARM-1` three times over:
 |`cluster`, `agent-sandbox`, `gvisor`|as `issue-pod-start-kind.sh`'s, through the lib, with kind's local-path volumes and the CSI driver's on the host directory|
 |`csi-hostpath`|the snapshot API, its controller, the CSI hostpath driver, `csi-hostpath-sc` and `csi-hostpath-snapclass`|
 |`images`|the worker image, pulled into the node's containerd|
-|`launch`|the driver's three starts; each launch, the cache's Ready, the fill's pod and the snapshot's readiness have 30 minutes; a container the kernel killed for memory (`OOMKilled`), a `workspace-init` the kubelet restarted, a cold claim made from a snapshot, a fill whose log has no `warm-stamp` step and a wake claim made from anything but the fill's snapshot each fail the run|
-|`cold-start`|the cold claim names no data source and its `workspace-init` log no `warm-adoption` step, the control for the wake's check below; its times and step lines|
+|`launch`|the driver's starts; each launch, the cache's Ready, the fill's pod and the snapshot's readiness have 30 minutes; a container the kernel killed for memory (`OOMKilled`), a `workspace-init` the kubelet restarted, a first or cold claim made from a snapshot, a fill whose log has no `warm-stamp` step and a wake claim made from anything but the fill's snapshot each fail the run|
+|`cold-start`|the first and cold claims name no data source and their `workspace-init` logs no `warm-adoption` step, the control for the wakes' check; their times, and the cold start's step lines|
+|`earlier-wakes`|each wake but the last: its claim was made from the fill's snapshot and its `workspace-init` log has a `warm-adoption` step; its times|
 |`fill`|the fill's `workspace-init` log has its `warm-stamp` step; its run, the snapshot's time to ready and its restore size, and its step lines|
 |`wake-claim`|the API server holds the wake's claim's `dataSourceRef` as `snapshot.storage.k8s.io/VolumeSnapshot/<the fill's snapshot>`; the time from the claim's creation to its volume's, the CSI driver's restore|
 |`wake-log`|the wake's `workspace-init` log has its `warm-adoption` step and the adoption's line naming the warm fill's commit and the issue's start; its times and step lines|

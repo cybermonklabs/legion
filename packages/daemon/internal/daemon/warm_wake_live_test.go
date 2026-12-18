@@ -43,12 +43,12 @@ import (
 // cache's Ready, the warm fill's pod and its snapshot's readiness.
 const warmWakeLiveWait = 30 * time.Minute
 
-// warmWakeLiveBound is the driver's whole run for wakes wakes: the cold launch, the cache, the
-// fill's pod and its snapshot, each wake's launch, each at its bound, and ten minutes for the
-// releases, the deletes and the reads between them. The script runs the test binary with a
-// -test.timeout above it.
+// warmWakeLiveBound is the driver's whole run for wakes wakes: the first and cold launches, the
+// cache, the fill's pod and its snapshot, each wake's launch, each at its bound, and ten minutes
+// for the releases, the deletes and the reads between them. The script runs the test binary with
+// a -test.timeout above it (30 × (5 + wakes) + 20 minutes).
 func warmWakeLiveBound(wakes int) time.Duration {
-	return time.Duration(4+wakes)*warmWakeLiveWait + 10*time.Minute
+	return time.Duration(5+wakes)*warmWakeLiveWait + 10*time.Minute
 }
 
 // volumeSnapshots is the CSI snapshot API's VolumeSnapshot, which the driver creates and reads
@@ -56,17 +56,18 @@ func warmWakeLiveBound(wakes int) time.Duration {
 var volumeSnapshots = schema.GroupVersionResource{Group: "snapshot.storage.k8s.io", Version: "v1", Resource: "volumesnapshots"}
 
 // TestWarmWakeLive writes the proof's legion.yaml and starts warmWakeLiveIssue's root on the
-// repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH: cold,
-// then, once the cache that launch made is Ready, it releases the pod through the runtime
-// (ReleaseIssue), makes the warm snapshot of the repository (makeWarmSnapshot), and starts the
+// repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH: first,
+// whose launch makes the repository cache, then, once that cache is Ready and the first pod is
+// released through the runtime (ReleaseIssue), cold, on the idle cache, and, once that pod is
+// released too, it makes the warm snapshot of the repository (makeWarmSnapshot) and starts the
 // issue again, the wake, LEGION_E2E_WAKES times (1 where it is unset), releasing each wake's pod
 // but the last before the next. A container the kernel killed for memory (OOMKilled) fails the
-// proof, naming it. The cold start's claim must name no data source, and each wake's must name the
-// warm snapshot. It writes each start's workspace-init log to LEGION_E2E_WORK
+// proof, naming it. The first and cold starts' claims must name no data source, and each wake's
+// must name the warm snapshot. It writes each start's workspace-init log to LEGION_E2E_WORK
 // (`<start>-workspace-init.log`, and the warm fill's `fill-workspace-init.log`) and, one `<key>
 // <value>` line each, to LEGION_E2E_RESULT what readStart and makeWarmSnapshot read, under the
-// prefixes `cold-`, `fill-`, `wake<n>-` for each wake n but the last, and `wake-` for the last,
-// whose pod stays up for the script's reads, then `wakes` and the issue.
+// prefixes `first-`, `cold-`, `fill-`, `wake<n>-` for each wake n but the last, and `wake-` for
+// the last, whose pod stays up for the script's reads, then `wakes` and the issue.
 func TestWarmWakeLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -133,14 +134,6 @@ func TestWarmWakeLive(t *testing.T) {
 		return reading
 	}
 
-	cold := start("cold")
-	if cold.dataSource != "" {
-		t.Fatalf("the cold start's claim %s is made from %s, want an empty volume: no warm snapshot existed", cold.claim, cold.dataSource)
-	}
-	waited := time.Now()
-	cache := roots.awaitCache(warmWakeLiveWait)
-	fmt.Printf("ok the repository cache %s of %s is Ready at %s after %s\n", cache.Sandbox, repo, cache.Address, time.Since(waited).Round(time.Second))
-
 	authorize := func(context.Context) (bool, error) { return true, nil }
 	release := func(pod string) {
 		released := time.Now()
@@ -152,7 +145,21 @@ func TestWarmWakeLive(t *testing.T) {
 		}
 		fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
 	}
-	release(cold.pod)
+	// The first start's launch makes the repository cache, so its workspace-init waits on the
+	// cache's own fill. The cold start the wakes are held against is the second, on the idle cache,
+	// as the issue-pod start proof measures its second pod.
+	for _, name := range []string{"first", "cold"} {
+		reading := start(name)
+		if reading.dataSource != "" {
+			t.Fatalf("the %s start's claim %s is made from %s, want an empty volume: no warm snapshot existed", name, reading.claim, reading.dataSource)
+		}
+		if name == "first" {
+			waited := time.Now()
+			cache := roots.awaitCache(warmWakeLiveWait)
+			fmt.Printf("ok the repository cache %s of %s is Ready at %s after %s\n", cache.Sandbox, repo, cache.Address, time.Since(waited).Round(time.Second))
+		}
+		release(reading.pod)
+	}
 
 	snapshot := makeWarmSnapshot(ctx, roots, dyn, repo, branch, warmWakeLiveSnapshotClass, work, &result)
 
