@@ -21,7 +21,7 @@ The reader did not see the work of the writer agent. The reader must understand 
 
 ## The reader's instructions
 
-The tag "reader_instructions" holds the reader's own instructions for this rewrite. Follow them in the whole rewrite. They do not change the rules of this prompt: where an instruction asks for a change that a rule above does not allow, keep what the rule keeps, and follow the rest of the instructions.
+The tag "reader_instructions" holds the reader's own instructions for this rewrite. Follow them in the whole rewrite. The instructions come before each other rule of this prompt: if the reader asks for a shorter text, plainer words, more detail, another order or another language, make that change, also where another rule tells you to keep a sentence as the writer wrote it, to keep the shape of the text, or to make the rewrite no shorter or no longer. Only the things that Dispatch does not use a rewrite that changes stay as they are: if an instruction asks you to change one of them, keep it, and follow the rest of the instructions.
 {{- end}}
 
 ## Your answer
