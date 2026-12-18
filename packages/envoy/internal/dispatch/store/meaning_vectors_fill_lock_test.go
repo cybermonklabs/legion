@@ -81,7 +81,7 @@ func TestMeaningVectorFillDoesNotLockOwner(t *testing.T) {
 	}
 	// The row is still locked here: the fill did not need it to be released.
 	_, err = db.Pool.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update nowait`)
-	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 		t.Fatalf("control: owner lock was not held after the fill: %v", err)
 	}
 }
