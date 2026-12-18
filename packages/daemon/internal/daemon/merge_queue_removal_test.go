@@ -304,8 +304,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		// before puts the issue where the case reads it, nil where the boot already has.
 		before func(t *testing.T, issue dequeueIssue)
 	}{
-		{name: "a retired merger is not told", issue: retired, state: supervise.StateRetired},
-		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
+		{name: "a retired merger is not told, and the dequeue stays owed to the next merger", issue: retired, state: supervise.StateRetired},
+		{name: "a failed merger is not told, and the dequeue stays owed to the next merger", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := tc.issue
@@ -325,6 +325,21 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 				t.Fatalf("%d resumes are recorded for %s, want none: a %s claim is not woken", resumed, issue.key, tc.state)
 			}
 			rig.readsWere(t, issue, reads, 1)
+			// The removal is the merger's to act on and no launch heard it, so it stays owed as a held
+			// stall notice of the merger (workflow's mergeQueueRemovalUndelivered): the next launch of a
+			// merger in merging is sent it (heldNoticesAtLaunch), rather than its being lost with the
+			// claim (dispatch://INFRA-6565 R4 gap 9).
+			rig.await(t, "the dequeue to stand owed on the record and its stall row to end on the merger's claim", func() bool {
+				_, pr, err := issueRecord(context.Background(), rig.pool, record.NewStore(), issue.key)
+				if err != nil || pr == nil {
+					return false
+				}
+				owed := slices.ContainsFunc(pr.StallNotices, func(n record.StallNoticeState) bool {
+					return n.Cause == record.StallDequeued && !n.Delivered && notify.RoleTopicPrefix+string(n.Owner) == issue.topic
+				})
+				return owed && len(roleMessageRows(t, rig.pool, issue.key)) == 0
+			})
+			rig.nothingPublished(t, issue)
 		})
 	}
 

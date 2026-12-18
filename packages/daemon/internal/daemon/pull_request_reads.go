@@ -176,6 +176,9 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // what it does next. The per-issue read and the merge-state reads go on, and their next read of
 // the pull request applies it again; an outbox row fails its attempt and is retried.
 func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
+	if pull.State == "closed" {
+		return intake.PullRequestMergeability{}, w.applyLifecycleRead(ctx, pr, pull)
+	}
 	if pull.batch == nil {
 		whole := pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable
 		if pull.mergeability() == record.MergeabilityConflicting && pull.Head.SHA == pr.HeadSHA &&
@@ -188,6 +191,10 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		}
 		if whole {
 			pull, readAt = w.readWholeAnswer(ctx, pr, pull, readAt)
+			// The GraphQL answer can find the pull request closed since the REST one.
+			if pull.State == "closed" {
+				return intake.PullRequestMergeability{}, w.applyLifecycleRead(ctx, pr, pull)
+			}
 		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
@@ -205,6 +212,38 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	}
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...)
 	return fact, err
+}
+
+// applyLifecycleRead applies what a read found of a pull request that is no longer open, its
+// webhook lost (dispatch://INFRA-6565 R4 gap 10): a merged answer as the merge
+// (intake.PullRequestMerged) and a closed one as the close (intake.PullRequestClosed, fenced by
+// GitHub's updated_at as the webhook's is, workflow's closed and classify.LateLifecycle), through
+// the workflow's own handlers, so the architect's pr-closed-unmerged notice is written once however
+// many reads and webhooks see the close. Each event id names the pull request, the head and, for a
+// close, its clock, so the reads of one close are one fact. A closed answer with no clock, or no
+// head, applies nothing: nothing could order it against a reopen (lifecycleKnown). A REST read and
+// a base's GraphQL batch, which asks `updatedAt` and `mergeCommit` for it, both come here
+// (applyMergeability); a batch that finds no clock leaves a REST read owed (readChunk). It applies
+// no merge state: a closed pull request has none to wait on.
+func (w *workflowRuntime) applyLifecycleRead(ctx context.Context, pr record.PullRequest, pull githubPullRequest) error {
+	if !lifecycleKnown(pull) {
+		return nil
+	}
+	head := pull.Head.SHA
+	if pull.Merged {
+		_, err := intake.ApplyFact(ctx, w.pool, "github", fmt.Sprintf("read-merged:%s#%d:%s", pr.Repo, pr.Number, head),
+			intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA, HeadSHA: head}, w.handlers...)
+		return err
+	}
+	_, err := intake.ApplyFact(ctx, w.pool, "github", fmt.Sprintf("read-closed:%s#%d:%s:%d", pr.Repo, pr.Number, head, pull.UpdatedAt.UnixNano()),
+		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: head, UpdatedAt: pull.UpdatedAt}, w.handlers...)
+	return err
+}
+
+// lifecycleKnown says whether a read's answer of a pull request that is no longer open says enough
+// to apply (applyLifecycleRead): its head, and for a close that is no merge, GitHub's clock of it.
+func lifecycleKnown(pull githubPullRequest) bool {
+	return pull.Head.SHA != "" && (pull.Merged || !pull.UpdatedAt.IsZero())
 }
 
 // A confirmation can find a reviewer already done. Check the reviewer row before using
@@ -270,17 +309,25 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-// readFailed rechecks the deadline of an approved review whose last mergeability read was null.
-// It does not supply an answer about a confirmed conflict.
-func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
+// readFailed applies a failed read of pr's head's merge state (intake.PullRequestMergeStateUnread)
+// whatever the record holds: the workflow opens the head's unread interval at the first failure and
+// tells the phase owner at its bound (workflow's mergeStallAfterFailure, dispatch://INFRA-6565 R4
+// gap 4), and, while the record holds a run of null reads, rechecks an approved round's deadline.
+// failure is the read's error, nil where the caller kept none. It supplies no answer about a
+// confirmed conflict.
+func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest, failure error) {
+	if ctx.Err() != nil || pr.State != record.PullRequestOpen {
 		return
+	}
+	reason := ""
+	if failure != nil {
+		reason = failure.Error()
 	}
 	at := time.Now().UTC()
 	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
+		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Error: reason}, w.handlers...); err != nil && ctx.Err() == nil {
+		w.log.Warn("github: record a failed merge-state read; the next failed read records it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
 	}
 }

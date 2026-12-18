@@ -99,9 +99,9 @@ module stall_notice {
 
   /// The reads the daemon owes: a ladder of one pull request or of its base's batch, which reads
   /// again while GitHub answers `unknown` (daemon's queueMergeState, queueBaseMergeStates,
-  /// followOnBase); the read on a handoff, once (readHandedOff); the read at start, which hands an
-  /// `unknown` to a ladder (readIssuesAtStart). A handoff and a start read follow the head first
-  /// (followHead).
+  /// followOnBase); the handoff and start reads, which hand an `unknown` to a ladder
+  /// (readHandedOffIssue, readIssuesAtStart). Both follow the head first (followHead).
+  /// Historical MAIN_RULES keeps the old one-read handoff.
   pure val LADDER = "ladder"
   pure val HANDOFF = "handoff"
   pure val START = "start"
@@ -1071,8 +1071,8 @@ module stall_notice {
   /// One read of GitHub for an owed read: GitHub answers for the head it holds, and a CONFLICTING
   /// answer carries the base's rules, whose read can fail (daemon's applyMergeability,
   /// readBaseRules). A handoff or start read follows the head first (followHead). A ladder reads
-  /// again while GitHub answers `unknown`; a handoff read reads once; a start read hands an
-  /// `unknown` to a ladder.
+  /// again while GitHub answers `unknown`; a handoff or start read hands an `unknown` to a ladder.
+  /// Historical MAIN_RULES keeps the handoff's old one-read behavior.
   action readWith(i: str, ruleFail: bool): bool = all {
     val x = rec.get(i)
     val m = mem.get(i)
@@ -1094,7 +1094,7 @@ module stall_notice {
         // A followed head applied the synchronize its webhook would have (followHead), and that fact
         // owes a ladder of its own (askMergeState), whatever this read answered.
         owed:
-          if ((ans.mergeable == UNKNOWN and (m.owed.contains(LADDER) or m.owed.contains(START))) or (follows and headMoveRead(x.phase))) Set(LADDER)
+          if ((ans.mergeable == UNKNOWN and (m.owed.contains(LADDER) or m.owed.contains(START) or (m.owed.contains(HANDOFF) and not(MAIN_RULES)))) or (follows and headMoveRead(x.phase))) Set(LADDER)
           else Set(),
         inflight: m.inflight.append(ans),
       }),

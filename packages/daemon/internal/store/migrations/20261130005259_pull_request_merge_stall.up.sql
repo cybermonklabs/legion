@@ -1,0 +1,27 @@
+-- 20261130005259_pull_request_merge_stall.up.sql — when the reads of a pull request's recorded head
+-- began to fail, or to come back without what decides a `blocked` or `unknown` answer
+-- (dispatch://INFRA-6565 R4 gaps 4 and 5), so the phase owner is told once that has lasted the
+-- bound, whatever restarts and base pushes come between.
+--
+-- pull_requests.merge_stall is record.PullRequest.MergeStall: a jsonb object with the time of the
+-- first failed read of the head and the last failure, and the time of the first incomplete answer.
+-- It is null where neither stands, which is every row the table holds now: no release before this
+-- one keeps it. A write that moves the head or the state clears it (record's PutPullRequest). The
+-- release before this one names each column of pull_requests it reads and writes (record's
+-- pullRequestColumns and PutPullRequest), so it neither reads nor writes this one, and its update of
+-- a row keeps it.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The drop and the
+-- delete of this migration's row go together: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
+-- row deleted store.apply runs this file again at the roll-forward, which adds the column again,
+-- null on every row.
+--
+-- begin;
+-- alter table pull_requests drop column if exists merge_stall;
+-- delete from schema_version where version = 20261130005259;
+-- commit;
+alter table pull_requests add column merge_stall jsonb;

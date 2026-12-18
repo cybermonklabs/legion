@@ -872,6 +872,11 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, raw); reason != "" {
 			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
+	case "checks_progress":
+		var reason string
+		if decoded.fact, reason = decodeChecksProgress(subject, repository, raw); reason != "" {
+			decoded.unread = append(decoded.unread, "checks_progress "+reason+": no progress is applied")
+		}
 	}
 	// Comments, and every other kind, route to the current role but do not change the durable
 	// workflow record.
@@ -1123,6 +1128,79 @@ func decodeChecks(subject string, repository ghrepo.Repository, raw map[string]j
 	}
 	checks.Statuses = statuses
 	return checks, unread, ""
+}
+
+// checksProgressVersion is the version of the listener's checks_progress payload this daemon
+// reads (packages/contracts/README.md, "CI check progress").
+const checksProgressVersion = 1
+
+// decodeChecksProgress decodes the listener's progress of the pull request its subject names
+// (PullRequestChecksProgress). A payload that does not say what the workflow judges it by - its
+// version, head, snapshot, and each run's name and status and each status's context and state -
+// is no fact, and reason names the first such field: half a progress could resolve a stall it does
+// not name. A daemon of an earlier release knows no checks_progress kind and decodes no fact of it
+// (decodeGitHubFact's default), which is how a listener can publish it before every daemon reads it.
+func decodeChecksProgress(subject string, repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, string) {
+	number, ok := rawNumber(raw, "number")
+	if !ok {
+		return nil, "number is absent or not a pull request number"
+	}
+	if subject != githubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks-progress" {
+		return nil, fmt.Sprintf("number %d on subject %s is not the pull request's checks-progress subject", number, subject)
+	}
+	if version, ok := rawInt64(raw, "version"); !ok || version != checksProgressVersion {
+		return nil, fmt.Sprintf("version %s is not %d", raw["version"], checksProgressVersion)
+	}
+	headSHA, ok := rawString(raw, "sha")
+	if !ok || headSHA == "" {
+		return nil, "sha is absent or empty"
+	}
+	snapshot, ok := rawString(raw, "snapshot")
+	if !ok || snapshot == "" {
+		return nil, "snapshot is absent or empty"
+	}
+	var runs []struct {
+		Name       string `json:"name"`
+		ID         int64  `json:"id"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+		ObservedAt string `json:"observed_at"`
+		URL        string `json:"url"`
+		Failed     bool   `json:"failed"`
+	}
+	if err := json.Unmarshal(raw["check_runs"], &runs); raw["check_runs"] != nil && err != nil {
+		return nil, "check_runs is not a list of check runs"
+	}
+	progress := PullRequestChecksProgress{Repo: repository.String(), Number: number, HeadSHA: headSHA, Snapshot: snapshot}
+	for _, run := range runs {
+		if run.Name == "" || run.Status == "" || run.ID < 0 {
+			return nil, "check_runs names a run with no name or status"
+		}
+		observed, _ := time.Parse(time.RFC3339, run.ObservedAt)
+		progress.Checks = append(progress.Checks, ProgressCheck{Name: run.Name, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion,
+			ObservedAt: observed.UTC(), URL: run.URL, Failed: run.Failed})
+	}
+	var statuses []struct {
+		Context    string `json:"context"`
+		State      string `json:"state"`
+		CreatedAt  string `json:"created_at"`
+		ObservedAt int64  `json:"observed_at"`
+		Failed     bool   `json:"failed"`
+	}
+	if err := json.Unmarshal(raw["statuses"], &statuses); raw["statuses"] != nil && err != nil {
+		return nil, "statuses is not a list of commit statuses"
+	}
+	for _, status := range statuses {
+		if status.Context == "" || status.State == "" {
+			return nil, "statuses names a status with no context or state"
+		}
+		created, _ := time.Parse(time.RFC3339, status.CreatedAt)
+		progress.Statuses = append(progress.Statuses, ProgressStatus{Context: status.Context, State: status.State, CreatedAt: created.UTC(),
+			ObservedAt: status.ObservedAt, Failed: status.Failed})
+	}
+	slices.SortFunc(progress.Checks, func(a, b ProgressCheck) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(progress.Statuses, func(a, b ProgressStatus) int { return strings.Compare(a.Context, b.Context) })
+	return progress, ""
 }
 
 func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {

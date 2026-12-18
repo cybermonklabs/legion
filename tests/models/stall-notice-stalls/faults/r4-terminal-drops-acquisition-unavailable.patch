@@ -1,0 +1,13 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -217,8 +217,8 @@
+     val keptRows = if (removal) d.rows.exclude(Set(e)).union(Set(converted)) else d.rows
+     all {
+       d.retired, not(live), not(d.paused), e.role == d.retiredRole,
+-      d' = { ...d, rows: if (removal or historical(e.cause)) keptRows else d.rows.exclude(Set(e)),
+-        entries: if (removal) d.entries.union(Set(converted)) else d.entries,
++      d' = { ...d, rows: if (removal or (historical(e.cause) and e.cause != "acquisition-unavailable")) keptRows else d.rows.exclude(Set(e)),
++        entries: if (removal) d.entries.union(Set(converted)) else if (e.cause == "acquisition-unavailable") d.entries.filter(n => key(n) != key(e)) else d.entries,
+         fallback: d.fallback or removal, seen: d.seen.union(Set("terminalRow")) },
+       rec' = rec, live' = live,
+     }

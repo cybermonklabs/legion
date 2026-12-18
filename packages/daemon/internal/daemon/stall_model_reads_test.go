@@ -52,8 +52,8 @@ const (
 	// applyBaseEvent: the push to the base, which asks the base's batch for each open pull request
 	// of an issue in the workflow (workflow's basePush, queueBaseMergeStates).
 	smBasePush = "base push"
-	// advance, moveBack and review: a worker's completion, which reads its issue's pull request once
-	// (handoffCompleted, readHandedOff).
+	// advance, moveBack and review: a worker's completion, which reads its issue's pull request
+	// and keeps an unknown head owed on the ladder (handoffCompleted, readHandedOffIssue).
 	smHandoffRead = "handoff"
 	// restart: the daemon's start, which reads every open pull request once (readIssuesAtStart).
 	smStartRead = "start"
@@ -147,7 +147,7 @@ func smReadStep(pre smState, ruleFail bool) (owed []string, ans smAnswer, follow
 	ans.rulesUnread = ruleFail && ans.mergeable == "CONFLICTING"
 	follows = (smContains(pre.owed, smHandoff) || smContains(pre.owed, smStart)) && g.head > x.head
 	owed = []string{}
-	if (ans.mergeable == "UNKNOWN" && (smContains(pre.owed, smLadder) || smContains(pre.owed, smStart))) || (follows && smHeadMoveRead(x.phase)) {
+	if (ans.mergeable == "UNKNOWN" && (smContains(pre.owed, smLadder) || smContains(pre.owed, smStart) || smContains(pre.owed, smHandoff))) || (follows && smHeadMoveRead(x.phase)) {
 		owed = []string{smLadder}
 	}
 	return owed, ans, follows

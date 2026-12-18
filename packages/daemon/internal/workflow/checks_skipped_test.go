@@ -110,11 +110,17 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 
 	names := slices.Sorted(maps.Keys(words))
 	named := make([]string, len(names))
+	var passing []string
 	for i, name := range names {
 		named[i] = strconv.Quote(name) + " " + words[name]
+		if words[name] != "failure" {
+			passing = append(passing, named[i])
+		}
 	}
 	want := "CI settled at head: " + strings.Join(named, ", ") + "; " + skippedSaid
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, want))
+	// The tester holds the two failures as stall notices of their own, so its copy leaves them out.
+	held := heldOut("CI settled at head: "+strings.Join(passing, ", ")+"; "+skippedSaid, 2)
+	assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, nil, want, held))
 	line := settledChecks(recordedPR(t, pool, "LEGION-208"))
 	for _, count := range []struct {
 		said string
@@ -136,7 +142,8 @@ func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing
 	seedSettlingRound(t, pool)
 	applyRefusingNothing(t, pool, mergingEngine(),
 		settledRunsAt("head", 1, []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}, "unit"))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, `CI settled at head: "build" succeeded, "unit" failed`))
+	assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, nil, `CI settled at head: "build" succeeded, "unit" failed`,
+		heldOut(`CI settled at head: "build" succeeded`, 1)))
 }
 
 // The listener as it stands before it carries a word sends the skipped group and no word: the CI
@@ -149,8 +156,9 @@ func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 	seedSettlingRound(t, pool)
 	applyRefusingNothing(t, pool, mergingEngine(), settledRunsAt("head", 1, []record.AttemptRun{
 		{Name: "build", ID: 1}, {Name: "envoy-go", ID: 2, Conclusion: record.RunSkipped}, {Name: "unit", ID: 3}}, "unit"))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil,
-		`CI settled at head: "build" succeeded, "envoy-go" skipped, "unit" failed; `+skippedSaid))
+	assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, nil,
+		`CI settled at head: "build" succeeded, "envoy-go" skipped, "unit" failed; `+skippedSaid,
+		heldOut(`CI settled at head: "build" succeeded, "envoy-go" skipped; `+skippedSaid, 1)))
 }
 
 // settledOutcome is what a settlement of LEGION-208's head left beside what the CI message says:
@@ -440,8 +448,9 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		pool, engine, messages := skippedOnce(t)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 3,
 			append([]record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("unit", 9, "failure")}, lanesSkipped(3)...), "unit"))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
-			` skipped, `+lead+` skipped, "unit" failure; `+skippedSaid))
+		assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
+			` skipped, `+lead+` skipped, "unit" failure; `+skippedSaid,
+			heldOut(`CI settled at head: "approval" skipped, "build" success, `+hold+` skipped, `+lead+` skipped; `+skippedSaid, 1)))
 	})
 
 	for _, tc := range []struct {
@@ -449,29 +458,36 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		runs []record.AttemptRun
 		// failing names the runs the settlement names failed.
 		failing []string
-		said    string
+		// held is what the tester is told where its stall notice holds a failure, "" for said.
+		said, held string
 	}{
 		{"(b) a new skipped run beside a told run's new conclusion is told",
 			append([]record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("unit", 6, "failure")}, skippedRun(laneLead, 3)), []string{"unit"},
-			`CI settled at head: "build" success, ` + lead + ` skipped, "unit" failure; ` + skippedSaid},
+			`CI settled at head: "build" success, ` + lead + ` skipped, "unit" failure; ` + skippedSaid,
+			heldOut(`CI settled at head: "build" success, `+lead+` skipped; `+skippedSaid, 1)},
 		{"(c) a skipped run that replaces a told run of another conclusion is told",
 			[]record.AttemptRun{skippedRun("build", 6), wordedRun("unit", 2, "success")}, nil,
-			`CI settled at head: "build" skipped, "unit" success; ` + skippedSaid},
+			`CI settled at head: "build" skipped, "unit" success; ` + skippedSaid, ""},
 		{"(e) a new run concluded success is told",
 			append(slices.Clone(first), wordedRun("lint", 3, "success")), nil,
-			`CI settled at head: "build" success, "lint" success, "unit" success`},
+			`CI settled at head: "build" success, "lint" success, "unit" success`, ""},
 		{"(e) a new run concluded failure is told",
 			append(slices.Clone(first), wordedRun("lint", 3, "failure")), []string{"lint"},
-			`CI settled at head: "build" success, "lint" failure, "unit" success`},
+			`CI settled at head: "build" success, "lint" failure, "unit" success`,
+			heldOut(`CI settled at head: "build" success, "unit" success`, 1)},
 		{"(e) a new run concluded success beside new skipped runs is told",
 			append(append(slices.Clone(first), wordedRun("lint", 3, "success")), lanesSkipped(4)...), nil,
-			`CI settled at head: "approval" skipped, "build" success, ` + hold + ` skipped, ` + lead + ` skipped, "lint" success, "unit" success; ` + skippedSaid},
+			`CI settled at head: "approval" skipped, "build" success, ` + hold + ` skipped, ` + lead + ` skipped, "lint" success, "unit" success; ` + skippedSaid, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, messages := toldOnce(t)
 			applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, tc.runs, tc.failing...))
-			assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, tc.said))
+			held := tc.held
+			if held == "" {
+				held = tc.said
+			}
+			assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, messages, tc.said, held))
 		})
 	}
 
@@ -503,8 +519,9 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 		applyRefusingNothing(t, pool, engine,
 			naming(settledRunsAt("head", 2, append(slices.Clone(first), lanesSkipped(3)...)), status("deploy", "failure", 2)))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
-			` skipped, `+lead+` skipped, "unit" success; commit statuses: "deploy" failure; `+skippedSaid))
+		assertRoleMessages(t, pool, "LEGION-208", tellHeld(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
+			` skipped, `+lead+` skipped, "unit" success; commit statuses: "deploy" failure; `+skippedSaid,
+			heldOut(`CI settled at head: "approval" skipped, "build" success, `+hold+` skipped, `+lead+` skipped, "unit" success; `+skippedSaid, 1)))
 	})
 }
 

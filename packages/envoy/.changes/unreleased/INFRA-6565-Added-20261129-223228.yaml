@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    The listener publishes each pull request commit's checks progress on
+    `notifications.github.<owner>.<repo>.pr.<n>.checks-progress` (kind `checks_progress`, version 1)
+    each time the newest observation of one of its check runs or commit statuses changes, whether
+    or not its other checks have completed. It is no settlement: each entry names the check's run,
+    status, conclusion and whether it failed, and a check the progress leaves out is neither green
+    nor missing. Each publication is marked on the CI record, so a listener started after it
+    publishes nothing again, and one started before the mark publishes it again; its event id is
+    the commit and a fingerprint of each entry's observation with its clock, so a status that
+    fails, passes and fails again is published under a new id each time. A payload past the bus's
+    bound is refused whole and logged (`checks progress refused`). A daemon of an earlier release
+    decodes no fact of it, and the listener's mark keeps a restart from publishing it again: roll
+    the Legion daemon of this release out first, and the listener's first pass then publishes every
+    head's current progress to it.
+time: 2026-11-29T22:32:28Z
+custom:
+    Issue: INFRA-6565

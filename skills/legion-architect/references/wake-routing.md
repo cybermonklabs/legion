@@ -1,9 +1,9 @@
 # Wake routing
 
-Read this when a wake reaches you.
-A wake about an issue reaches its own architect while it holds its role, else the nearest one above that does.
-A `child-status` or `child-closed`, and a `worker-died` or `worker-stalled` about a child's own architect, reach the architect above the child. A root architect's own stall takes the same two finding asks as a child's own architect's (`worker-stalled`).
-Your prompt or its row describes each notice. When a wake leaves an issue in `accepting` waiting on no child, run its last round.
+Read on a wake.
+Issue wakes reach its architect while it holds its role, else the nearest architect above that does.
+A child's `child-status`, `child-closed`, and its own architect's `worker-died` or `worker-stalled` reach the architect above the child. A root architect's stall needs the same two finding asks (`worker-stalled`).
+When a wake leaves an issue in `accepting` waiting on no child, run its last round.
 "Section N" is that section of `skill://legion-architect`.
 Where a row says to ask a person, a child's own architect asks the architect above it.
 
@@ -21,6 +21,7 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `pr-merged` | Merged, not closed: it waits to reach `merging`, or for the issues beneath it. Start nothing. |
 | `pr-closed-unmerged` | Decide whether the work reopens, restarts or ends, and give the reason. A phase worker makes the repository change. |
 | `pull-request-missing` | Tell the implementer to open the pull request from the branch the reason names. |
+| `pull-request-read-unavailable` | The daemon could not read the pull request for thirty minutes and knows no head. Check GitHub's status and the implement App's access; the daemon goes on reading. Start nothing. |
 | `child-status` | A child left, re-entered, joined the tree or started. The daemon starts what runs. |
 | `child-closed` | Section 2. File any new child it calls for as `skill://legion-architect/references/decomposition.md` says, and release it at once. |
 | `children-first` | Release every child that should run. Move one that should not run now where your role prompt's `children-first` paragraph says. A `blocked_by` link up the parent chain: ask a person to remove it. |

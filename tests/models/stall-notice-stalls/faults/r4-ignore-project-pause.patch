@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -250,7 +250,7 @@
+   }
+   // daemon.stallRoleMessage/StallNoticeAt + StallNoticeEnded, atomic receipt and row completion.
+   action deliver(e: Entry): bool = all {
+-    d.rows.contains(e), not(d.paused),
++    d.rows.contains(e), true,
+     val found = d.entries.filter(n => key(n) == key(e) and n.role == e.role and n.phase == e.phase)
+     val applies = current(e) and (found.size() > 0 or (e.cause == "dequeued" and e.direct)) and
+       (historical(e.cause) or (e.phase == rec.phase and e.role != ""))

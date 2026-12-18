@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Unreceived close-without-merge and pull-request-acquisition warnings stay owed to the next
+    eligible architect claim after a failed or retired claim, or a closed tree. Failed confirmed
+    sends retain the same row and episode key. Failed-forward reports from older listeners retain
+    that key beyond the ordinary Notice resend cap. The Notice wording and payload formats stay
+    unchanged; rollback can read close Notices and removes acquisition warnings as documented.
+time: 2026-11-30T15:48:58Z
+custom:
+    Issue: INFRA-6565

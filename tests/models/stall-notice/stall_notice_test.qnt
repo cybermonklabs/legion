@@ -588,6 +588,14 @@ module stall_notice_test {
     .then(applyHeadEvent("A")).then(readWith("A", false))
     .expect(and { watch.lastApplied.get("A") < mem.get("A").inflight[0].readAt, safe })
 
+  /// A handoff alone keeps an unknown head owed, without a delivered head or base event.
+  run handoffUnknownKeepsLadderTest = opened(IMPLEMENTING, loose)
+    .then(pushBaseWith(Map("A" -> true), false))
+    .then(advance("A"))
+    .expect(mem.get("A").owed == Set(HANDOFF))
+    .then(readWith("A", false))
+    .expect(and { safe, mem.get("A").owed == Set(LADDER) })
+
   /// A receipt before a conflicting visit is kept, not credited early or lost when compacted.
   run anOwnerReceiptCanMatchALaterConflictingVisitTest = start(TESTING, false, required).expect({
     val w = settleOwnerReceipts({ ...watch, received: Set(("A", 0, REVIEWER, REVIEWING)) })

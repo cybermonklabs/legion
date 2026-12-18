@@ -991,6 +991,12 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 				t.Errorf("the settlement's role messages = %v, want %v: the %s it woke is told by its wake task alone",
 					told, want, tc.woken)
 			}
+			// The failed build is held for the phase's owner, the very role the settlement woke, as a
+			// stall notice: a wake is no confirmed delivery, and the held row waits for the woken
+			// launch's session rather than reaching the released role (deliverHeld).
+			if stalls := stallTokens(t, rig.pool); !slices.Equal(stalls, []string{string(wakeToken(t, tc.woken))}) {
+				t.Errorf("stall notices = %v, want the failed build held for the %s", stalls, tc.woken)
+			}
 
 			// The listener reports that very message, which is the sequence the defect was in.
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
@@ -1009,10 +1015,22 @@ func setWakeIssuePhase(t *testing.T, pool *pgxpool.Pool, p phase.Phase) {
 	}
 }
 
-// roleMessageTokens is the role topic of every role message queued, in the order they were.
+// roleMessageTokens is the role topic of every ordinary role message queued, in the order they
+// were; stallTokens is that of every stall notice (record.RoleMessage.Stall), a held message of
+// its own that the settlement's failures leave for the phase's owner (applyCheckObservations).
 func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload->>'role' from outbox where kind = 'role_message' order by id`)
+	return tokensOf(t, pool, `select payload->>'role' from outbox where kind = 'role_message' and not payload ? 'stall' order by id`)
+}
+
+func stallTokens(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	return tokensOf(t, pool, `select payload->>'role' from outbox where kind = 'role_message' and payload ? 'stall' order by id`)
+}
+
+func tokensOf(t *testing.T, pool *pgxpool.Pool, query string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("read the role messages: %v", err)
 	}
@@ -1036,7 +1054,8 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 // reads `released` until that start runs; the pod never went away. So a CI settlement and a
 // backstop of such a role take no wake, record no resume and queue no second start, as a
 // listener's report does. The settlement still reaches the role: a settlement that woke nobody is
-// told to the phase's worker by a role message (tellChecks). A backstop owes the role only its
+// told to the phase's worker by a role message (tellChecks), or, where its one failure is the
+// worker's held stall notice, by that notice (applyCheckObservations). A backstop owes the role only its
 // return, which the queued start brings. The start here is the cancel's resume, written as the
 // daemon's builder writes it (a start of the role at the issue's generation, with no task).
 func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
@@ -1075,10 +1094,11 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 				t.Fatalf("pod resumes = %v, want none: the pod never went away", resumes)
 			}
 			implementer := string(wakeToken(t, claim.RoleImplementer))
-			if told := slices.ContainsFunc(roleMessageTokens(t, rig.pool), func(token string) bool {
+			reached := append(roleMessageTokens(t, rig.pool), stallTokens(t, rig.pool)...)
+			if told := slices.ContainsFunc(reached, func(token string) bool {
 				return strings.HasSuffix(token, implementer)
 			}); told != tc.told {
-				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
+				t.Fatalf("a role message or stall notice to the implementer was queued = %t, want %t (queued to %v)", told, tc.told, reached)
 			}
 		})
 	}

@@ -54,8 +54,8 @@ const issueRead = 30 * time.Second
 // It answers whether GitHub is still computing the merge of the pull request's head: its read
 // found the pull request open with `mergeable` null, or an answer the readers read again
 // (answerIncomplete: `unknown`, or `blocked` missing part of what the round decides it on). The
-// start read queues a ladder of reads for such an issue (readIssuesAtStart), which a handoff's
-// read does not.
+// start read and a handoff's read each queue a ladder of reads for such an issue
+// (readIssuesAtStart, readHandedOffIssue), as INFRA-3164's handoff ladder asks.
 // A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
 // would meet as well - answers false.
 func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue string) (bool, error) {
@@ -267,33 +267,69 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			// reads no more issues; the hand-off below makes no GitHub call, so this issue and each
 			// one after it with an open pull request recorded go to the reads of their base, which
 			// wait out the limit, and one handed off with none open is read at its next handoff.
-			w.log.Error("read an issue's pull request as the daemon starts: GitHub's rate limit; the start reads no more issues: each one left with an open pull request goes to the reads of its base, and one with none open is read at its next handoff",
+			w.log.Error("read an issue's pull request as the daemon starts: GitHub's rate limit; the start reads no more issues: each one left with an open pull request goes to the reads of its base, and one with none open is owed an acquisition",
 				"issue", issue, "left", len(issues)-i, "error", err)
 			for _, left := range issues[i:] {
-				w.startReadFailed(ctx, left)
+				w.issueReadFailed(ctx, left)
 			}
 			return
 		}
-		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does", "issue", issue, "error", err)
-		w.startReadFailed(ctx, issue)
+		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none an acquisition does", "issue", issue, "error", err)
+		w.issueReadFailed(ctx, issue)
 	}
 }
 
-// startReadFailed hands the open pull request the record holds for issue to the reads of its base
-// after the start read of it failed (followOnBase), and asks its round again for a run of null
-// `mergeable` reads the record holds (readFailed), so the head is read, and a persistent null is
-// told, though no handoff is coming. An issue whose record cannot be read, or holds no open pull
-// request, has nothing to hand.
-func (w *workflowRuntime) startReadFailed(ctx context.Context, issue string) {
-	_, pr, err := issueRecord(ctx, w.pool, w.records, issue)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
+// issueReadFailed keeps an issue owed a read after the start read or a handoff's read of its pull
+// request failed (dispatch://INFRA-6565 R4 gap 11). With an open pull request recorded it hands
+// that head to the reads of its base (followOnBase), which read it until GitHub answers, and asks
+// its round again for a run of null `mergeable` reads the record holds (readFailed), so the head is
+// read, and a persistent null is told, though no handoff is coming. With none recorded no head is
+// known to hand, so it owes the issue an acquisition (oweAcquisition), which the outbox reads until
+// one read finds the pull request or finds none open. An issue whose record cannot be read, or that
+// is not in the workflow, has nothing owed.
+func (w *workflowRuntime) issueReadFailed(ctx context.Context, issue string) {
+	recorded, pr, err := issueRecord(ctx, w.pool, w.records, issue)
+	if err != nil || recorded == nil || !record.InWorkflow(*recorded) {
 		if err != nil && ctx.Err() == nil {
-			w.log.Warn("read the record of an issue whose start read failed; its next handoff reads it", "issue", issue, "error", err)
+			w.log.Warn("read the record of an issue whose read of GitHub failed; its next handoff reads it", "issue", issue, "error", err)
 		}
 		return
 	}
+	if pr == nil || pr.State != record.PullRequestOpen {
+		w.oweAcquisition(ctx, issue)
+		return
+	}
 	w.followOnBase(issue, *pr)
-	w.readFailed(ctx, *pr)
+	w.readFailed(ctx, *pr, errors.New("the start or handoff read of the pull request failed"))
+}
+
+// oweAcquisition queues the acquisition of issue's pull request (record.StallReadAcquire), due at
+// once, unless one is queued already: overlapping handoffs and the start read coalesce into the
+// first, which keeps the time of its first failure (StallRead.Since) across its attempts and a
+// restart. The check and the insert run under the lock every fact applies under
+// (intake.SerializeFacts), so a start read and a handoff read that fail at once on goroutines of
+// their own owe one acquisition, not two whose two first failures would each tell the architect of
+// one outage. The outbox's acquisition reads as the per-issue read does (stallRead), tells the
+// owning architect once its reads have failed for acquisitionBound, and ends on the first read that
+// answers. A failed write is logged; the issue's next handoff or the next start owes it again.
+func (w *workflowRuntime) oweAcquisition(ctx context.Context, issue string) {
+	now := time.Now().UTC()
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the acquisition with every fact: %w", err)
+		}
+		if queued, err := w.records.QueuedStallRead(ctx, tx, issue, record.StallReadAcquire, "", time.Time{}, "", 0); err != nil || queued {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, record.StallRead{What: record.StallReadAcquire, Since: now}, now)
+		if err != nil {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	})
+	if err != nil && ctx.Err() == nil {
+		w.log.Warn("owe an acquisition of an issue's pull request after its read failed; its next handoff or the next start owes it again", "issue", issue, "error", err)
+	}
 }
 
 // issuesInWorkflow is every issue of the project the per-issue read has something to read for, by
@@ -335,10 +371,7 @@ func (w *workflowRuntime) handoffCompleted(issue string) {
 
 // readHandedOff reads the pull request of each issue handoffCompleted queued, until ctx ends: each
 // wake takes every issue queued since the last one, in the order of their keys, and reads each once
-// (readIssuePullRequest). A read that fails is logged and nothing is queued again: the issue's next
-// handoff, and the daemon's next start, read it again. Unlike the start read, a read that finds
-// GitHub still computing the head's merge queues no ladder of its own. The workflow
-// decides separately whether a head or base move or a review round needs a read.
+// (readHandedOffIssue).
 func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 	for {
 		issues, ok := w.handedOff.take(ctx)
@@ -349,10 +382,29 @@ func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if _, err := w.readIssuePullRequest(ctx, issue); err != nil {
-				w.log.Warn("read the pull request of an issue whose agent handed off; the record stands as it was until the next read",
-					"issue", issue, "error", err)
-			}
+			w.readHandedOffIssue(ctx, issue)
 		}
 	}
+}
+
+// readHandedOffIssue reads issue's pull request once after a handoff (readIssuePullRequest) and
+// keeps the read owed as the start read does (INFRA-3164's handoff ladder, dispatch://INFRA-6565
+// R4 gap 11): a read that finds GitHub still computing the head's merge climbs the ladder
+// (queueMergeState), and a read that fails is kept owed (issueReadFailed). Before this, a failed
+// handoff read was logged and nothing read the head again until the next handoff or start.
+func (w *workflowRuntime) readHandedOffIssue(ctx context.Context, issue string) {
+	computing, err := w.readIssuePullRequest(ctx, issue)
+	if err == nil {
+		if computing {
+			w.log.Info("github: a handoff's read found GitHub's merge state unknown; a ladder reads the pull request again", "issue", issue)
+			w.queueMergeState(issue)
+		}
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	w.log.Warn("read the pull request of an issue whose agent handed off; the read stays owed: the reads of its base, or an acquisition, read it again",
+		"issue", issue, "error", err)
+	w.issueReadFailed(ctx, issue)
 }

@@ -49,19 +49,21 @@ const (
 // The subjects the four events are published on, under the repository's current name and under
 // the former name each copy is addressed to.
 var (
-	renameCurPR      = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR)
-	renameCurChecks  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".checks")
-	renameCurReview  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".review")
-	renameCurMention = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".mention")
-	renameCurRepoMen = contracts.GithubSubject("cybermonklabs", "legion", "mention")
-	renameCurComment = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".comment")
+	renameCurPR       = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR)
+	renameCurChecks   = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".checks")
+	renameCurProgress = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".checks-progress")
+	renameCurReview   = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".review")
+	renameCurMention  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".mention")
+	renameCurRepoMen  = contracts.GithubSubject("cybermonklabs", "legion", "mention")
+	renameCurComment  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".comment")
 
-	renameOldPR      = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR)
-	renameOldChecks  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".checks")
-	renameOldReview  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".review")
-	renameOldMention = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".mention")
-	renameOldRepoMen = contracts.GithubSubject("sjawhar", "legion", "mention")
-	renameOldComment = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".comment")
+	renameOldPR       = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR)
+	renameOldChecks   = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".checks")
+	renameOldProgress = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".checks-progress")
+	renameOldReview   = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".review")
+	renameOldMention  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".mention")
+	renameOldRepoMen  = contracts.GithubSubject("sjawhar", "legion", "mention")
+	renameOldComment  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".comment")
 )
 
 // renameWait bounds every wait this file makes: a subscriber's next frame, the stream's next
@@ -90,6 +92,7 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	// and the publisher puts each copy straight after the envelope it copies.
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
 		renameCurChecks, renameOldChecks,
+		renameCurProgress, renameOldProgress,
 		renameCurPR, renameOldPR,
 		renameCurReview, renameOldReview,
 		renameCurMention, renameOldMention,
@@ -106,12 +109,13 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	// Every field of contracts.Envelope is compared, through reflection, so a field added to the
 	// envelope later is compared here without this test being touched.
 	assertRenameCopy(t, rig.listener, "the CI settlement", frames[0], frames[1])
-	assertRenameCopy(t, rig.listener, "the pull_request delivery", frames[2], frames[3])
+	assertRenameCopy(t, rig.listener, "the CI progress", frames[2], frames[3])
+	assertRenameCopy(t, rig.listener, "the pull_request delivery", frames[4], frames[5])
 
 	// S1 subscribed to the former name, as a session that registered before the rename did: it
 	// receives every event of the repository, each as the copy published under that name.
-	assertRenameSubjects(t, rig.listener, "S1 (the former name)", renameMsgSubjects(rig.s1.take(t, rig.listener, 5)), []string{
-		renameOldChecks, renameOldPR, renameOldReview, renameOldMention, renameOldComment,
+	assertRenameSubjects(t, rig.listener, "S1 (the former name)", renameMsgSubjects(rig.s1.take(t, rig.listener, 6)), []string{
+		renameOldChecks, renameOldProgress, renameOldPR, renameOldReview, renameOldMention, renameOldComment,
 	})
 
 	// S2 holds the one shape five live subscriptions hold, pr.<n>.review alone, and receives that
@@ -122,16 +126,17 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 
 	// S3 subscribed to the current name and receives every event under it, unchanged by the
 	// rename: the copy is published beside the original, never in its place.
-	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, rig.listener, 5)), []string{
-		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
+	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, rig.listener, 6)), []string{
+		renameCurChecks, renameCurProgress, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
 
 	// S4 subscribed to both names, so it receives each event twice. It is a raw NATS subscription
 	// with no client-side dedupe, so the two frames are what a real client is handed; what makes
 	// that client show one card and not two is that both frames carry one event_id.
-	both := rig.s4.take(t, rig.listener, 10)
+	both := rig.s4.take(t, rig.listener, 12)
 	assertRenameSubjects(t, rig.listener, "S4 (both names)", renameMsgSubjects(both), []string{
 		renameCurChecks, renameOldChecks,
+		renameCurProgress, renameOldProgress,
 		renameCurPR, renameOldPR,
 		renameCurReview, renameOldReview,
 		renameCurMention, renameOldMention,
@@ -157,16 +162,16 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	frames := rig.drive(t, false)
 
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
-		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurRepoMen, renameCurComment,
+		renameCurChecks, renameCurProgress, renameCurPR, renameCurReview, renameCurMention, renameCurRepoMen, renameCurComment,
 	})
 
 	// S3 receives every event: the rig drove all four, so a silent S1 and S2 below is the absent
 	// copy and not an absent event.
-	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, rig.listener, 5)), []string{
-		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
+	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, rig.listener, 6)), []string{
+		renameCurChecks, renameCurProgress, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
-	assertRenameSubjects(t, rig.listener, "S4 (both names)", renameMsgSubjects(rig.s4.take(t, rig.listener, 5)), []string{
-		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
+	assertRenameSubjects(t, rig.listener, "S4 (both names)", renameMsgSubjects(rig.s4.take(t, rig.listener, 6)), []string{
+		renameCurChecks, renameCurProgress, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
 
 	// One wait, not two: every event reached the stream and S3 before this line, so a copy would
@@ -239,10 +244,10 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 		per = 2
 	}
 
-	// Event 3, first on the wire because the summary loop settles the seeded record on its own
-	// schedule: waiting for it here is what keeps it out of the middle of a webhook's fan-out.
-	// The record was seeded before the listener started, so this is the loop's first pass over it.
-	want := per
+	// The summary loop first publishes both the seeded record's settlement and its progress.
+	// Await both so neither can interleave with the following webhook's fan-out. Progress follows
+	// the same former-name interests as every GitHub event, not just today's daemon subscription.
+	want := 2 * per
 	c.awaitStream(t, want)
 
 	// Event 1: a pull_request delivery, published on the bare pr.<n>.

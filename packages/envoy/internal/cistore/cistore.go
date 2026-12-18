@@ -141,7 +141,8 @@ type Status struct {
 	CreatedAt   string `json:"created_at"`
 	URL         string `json:"url"`
 	Description string `json:"description"`
-	// ObservedAt is when the record took this status, in Unix milliseconds (as LastEventAt).
+	// ObservedAt orders accepted observations of this context at the same CreatedAt. It starts
+	// at the wall clock in Unix milliseconds and advances at least one on each accepted change.
 	ObservedAt int64 `json:"observed_at"`
 }
 
@@ -214,6 +215,11 @@ type State struct {
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
 	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// ProgressEmitted is the mark (progressMark) of the progress this record last published
+	// (progress.go): a pass publishes the record's progress again only once its observations have
+	// another mark. Hash takes none of it, so marking it moves no settlement episode. A listener of
+	// an earlier release drops it at its next write, which costs one more progress.
+	ProgressEmitted string `json:"progress_emitted,omitempty"`
 }
 
 // recordSchema stamps every record this listener writes.
@@ -413,6 +419,11 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
+	// progress says the summary loop publishes each record's progress (WithProgress, progress.go),
+	// and progressBound is the most bytes a progress payload may hold: maxSettlementBytes, the
+	// bound a settlement keeps, which a test lowers. A payload past it is refused whole.
+	progress      bool
+	progressBound int
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a head given up once its last
@@ -439,6 +450,7 @@ type openOpts struct {
 	replicas        int
 	ttl             time.Duration
 	verify          bool
+	progress        bool
 	summaryObserver SummaryObserver
 }
 
@@ -472,6 +484,15 @@ func WithTTL(d time.Duration) Option {
 func WithVerify(on bool) Option {
 	return func(o *openOpts) {
 		o.verify = on
+	}
+}
+
+// WithProgress turns on the summary loop's progress publication (progress.go): each record's
+// newest observations, published on its pull request's checks-progress subject each time they
+// change, whether or not the head can settle. The listener opens its store with it on.
+func WithProgress(on bool) Option {
+	return func(o *openOpts) {
+		o.progress = on
 	}
 }
 
@@ -509,6 +530,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		changedWake:     make(chan struct{}, 1),
 		logger:          logger,
 		verify:          o.verify,
+		progress:        o.progress,
+		progressBound:   maxSettlementBytes,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
 	}
@@ -1087,7 +1110,7 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 			}
 		}
 		now := time.Now().UnixMilli()
-		next.ObservedAt = now
+		next.ObservedAt = max(now, current.ObservedAt+1)
 		if st.Statuses == nil {
 			st.Statuses = map[string]Status{}
 		}

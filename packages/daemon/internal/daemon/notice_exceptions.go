@@ -184,11 +184,15 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
 // A role no session holds is held for its architect while that architect's claim can hold it
-// again, and finishes undelivered once nobody will. Any other failure is the row's, retried on
-// its backoff.
+// again, and finishes undelivered once nobody will. Historical stall Notices remain owed to the
+// next claim instead: every failed confirmed publish retries the original row and its key.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
+	if historicalStallNotice(payload) && published != nil {
+		return fmt.Errorf("%w: historical %s notice for %s waits for architect %s to receive it: %w",
+			errNoticeWaits, payload.Kind, row.Issue, architect, published)
+	}
 	// The same pair the publish went out as (Notice.Published): the notice as it was sent and the
 	// dedupe key it was sent under, derived here rather than passed in, so no caller can hand this
 	// answer one notice's text under another's key.
@@ -296,24 +300,25 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // listener's report queues carries none, and is owed none, because that publish was answered and
 // wrote the line already.
 // A copy is due at once when copyDueAtOnce says so, and otherwise after the next of
-// noticeReholdDelays. It is queued again once per delay; the failure of its last copy is logged
-// and queues nothing. Each published copy of a row is queued again once, marked processed under
-// the row's dedupe key and the copy's count: a publish whose 200 was lost is retried under the
+// noticeReholdDelays. Ordinary notices end after the last copy; historical stall Notices retain
+// the debt and use the final delay thereafter. Each published copy is re-held once, marked
+// processed under the original row's dedupe key and copy count: a lost answer is retried under the
 // same key, an earlier listener reports each failed forward under a fresh event id, and during a
 // rollout one publish can draw both a 504 from one listener and an exception from another, which
 // queue one copy between them.
 //
-// The publish's row finishes once the listener answers, and an earlier listener reports a failed
-// forward only after its receipt window (two seconds, longer while forwards queue behind others on
-// its role lane). A notice to the same architect written before the copy is queued is not held
-// behind the failed one, so it can arrive before the copy. A catch-up a newer one superseded
+// An ordinary notice's row finishes once the listener answers; a historical stall Notice retries
+// a failed confirmed send on the same row instead. An earlier listener reports a failed forward
+// only after its receipt window, so a notice written before the copy is queued is not held
+// behind the failed one and can arrive before the copy. A catch-up a newer one superseded
 // (catchUpSuperseded) is not queued again: its copy would arrive after the fresh catch-up, so what
 // it named is handed over to that fresh catch-up instead (workflow.Engine.HandOverKept, through
-// supersededKept), the copy that would have carried its claims on never being written. Nor is
-// a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
-// is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
-// read the claim from memory, outside ApplyFact's lock, which the
+// supersededKept), the copy that would have carried its claims on never being written. An ordinary
+// notice also ends when its architect stopped with its finished tree (stoppedWithTree): nothing of
+// the close is sent to it, and a person's spec decision it names goes to the controller
+// (parkDecision), as does the issue pod's disk (tellControllerOfKeptPod). Historical stall Notices
+// remain owed to the next eligible claim. These checks read the claim from memory, outside
+// ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
 // here: the row the executor runs ends it as it finishes (finishOwnerStep), and an earlier
@@ -323,7 +328,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	issue, notice := reported.issue, reported.notice
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held := r.supervisedClaim(reported.architect)
-	if !holdsRole(held) {
+	historical := historicalStallNotice(notice)
+	if !holdsRole(held) && !historical {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
@@ -340,7 +346,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return nil
 		}
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
+	if notice.Resends >= len(noticeReholdDelays) && !historical {
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than
@@ -353,7 +359,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return nil
 	}
-	due := r.now().Add(noticeReholdDelays[notice.Resends])
+	due := r.now().Add(noticeReholdDelays[min(notice.Resends, len(noticeReholdDelays)-1)])
 	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
 		due = r.now()
 	}

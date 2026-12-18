@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -310,7 +310,7 @@
+   }
+   action appRecheck: bool = all {
+     d.seen.contains("appPending"), not(d.seen.contains("appMatched")), d.readOwed, d.attempts < 2,
+-    d' = { ...d, attempts: d.attempts + 1, readOwed: true }, rec' = rec, live' = live,
++    d' = { ...d, attempts: d.attempts + 1, readOwed: false }, rec' = rec, live' = live,
+   }
+   action matchingApp: bool = all {
+     d.seen.contains("appPending"), d.attempts == 2, not(d.ended),

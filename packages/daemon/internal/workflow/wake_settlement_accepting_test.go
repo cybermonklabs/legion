@@ -160,8 +160,9 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 
 // An architect that owns an acceptance and is live, its pod never released, is not woken by a
 // settlement of the issue's pull request: a settlement wakes only a released claim
-// (Pods.ReleasedClaimOfRole), and a live architect reads the CI message, which tellChecks sends it
-// once, beside the implementer's. The rows are the root's own acceptance and a child's acceptance
+// (Pods.ReleasedClaimOfRole), and a live architect is told the settlement once: the stall notice of
+// the failure it holds, where tellChecks' CI message would name nothing else, beside the
+// implementer's CI message. The rows are the root's own acceptance and a child's acceptance
 // owned by its own architect.
 //
 // Negative control: with wakeOnSettlement queueing the owner's start whatever its claim's state,
@@ -196,12 +197,16 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 			if resumes := podResumesOf(t, rig.pool, owner.issue); len(resumes) != 0 {
 				t.Fatalf("pod resumes of %s = %v, want none", owner.issue, resumes)
 			}
-			told := roleMessageTokens(t, rig.pool)
-			want := []string{string(wakeTokenOf(t, owner.issue, claim.RoleArchitect)), string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))}
-			slices.Sort(told)
-			slices.Sort(want)
-			if !slices.Equal(told, want) {
-				t.Fatalf("role messages = %v, want %v: the live architect and the implementer each told once", told, want)
+			// The settlement's one failure, build, is held for the architect that owns the acceptance
+			// as a stall notice of its own (applyCheckObservations), so the report it would read names
+			// nothing else and is not sent to it (tellChecks): it is told once, by the notice, and the
+			// implementer reads the report.
+			architect, implementer := string(wakeTokenOf(t, owner.issue, claim.RoleArchitect)), string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))
+			if told := roleMessageTokens(t, rig.pool); !slices.Equal(told, []string{implementer}) {
+				t.Fatalf("role messages = %v, want the implementer's report alone", told)
+			}
+			if stalls := stallTokens(t, rig.pool); !slices.Equal(stalls, []string{architect}) {
+				t.Fatalf("stall notices = %v, want the failed build held for the live architect", stalls)
 			}
 		})
 	}

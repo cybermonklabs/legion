@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A pull request GitHub takes out of the merge queue while its issue is held from merging is read
+    and told to the merger as one in merging is: a merge hold keeps the merger and its pull request,
+    so the event, the read and the message all judge the issue by the phase it stands at. Before
+    this, a dequeue during a merge hold was dropped and the merger never heard of it. An issue held
+    from another phase still reads nothing.
+time: 2026-11-30T01:42:19Z
+custom:
+    Issue: INFRA-6565

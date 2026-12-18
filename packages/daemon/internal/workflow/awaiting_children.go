@@ -674,6 +674,10 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.queueMovedNews(ctx, tx, back); err != nil {
 		return err
 	}
+	// A stall kept with no owner while the parent waited is assigned to the phase it returns to.
+	if err := e.stallsOnEntry(ctx, tx, back); err != nil {
+		return err
+	}
 	if starts {
 		return nil
 	}

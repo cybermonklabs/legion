@@ -65,6 +65,21 @@ func tell(t *testing.T, messages []record.RoleMessage, settled string) []record.
 	return messages
 }
 
+// tellHeld is tell where the tester, the phase's owner, holds failures of the settlement as stall
+// notices of their own: the architect and the implementer are told settled, the tester held, the
+// line without those failures (heldOut).
+func tellHeld(t *testing.T, messages []record.RoleMessage, settled, held string) []record.RoleMessage {
+	t.Helper()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		body := settled
+		if role == claim.RoleTester {
+			body = held
+		}
+		messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: toldBody(body)})
+	}
+	return messages
+}
+
 // The CI message names every commit status the settlement standing for the head names, each
 // with its state as GitHub spells it, in context order, after the check runs and apart from them:
 // one message to each of the three roles, as for a settlement that names none. A later settlement
@@ -77,16 +92,19 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	engine := mergingEngine()
 	messages := []record.RoleMessage{}
 	for i, step := range []struct {
-		fact    intake.Fact
-		settled string
+		fact          intake.Fact
+		settled, held string
 	}{
+		// The tester holds each failure as a stall notice of its own, so its copy leaves them out.
 		{naming(settledAt("head", 1, "unit"), status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1), status("deploy", "success", 1)),
-			`CI settled at head: "build" succeeded, "unit" failed; commit statuses: "ci/untested-draft" failure, "deploy" success, "sched-suite" error`},
+			`CI settled at head: "build" succeeded, "unit" failed; commit statuses: "ci/untested-draft" failure, "deploy" success, "sched-suite" error`,
+			heldOut(`CI settled at head: "build" succeeded; commit statuses: "deploy" success`, 3)},
 		{naming(settledAt("head", 2, "unit"), status("ci/untested-draft", "failure", 1), status("deploy", "failure", 2), status("sched-suite", "error", 1)),
-			`CI settled at head: "build" succeeded, "unit" failed; commit statuses: "ci/untested-draft" failure, "deploy" failure, "sched-suite" error`},
+			`CI settled at head: "build" succeeded, "unit" failed; commit statuses: "ci/untested-draft" failure, "deploy" failure, "sched-suite" error`,
+			heldOut(`CI settled at head: "build" succeeded`, 4)},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		messages = tell(t, messages, step.settled)
+		messages = tellHeld(t, messages, step.settled, step.held)
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 		if got := issuePhase(t, pool); got != phase.Testing {
 			t.Fatalf("after settlement %d the issue is in %s, want testing", i+1, got)
@@ -205,10 +223,18 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 			if pass := implementerPass(t, pool); pass != 0 {
 				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
+			// The phase's owner holds both failed statuses as stall notices of their own.
+			owner := RoleFor(tc.from)
+			if owner == "" {
+				owner = claim.RoleArchitect
+			}
 			want := make([]record.RoleMessage, 0, len(tc.roles))
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role),
-					Body: toldBody(`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure, "deploy" error`)})
+				body := toldBody(`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure, "deploy" error`)
+				if role == owner {
+					body = toldBody(heldOut(`CI settled at head: "build" succeeded, "unit" succeeded`, 2))
+				}
+				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: body})
 			}
 			assertRoleMessages(t, pool, "LEGION-208", want)
 		})
@@ -231,21 +257,24 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 	messages := []record.RoleMessage{}
 	for i, step := range []struct {
 		fact intake.Fact
-		// settled is the line the roles are told, "" when the settlement says nothing new.
-		settled string
-		kept    []record.CommitStatus
+		// settled is the line the roles are told, "" when the settlement says nothing new, and
+		// held the tester's, whose stall notice holds the failed ci while it stands.
+		settled, held string
+		kept          []record.CommitStatus
 	}{
 		{naming(settledAt("head", 1), status("ci", "failure", 1)),
 			`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure`,
+			heldOut(`CI settled at head: "build" succeeded, "unit" succeeded`, 1),
 			[]record.CommitStatus{keptStatus("ci", "failure", 1, "head")}},
 		{naming(settledAt("head", 2), status("ci", "success", 2)),
 			`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" success`,
+			`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" success`,
 			[]record.CommitStatus{keptStatus("ci", "success", 2, "head")}},
-		{unread, "", []record.CommitStatus{keptStatus("ci", "success", 2, "head")}},
+		{unread, "", "", []record.CommitStatus{keptStatus("ci", "success", 2, "head")}},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
 		if step.settled != "" {
-			messages = tell(t, messages, step.settled)
+			messages = tellHeld(t, messages, step.settled, step.held)
 		}
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 		pr := recordedPR(t, pool, "LEGION-208")
@@ -397,10 +426,17 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 					want.SettledHeads[i].Statuses = want.Statuses
 				}
 			}
-			if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
+			got := recordedPR(t, pool, "LEGION-208")
+			// The failed ci is a stall the tester now holds (applyCheckObservations); the stall
+			// bookkeeping is the one other change, and the stall tests hold what it says.
+			if len(got.StallNotices) != 1 || got.StallNotices[0].Cause != record.StallStatusFailed || got.StallNotices[0].Detail != "ci" {
+				t.Fatalf("after the older settlement the stall notices are %+v, want the failed ci held", got.StallNotices)
+			}
+			want.StallNotices, want.ChecksProgress = got.StallNotices, got.ChecksProgress
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the older settlement the pull request is\n  %+v\nwant the newer settlement's record with ci's failure its one change:\n  %+v", got, want)
 			}
-			messages = tell(t, messages, tc.toldOlder)
+			messages = tellHeld(t, messages, tc.toldOlder, heldOut(strings.TrimSuffix(tc.toldOlder, `; commit statuses: "ci" failure`), 1))
 			assertRoleMessages(t, pool, "LEGION-208", messages)
 			moved := issueRecord(t, pool, "LEGION-208").MovedAt
 
@@ -431,15 +467,18 @@ func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
 	recreated.Generation, recreated.Snapshot = 0, "head-recreated"
 	messages := []record.RoleMessage{}
 	for _, step := range []struct {
-		fact    intake.Fact
-		settled string
+		fact          intake.Fact
+		settled, held string
 	}{
 		{naming(settledAt("head", 4), status("ci", "success", 1)),
+			`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" success`,
 			`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" success`},
-		{recreated, `CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure`},
+		// The tester holds the failed ci as a stall notice of its own.
+		{recreated, `CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure`,
+			heldOut(`CI settled at head: "build" succeeded, "unit" succeeded`, 1)},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		messages = tell(t, messages, step.settled)
+		messages = tellHeld(t, messages, step.settled, step.held)
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 	}
 	pr := recordedPR(t, pool, "LEGION-208")

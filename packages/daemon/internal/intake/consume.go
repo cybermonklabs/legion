@@ -1363,9 +1363,10 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-// recordedPullRequest says whether the daemon records the pull request a review or a checks
-// settlement names (PullRequestReview, PullRequestChecks), by repository and number as the workflow
-// looks it up (record.PullRequestRecorded), and is true for every other fact. It asks under the
+// recordedPullRequest says whether the daemon records the pull request a review, a checks
+// settlement or a checks progress names (PullRequestReview, PullRequestChecks,
+// PullRequestChecksProgress), by repository and number as the workflow looks it up
+// (record.PullRequestRecorded), and is true for every other fact. It asks under the
 // name the fact carries and then, when that finds nothing, under the other name of the pair that
 // names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request
 // already open when its repository was transferred is recorded under the name it moved from,
@@ -1375,7 +1376,9 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // one of any other pull request is acknowledged with no transaction under the fact lock
 // (ApplyFact) and no GitHub read, whatever the number of other pull requests a repository the
 // daemon hears reviews and checks. A pull request recorded after this read, by a later opened,
-// gets its checks and reviews from their next event.
+// gets its checks and reviews from their next event, and each failure a dropped progress named
+// from its head's check-start read, which reads the head's runs and statuses whole (workflow's
+// checkStartRead).
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	var repo string
 	var number int
@@ -1383,6 +1386,8 @@ func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 	case PullRequestReview:
 		repo, number = fact.Repo, fact.Number
 	case PullRequestChecks:
+		repo, number = fact.Repo, fact.Number
+	case PullRequestChecksProgress:
 		repo, number = fact.Repo, fact.Number
 	default:
 		return true, nil

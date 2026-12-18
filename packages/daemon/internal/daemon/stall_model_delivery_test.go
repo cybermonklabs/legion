@@ -98,6 +98,8 @@ type smRecord struct {
 	held                        bool
 	baseMoved                   int
 	launches                    map[string]int
+	// r4 is the opt-in extension's current-action assignment; conflict fixtures leave it nil.
+	r4 *record.StallNoticeState
 }
 
 type smNotice struct {
@@ -609,6 +611,17 @@ func (x smRecord) rowStale(m smRow) bool {
 
 // stale is deliver's stale: a notice that no longer applies, or a merge-forward row no longer owed.
 func (x smRecord) stale(m smRow, here bool) bool {
+	if m.kind == "r4-dequeue" {
+		return !x.inWorkflow() || x.phase != "merging" || x.prState != "open" || x.head != m.head
+	}
+	if m.kind == "r4" {
+		return !x.inWorkflow() || x.prState != "open" || x.head != m.head || x.r4 == nil ||
+			string(x.r4.Phase) != x.phase || string(x.r4.Phase) != m.phase ||
+			x.r4.Head != smSHA(m.head)
+	}
+	if m.kind == "r4-close" || m.kind == "r4-acquisition" {
+		return !x.inWorkflow() && !here
+	}
 	if m.kind == "notice" {
 		return !x.noticeApplies(m)
 	}
@@ -654,10 +667,11 @@ func smExpected(x smRecord, m smRow, here bool) string {
 // smDeliveryCase is one row the model's outbox held, with the part of the record the delivery of
 // its kind reads: phase, pull request state, head, conflict, merge forward and persisted notice.
 type smDeliveryCase struct {
-	rec    smRecord
-	row    smRow
-	where  string
-	paused bool
+	rec          smRecord
+	row          smRow
+	where        string
+	paused       bool
+	forwardError error
 }
 
 func (c smDeliveryCase) key() string {
@@ -909,6 +923,9 @@ func smPullRequest(x smRecord, issue string) *record.PullRequest {
 		pr.ConflictNotice = &record.ConflictNoticeState{Head: smSHA(n.head), Generation: 1, Phase: phase.Phase(n.phase), Owner: owner,
 			Delivered: n.delivered, SentLaunch: uint64(n.sentLaunch)}
 	}
+	if x.r4 != nil {
+		pr.StallNotices = []record.StallNoticeState{*x.r4}
+	}
 	return pr
 }
 
@@ -927,6 +944,17 @@ func smLandedSHA(x smRecord, asked int) string {
 func smPayload(t *testing.T, x smRecord, m smRow) record.OutboxPayload {
 	t.Helper()
 	switch m.kind {
+	case "r4":
+		n := x.r4
+		stall := record.StallDelivery{Generation: n.Generation, Phase: n.Phase, Repo: smRepo, Number: smNumber,
+			Head: n.Head, Cause: n.Cause, Detail: n.Detail, Since: n.Since}
+		return record.RoleMessage{Role: string(n.Owner), Body: n.Body, Stall: &stall}
+	case "r4-dequeue":
+		return record.MergeQueueRemoval{Number: smNumber, Head: smSHA(m.head)}
+	case "r4-close":
+		return record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "the read observed a close without merge"}
+	case "r4-acquisition":
+		return record.Notice{Kind: "pull-request-read-unavailable", Role: claim.RoleArchitect, Reason: "the acquisition read failed for 30 minutes; no head is known"}
 	case "notice":
 		notice := record.ConflictDelivery{Generation: 1, Phase: phase.Phase(m.phase), Repo: smRepo, Number: smNumber, Head: smSHA(m.head)}
 		body := record.ConflictNotice(&record.PullRequest{Repo: smRepo, Number: smNumber, HeadSHA: smSHA(m.head), Base: "main"})
@@ -1015,6 +1043,11 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 			if err := runner.records.PutPullRequest(ctx, tx, *pr); err != nil {
 				return err
 			}
+			if x.r4 != nil {
+				if err := runner.records.PutStallNotices(ctx, tx, smKey, pr.HeadSHA, pr.StallNotices); err != nil {
+					return err
+				}
+			}
 		}
 		row, err := record.NewOutboxRow(smKey, smPayload(t, x, m), time.Now().Add(-time.Minute))
 		if err != nil {
@@ -1049,6 +1082,13 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 	case smReleased:
 		recordedReleasedClaim(t, runner, role)
 		publisher.setAbsent(topic)
+	case "retired claim":
+		token := mustClaimToken(t, smKey, role)
+		if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: smKey, Issue: smKey,
+			Role: role, State: supervise.StateRetired, Generation: uint64(launch)}, ""); err != nil {
+			t.Fatal(err)
+		}
+		publisher.setAbsent(topic)
 	case smPaused:
 		// The pause stopped the role, as an idle release leaves it (supervise's pause stop is a
 		// suspension of source `released`), and its resume marked the row it held with it.
@@ -1063,6 +1103,11 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 		if _, err := pool.Exec(ctx, "update outbox set held_by_pause = $2 where id = $1", rowID, pause); err != nil {
 			t.Fatalf("mark the row the pause held: %v", err)
 		}
+	}
+	var rejected *outboxPublisher
+	if c.forwardError != nil {
+		rejected = &outboxPublisher{err: c.forwardError}
+		runner.notices = rejected
 	}
 	if c.paused {
 		openLegionPause(t, pool, time.Now().Add(-time.Minute))
@@ -1094,7 +1139,7 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 	}
 
 	drainAt(t, runner, 0, "the row's attempt")
-	if strings.Contains(logs.String(), `"msg":"outbox row failed"`) {
+	if strings.Contains(logs.String(), `"msg":"outbox row failed"`) && c.forwardError == nil {
 		t.Fatalf("%s: delivery failed instead of reaching a model outcome\n%s", c.where, smLogTail(logs))
 	}
 
@@ -1111,7 +1156,7 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 		outcome = smEnded
 	case left == 1 && len(delivered) == 0:
 		outcome = smWaits
-		if !strings.Contains(logs.String(), `"msg":"outbox row waits"`) {
+		if !strings.Contains(logs.String(), `"msg":"outbox row waits"`) && !(c.forwardError != nil && strings.Contains(logs.String(), `"msg":"outbox row failed"`)) {
 			t.Fatalf("%s: the row remains without a recorded wait\n%s", c.where, smLogTail(logs))
 		}
 	default:
@@ -1119,7 +1164,14 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 			c.where, m, answer, left, delivered, smLogTail(logs))
 	}
 	here := answer == smLive || answer == smActivePause
-	if want := smExpected(x, m, here); outcome != want {
+	want := smExpected(x, m, here)
+	if c.forwardError != nil && want == smReached {
+		want = smWaits
+		if len(rejected.publishes()) != 1 {
+			t.Fatalf("%s: model rejects a live owner's forward, but the real publisher was not called: %s", c.where, smLogTail(logs))
+		}
+	}
+	if outcome != want {
 		t.Fatalf("%s: the outbox's attempt of %s against a %s: model %s (stale %t, role live %t), code %s\n  record %+v\n%s",
 			c.where, m, answer, want, x.stale(m, here), here, outcome, x, smLogTail(logs))
 	}
@@ -1143,6 +1195,22 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 		}
 		if got != want {
 			t.Fatalf("%s: after the attempt of %s against a %s the persisted notice is %+v; model %+v\n  record %+v", c.where, m, answer, got, want, x)
+		}
+	}
+	if m.kind == "r4" {
+		got := recordedStalls(t, runner, pool)
+		if outcome == smReached && x.r4.Cause == record.StallDequeued {
+			if len(got) != 0 {
+				t.Fatalf("dequeue receipt leaves %+v, model removes the episode", got)
+			}
+		} else {
+			want := *x.r4
+			if outcome == smReached {
+				want.Delivered, want.SentLaunch = true, uint64(launch)
+			}
+			if len(got) != 1 || got[0].Delivered != want.Delivered || got[0].SentLaunch != want.SentLaunch {
+				t.Fatalf("R4 receipt: got %+v, model %+v", got, want)
+			}
 		}
 	}
 	if m.kind == "ask" {
@@ -1174,6 +1242,22 @@ func smDeliverOnce(t *testing.T, c smDeliveryCase, answer string) string {
 	}
 	if extra := smQueuedBeside(t, pool, rowID); len(extra) > 0 {
 		t.Fatalf("%s: the attempt of %s against a %s queued %v; the model's deliver queues nothing\n%s", c.where, m, answer, extra, smLogTail(logs))
+	}
+	if c.forwardError != nil && outcome == smWaits {
+		var retry time.Time
+		if err := pool.QueryRow(ctx, `select next_at from outbox where id=$1`, rowID).Scan(&retry); err != nil {
+			t.Fatal(err)
+		}
+		runner.notices = publisher
+		runAt(t, runner, retry)
+		var left int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where id=$1`, rowID).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		_, confirmed := publisher.snapshot()
+		if left != 0 || len(confirmed) != 1 || confirmed[0].key != record.OutboxKey(rowID) {
+			t.Fatalf("%s: accepting the same model row did not confirm it once: left=%d confirmations=%+v", c.where, left, confirmed)
+		}
 	}
 	return outcome
 }

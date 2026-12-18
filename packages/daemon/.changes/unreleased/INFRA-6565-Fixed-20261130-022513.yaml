@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A merge-queue removal message whose merger's claim failed or retired before any launch heard it
+    now stays owed: it becomes a held stall notice of the merger, which the next launch of a merger
+    in merging is sent, through the same design-gate waits, and which ends once a launch receives
+    it. Before this, the message ended undelivered and the replacement merger never heard of the
+    dequeue. Two dequeues of one head stay two notices, and a move out of merging ends the notice
+    with no other role told.
+time: 2026-11-30T02:25:13Z
+custom:
+    Issue: INFRA-6565

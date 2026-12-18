@@ -31,19 +31,21 @@ type githubBranchRule struct {
 }
 
 // requiredStatusChecks is the parameters of a `required_status_checks` rule: the contexts it
-// requires, and whether it requires a pull request to be current with the branch before it
-// merges.
+// requires, each with the App GitHub holds it to where the rule names one (integration_id, 0 for
+// none), and whether it requires a pull request to be current with the branch before it merges.
 type requiredStatusChecks struct {
 	RequiredStatusChecks []struct {
-		Context string `json:"context"`
+		Context       string `json:"context"`
+		IntegrationID int64  `json:"integration_id"`
 	} `json:"required_status_checks"`
 	Strict bool `json:"strict_required_status_checks_policy"`
 }
 
 // githubBranch is what GET /branches/{branch} answers of the branch's classic protection: whether
 // it is enabled, and its required status checks, which name their contexts twice over (`contexts`
-// and each `checks[].context`) and carry no `strict`. The read that does carry it
-// (/branches/{branch}/protection) needs Administration read, which the implement App lacks.
+// and each `checks[].context`, with the App it is held to, app_id, null for any) and carry no
+// `strict`. The read that does carry it (/branches/{branch}/protection) needs Administration read,
+// which the implement App lacks.
 type githubBranch struct {
 	Protection struct {
 		Enabled              bool `json:"enabled"`
@@ -52,6 +54,7 @@ type githubBranch struct {
 			Contexts         []string `json:"contexts"`
 			Checks           []struct {
 				Context string `json:"context"`
+				AppID   *int64 `json:"app_id"`
 			} `json:"checks"`
 		} `json:"required_status_checks"`
 	} `json:"protection"`

@@ -107,6 +107,10 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"check_runs": []map[string]any{{"name": "ci", "id": 1}}, "generation": 1, "snapshot": "snapshot-1",
 			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
 			"intake.PullRequestChecks"},
+		{github, repo + "pr.42.checks-progress", githubEventEnvelope(t, "checks-progress", map[string]any{"kind": "checks_progress", "version": 1,
+			"number": "42", "sha": "head-2", "snapshot": "snapshot-1", "observed_at": 1796000400000,
+			"check_runs": []map[string]any{{"name": "ci", "id": 1, "status": "completed", "conclusion": "failure", "failed": true}}}),
+			"intake.PullRequestChecksProgress"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
@@ -159,7 +163,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 19 {
-		t.Fatalf("the inventory holds %d fact types, want the 19 decodeMessage returns", len(types))
+	if len(types) != 20 {
+		t.Fatalf("the inventory holds %d fact types, want the 20 decodeMessage returns", len(types))
 	}
 }

@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -108,7 +108,7 @@
+   action tell: bool = all {
+     owed,
+     val e = assigned(entry("unit"), rec)
+-    d' = { ...d, entries: if (d.cause == "dequeued") d.entries else d.entries.union(Set(e)),
++    d' = { ...d, receipts: d.receipts.union(Set({ cause: e.cause, detail: e.detail, head: e.head, life: e.life, episode: e.episode, role: e.role, phase: e.phase, launch: 1 })), entries: if (d.cause == "dequeued") d.entries else d.entries.union(Set(e)),
+       rows: if (e.role == "") d.rows else d.rows.union(Set(e)),
+       bad: d.bad.union(if (not(evidenceAtQueue)) Set("evidence") else Set()),
+       seen: d.seen.union(Set("queued", if (d.episode == 0) "produced0" else "produced1")) },

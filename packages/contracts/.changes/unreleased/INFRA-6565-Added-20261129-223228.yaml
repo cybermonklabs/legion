@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The README documents the GitHub topic `pr.<number>.checks-progress` and its `checks_progress`
+    payload, and `fixtures/checks-progress/failure-beside-running.json` holds one, which the Envoy
+    listener's test and the Legion daemon's decoder both read.
+time: 2026-11-29T22:32:28Z
+custom:
+    Issue: INFRA-6565

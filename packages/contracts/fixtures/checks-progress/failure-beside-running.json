@@ -1,0 +1,66 @@
+{
+  "about": "A head of sjawhar/legion#42 whose check run unit failed while lint still runs, and whose commit status ci/legacy errored: Envoy's listener settles nothing for it, since lint has not completed, and publishes this checks_progress payload on notifications.github.sjawhar.legion.pr.42.checks-progress. It is no settlement and names no group: each check_runs entry is the newest observation of one check the listener's record holds, with its run id, status, conclusion (left out until the run completes), GitHub's time of the observation, its link and failed, the listener's own rule for a failing run; each statuses entry is a commit status with its state, created_at and failed. snapshot is the record's snapshot (State.Hash) and observed_at the record's last event in Unix milliseconds: both depend on the record and its clock, so the listener's test compares them apart, and the daemon's decoder reads this file whole. checkRuns and statuses are what reach the listener.",
+  "checkRuns": [
+    {
+      "id": 73,
+      "name": "unit",
+      "status": "completed",
+      "conclusion": "failure",
+      "observed_at": "2026-11-29T21:00:00Z",
+      "url": "https://github.com/sjawhar/legion/runs/73"
+    },
+    {
+      "id": 74,
+      "name": "lint",
+      "status": "in_progress",
+      "conclusion": "",
+      "observed_at": "2026-11-29T20:59:00Z",
+      "url": "https://github.com/sjawhar/legion/runs/74"
+    }
+  ],
+  "statuses": [
+    {
+      "context": "ci/legacy",
+      "state": "error",
+      "created_at": "2026-11-29T20:58:00Z"
+    }
+  ],
+  "topic": "notifications.github.sjawhar.legion.pr.42.checks-progress",
+  "payload": {
+    "kind": "checks_progress",
+    "version": 1,
+    "repo": "sjawhar/legion",
+    "number": "42",
+    "sha": "abcdef1234567890abcdef1234567890abcdef12",
+    "snapshot": "0f8e6c1b5d7a4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f",
+    "observed_at": 1796000400000,
+    "check_runs": [
+      {
+        "name": "lint",
+        "id": 74,
+        "status": "in_progress",
+        "observed_at": "2026-11-29T20:59:00Z",
+        "url": "https://github.com/sjawhar/legion/runs/74",
+        "failed": false
+      },
+      {
+        "name": "unit",
+        "id": 73,
+        "status": "completed",
+        "conclusion": "failure",
+        "observed_at": "2026-11-29T21:00:00Z",
+        "url": "https://github.com/sjawhar/legion/runs/73",
+        "failed": true
+      }
+    ],
+    "statuses": [
+      {
+        "context": "ci/legacy",
+        "state": "error",
+        "created_at": "2026-11-29T20:58:00Z",
+        "observed_at": 1796000400000,
+        "failed": true
+      }
+    ]
+  }
+}
